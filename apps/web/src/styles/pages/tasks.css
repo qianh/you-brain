@@ -212,6 +212,16 @@
 .tasks-meeting-dingtalk-list button span { min-width: 0; overflow-wrap: anywhere; }
 .tasks-meeting-dingtalk-list time { color: var(--text-3); font-size: var(--fs-sm); flex: none; }
 .tasks-dingtalk-source { display: inline-block; margin-top: var(--sp-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.tasks-dingtalk-inbox { display: grid; min-width: 0; gap: var(--sp-2); padding: var(--sp-3) 0; border-block: 1px solid var(--border); }
+.tasks-dingtalk-inbox header, .tasks-dingtalk-inbox header > div, .tasks-dingtalk-inbox footer, .tasks-dingtalk-inbox footer > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.tasks-dingtalk-inbox header, .tasks-dingtalk-inbox footer { justify-content: space-between; }
+.tasks-dingtalk-inbox h2 { font-size: var(--fs-base); overflow-wrap: anywhere; }
+.tasks-dingtalk-inbox h2 > span, .tasks-dingtalk-inbox time, .tasks-dingtalk-inbox small, .tasks-dingtalk-inbox > p { color: var(--text-3); font-size: var(--fs-sm); }
+.tasks-dingtalk-inbox-meeting { padding-block: var(--sp-2); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.tasks-dingtalk-inbox-meeting summary { cursor: pointer; }
+.tasks-dingtalk-inbox-meeting summary small { margin-inline-start: var(--sp-2); }
+.tasks-dingtalk-inbox-meeting label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--sp-2); white-space: pre-wrap; cursor: pointer; }
+.tasks-dingtalk-inbox-meeting input { accent-color: var(--accent); margin-top: 3px; }
 .tasks-meeting-drop { display: grid; justify-items: center; gap: var(--sp-3); padding: var(--sp-5) var(--sp-3); border: 1px dashed var(--border-strong); border-radius: var(--r-ctl); background: var(--surface-2); text-align: center; }
 .tasks-meeting-file, .tasks-meeting-status { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .tasks-meeting-file svg { flex: none; color: var(--text-3); }

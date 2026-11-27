@@ -2,14 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { LlmBackend } from "../llm/types.js";
-import { DingTalkMinutesError, parseDingTalkMinutesLink, type DingTalkMinutesPort, type DingTalkMinutesQuery } from "./dingtalk-minutes.js";
+import { dingTalkActionItems, DINGTALK_SYNC_MS, newDingTalkScan } from "./dingtalk-inbox.js";
+import { DINGTALK_SYNC_SCOPES, DingTalkMinutesError, parseDingTalkMinutesLink, type DingTalkMinutesPort, type DingTalkMinutesQuery } from "./dingtalk-minutes.js";
 import { TaskActionSchema, TaskCreateSchema, TaskUpdateSchema, type TaskState } from "./schema.js";
 import { TaskAlreadyMergedError, TaskBehindDevelopError, TaskDirtyWorktreeError, TaskMergeBlockedError, TaskNoCommitError } from "./git.js";
 import { parseTaskImage, TaskImages } from "./images.js";
-import { analyseMeetingImport, MEETING_IMPORT_MAX_ITEMS, meetingImportDraft, meetingImportModel, type StoredMeetingImport } from "./meeting-import.js";
+import { analyseMeetingImport, meetingImportDraft, meetingImportModel, type StoredMeetingImport } from "./meeting-import.js";
 import { validProjectSelection } from "./project-selection.js";
 import { TaskStore } from "./store.js";
-import { dingTalkMinutesUrl, MEETING_IMPORT_MAX_BYTES, TASK_IMAGE_MAX_COUNT, taskProjectIds } from "./types.js";
+import { dingTalkMinutesUrl, TASK_IMAGE_MAX_COUNT, taskProjectIds } from "./types.js";
 import type {
   DevelopmentTask, MeetingImportAction, MeetingImportHttpPort, MeetingImportResult, MeetingImportView,
   TaskActionInput, TaskAutomationPort, TaskBoard, TaskCreateInput,
@@ -51,6 +52,8 @@ const message = (error: unknown): string => error instanceof Error ? error.messa
 const samePath = (a: string, b: string): boolean => a.replace(/\/+$/u, "") === b.replace(/\/+$/u, "");
 type RepositoryReview = NonNullable<TaskReview["batch"]>["repositories"][number];
 const requiresTaskPlan = (task: DevelopmentTask): true | undefined => task.dingtalk ? true : task.manual;
+const dingTalkUnavailable = (error: unknown): boolean => error instanceof DingTalkMinutesError &&
+  (error.code === "DINGTALK_NOT_INSTALLED" || error.code === "DINGTALK_AUTH_REQUIRED");
 
 /** 占用执行名额：执行中，或还没派发成功就失败（多为 T3/模型/Git 配置问题，避免把整个队列连续派发失败）。 */
 function occupiesSlot(task: DevelopmentTask): boolean {
@@ -76,6 +79,10 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
   #liveProjects = new Set<string>();
   #repositoryKeys = new Map<string, Promise<string>>();
   #meetingAnalysis: AbortController | null = null;
+  readonly #dingTalkStop = new AbortController();
+  #dingTalkTimer: ReturnType<typeof setInterval> | null = null;
+  #dingTalkJob: Promise<void> | null = null;
+  #dingTalkError: string | null = null;
 
   constructor(private readonly options: TaskServiceOptions) {
     this.#store = options.store ?? new TaskStore(join(options.dataDir, "tasks", "board.json"));
@@ -87,13 +94,22 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     this.#timer = setInterval(() => this.poke(), this.options.pollMs ?? 5_000);
     this.#timer.unref?.();
     this.poke();
+    if (this.options.dingtalkMinutes) {
+      this.#dingTalkTimer = setInterval(() => { void this.syncDingTalk(); }, DINGTALK_SYNC_MS);
+      this.#dingTalkTimer.unref?.();
+      void this.syncDingTalk();
+    }
   }
 
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#meetingAnalysis?.abort();
+    this.#dingTalkStop.abort();
     if (this.#timer !== null) clearInterval(this.#timer);
+    if (this.#dingTalkTimer !== null) clearInterval(this.#dingTalkTimer);
     this.#timer = null;
+    this.#dingTalkTimer = null;
+    await this.#dingTalkJob;
     await this.#queue;
   }
 
@@ -223,6 +239,9 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
       }
       const selected = draft.items.filter((item) => item.selected);
       if (!draft.analysed || !selected.length) throw new TaskError(400, "请先选择要新增的 TODO。");
+      if (draft.dingtalk && selected.some((item) => state.importedDingTalkActions?.includes(item.dingtalkKey!))) {
+        throw new TaskError(409, "所选行动项已入队，请重新打开纪要核对。");
+      }
       if (selected.some((item) => item.projectId !== null)) {
         if (!(await this.#refreshProjects())) throw new TaskError(503, "无法核对关联项目，请连接 T3 后重试，或取消项目关联。");
         for (const item of selected) await this.#linkedProjects(item);
@@ -230,9 +249,7 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
       const created = selected.map((item) => ({ ...this.#queuedTask(item), ...(draft.dingtalk ? { dingtalk: draft.dingtalk } : {}) }));
       state.tasks.push(...created);
       if (draft.dingtalk) {
-        state.importedDingTalkActions = [...new Set([
-          ...state.importedDingTalkActions ?? [], ...selected.map((item) => item.dingtalkKey!),
-        ])];
+        this.#resolveDingTalkItems(state, new Set(selected.map((item) => item.dingtalkKey!)), false);
       }
       state.lastMeetingImport = { id: draft.id, revision: draft.revision, count: created.length };
       delete state.meetingImport;
@@ -244,6 +261,102 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
 
   listDingTalkMinutes(input: DingTalkMinutesQuery) {
     return this.#dingTalkMinutes().list(input);
+  }
+
+  syncDingTalk(): Promise<void> {
+    const port = this.options.dingtalkMinutes;
+    if (this.#stopped || !port) return Promise.resolve();
+    return this.#dingTalkJob ??= this.#pullDingTalk(port).then(
+      () => { this.#dingTalkError = null; },
+      (error: unknown) => {
+        if (!this.#stopped) this.#dingTalkError = error instanceof DingTalkMinutesError || error instanceof TaskPersistenceError
+          ? error.message : new DingTalkMinutesError("DINGTALK_BAD_RESPONSE").message;
+      },
+    ).finally(() => { this.#dingTalkJob = null; });
+  }
+
+  async #pullDingTalk(port: DingTalkMinutesPort): Promise<void> {
+    const now = Date.parse(this.#now());
+    const signal = this.#dingTalkStop.signal;
+    const { scan, first } = await this.#serial(async () => {
+      const inbox = (await this.#load()).dingtalkInbox;
+      return { scan: structuredClone(inbox?.scan ?? newDingTalkScan(inbox?.lastScan, now)), first: inbox?.lastScan === undefined };
+    });
+    let failure: unknown;
+    for (const scope of DINGTALK_SYNC_SCOPES) {
+      const cursor = scan.cursors[scope];
+      if (cursor === null || signal.aborted) continue;
+      let page: Awaited<ReturnType<DingTalkMinutesPort["listForSync"]>>;
+      try {
+        page = await port.listForSync({ scope, start: new Date(scan.start).toISOString(), end: new Date(scan.end).toISOString(), cursor }, signal);
+      } catch (error) {
+        if (signal.aborted || dingTalkUnavailable(error)) throw error;
+        failure ??= error;
+        if (cursor && error instanceof DingTalkMinutesError && error.code === "DINGTALK_BAD_RESPONSE") {
+          delete scan.cursors[scope];
+          await this.#serial(async () => {
+            const inbox = (await this.#load()).dingtalkInbox;
+            if (inbox?.scan) {
+              inbox.scan = structuredClone(scan);
+              await this.#save();
+            }
+          });
+        }
+        continue;
+      }
+      scan.cursors[scope] = first ? null : page.nextCursor;
+      await this.#serial(async () => {
+        const state = await this.#load();
+        const inbox = state.dingtalkInbox ??= { meetings: [], ignored: [], checked: [], details: [] };
+        const known = new Set([...inbox.checked, ...inbox.details.map((item) => item.taskUuid)]);
+        for (const taskUuid of new Set(page.taskUuids)) {
+          if (!known.has(taskUuid)) inbox.details.push({ taskUuid, retryAt: now });
+        }
+        if (DINGTALK_SYNC_SCOPES.every((side) => scan.cursors[side] === null)) {
+          inbox.lastScan = scan.end;
+          delete inbox.scan;
+        } else inbox.scan = structuredClone(scan);
+        await this.#save();
+      });
+    }
+    const due = await this.#serial(async () => (await this.#load()).dingtalkInbox?.details
+      .filter((item) => item.retryAt <= now).sort((left, right) => left.retryAt - right.retryAt).slice(0, 20).map((item) => item.taskUuid) ?? []);
+    for (const taskUuid of due) {
+      if (signal.aborted) return;
+      try {
+        const detail = await port.detail(taskUuid, signal);
+        await this.#serial(async () => {
+          const state = await this.#load();
+          const inbox = state.dingtalkInbox!;
+          const items = dingTalkActionItems(detail, new Set([...state.importedDingTalkActions ?? [], ...inbox.ignored]));
+          if (items.length) inbox.meetings.unshift({ source: detail.source, items });
+          inbox.checked.push(taskUuid);
+          inbox.details = inbox.details.filter((item) => item.taskUuid !== taskUuid);
+          await this.#save();
+        });
+      } catch (error) {
+        if (signal.aborted || dingTalkUnavailable(error) || error instanceof TaskPersistenceError) throw error;
+        failure ??= error;
+        await this.#serial(async () => {
+          const item = (await this.#load()).dingtalkInbox?.details.find((detail) => detail.taskUuid === taskUuid);
+          if (item) {
+            item.retryAt = now + 2 * DINGTALK_SYNC_MS;
+            await this.#save();
+          }
+        });
+      }
+    }
+    if (failure) throw failure;
+  }
+
+  #resolveDingTalkItems(state: TaskState, ids: Set<string>, ignored: boolean): void {
+    const inbox = state.dingtalkInbox;
+    if (ignored && inbox) inbox.ignored = [...new Set([...inbox.ignored, ...ids])];
+    if (!ignored) state.importedDingTalkActions = [...new Set([...state.importedDingTalkActions ?? [], ...ids])];
+    if (inbox) {
+      for (const meeting of inbox.meetings) meeting.items = meeting.items.filter((item) => !ids.has(item.id));
+      inbox.meetings = inbox.meetings.filter((meeting) => meeting.items.length > 0);
+    }
   }
 
   #dingTalkMinutes(): DingTalkMinutesPort {
@@ -258,31 +371,17 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
       if (state.meetingImport) throw new TaskError(409, "请先完成或放弃当前纪要草稿。");
     };
     await this.#serial(async () => { ensureNoDraft(await this.#load()); });
-    const { source, actions } = await port.detail(taskUuid);
+    const detail = await port.detail(taskUuid);
     return this.#serial(async () => {
       const state = await this.#load();
       ensureNoDraft(state);
-      if (actions.length === 0) return { ...this.#meetingView(), dingtalkEmpty: "no-actions" };
-      const seen = new Set(state.importedDingTalkActions);
-      const items: StoredMeetingImport["items"] = [];
-      let bytes = 0;
-      for (const action of actions) {
-        const dingtalkKey = createHash("sha256").update(JSON.stringify([
-          taskUuid, action.id ? "id" : "text", action.id ?? action.text.replace(/\s+/gu, " ").trim(),
-        ])).digest("hex");
-        if (seen.has(dingtalkKey)) continue;
-        seen.add(dingtalkKey);
-        bytes += Buffer.byteLength(action.text, "utf8");
-        if (items.length === MEETING_IMPORT_MAX_ITEMS || action.text.length > 3000 || bytes > MEETING_IMPORT_MAX_BYTES) {
-          throw new DingTalkMinutesError("DINGTALK_LIMIT");
-        }
-        const heading = action.text.replace(/\s+/gu, " ").trim();
-        items.push({ id: randomUUID(), title: heading.length > 200 ? `${heading.slice(0, 199).trimEnd()}…` : heading,
-          description: action.text, source: "meeting", quote: null, dingtalkKey, projectId: null, priority: 2, selected: false });
-      }
+      if (detail.actions.length === 0) return { ...this.#meetingView(), dingtalkEmpty: "no-actions" };
+      const items: StoredMeetingImport["items"] = dingTalkActionItems(detail, new Set(state.importedDingTalkActions)).map(({ id: dingtalkKey, ...item }) => ({
+        ...item, id: randomUUID(), source: "meeting", quote: null, dingtalkKey, projectId: null, priority: 2, selected: false,
+      }));
       if (items.length === 0) return { ...this.#meetingView(), dingtalkEmpty: "already-imported" };
       state.meetingImport = {
-        id: randomUUID(), revision: 0, fileName: source.title, text: "", dingtalk: source,
+        id: randomUUID(), revision: 0, fileName: detail.source.title, text: "", dingtalk: detail.source,
         analysed: true, items, questions: [], message: "", clarification: null, pendingFeedback: [],
       };
       await this.#save();
@@ -415,10 +514,36 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     }
   }
 
-  action(input: TaskActionInput, guard?: TaskGuard): Promise<TaskBoard> {
+  async action(input: TaskActionInput, guard?: TaskGuard): Promise<TaskBoard> {
+    const body = TaskActionSchema.parse(input);
+    if (body.action === "dingtalk-sync") {
+      if (guard) throw new TaskError(403, "只能在本机处理钉钉收件。");
+      void this.syncDingTalk();
+      return this.#serial(async () => { await this.#load(); return this.#board(); });
+    }
     return this.#serial(async () => {
-      const body = TaskActionSchema.parse(input);
-      await this.#load();
+      const state = await this.#load();
+      if (body.action === "dingtalk-confirm" || body.action === "dingtalk-ignore") {
+        if (guard) throw new TaskError(403, "只能在本机处理钉钉收件。");
+        const meeting = state.dingtalkInbox?.meetings.find((item) => item.source.taskUuid === body.taskUuid);
+        const ids = new Set(body.ids);
+        const items = meeting?.items.filter((item) => ids.has(item.id));
+        if (!meeting || !items || ids.size !== body.ids.length || items.length !== ids.size) {
+          throw new TaskError(409, "钉钉待确认项已变化，请刷新后重试。");
+        }
+        const ignored = body.action === "dingtalk-ignore";
+        if (!ignored) {
+          state.tasks.push(...items.map((item) => ({ ...this.#queuedTask(item), dingtalk: meeting.source })));
+          const draft = state.meetingImport;
+          if (draft?.dingtalk?.taskUuid === body.taskUuid && draft.items.some((item) => ids.has(item.dingtalkKey!))) {
+            draft.items = draft.items.filter((item) => !ids.has(item.dingtalkKey!));
+            draft.revision += 1;
+          }
+        }
+        this.#resolveDingTalkItems(state, ids, ignored);
+        await this.#save();
+        return this.#board();
+      }
       if (body.action === "project") {
         // 暂停只需本机状态；断连时也必须能阻止恢复连接后继续领取。
         const project = body.enabled ? await this.#requireProject(body.projectId) : this.#state!.projects.find((item) => item.id === body.projectId);
@@ -1102,7 +1227,16 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
 
   async #load(): Promise<TaskState> { return this.#state ??= await this.#store.read(); }
   #now(): string { return (this.options.now?.() ?? new Date()).toISOString(); }
-  #board(): TaskBoard { return structuredClone({ projects: this.#state!.projects, tasks: this.#state!.tasks, connectionError: this.#connectionError }); }
+  #board(): TaskBoard {
+    const state = this.#state!;
+    const inbox = state.dingtalkInbox;
+    return structuredClone({ projects: state.projects, tasks: state.tasks, connectionError: this.#connectionError,
+      ...(this.options.dingtalkMinutes ? { dingtalkInbox: {
+        meetings: inbox?.meetings ?? [], lastSyncedAt: inbox?.lastScan === undefined ? null : new Date(inbox.lastScan).toISOString(),
+        error: this.#dingTalkError, syncing: this.#dingTalkJob !== null,
+      } } : {}),
+    });
+  }
 
   async #save(task?: DevelopmentTask): Promise<void> {
     if (task) {

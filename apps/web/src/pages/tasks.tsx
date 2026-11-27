@@ -21,6 +21,7 @@ import { projectTasks, TASK_PRIORITY_KEYS, TASK_STATUS_KEYS, taskCounts, taskSta
 import { ProjectPicker, type ProjectChoice } from "./tasks/project-picker.js";
 import { clipboardTaskImages, TaskImagePreview } from "./tasks/images.js";
 import { MeetingImportDialog } from "./tasks/meeting-import.js";
+import { DingTalkInbox } from "./tasks/dingtalk-inbox.js";
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const TASK_METRICS = [
@@ -211,6 +212,10 @@ export function TasksPage() {
             <span>{t(label)}</span><strong className={pendingBoard ? "is-pending" : undefined}>{shown(counts[key])}</strong>
           </button>)}
         </div>
+        {board?.dingtalkInbox && <DingTalkInbox inbox={board.dingtalkInbox} busy={busy} onAction={(input) => mutate(
+          () => client.taskAction(input), input.action === "dingtalk-confirm" ? t("tasksMeetingAdded", { count: input.ids.length }) : undefined,
+          input.action === "dingtalk-confirm" ? () => { setProject("all"); setStatus("all"); } : undefined,
+        )} />}
         <section className="tasks-queue" aria-label={t("navTasks")}>
           <div className="tasks-toolbar">
             <span>{t("tasksCount", { count: filtered.length })}</span>

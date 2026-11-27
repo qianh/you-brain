@@ -9,7 +9,7 @@ import type { LlmBackend } from "../../src/llm/types.js";
 import { createDingTalkMinutes, DingTalkMinutesError } from "../../src/tasks/dingtalk-minutes.js";
 import { TaskService, type TaskServiceOptions } from "../../src/tasks/service.js";
 import { TaskStore } from "../../src/tasks/store.js";
-import type { MeetingImportAction, MeetingImportResult, TaskAutomationPort } from "../../src/tasks/types.js";
+import type { MeetingImportAction, MeetingImportResult, TaskActionInput, TaskAutomationPort, TaskBoard } from "../../src/tasks/types.js";
 
 const notes = "决定：新增导出按钮。\n决定：补齐导入回归测试。\n是否增加报表仍待讨论。\n只存在于原文的内部备忘。";
 const item = (title: string, quote: string | null = null, previousId: string | null = null, projectName: string | null = null, relatedProjectNames: string[] | null = null) => ({
@@ -266,6 +266,161 @@ test("DingTalk list and link share a local draft, persist action receipts and di
     expect((await request()).draft).toBeNull();
   } finally {
     await server.stop();
+    await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("DingTalk pulls into the inbox without a page, then queues or ignores only explicitly selected items", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-inbox-"));
+  const fixtureData = fixture(dataDir);
+  const started = Promise.withResolvers<void>();
+  const releaseList = Promise.withResolvers<void>();
+  const taskUuid = "review-notes";
+  const detailCalls: string[] = [];
+  const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    if (args[1] === "list") {
+      started.resolve();
+      await releaseList.promise;
+      return { result: { itemList: [{ taskUuid, ignoredExternalField: "not persisted" }], hasMore: false, nextToken: "" } };
+    }
+    detailCalls.push(args[2]!);
+    return { complete: true, taskUuid, basic: { result: { title: "项目评审" } }, todos: {
+      result: { taskUuid, state: "ready", items: [{ minutesTodoId: "action-1", content: "检查数据" }, "完善导出", "忽略演示项"] },
+    } };
+  } });
+  const options = { ...fixtureData.options, dingtalkMinutes };
+  let service = new TaskService(options);
+  const server = await startDaemonHttp({ dataDir, deps: { tasks: {
+    board: () => service.board(), action: (input: TaskActionInput) => service.action(input),
+  } } as unknown as HttpDeps });
+  const request = (input?: TaskActionInput, token = server.token) => fetch(`${server.baseUrl}/api/tasks${input ? "/action" : ""}`, {
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    ...(input ? { method: "POST", body: JSON.stringify(input) } : {}),
+  });
+  const board = async (): Promise<TaskBoard> => {
+    const response = await request();
+    expect(response.status).toBe(200);
+    return await response.json() as TaskBoard;
+  };
+
+  try {
+    await service.action({ action: "project", projectId: "alpha", enabled: true });
+    const draft = (await service.meetingImportAction({ action: "import", fileName: "notes.txt", text: notes })).draft;
+    service.start();
+    await started.promise;
+    expect((await board()).dingtalkInbox).toMatchObject({ syncing: true, meetings: [] });
+    releaseList.resolve();
+    await service.syncDingTalk();
+    expect(detailCalls).toEqual([`--id=${taskUuid}`]);
+    expect((await request(undefined, "invalid")).status).toBe(401);
+    const pulled = await board();
+    expect(pulled.tasks).toEqual([]);
+    expect((await service.meetingImport()).draft).toEqual(draft);
+    expect(fixtureData.params).toBeEmpty();
+    expect(fixtureData.launches).toBeEmpty();
+    const [meeting] = pulled.dingtalkInbox!.meetings;
+    expect(meeting?.source).toEqual({ taskUuid, title: "项目评审" });
+    const manual = meeting!.items[0]!.id;
+    const toQueue = meeting!.items[1]!.id;
+    const toIgnore = meeting!.items[2]!.id;
+    await service.meetingImportAction({ action: "discard", id: draft!.id, revision: draft!.revision });
+    let imported = (await service.meetingImportAction({ action: "import-dingtalk", taskUuid })).draft!;
+    imported = (await service.meetingImportAction({ action: "select", id: imported.id, revision: imported.revision,
+      items: imported.items.map(({ id }, index) => ({ id, selected: index === 0, priority: 2, projectId: null })),
+    })).draft!;
+    await service.meetingImportAction({ action: "confirm", id: imported.id, revision: imported.revision });
+    expect((await board()).dingtalkInbox?.meetings[0]?.items.map((row) => row.id)).toEqual([toQueue, toIgnore]);
+
+    const confirm: TaskActionInput = { action: "dingtalk-confirm", taskUuid, ids: [toQueue] };
+    expect((await request({ ...confirm, ids: [manual, toQueue] })).status).toBe(409);
+    expect((await request(confirm, "invalid")).status).toBe(401);
+    await expect(service.action(confirm, () => {})).rejects.toMatchObject({ status: 403 });
+    fixtureData.rejectWrite(true);
+    expect((await request(confirm)).status).toBe(500);
+    fixtureData.rejectWrite(false);
+    expect((await board()).tasks).toHaveLength(1);
+    expect((await request(confirm)).status).toBe(200);
+    expect((await request(confirm)).status).toBe(409);
+    expect((await request({ action: "dingtalk-ignore", taskUuid, ids: [toIgnore] })).status).toBe(200);
+    const completed = await board();
+    expect(completed.dingtalkInbox?.meetings).toBeEmpty();
+    expect(completed.tasks).toMatchObject([
+      { description: "检查数据", projectId: null, status: "queued", dingtalk: { taskUuid } },
+      { description: "完善导出", projectId: null, status: "queued", dingtalk: { taskUuid } },
+    ]);
+    await service.tick();
+    expect(fixtureData.launches).toBeEmpty();
+    await service.stop();
+    service = new TaskService(options);
+    const readsBeforeRestart = detailCalls.length;
+    await service.syncDingTalk();
+    expect(detailCalls).toHaveLength(readsBeforeRestart);
+    expect((await board()).dingtalkInbox?.meetings).toBeEmpty();
+    expect((await board()).tasks).toEqual(completed.tasks);
+  } finally {
+    releaseList.resolve();
+    await server.stop();
+    await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("DingTalk incrementally resumes list windows and retries unfinished details after restart", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-checkpoint-"));
+  const { options: base } = fixture(dataDir);
+  const started = Date.parse("2026-11-27T01:00:00.000Z");
+  let now = started;
+  let ready = false;
+  let authorized = false;
+  const listCalls: string[][] = [];
+  const details: string[] = [];
+  const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    if (!authorized) throw new DingTalkMinutesError("DINGTALK_AUTH_REQUIRED");
+    if (args[1] === "list") {
+      listCalls.push(args);
+      const shared = args[2] === "shared";
+      if (shared) return { result: { itemList: [] } };
+      if (args.includes("--cursor=next")) return { result: { itemList: [{ taskUuid: "newer" }], nextToken: "", hasNext: false } };
+      const taskUuid = now === started ? "recent" : "delayed";
+      return { result: { itemList: [{ taskUuid }], nextToken: now === started ? "old-history" : "next", hasMore: true } };
+    }
+    const taskUuid = args[2]!.slice("--id=".length);
+    details.push(taskUuid);
+    if (taskUuid === "delayed" && !ready) return { complete: false, taskUuid };
+    return { complete: true, taskUuid, basic: { result: { title: taskUuid } },
+      todos: { result: { taskUuid, state: "ready", items: [`行动项 ${taskUuid}`] } } };
+  } });
+  const options = { ...base, dingtalkMinutes, now: () => new Date(now) };
+  let service = new TaskService(options);
+
+  try {
+    await service.syncDingTalk();
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: null, error: expect.stringContaining("dws auth login") });
+    authorized = true;
+    await service.syncDingTalk();
+    expect(listCalls[0]).toEqual(["minutes", "list", "mine", "--limit=20", "--start=2026-11-26T01:00:00.000Z", "--end=2026-11-27T01:00:00.000Z"]);
+    expect(listCalls.flat()).not.toContain("--cursor=old-history");
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:00:00.000Z", error: null });
+    now += 5 * 60_000;
+    await service.syncDingTalk();
+    expect(listCalls[2]).toContain("--start=2026-11-27T00:30:00.000Z");
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:00:00.000Z", error: expect.any(String) });
+    expect(details).toEqual(["recent", "delayed"]);
+    await service.stop();
+
+    now += 10 * 60_000;
+    ready = true;
+    service = new TaskService(options);
+    await service.syncDingTalk();
+    expect(listCalls[4]).toEqual([...listCalls[2]!, "--cursor=next"]);
+    expect(listCalls).toHaveLength(5);
+    expect(details).toEqual(["recent", "delayed", "delayed", "newer"]);
+    const board = await service.board();
+    expect(board.tasks).toBeEmpty();
+    expect(board.dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:05:00.000Z", error: null });
+    expect(board.dingtalkInbox?.meetings.map((meeting) => meeting.source.taskUuid)).toEqual(["newer", "delayed", "recent"]);
+  } finally {
     await service.stop();
     await rm(dataDir, { recursive: true, force: true });
   }

@@ -14,9 +14,12 @@ export const dingTalkMinutesQuery = z.object({
 });
 export type DingTalkMinutesQuery = z.infer<typeof dingTalkMinutesQuery>;
 export type DingTalkMinutesDetail = { source: DingTalkMinutesSource; actions: Array<{ id?: string; text: string }> };
+export const DINGTALK_SYNC_SCOPES = ["mine", "shared"] as const;
+type DingTalkSyncScope = typeof DINGTALK_SYNC_SCOPES[number];
 export interface DingTalkMinutesPort {
   list(input: DingTalkMinutesQuery): Promise<DingTalkMinutesPage>;
-  detail(taskUuid: string): Promise<DingTalkMinutesDetail>;
+  listForSync(input: { scope: DingTalkSyncScope; start: string; end: string; cursor?: string | undefined }, signal?: AbortSignal): Promise<{ taskUuids: string[]; nextCursor: string | null }>;
+  detail(taskUuid: string, signal?: AbortSignal): Promise<DingTalkMinutesDetail>;
 }
 
 export const dingTalkMinutesErrors = {
@@ -88,10 +91,10 @@ async function resolveDws(env: NodeJS.ProcessEnv, homeDir: string): Promise<stri
   throw new DingTalkMinutesError("DINGTALK_NOT_INSTALLED");
 }
 
-function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: string): Promise<unknown> {
+function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: string, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = execFile(bin, [...args, "--format", "json", "--timeout", "20"], {
-      cwd: homeDir, env: { ...env, NO_COLOR: "1" }, timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024,
+      cwd: homeDir, env: { ...env, NO_COLOR: "1" }, timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, ...(signal ? { signal } : {}),
     }, (error, stdout, stderr) => {
       if (error) {
         reject(error.killed && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
@@ -109,6 +112,11 @@ function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: st
 
 const listRow = z.object({ taskUuid: dingTalkTaskId, title: z.string().trim().min(1).max(255), startTime: z.union([z.number(), z.string().max(64)]).optional() });
 const listData = z.object({ minutes: z.array(listRow).max(100), nextToken: dingTalkMinutesQuery.shape.cursor });
+const syncListRow = z.object({ taskUuid: dingTalkTaskId.optional(), taskUUID: dingTalkTaskId.optional(), task_uuid: dingTalkTaskId.optional(), uuid: dingTalkTaskId.optional() });
+const syncListData = z.object({
+  itemList: z.array(syncListRow).max(100), hasMore: z.boolean().optional(), hasNext: z.boolean().optional(),
+  nextToken: z.union([dingTalkMinutesQuery.shape.cursor, z.literal(""), z.null()]),
+});
 const detailData = z.object({
   complete: z.literal(true), taskUuid: dingTalkTaskId,
   basic: z.object({ result: z.object({ title: z.string().trim().min(1).max(255) }) }),
@@ -136,11 +144,11 @@ function parseAction(value: unknown): DingTalkMinutesDetail["actions"][number] {
 export function createDingTalkMinutes(options: {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
-  run?: (args: string[]) => Promise<unknown>;
+  run?: (args: string[], signal?: AbortSignal) => Promise<unknown>;
 } = {}): DingTalkMinutesPort {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? homedir();
-  const run = options.run ?? (async (args) => runDws(await resolveDws(env, homeDir), args, env, homeDir));
+  const run = options.run ?? (async (args, signal) => runDws(await resolveDws(env, homeDir), args, env, homeDir, signal));
   return {
     async list({ query, cursor }) {
       const raw = record(await run(["minutes", "+list-all", "--limit=20", ...(query ? [`--query=${query}`] : []), ...(cursor ? [`--cursor=${cursor}`] : [])]));
@@ -153,8 +161,25 @@ export function createDingTalkMinutes(options: {
       }));
       return { items, nextCursor: next.data ?? null };
     },
-    async detail(taskUuid) {
-      const raw = record(await run(["minutes", "+detail", `--id=${taskUuid}`, "--artifacts=basic,todos"]));
+    async listForSync({ scope, start, end, cursor }, signal) {
+      const raw = record(await run(["minutes", "list", scope, "--limit=20", `--start=${start}`, `--end=${end}`, ...(cursor ? [`--cursor=${cursor}`] : [])], signal));
+      const data = record(raw.data ?? raw);
+      const page = syncListData.safeParse(data.result ?? data);
+      if (data.success === false || !page.success) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+      const pagination = record(record(raw.meta).pagination);
+      const next = dingTalkMinutesQuery.shape.cursor.safeParse(pagination.next_token ?? (page.data.nextToken || undefined));
+      const hasMore = page.data.hasMore ?? page.data.hasNext ?? (pagination.endpoint_exhausted === false ? true : undefined);
+      if (!next.success || (next.data !== undefined && (next.data === cursor || hasMore === false)) ||
+        (hasMore === true && next.data === undefined)) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+      const taskUuids = page.data.itemList.map((item) => {
+        const taskUuid = item.taskUuid ?? item.taskUUID ?? item.task_uuid ?? item.uuid;
+        if (!taskUuid) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+        return taskUuid;
+      });
+      return { taskUuids, nextCursor: next.data ?? null };
+    },
+    async detail(taskUuid, signal) {
+      const raw = record(await run(["minutes", "+detail", `--id=${taskUuid}`, "--artifacts=basic,todos"], signal));
       const response = detailData.safeParse(raw.data ?? raw);
       if (!response.success) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
       const { basic, todos } = response.data;

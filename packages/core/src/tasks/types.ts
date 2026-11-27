@@ -21,6 +21,18 @@ export interface DingTalkMinutesPage {
   nextCursor: string | null;
 }
 
+export interface DingTalkInboxMeeting {
+  source: DingTalkMinutesSource;
+  items: Array<{ id: string; title: string; description: string }>;
+}
+
+export interface DingTalkInboxView {
+  meetings: DingTalkInboxMeeting[];
+  lastSyncedAt: string | null;
+  error: string | null;
+  syncing: boolean;
+}
+
 export function dingTalkMinutesUrl(taskUuid: string): string {
   return `https://shanji.dingtalk.com/app/transcribes/${encodeURIComponent(taskUuid)}`;
 }
@@ -165,6 +177,7 @@ export interface TaskBoard {
   projects: TaskProject[];
   tasks: DevelopmentTask[];
   connectionError: string | null;
+  dingtalkInbox?: DingTalkInboxView | undefined;
 }
 
 /** 保存 TODO 时顺带在 T3 登记的新项目：有 cwd 时登记本机已有文件夹，否则由 T3 新建空仓库。 */
@@ -197,6 +210,9 @@ export interface TaskUpdateInput {
 
 export type TaskActionInput =
   | { action: "project"; projectId: string; enabled: boolean }
+  | { action: "dingtalk-sync" }
+  | { action: "dingtalk-confirm"; taskUuid: string; ids: string[] }
+  | { action: "dingtalk-ignore"; taskUuid: string; ids: string[] }
   | { action: "start"; id: string }
   | { action: "complete"; id: string }
   | { action: "retry"; id: string }
