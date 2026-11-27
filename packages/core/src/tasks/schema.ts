@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { StoredMeetingImportSchema } from "./meeting-import.js";
+import { dingTalkActionKey, dingTalkMinutesSource, StoredMeetingImportSchema } from "./meeting-import.js";
 import { projectSelectionMessage, TaskRelatedProjectsSchema, validProjectSelection } from "./project-selection.js";
 import { TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT, TASK_IMAGE_TYPES } from "./types.js";
 
@@ -71,6 +71,7 @@ const batch = z.object({
 
 export const TaskRecordSchema = z.object({
   id, title, description, projectId, priority,
+  dingtalk: dingTalkMinutesSource.optional(),
   relatedProjectIds,
   images: z.array(taskImage).max(TASK_IMAGE_MAX_COUNT).optional(),
   status: z.enum(["queued", "preparing", "planning", "running", "review", "merging", "done", "failed"]),
@@ -90,6 +91,7 @@ export const TaskStateSchema = z.object({
   projects: z.array(z.object({ id, name: z.string(), cwd: z.string(), enabled: z.boolean() })),
   tasks: z.array(TaskRecordSchema),
   meetingImport: StoredMeetingImportSchema.optional(),
+  importedDingTalkActions: z.array(dingTalkActionKey).optional(),
   lastMeetingImport: z.object({ id: z.uuid(), revision: z.number().int().nonnegative(), count: z.number().int().positive() }).optional(),
 });
 

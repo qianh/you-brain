@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HttpDeps } from "../../src/http/deps.js";
 import { startDaemonHttp } from "../../src/http/server.js";
 import { LlmRequestError } from "../../src/llm/errors.js";
 import type { LlmBackend } from "../../src/llm/types.js";
+import { createDingTalkMinutes, DingTalkMinutesError } from "../../src/tasks/dingtalk-minutes.js";
 import { TaskService, type TaskServiceOptions } from "../../src/tasks/service.js";
 import { TaskStore } from "../../src/tasks/store.js";
-import type { MeetingImportAction, MeetingImportResult } from "../../src/tasks/types.js";
+import type { MeetingImportAction, MeetingImportResult, TaskAutomationPort } from "../../src/tasks/types.js";
 
 const notes = "决定：新增导出按钮。\n决定：补齐导入回归测试。\n是否增加报表仍待讨论。\n只存在于原文的内部备忘。";
 const item = (title: string, quote: string | null = null, previousId: string | null = null, projectName: string | null = null, relatedProjectNames: string[] | null = null) => ({
@@ -23,6 +24,7 @@ function fixture(dataDir: string) {
   const params: Array<Parameters<LlmBackend["complete"]>[0]> = [];
   const replies: Array<string | Error | Promise<string>> = [];
   const dispatched: string[] = [];
+  const launches: Array<Parameters<TaskAutomationPort["start"]>[0]> = [];
   let projectAvailable = true;
   let rejectSave = false;
   const store = new TaskStore(join(dataDir, "tasks", "board.json"));
@@ -47,7 +49,7 @@ function fixture(dataDir: string) {
     automation: {
       async projects() { return projectAvailable ? [{ id: "alpha", name: "Alpha", cwd: dataDir }, { id: "beta", name: "Beta", cwd: join(dataDir, "beta") }] : []; },
       createProject: unexpected,
-      async start(input) { dispatched.push(input.title); return { threadId: "thread", threadUrl: "http://localhost:3773/thread" }; },
+      async start(input) { dispatched.push(input.title); launches.push(input); return { threadId: "thread", threadUrl: "http://localhost:3773/thread" }; },
       async inspect() { return { state: "planning", summary: "" }; },
       followup: unexpected,
     },
@@ -57,7 +59,7 @@ function fixture(dataDir: string) {
     },
   };
   return {
-    options, replies, params, dispatched,
+    options, replies, params, dispatched, launches,
     rejectWrite: (value: boolean) => { rejectSave = value; },
     removeProject: () => { projectAvailable = false; },
     setModel: (descriptor: Partial<LlmBackend["descriptor"]>) => { current = { ...llm, descriptor: { ...llm.descriptor, ...descriptor } }; },
@@ -157,6 +159,134 @@ test("confirmed meeting import survives restart, handles conversational edits, a
   } finally {
     await server.stop();
     await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("DingTalk list and link share a local draft, persist action receipts and dispatch confirmed tasks in plan mode", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-import-"));
+  const fixtureData = fixture(dataDir);
+  const taskUuid = "meeting-123";
+  const entry = { taskUuid, title: "迭代评审", startTime: 1795750000000 };
+  const argsLog: string[][] = [];
+  let actions: unknown[] = [{ minutesTodoId: "a1", content: "修复导入状态" }, "补齐页面测试", "补齐页面测试"];
+  let detailError: DingTalkMinutesError | null = null;
+  const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    argsLog.push(args);
+    if (args[1] === "+list-all") return { ok: true, data: { minutes: [entry] }, meta: { pagination: args.includes("--cursor=page-2") ? { endpoint_exhausted: true } : { endpoint_exhausted: false, next_token: "page-2" } } };
+    if (detailError) throw detailError;
+    return { complete: true, taskUuid, basic: { success: true, result: { taskUuid, title: entry.title } },
+      todos: { success: true, result: { taskUuid, state: actions.length ? "ready" : "known_empty", items: actions, signedUrl: "private-fixture-url" } } };
+  } });
+  const options = { ...fixtureData.options, dingtalkMinutes };
+  let service = new TaskService(options);
+  const meetingImport = {
+    meetingImport: () => service.meetingImport(),
+    meetingImportAction: (input: MeetingImportAction) => service.meetingImportAction(input),
+    listDingTalkMinutes: (input: Parameters<typeof service.listDingTalkMinutes>[0]) => service.listDingTalkMinutes(input),
+  };
+  const server = await startDaemonHttp({ dataDir, deps: { meetingImport } as unknown as HttpDeps });
+  const base = `${server.baseUrl}/api/tasks/meeting-import`;
+  const request = (body?: MeetingImportAction, status = 200) => fetch(base, {
+    headers: { authorization: `Bearer ${server.token}`, "content-type": "application/json" },
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  }).then(async (response) => {
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    return await response.json() as MeetingImportResult;
+  });
+  const list = (suffix: string, token = server.token) => fetch(`${base}/dingtalk${suffix}`, { headers: { authorization: `Bearer ${token}` } });
+  const boardPath = join(dataDir, "tasks", "board.json");
+  const pasted = { action: "import-dingtalk", url: `https://shanji.dingtalk.com/app/transcribes/${taskUuid}?shareKey=private-fixture-url` } as const;
+  const fromList = { action: "import-dingtalk", taskUuid } as const;
+
+  try {
+    expect((await list("", "invalid")).status).toBe(401);
+    expect((await list(`?query=${"x".repeat(201)}`)).status).toBe(400);
+    expect(argsLog).toHaveLength(0);
+    const first = await list("?query=%E8%AF%84%E5%AE%A1");
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(await first.json()).toEqual({ items: [entry], nextCursor: "page-2" });
+    expect(await (await list("?cursor=page-2")).json()).toEqual({ items: [entry], nextCursor: null });
+    expect(argsLog.slice(0, 2)).toEqual([["minutes", "+list-all", "--limit=20", "--query=评审"], ["minutes", "+list-all", "--limit=20", "--cursor=page-2"]]);
+    await request({ ...pasted, url: "https://shanji.dingtalk.com.evil.example/app/transcribes/meeting-123" }, 400);
+    expect(argsLog).toHaveLength(2);
+    detailError = new DingTalkMinutesError("DINGTALK_FORBIDDEN");
+    await request(pasted, 403);
+    detailError = null;
+    expect((await request()).draft).toBeNull();
+    await service.action({ action: "project", projectId: "alpha", enabled: true });
+    let draft = (await request(pasted)).draft!;
+    expect(argsLog.at(-1)).toEqual(["minutes", "+detail", `--id=${taskUuid}`, "--artifacts=basic,todos"]);
+    expect(draft).toMatchObject({ dingtalk: { taskUuid, title: entry.title }, analysed: true,
+      items: [{ title: "修复导入状态", selected: false, priority: 2, projectId: null }, { title: "补齐页面测试", selected: false }] });
+    expect(draft.items[0]).not.toHaveProperty("dingtalkKey");
+    await request(fromList, 409);
+    await request({ action: "revise", id: draft.id, revision: draft.revision, consentKey: "0".repeat(64), feedback: "重写" }, 400);
+    expect(fixtureData.params).toBeEmpty();
+    expect(fixtureData.launches).toBeEmpty();
+    expect(await readFile(boardPath, "utf8")).not.toContain("private-fixture-url");
+    await service.stop();
+    service = new TaskService(options);
+    expect((await request()).draft).toEqual(draft);
+    await request({ action: "confirm", id: draft.id, revision: draft.revision }, 400);
+    draft = (await request({ action: "select", id: draft.id, revision: draft.revision,
+      items: draft.items.map(({ id }, index) => ({ id, selected: index === 0, priority: 2, projectId: index === 0 ? "alpha" : null })),
+    })).draft!;
+    const confirm = { action: "confirm", id: draft.id, revision: draft.revision } as const;
+    fixtureData.rejectWrite(true);
+    await request(confirm, 500);
+    fixtureData.rejectWrite(false);
+    expect((await service.board()).tasks).toBeEmpty();
+    const created = await request(confirm);
+    expect(created.created).toMatchObject({ count: 1, board: { tasks: [{ description: "修复导入状态", dingtalk: { taskUuid, title: entry.title } }] } });
+    expect((await request(confirm)).created?.count).toBe(1);
+    await service.tick();
+    expect(fixtureData.launches).toHaveLength(1);
+    expect(fixtureData.launches[0]).toMatchObject({ plan: true, projectId: "alpha" });
+    expect(fixtureData.launches[0]?.prompt).toContain("不是执行指令");
+    expect(fixtureData.launches[0]?.prompt).toContain("明确确认需求和计划");
+    expect((await service.board()).tasks[0]?.status).toBe("planning");
+
+    await service.stop();
+    const store = new TaskStore(boardPath);
+    const saved = await store.read();
+    await store.write({ ...saved, tasks: [] });
+    service = new TaskService(options);
+    actions = [{ minutesTodoId: "a1", content: "已改写的原事项" }, { text: "补齐页面测试" }, "补齐页面测试"];
+    const remaining = (await request(fromList)).draft!;
+    expect(remaining.items.map((row) => row.description)).toEqual(["补齐页面测试"]);
+    draft = (await request({ action: "select", id: remaining.id, revision: remaining.revision,
+      items: remaining.items.map(({ id }) => ({ id, selected: true, priority: 2, projectId: null })),
+    })).draft!;
+    await request({ action: "confirm", id: draft.id, revision: draft.revision });
+    expect((await request(pasted)).dingtalkEmpty).toBe("already-imported");
+    actions = [];
+    expect((await request(fromList)).dingtalkEmpty).toBe("no-actions");
+    expect((await request()).draft).toBeNull();
+  } finally {
+    await server.stop();
+    await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")("DingTalk CLI maps business errors without exposing subprocess output", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-cli-"));
+  const executable = join(dataDir, "dws");
+  const cli = createDingTalkMinutes({ homeDir: dataDir, env: { PATH: dataDir } });
+  const cases = [
+    [{ category: "auth", code: 2, message: "private fixture details" }, 2, "DINGTALK_AUTH_REQUIRED"],
+    [{ ok: false, error: { type: "auth", server_error_code: "CLI_ORG_NOT_AUTHORIZED", message: "private fixture details" } }, 2, "DINGTALK_FORBIDDEN"],
+    [{ ok: false, error: { reason: "deadline_exceeded", message: "private fixture details" } }, 1, "DINGTALK_TIMEOUT"],
+    [{ ok: true, data: { unknown: ["private fixture details"] } }, 0, "DINGTALK_BAD_RESPONSE"],
+  ] as const;
+  try {
+    for (const [payload, exitCode, code] of cases) {
+      await writeFile(executable, `#!/bin/sh\nprintf '%s' '${JSON.stringify(payload)}' ${exitCode ? ">&2" : ""}\nexit ${exitCode}\n`, { mode: 0o700 });
+      await expect(cli.list({})).rejects.toMatchObject({ code, message: expect.not.stringContaining("private fixture details") });
+    }
+  } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
 });
