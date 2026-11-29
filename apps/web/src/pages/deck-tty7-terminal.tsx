@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 
 import { useDaemon } from "../daemon-context.js";
 import { isReferenceTrigger, preserveTerminalImeInput, terminalDroppedPaths } from "./deck-terminal-input.js";
+import { createOscLinkHandler, createUrlLinkProvider, openTerminalUrl } from "./deck-terminal-links.js";
 import { createLatencyProbe } from "./deck-terminal-latency.js";
 import { createBatchedTerminalOutput } from "./deck-terminal-output.js";
 import { muteReplayReplies } from "./deck-terminal-replies.js";
@@ -112,7 +113,9 @@ export function DeckTty7Terminal({
     // 背景色只有一个来源：和屏幕、状态条同用 --term-bg，内边距处才不会出现色差。
     const background = getComputedStyle(host).getPropertyValue("--term-bg").trim();
     const { fontFamily, fontSize, lineHeight } = appearanceRef.current;
+    const openUrl = (url: string): void => openTerminalUrl(url, (target, name, features) => window.open(target, name, features));
     const terminal = new Terminal({
+      linkHandler: createOscLinkHandler(openUrl),
       cursorBlink: true,
       cursorStyle: "block",
       cursorInactiveStyle: "outline",
@@ -128,6 +131,7 @@ export function DeckTty7Terminal({
     const replies = muteReplayReplies(terminal.parser, () => replaying);
     const fit = new FitAddon();
     terminal.loadAddon(fit);
+    terminal.registerLinkProvider(createUrlLinkProvider(terminal, openUrl));
     terminal.open(host);
     host.addEventListener("keydown", preserveTerminalImeInput, true);
     let webgl: WebglAddon | undefined;
