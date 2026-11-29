@@ -13,8 +13,8 @@ android {
         applicationId = "ai.youbrain.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.1.10"
+        versionCode = 19
+        versionName = "0.1.18"
         resourceConfigurations += listOf("zh", "en")
     }
 
