@@ -265,10 +265,12 @@ fun TerminalLiveScreen(
                     val prepared = withContext(Dispatchers.IO) {
                         runCatching { prepareTerminalImageBytes(context, uri, mimeHint) }
                     }
-                    val (bytes, mime) = prepared.getOrElse { err ->
-                        if (firstError == null) firstError = err.message ?: "读取图片失败"
+                    val loaded = prepared.getOrNull()
+                    if (loaded == null) {
+                        if (firstError == null) firstError = prepared.exceptionOrNull()?.message ?: "读取图片失败"
                         continue
                     }
+                    val (bytes, mime) = loaded
                     val res = repository.pasteTty7Image(target.deviceId, bytes, mime)
                     res.onSuccess { path ->
                         remotePaths.add(path)
