@@ -26,6 +26,7 @@ import type { DispatchRelayFrame, TelegramRelayState } from "../deck/telegram/re
 import { writeFileAtomic } from "../domain/atomic.js";
 import type { DispatchEmitEvent, DispatchExecutor } from "./executor.js";
 import type { DeviceIdentity } from "./identity.js";
+import { LanListener, type LanTiming } from "./lan.js";
 import type { CommandOutcome } from "./ledger.js";
 import { PeerPins, TunnelClient, TunnelHost, type TunnelSession, type TunnelTty7Handler } from "./tunnel.js";
 
@@ -153,6 +154,11 @@ export interface DispatchHubOptions {
   reconnectGraceMs?: number;
   /** 断开期间要发的隧道帧最多攒多久；测试用。 */
   reconnectHoldMs?: number;
+  /**
+   * 局域网直连：本机作为目标端时开一个局域网端口，同一局域网的设备连上后隧道帧不再绕中转。
+   * 缺省关闭；`loopback` 只监听回环、只认回环来源（测试用）。作为发起端总会尝试对端给的地址。
+   */
+  lanDirect?: boolean | { loopback?: boolean; timing?: LanTiming };
   onEvent?(entry: OutboxEntry, event: { kind: string; data: unknown }): void;
   newId?: () => string;
   /** T3 / tty7 隧道：本机 T3 的地址、配对凭据与 tty7 处理器。缺省则本机既不开放也不发起隧道。 */
@@ -293,6 +299,7 @@ export class DispatchHub {
   readonly #newId: () => string;
   readonly #tunnelHost: TunnelHost | null;
   readonly #tunnelClient: TunnelClient | null;
+  readonly #lanListener: LanListener | null;
   readonly #sendTun: (to: string, sid: string, d: string) => Promise<void>;
   /** 每条不认识的会话最近一次回 reset 的时间，限频用。 */
   readonly #tunResets = new Map<string, number>();
@@ -333,6 +340,16 @@ export class DispatchHub {
       await link.request("tun", { to, sid, d });
     };
     this.#sendTun = sendTun;
+    const lanOptions = typeof options.lanDirect === "object" ? options.lanDirect : {};
+    const lanListener =
+      tunnel && this.#executor && options.lanDirect
+        ? new LanListener({
+            accept: (hello, link) => this.#tunnelHost?.acceptLan(hello, link) ?? false,
+            ...(lanOptions.loopback ? { loopback: true } : {}),
+            ...(lanOptions.timing ? { timing: lanOptions.timing } : {}),
+          })
+        : null;
+    this.#lanListener = lanListener;
     this.#tunnelHost =
       tunnel && this.#executor
         ? new TunnelHost({
@@ -342,6 +359,7 @@ export class DispatchHub {
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,
             ...(tunnel.tty7 ? { tty7: tunnel.tty7 } : {}),
+            ...(lanListener ? { lan: lanListener } : {}),
             send: sendTun,
           })
         : null;
@@ -352,8 +370,21 @@ export class DispatchHub {
           send: sendTun,
           peerKey: (id) => this.#devices.find((device) => device.id === id)?.publicKey,
           pins: new PeerPins(options.dataDir),
+          ...(lanOptions.loopback || lanOptions.timing
+            ? { lan: { ...(lanOptions.loopback ? { loopback: true } : {}), ...(lanOptions.timing ? { timing: lanOptions.timing } : {}) } }
+            : {}),
         })
       : null;
+    if (lanListener) {
+      void lanListener.start().catch((error: unknown) => {
+        console.warn(`[dispatch] 局域网直连端口没开起来，隧道照常走中转：${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  }
+
+  /** 停掉局域网直连监听（daemon 退出、测试收尾）。 */
+  stopLan(): void {
+    this.#lanListener?.stop();
   }
 
   /** 到另一台设备的 T3 隧道（握手后复用）；本机没有启用 T3 隧道时抛错。 */

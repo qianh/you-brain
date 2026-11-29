@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -300,6 +301,18 @@ class TunnelChannel(
             sendCiphertext(sealed)
         }
     }
+
+    /**
+     * 换到局域网直连：在发送锁里封装一帧（占用计数器）交给 [use] 立刻写到新连接上，
+     * [use] 里同时切换发送路径，之后的帧都排在它后面，对端按计数器收到的顺序不乱。
+     */
+    suspend fun sealExclusive(message: JsonObject, use: (String) -> Unit) {
+        val plain = json.encodeToString(JsonObject.serializer(), message).toByteArray(Charsets.UTF_8)
+        postMutex.withLock {
+            lastUsed = System.currentTimeMillis()
+            use(cipher.seal(plain))
+        }
+    }
 }
 
 class TunnelSession(
@@ -320,6 +333,11 @@ class TunnelSession(
         onMessage = { handle(it) },
         onBroken = { close(notify = false) },
     )
+
+    /** 已连上的局域网直连；有就走它，没有走中转。 */
+    @Volatile
+    var lanLink: LanLink? = null
+        private set
 
     private val nextId = AtomicInteger(1)
     private val httpStreams = ConcurrentHashMap<String, HttpStreamState>()
@@ -471,6 +489,32 @@ class TunnelSession(
     fun hasActiveStreams(): Boolean = wsStreams.isNotEmpty()
 
     fun receiveFrame(data: String) = channel.receive(data)
+
+    /**
+     * 认领直连：发第一帧 `UBLAN1 <本机 id> <sid> <加密的 ping>`，之后这条会话的帧都走 [link]。
+     * 写不出去就关闭会话（那一帧已经占用了计数器）。
+     */
+    suspend fun useLan(link: LanLink, selfId: String, sid: String) {
+        if (closed) {
+            link.close()
+            return
+        }
+        try {
+            channel.sealExclusive(buildJsonObject { put("k", "ping") }) { sealed ->
+                lanLink = link
+                link.send(lanHello(selfId, sid, sealed))
+            }
+        } catch (_: Throwable) {
+            lanBroken(link)
+        }
+    }
+
+    /** 直连断了（离开 Wi-Fi、保活超时）：会话判坏，下次请求经中转重新握手。 */
+    fun lanBroken(link: LanLink) {
+        if (lanLink !== link) return
+        lanLink = null
+        close(notify = false)
+    }
 
     override suspend fun fetch(
         path: String,
@@ -709,6 +753,9 @@ class TunnelSession(
     fun close(notify: Boolean = true) {
         if (closed) return
         closed = true
+        val lan = lanLink
+        lanLink = null
+        lan?.close()
         if (notify) {
             scope.launch {
                 runCatching { channel.post(buildJsonObject { put("k", "bye") }) }
@@ -797,7 +844,7 @@ class TunnelClient(
     private suspend fun openInternal(deviceId: String): TunnelSession {
         val sid = Base64Url.newNonce(12)
         val ephemeral = TunnelCrypto.newEphemeral()
-        val outcome = dispatchOpen(deviceId, sid, ephemeral.publicKey, listOf(TUNNEL_WS_GZIP_CAP))
+        val outcome = dispatchOpen(deviceId, sid, ephemeral.publicKey, listOf(TUNNEL_WS_GZIP_CAP, TUNNEL_LAN_CAP))
         if (outcome is CommandOutcome.Err) throw IllegalStateException(outcome.error)
         val resultObj = (outcome as CommandOutcome.Ok).result?.jsonObject
             ?: throw IllegalStateException("对端握手应答格式无效")
@@ -808,6 +855,11 @@ class TunnelClient(
         val wsGzip = (resultObj["caps"] as? JsonArray)?.any {
             it.jsonPrimitive.contentOrNull == TUNNEL_WS_GZIP_CAP
         } == true
+        val lanOffer = if ((resultObj["caps"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull == TUNNEL_LAN_CAP } == true) {
+            parseLanOffer(resultObj["lan"])
+        } else {
+            null
+        }
 
         val pinnedPub = pins.resolve(deviceId, peerKey(deviceId))
         val transcript = TunnelCrypto.tunnelTranscript(
@@ -835,8 +887,13 @@ class TunnelClient(
             cipher = cipher,
             wsGzip = wsGzip,
             sendCiphertext = { data ->
-                sendTun(deviceId, sid, data) {
-                    session.close(notify = false)
+                val lan = session.lanLink
+                if (lan != null) {
+                    withContext(Dispatchers.IO) { lan.send(data) }
+                } else {
+                    sendTun(deviceId, sid, data) {
+                        session.close(notify = false)
+                    }
                 }
             },
             onClosedCallback = {
@@ -847,7 +904,27 @@ class TunnelClient(
         sessions[deviceId] = session
         bySid[key] = session
         startSweeper()
+        if (lanOffer != null) scope.launch(Dispatchers.IO) { upgradeLan(session, sid, lanOffer) }
         return session
+    }
+
+    /** 后台试着直连对端；连不上（不在同一个 Wi-Fi）就一直走中转，什么都不变。 */
+    private suspend fun upgradeLan(session: TunnelSession, sid: String, offer: LanOffer) {
+        val socket = runCatching { connectLan(scope, offer) }.getOrNull() ?: return
+        if (session.closed) {
+            runCatching { socket.close() }
+            return
+        }
+        // 读协程可能在构造返回前就断开；那时 holder 还是 null，随后 useLan 写不出去也会关闭会话。
+        var holder: LanLink? = null
+        val link = LanLink(
+            socket = socket,
+            scope = scope,
+            onFrame = { text -> session.receiveFrame(text) },
+            onClose = { holder?.let { session.lanBroken(it) } },
+        )
+        holder = link
+        session.useLan(link, selfDeviceId(), sid)
     }
 
     fun onFrame(from: String, sid: String, data: String) {

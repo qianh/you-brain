@@ -7,7 +7,7 @@ import { startRelayServer, type RelayServer } from "../../../../services/telegra
 import { MemorySecretStore } from "../../src/auth/secret-store.js";
 import type { T3ThreadBrief } from "../../src/deck/t3/automation.js";
 import { enrollRelay, TelegramRelayClient } from "../../src/deck/telegram/relay.js";
-import { DeviceIdentity, DispatchExecutor, DispatchHub, type DispatchT3Port } from "../../src/dispatch/index.js";
+import { DeviceIdentity, DispatchExecutor, DispatchHub, type DispatchHubOptions, type DispatchT3Port } from "../../src/dispatch/index.js";
 
 /**
  * 跨层验证：真实 Bun 中转（services/telegram-relay）+ 真实设备客户端（TelegramRelayClient）+ 真实 DispatchHub/Executor，
@@ -146,7 +146,7 @@ async function makeDevice(
   t3Url?: string,
   /** 复用已入网设备的数据目录、身份与令牌，模拟这台设备的 daemon 重启。 */
   restart?: { dir: string; identity: DeviceIdentity; token: string },
-  hubOptions: { reconnectGraceMs?: number; reconnectHoldMs?: number } = {},
+  hubOptions: Pick<DispatchHubOptions, "reconnectGraceMs" | "reconnectHoldMs" | "lanDirect"> = {},
 ) {
   const dir = restart?.dir ?? (await tmp());
   const identity = restart?.identity ?? new DeviceIdentity({ store: new MemorySecretStore(null) });
@@ -189,6 +189,7 @@ async function makeDevice(
   });
   client.start();
   cleanups.push(() => client.stop());
+  cleanups.push(() => hub.stopLan());
   return { hub, executor, t3, publicKey, token, client, identity, dir };
 }
 
@@ -407,5 +408,67 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     const reopened = await quick.hub.t3Tunnel("device-bbb-0002");
     expect(reopened).not.toBe(short);
     expect(await (await get(reopened, "/again")).text()).toBe("B 的 T3：/again");
+  }, 30_000);
+
+  test("局域网直连：同一局域网时隧道帧改走直连，中转断了也照常用；对端地址连不上就一直走中转", async () => {
+    const telegram = startFakeTelegram();
+    cleanups.push(() => telegram.stop(true));
+    const relay: RelayServer = await startRelayServer({
+      port: 0,
+      host: "127.0.0.1",
+      botToken: "123456:TEST-TOKEN",
+      relayKey: RELAY_KEY,
+      dataDir: await tmp(),
+      telegramApi: `http://127.0.0.1:${telegram.port}`,
+    });
+    cleanups.push(() => relay.stop());
+    const url = `http://127.0.0.1:${relay.port}`;
+    const t3 = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/big") return new Response(BIG_BODY);
+        return new Response(`B 的 T3：${path}`);
+      },
+    });
+    cleanups.push(() => t3.stop(true));
+
+    const lan = { lanDirect: { loopback: true } } as const;
+    const a = await makeDevice(url, "device-aaa-0001", "Mac A", true, undefined, undefined, lan);
+    const b = await makeDevice(url, "device-bbb-0002", "Mac B", true, `http://127.0.0.1:${t3.port}/`, undefined, lan);
+    // C 不开直连监听：它作为目标端时只能走中转。
+    const c = await makeDevice(url, "device-ccc-0003", "Mac C", true, `http://127.0.0.1:${t3.port}/`);
+    for (const target of [b, c]) {
+      await target.executor!.updatePolicy({ viewT3: true, allowedSenders: [{ deviceId: "device-aaa-0001", name: "Mac A", publicKey: a.publicKey }] });
+      await target.hub.refreshHello();
+    }
+    await until(() => a.hub.devices().find((d) => d.id === "device-bbb-0002")?.dispatch?.viewT3 === true, "A 看到 B 开放了 T3");
+    await until(() => a.hub.devices().find((d) => d.id === "device-ccc-0003")?.dispatch?.viewT3 === true, "A 看到 C 开放了 T3");
+    const get = (session: Awaited<ReturnType<DispatchHub["t3Tunnel"]>>, path: string) => session.fetch(path, { method: "GET", headers: [] });
+
+    const session = await a.hub.t3Tunnel("device-bbb-0002");
+    expect(await (await get(session, "/first")).text()).toBe("B 的 T3：/first");
+    await until(() => session.direct === "127.0.0.1", "A 到 B 改走直连");
+    const big = new Uint8Array(await (await get(session, "/big")).arrayBuffer());
+    expect(Buffer.from(big).equals(Buffer.from(BIG_BODY))).toBe(true);
+
+    // 断开 A 和中转：直连上的会话照常可用，说明帧确实没走中转
+    a.client.stop();
+    expect(await (await get(session, "/no-relay")).text()).toBe("B 的 T3：/no-relay");
+    expect(await (await get(session, "/no-relay-2")).text()).toBe("B 的 T3：/no-relay-2");
+
+    // 不开监听的 C：握手应答不给地址，一直走中转
+    a.client.start();
+    const opened: Array<Awaited<ReturnType<DispatchHub["t3Tunnel"]>>> = [];
+    await until(async () => {
+      const next = await a.hub.t3Tunnel("device-ccc-0003").catch(() => null);
+      if (next) opened.push(next);
+      return next !== null;
+    }, "A 重新连上中转并握手到 C");
+    const viaRelay = opened[0]!;
+    expect(await (await get(viaRelay, "/relay")).text()).toBe("B 的 T3：/relay");
+    await Bun.sleep(100);
+    expect(viaRelay.direct).toBeNull();
   }, 30_000);
 });

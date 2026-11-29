@@ -6,7 +6,12 @@ import ai.youbrain.mobile.data.PeerPinStore
 import ai.youbrain.mobile.net.CommandOutcome
 import ai.youbrain.mobile.net.DecodedWsMessage
 import ai.youbrain.mobile.net.TUNNEL_TTY7_HEADER
+import ai.youbrain.mobile.net.LanLink
+import ai.youbrain.mobile.net.TUNNEL_LAN_CAP
 import ai.youbrain.mobile.net.TUNNEL_WS_GZIP_CAP
+import ai.youbrain.mobile.net.isPrivateIpv4
+import ai.youbrain.mobile.net.lanHello
+import ai.youbrain.mobile.net.parseLanOffer
 import ai.youbrain.mobile.net.TunnelClient
 import ai.youbrain.mobile.net.WsReassembler
 import ai.youbrain.mobile.net.encodeWsFrames
@@ -29,7 +34,13 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.Random
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -139,7 +150,7 @@ class TunnelClientTest {
                 val s1 = client.session("mac-1")
                 assertEquals(2, handshakeCount.get())
                 assertTrue(s1.wsGzip)
-                assertEquals(listOf(TUNNEL_WS_GZIP_CAP), advertisedCaps.last())
+                assertEquals(listOf(TUNNEL_WS_GZIP_CAP, TUNNEL_LAN_CAP), advertisedCaps.last())
                 assertFalse(s1.closed)
 
                 // 手动强制刷新必须立刻作废旧会话并在下次请求重新握手
@@ -161,6 +172,71 @@ class TunnelClientTest {
         } finally {
             scope.cancel()
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lanOfferOnlyAcceptsPrivateIpv4() {
+        assertTrue(isPrivateIpv4("192.168.1.5"))
+        assertTrue(isPrivateIpv4("10.0.0.8"))
+        assertTrue(isPrivateIpv4("172.31.255.1"))
+        assertFalse(isPrivateIpv4("172.32.0.1"))
+        assertFalse(isPrivateIpv4("8.133.233.209"))
+        assertFalse(isPrivateIpv4("127.0.0.1"))
+        assertFalse(isPrivateIpv4("192.168.1"))
+        val offer = parseLanOffer(
+            buildJsonObject {
+                put("port", 4000)
+                put("addrs", buildJsonArray { add(JsonPrimitive("8.8.8.8")); add(JsonPrimitive("192.168.1.9")) })
+            },
+        )
+        assertEquals(4000, offer?.port)
+        assertEquals(listOf("192.168.1.9"), offer?.addrs)
+        assertNull(parseLanOffer(buildJsonObject { put("port", 4000); put("addrs", buildJsonArray { add(JsonPrimitive("127.0.0.1")) }) }))
+        assertNull(parseLanOffer(buildJsonObject { put("port", 0); put("addrs", buildJsonArray { add(JsonPrimitive("192.168.1.9")) }) }))
+        assertEquals("UBLAN1 phone-1 sid-1 abc", lanHello("phone-1", "sid-1", "abc"))
+    }
+
+    @Test
+    fun lanLinkFramesMatchDaemonWireFormat() {
+        // 与 packages/core/src/dispatch/lan.ts 一致：4 字节大端长度 + UTF-8，长度 0 是保活
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            try {
+                val received = CopyOnWriteArrayList<String>()
+                val gotFrame = CountDownLatch(1)
+                val closed = CountDownLatch(1)
+                val socket = java.net.Socket(InetAddress.getLoopbackAddress(), server.localPort)
+                val link = LanLink(
+                    socket = socket,
+                    scope = scope,
+                    onFrame = { received.add(it); gotFrame.countDown() },
+                    onClose = { closed.countDown() },
+                )
+                server.accept().use { peer ->
+                    link.send("你好 frame")
+                    val input = DataInputStream(peer.getInputStream())
+                    val length = input.readInt()
+                    val body = ByteArray(length)
+                    input.readFully(body)
+                    assertEquals("你好 frame", String(body, Charsets.UTF_8))
+
+                    val output = DataOutputStream(peer.getOutputStream())
+                    output.writeInt(0) // 保活，不交给上层
+                    val reply = "回复".toByteArray(Charsets.UTF_8)
+                    output.writeInt(reply.size)
+                    output.write(reply)
+                    output.flush()
+                    assertTrue(gotFrame.await(3, TimeUnit.SECONDS))
+                    assertEquals(listOf("回复"), received.toList())
+                }
+                // 对端关闭：回调一次，之后发送抛错
+                assertTrue(closed.await(3, TimeUnit.SECONDS))
+                assertTrue(link.closed)
+                assertTrue(runCatching { link.send("x") }.isFailure)
+            } finally {
+                scope.cancel()
+            }
         }
     }
 

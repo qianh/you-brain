@@ -24,6 +24,7 @@ import {
 
 import { validTerminalSize, type TerminalConnection, type TerminalSize, type Tty7TerminalEvents } from "../deck/tty7-terminal.js";
 import { writeFileAtomic } from "../domain/atomic.js";
+import { connectLan, LanLink, lanHello, parseLanOffer, TUNNEL_LAN_CAP, type LanOffer, type LanTiming } from "./lan.js";
 import type { CommandOutcome } from "./ledger.js";
 import type { DispatchSender } from "./policy.js";
 
@@ -128,22 +129,46 @@ export class TunnelChannel {
   }
 
   receive(data: string): void {
-    if (this.#closed) return;
+    this.#ingest(data, false);
+  }
+
+  /**
+   * 认领一条新的局域网直连时用：只有解密成功、且计数器没见过（不是重放）才收下这一帧并返回 true；
+   * 否则什么都不做，也不判坏通道（来路不明的连接不该能把会话搞断）。
+   */
+  receiveFresh(data: string): boolean {
+    return this.#ingest(data, true);
+  }
+
+  /** 封装一帧但不经通道自己的发送函数发出：切换到直连时，由调用方立刻同步写到新连接上。 */
+  sealNow(message: TunnelMessage): string {
+    if (this.#closed) throw new Error("隧道已关闭");
+    this.#lastSent = Date.now();
+    return this.#cipher.seal(encodeTunnelMessage(message));
+  }
+
+  /** 传输层坏了（比如局域网直连断开）：按通道已坏处理。 */
+  abort(): void {
+    this.#break();
+  }
+
+  #ingest(data: string, strict: boolean): boolean {
+    if (this.#closed) return false;
     let opened: { counter: number; plaintext: Buffer };
     try {
       opened = this.#cipher.open(data);
     } catch {
-      this.#break();
-      return;
+      if (!strict) this.#break();
+      return false;
     }
+    if (opened.counter < this.#expected || this.#ahead.has(opened.counter)) return false;
     const now = Date.now();
     this.#lastHeard = now;
     this.lastReceived = now;
-    if (opened.counter < this.#expected || this.#ahead.has(opened.counter)) return;
     this.#ahead.set(opened.counter, opened.plaintext);
     if (this.#ahead.size > MAX_AHEAD) {
       this.#break();
-      return;
+      return false;
     }
     const before = this.#expected;
     for (let next = this.#ahead.get(this.#expected); next !== undefined; next = this.#ahead.get(this.#expected)) {
@@ -154,7 +179,7 @@ export class TunnelChannel {
         message = decodeTunnelMessage(next);
       } catch {
         this.#break();
-        return;
+        return false;
       }
       if (message.k === "ping") continue;
       this.lastUsed = now;
@@ -162,12 +187,13 @@ export class TunnelChannel {
         this.#onMessage(message);
       } catch {
         this.#break();
-        return;
+        return false;
       }
-      if (this.#closed) return;
+      if (this.#closed) return true;
     }
     if (this.#expected !== before) this.#clearGap();
     this.#armGap();
+    return true;
   }
 
   post(message: TunnelMessage): Promise<void> {
@@ -394,6 +420,8 @@ export interface TunnelHostOptions {
   fetch?: typeof fetch;
   /** 通道计时参数（测试用）。 */
   timing?: TunnelTiming;
+  /** 本机的局域网直连监听；提供且对端支持时，握手应答里给出地址，对端连上后这条会话改走直连。 */
+  lan?: { offer(): LanOffer | null };
 }
 
 interface HostTerminal {
@@ -421,6 +449,8 @@ interface HostSession {
   sid: string;
   wsGzip: boolean;
   channel: TunnelChannel;
+  /** 已认领的局域网直连；有就走它，没有走中转。 */
+  lan: LanLink | null;
   requests: Map<string, { method: string; path: string; headers: Headers2; parts: Buffer[]; bytes: number; target: TunnelTarget }>;
   sockets: Map<string, HostSocket>;
   terminals: Map<string, HostTerminal>;
@@ -449,7 +479,12 @@ export class TunnelHost {
     const peerCaps = Array.isArray(args?.caps) ? args.caps.filter((cap): cap is string => typeof cap === "string") : [];
     const wsGzip = peerCaps.includes(TUNNEL_WS_GZIP_CAP);
     const heartbeat = peerCaps.includes(TUNNEL_HEARTBEAT_CAP);
-    const caps = [...(wsGzip ? [TUNNEL_WS_GZIP_CAP] : []), ...(heartbeat ? [TUNNEL_HEARTBEAT_CAP] : [])];
+    const lanOffer = peerCaps.includes(TUNNEL_LAN_CAP) ? (this.#options.lan?.offer() ?? null) : null;
+    const caps = [
+      ...(wsGzip ? [TUNNEL_WS_GZIP_CAP] : []),
+      ...(heartbeat ? [TUNNEL_HEARTBEAT_CAP] : []),
+      ...(lanOffer ? [TUNNEL_LAN_CAP] : []),
+    ];
     const key = `${frame.from}\0${sid}`;
     if (this.#sessions.has(key)) return { ok: false, error: "隧道会话已存在" };
     const mine = [...this.#sessions.values()].filter((session) => session.from === frame.from);
@@ -471,6 +506,7 @@ export class TunnelHost {
       sid,
       wsGzip,
       channel: undefined as unknown as TunnelChannel,
+      lan: null,
       requests: new Map(),
       sockets: new Map(),
       terminals: new Map(),
@@ -478,7 +514,7 @@ export class TunnelHost {
     };
     session.channel = new TunnelChannel(
       cipher,
-      (data) => this.#options.send(frame.from, sid, data),
+      (data) => (session.lan ? session.lan.send(data) : this.#options.send(frame.from, sid, data)),
       (message) => void this.#handle(session, message).catch(() => undefined),
       () => this.#close(session),
       { heartbeat, ...(this.#options.timing ? { timing: this.#options.timing } : {}) },
@@ -487,8 +523,27 @@ export class TunnelHost {
     this.#startSweeper();
     return {
       ok: true,
-      result: { epk: ephemeral.publicKey, sig, ...(caps.length > 0 ? { caps } : {}) },
+      result: { epk: ephemeral.publicKey, sig, ...(caps.length > 0 ? { caps } : {}), ...(lanOffer ? { lan: lanOffer } : {}) },
     };
+  }
+
+  /**
+   * 局域网直连的握手：`sealed` 必须能用这条会话的密钥解开、且计数器是新的，才认下这条连接，之后这条会话双向都走它。
+   * 一条会话只认一条直连；直连断开就把会话判坏，对端经中转重新握手。
+   */
+  acceptLan(hello: { from: string; sid: string; sealed: string }, link: LanLink): boolean {
+    const session = this.#sessions.get(`${hello.from}\0${hello.sid}`);
+    if (!session || session.closed || session.lan) return false;
+    if (!session.channel.receiveFresh(hello.sealed)) return false;
+    if (session.closed) return false;
+    session.lan = link;
+    link.onFrame = (text) => session.channel.receive(text);
+    link.onClose = () => {
+      if (session.lan !== link) return;
+      session.lan = null;
+      session.channel.abort();
+    };
+    return true;
   }
 
   /** 中转转来的加密帧；返回本机是否有这条会话（没有的由 hub 决定是否回 reset）。收到 reset 就关闭会话。 */
@@ -517,6 +572,9 @@ export class TunnelHost {
     if (session.closed) return;
     session.closed = true;
     session.channel.close();
+    const lan = session.lan;
+    session.lan = null;
+    lan?.close();
     this.#sessions.delete(`${session.from}\0${session.sid}`);
     for (const entry of session.sockets.values()) {
       try {
@@ -1089,6 +1147,8 @@ export class TunnelSession {
   readonly deviceId: string;
   readonly wsGzip: boolean;
   closed = false;
+  /** 正在走的局域网直连对端地址；走中转时为 null。 */
+  direct: string | null = null;
   readonly #channel: TunnelChannel;
   readonly #streams = new Map<string, PendingStream>();
   readonly #onClosed: () => void;
@@ -1327,6 +1387,8 @@ export interface TunnelClientOptions {
   headTimeoutMs?: number;
   /** 通道计时参数（测试用）。 */
   timing?: TunnelTiming;
+  /** 对端给了局域网地址时尝试直连；缺省开启，false 关闭。 */
+  lan?: boolean | { timing?: LanTiming; loopback?: boolean };
 }
 
 export class TunnelClient {
@@ -1367,14 +1429,15 @@ export class TunnelClient {
   async #open(deviceId: string): Promise<TunnelSession> {
     const sid = randomBytes(12).toString("base64url");
     const ephemeral = newTunnelEphemeral();
+    const lanEnabled = this.#options.lan !== false;
     const outcome = await this.#options.dispatch(
       deviceId,
       TUNNEL_OPEN_KIND,
-      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP] },
+      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP, ...(lanEnabled ? [TUNNEL_LAN_CAP] : [])] },
       { timeoutMs: OPEN_TIMEOUT_MS },
     );
     if (!outcome.ok) throw new Error(outcome.error);
-    const result = outcome.result as { epk?: unknown; sig?: unknown; caps?: unknown } | null;
+    const result = outcome.result as { epk?: unknown; sig?: unknown; caps?: unknown; lan?: unknown } | null;
     if (typeof result?.epk !== "string" || typeof result.sig !== "string") throw new Error("对端的握手应答不合法");
     const peerCaps = Array.isArray(result.caps) ? result.caps.filter((cap): cap is string => typeof cap === "string") : [];
     const wsGzip = peerCaps.includes(TUNNEL_WS_GZIP_CAP);
@@ -1390,12 +1453,14 @@ export class TunnelClient {
     if (!verifyTunnelTranscript(publicKey, transcript, result.sig)) throw new Error("对端的握手签名不对，已拒绝连接");
     const cipher = deriveTunnelCipher({ privateKey: ephemeral.privateKey, peerPublicKey: result.epk, sid, role: "initiator" });
     const key = `${deviceId}\0${sid}`;
+    // 局域网直连连上后，这条会话的帧改走它；断了就把会话判坏，下次请求经中转重新握手。
+    const route: { lan: LanLink | null } = { lan: null };
     const session = new TunnelSession(
       deviceId,
       (self) =>
         new TunnelChannel(
           cipher,
-          (data) => this.#options.send(deviceId, sid, data),
+          (data) => (route.lan ? route.lan.send(data) : this.#options.send(deviceId, sid, data)),
           (message) => self.handle(message),
           () => self.close(false),
           { heartbeat, ...(this.#options.timing ? { timing: this.#options.timing } : {}) },
@@ -1403,6 +1468,10 @@ export class TunnelClient {
       () => {
         if (this.#sessions.get(deviceId) === session) this.#sessions.delete(deviceId);
         this.#bySid.delete(key);
+        const lan = route.lan;
+        route.lan = null;
+        session.direct = null;
+        lan?.close();
       },
       wsGzip,
       this.#options.headTimeoutMs,
@@ -1410,7 +1479,39 @@ export class TunnelClient {
     this.#sessions.set(deviceId, session);
     this.#bySid.set(key, session);
     this.#startSweeper();
+    const offer = lanEnabled && peerCaps.includes(TUNNEL_LAN_CAP) ? parseLanOffer(result.lan, typeof this.#options.lan === "object" && this.#options.lan.loopback === true) : null;
+    if (offer) void this.#upgradeLan(session, sid, offer, route);
     return session;
+  }
+
+  /** 后台试着直连对端；连不上（不在同一局域网）就一直走中转，什么都不变。 */
+  async #upgradeLan(session: TunnelSession, sid: string, offer: LanOffer, route: { lan: LanLink | null }): Promise<void> {
+    const timing = typeof this.#options.lan === "object" ? this.#options.lan.timing : undefined;
+    const socket = await connectLan(offer, timing).catch(() => null);
+    if (!socket) return;
+    if (session.closed || session.channel.closed) {
+      socket.destroy();
+      return;
+    }
+    const link = new LanLink(socket, timing);
+    let hello: string;
+    try {
+      hello = lanHello(this.#options.deviceId, sid, session.channel.sealNow({ k: "ping" }));
+    } catch {
+      link.close();
+      return;
+    }
+    // 计数器已经用掉：这一帧必须送到，写不出去就只能判坏。
+    route.lan = link;
+    session.direct = link.remoteAddress;
+    link.onFrame = (text) => session.channel.receive(text);
+    link.onClose = () => {
+      if (route.lan !== link) return;
+      route.lan = null;
+      session.direct = null;
+      session.channel.abort();
+    };
+    void link.send(hello).catch(() => undefined);
   }
 
   #startSweeper(): void {

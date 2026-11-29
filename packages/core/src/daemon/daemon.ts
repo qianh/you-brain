@@ -4478,6 +4478,8 @@ export class YouBrainDaemon {
       executor,
       version: this.#appVersion,
       now: () => this.#clock.nowMs(),
+      // 局域网直连：Mac 上默认开（手机、另一台电脑在同一 Wi-Fi 时隧道不绕中转）；服务器默认不开，免得在公网上多开端口。
+      lanDirect: process.env.YOU_BRAIN_LAN_DIRECT === "1" || (process.env.YOU_BRAIN_LAN_DIRECT !== "0" && process.platform === "darwin"),
       onEvent: (entry, event) => {
         void (async () => {
           await events.onEvent(entry, event);
