@@ -11,6 +11,7 @@ import { Banner } from "../../components/banner.js";
 import { Button } from "../../components/button.js";
 import { Card, Section } from "../../components/card.js";
 import { Chip } from "../../components/chip.js";
+import { Segmented } from "../../components/segmented.js";
 import { useToast } from "../../components/toast.js";
 import { useDaemon } from "../../daemon-context.js";
 
@@ -67,6 +68,53 @@ export interface TelegramSectionProps {
   client?: BrowserDaemon;
   initialStatus?: DeckTelegramStatusResponse | null;
   initialEnrolled?: boolean;
+}
+
+type RelayStatus = NonNullable<DeckTelegramStatusResponse["relay"]>;
+
+/**
+ * 中转切换：「自动」跟随中转目录推荐的那台（默认），或固定连某一台。
+ * 设备只有连在同一台中转上才能互相看到，所以一般保持自动，由中转那边统一换推荐。
+ */
+function RelaySwitcher({
+  relay,
+  directory,
+  busy,
+  onSwitch,
+}: {
+  relay: RelayStatus;
+  directory: NonNullable<RelayStatus["directory"]>;
+  busy: boolean;
+  onSwitch: (target: string) => void;
+}) {
+  const { t } = useDaemon();
+  const recommended = directory.relays.find((item) => item.id === directory.default);
+  const options = [
+    { value: "auto", label: `${t("telegramRelayAuto")}${recommended ? `（${recommended.label}）` : ""}` },
+    ...directory.relays.map((item) => ({ value: item.id, label: item.label })),
+  ];
+  const value = relay.pinned === true && directory.current !== null ? directory.current : "auto";
+  const current = directory.relays.find((item) => item.id === directory.current);
+  return (
+    <>
+      <span className="notion-label">{t("telegramRelaySwitchTitle")}</span>
+      <Segmented
+        label={t("telegramRelaySwitchTitle")}
+        labelledBy="radiogroup"
+        value={value}
+        options={options}
+        onChange={(next) => {
+          if (busy || next === value) return;
+          onSwitch(next);
+        }}
+      />
+      <span className="notion-label">
+        {t("telegramRelaySwitchNow")}: {current ? current.label : relay.url}
+        {relay.pinned === true ? "" : ` · ${t("telegramRelaySwitchAutoHint")}`}
+      </span>
+      {relay.switchError ? <Banner tone="warn">{relay.switchError}</Banner> : null}
+    </>
+  );
 }
 
 /** Telegram 桥：Bot Token 或中转入网、绑定私聊、发送测试与添加手机新设备。 */
@@ -223,6 +271,14 @@ export function TelegramSection(props: TelegramSectionProps = {}) {
                   .join("、") || "—"}
               </span>
             </div>
+          ) : null}
+          {relay?.directory ? (
+            <RelaySwitcher
+              relay={relay}
+              directory={relay.directory}
+              busy={busy}
+              onSwitch={(target) => void run({ action: "switch-relay", target }, () => t("telegramRelaySwitchOk"))}
+            />
           ) : null}
           {enrolled ? (
             <>

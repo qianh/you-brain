@@ -1,5 +1,6 @@
 package ai.youbrain.mobile.data
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -51,7 +52,23 @@ data class RelayState(
     val bot: RelayBotInfo? = null,
     val bound: RelayBoundChat? = null,
     val routerDeviceId: String? = null,
+    /** 中转目录（新版中转才带）：可切换的中转、推荐哪台、当前连的是哪台。 */
+    val directory: RelayDirectory? = null,
     val devices: List<RelayDevice> = emptyList(),
+)
+
+@Serializable
+data class RelayDirectoryEntry(
+    val id: String,
+    val label: String,
+    val url: String,
+)
+
+@Serializable
+data class RelayDirectory(
+    val relays: List<RelayDirectoryEntry> = emptyList(),
+    @SerialName("default") val defaultId: String = "",
+    val self: String? = null,
 )
 
 @Serializable
@@ -203,6 +220,10 @@ data class EnrollmentConfig(
     val relayUrl: String,
     val deviceId: String,
     val deviceName: String,
+    /** true：用户手动选定了这台中转；false：自动跟随中转目录推荐的那台。 */
+    val relayPinned: Boolean = false,
+    /** 最近一次拿到的中转目录（不含 self），连不上当前中转时也能在设置里切回别的。 */
+    val relayDirectory: RelayDirectory? = null,
 )
 
 @Serializable

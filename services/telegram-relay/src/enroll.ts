@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomBytes } from "node:crypto";
 
 import type { RelayAuditEntry } from "./audit.js";
 import { PAIR_ALPHABET, type RelayStorage } from "./core.js";
+import { mergeEnrolled } from "./directory.js";
 
 /**
  * 设备凭据、一次性邀请码与入网/吊销管理（协议第 1 节）。
@@ -89,6 +90,15 @@ export class EnrollStore {
 
   async enrolled(): Promise<EnrolledMap> {
     return (await this.#ports.storage.get<EnrolledMap>("enrolled")) ?? {};
+  }
+
+  /** 并入另一台中转的入网记录（规则见 `mergeEnrolled`），返回是否有变化。 */
+  async mergeFrom(remote: EnrolledMap, from: string): Promise<boolean> {
+    const { merged, changed } = mergeEnrolled(await this.enrolled(), remote);
+    if (!changed) return false;
+    await this.#ports.storage.put("enrolled", merged);
+    await this.#ports.audit({ ts: this.#ports.now(), from, to: null, kind: "peer-sync", outcome: "ok" });
+    return true;
   }
 
   async getActive(deviceId: string): Promise<EnrolledDevice | undefined> {

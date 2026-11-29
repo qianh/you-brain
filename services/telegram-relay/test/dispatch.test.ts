@@ -694,3 +694,58 @@ describe("DispatchRouter 纯逻辑单元测试", () => {
     router.stop();
   });
 });
+
+describe("隧道帧快速通道", () => {
+  function sockets() {
+    const toA: Array<Record<string, unknown>> = [];
+    const toB: Array<Record<string, unknown>> = [];
+    let bAccepts = true;
+    const sockA: DispatchSocket = {
+      deviceId: DEVICE_A,
+      name: "A",
+      auth: "enrolled",
+      send: (frame) => void toA.push(JSON.parse(frame) as Record<string, unknown>),
+    };
+    const sockB: DispatchSocket = {
+      deviceId: DEVICE_B,
+      name: "B",
+      auth: "enrolled",
+      send: (frame) => {
+        if (!bAccepts) return false;
+        toB.push(JSON.parse(frame) as Record<string, unknown>);
+        return true;
+      },
+    };
+    const router = new DispatchRouter({
+      sockets: () => [sockA, sockB],
+      now: () => 1_000,
+      audit: () => undefined,
+      broadcast: () => undefined,
+    });
+    return { router, sockA, toA, toB, setB: (ok: boolean) => (bAccepts = ok) };
+  }
+
+  it("隧道帧同步转发并保序；非隧道帧交还给队列", () => {
+    const { router, sockA, toA, toB } = sockets();
+    for (let i = 0; i < 5; i += 1) {
+      const raw = JSON.stringify({ t: "req", id: `t-${i}`, op: "tun", to: DEVICE_B, sid: "session-0001", d: `frame${i}` });
+      expect(router.tryTunnelFrame(sockA, raw)).toBe(true);
+    }
+    // 没有任何 await，帧已经同步转出且顺序不变。
+    expect(toB.map((f) => f.d)).toEqual(["frame0", "frame1", "frame2", "frame3", "frame4"]);
+    expect(toA.every((f) => f.ok === true)).toBe(true);
+    expect(router.tryTunnelFrame(sockA, JSON.stringify({ t: "req", id: "h", op: "hello", protocolVersion: 1 }))).toBe(false);
+    expect(router.tryTunnelFrame(sockA, JSON.stringify({ t: "req", id: "c", op: "cmd", kind: "tun" }))).toBe(false);
+    expect(router.tryTunnelFrame(sockA, "ping")).toBe(false);
+    router.stop();
+  });
+
+  it("目标连接发送缓冲满丢帧时，给发送端回错而不是假装成功", () => {
+    const { router, sockA, toA, toB, setB } = sockets();
+    setB(false);
+    router.tryTunnelFrame(sockA, JSON.stringify({ t: "req", id: "t-x", op: "tun", to: DEVICE_B, sid: "session-0001", d: "lost" }));
+    expect(toB).toHaveLength(0);
+    expect(toA.find((f) => f.id === "t-x")).toMatchObject({ ok: false, error: "隧道帧转发失败" });
+    router.stop();
+  });
+});

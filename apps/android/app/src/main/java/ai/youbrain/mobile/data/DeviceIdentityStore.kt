@@ -96,6 +96,15 @@ class DeviceIdentityStore(context: Context) {
         return updated to token
     }
 
+    /** 改写已保存的入网配置（换中转地址、手动 / 自动、缓存目录），令牌不变。 */
+    @Synchronized
+    fun updateEnrollment(transform: (EnrollmentConfig) -> EnrollmentConfig): Pair<EnrollmentConfig, String>? {
+        val (current, token) = getEnrollment() ?: return null
+        val updated = transform(current)
+        if (updated != current) prefs.edit().putString(KEY_CONFIG, json.encodeToString(updated)).apply()
+        return updated to token
+    }
+
     @Synchronized
     fun clearEnrollment() {
         prefs.edit()

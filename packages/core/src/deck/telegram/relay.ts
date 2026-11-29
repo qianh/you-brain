@@ -29,11 +29,45 @@ export interface NotifyRelayInput {
   telegramText?: string;
 }
 
+/** 中转目录（见 services/telegram-relay/src/directory.ts）：可切换的中转、推荐哪台、当前连的是哪台。 */
+export interface TelegramRelayDirectory {
+  relays: Array<{ id: string; label: string; url: string }>;
+  default: string;
+  self: string | null;
+}
+
 export interface TelegramRelayState {
   bot: { username: string; name: string } | null;
   bound: { name: string } | null;
   routerDeviceId?: string | null;
+  /** 新版中转才带；旧版没有。 */
+  directory?: TelegramRelayDirectory;
   devices: TelegramRelayDevice[];
+}
+
+/** 只收形状正确、地址能通过 normalizeRelayUrl 的条目；推荐那台不在列表里就当没有目录。 */
+export function parseRelayDirectory(value: unknown): TelegramRelayDirectory | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.relays) || typeof record.default !== "string") return undefined;
+  const relays: TelegramRelayDirectory["relays"] = [];
+  for (const item of record.relays.slice(0, 10)) {
+    if (typeof item !== "object" || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.id !== "string" || typeof entry.label !== "string" || typeof entry.url !== "string") continue;
+    if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(entry.id) || relays.some((relay) => relay.id === entry.id)) continue;
+    let url: string;
+    try {
+      url = normalizeRelayUrl(entry.url);
+    } catch {
+      continue;
+    }
+    if (!url.startsWith("https://")) continue;
+    relays.push({ id: entry.id, label: entry.label.slice(0, 40), url });
+  }
+  if (!relays.some((relay) => relay.id === record.default)) return undefined;
+  const self = typeof record.self === "string" && relays.some((relay) => relay.id === record.self) ? record.self : null;
+  return { relays, default: record.default, self };
 }
 
 export interface DispatchRelayFrame {
@@ -76,6 +110,12 @@ export interface TelegramRelayClientOptions {
   retryMs?: readonly number[];
   pingMs?: number;
   requestTimeoutMs?: number;
+  /** 检查计时器是否「跳了」（系统睡眠后唤醒）的周期；测试用。 */
+  wakeCheckMs?: number;
+  /** 两次检查之间实际经过的时间比周期多出这么多，就认为刚从睡眠唤醒。 */
+  wakeDriftMs?: number;
+  /** 唤醒后发探测 ping，这么久没回音就立刻重连。 */
+  wakeProbeMs?: number;
 }
 
 /** 中转给路由设备的候选：最近推送过的一条提醒。 */
@@ -89,7 +129,11 @@ export interface TelegramRouteCandidate {
 }
 
 const DEFAULT_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
-const DEFAULT_PING_MS = 30_000;
+/** 15 秒一次心跳、约 37 秒没回音判死；原来 30 秒 / 75 秒，换网络后终端和 T3 要卡一分多钟才恢复。 */
+const DEFAULT_PING_MS = 15_000;
+const DEFAULT_WAKE_CHECK_MS = 5_000;
+const DEFAULT_WAKE_DRIFT_MS = 15_000;
+const DEFAULT_WAKE_PROBE_MS = 5_000;
 const OPEN = 1;
 
 /** 用户填的地址：`https://xxx.workers.dev`（末尾斜杠可有可无）。 */
@@ -250,6 +294,8 @@ export class TelegramRelayClient {
   #failures = 0;
   #retry: ReturnType<typeof setTimeout> | null = null;
   #ping: ReturnType<typeof setInterval> | null = null;
+  #wake: ReturnType<typeof setInterval> | null = null;
+  #probe: ReturnType<typeof setTimeout> | null = null;
   #lastSeen = 0;
   #nextId = 1;
   readonly #pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
@@ -261,20 +307,68 @@ export class TelegramRelayClient {
   start(): void {
     if (!this.#stopped) return;
     this.#stopped = false;
+    this.#watchWake();
     this.#connect();
   }
 
   stop(): void {
     this.#stopped = true;
+    if (this.#wake !== null) clearInterval(this.#wake);
+    this.#wake = null;
     if (this.#retry !== null) clearTimeout(this.#retry);
     this.#retry = null;
     this.#teardown();
     this.#rejectAll("已断开中转");
   }
 
+  /**
+   * 睡眠期间计时器不走：醒来时退避等待可能还剩一分钟，已开的连接也多半已失效却要等心跳超时才发现。
+   * 用一个短周期计时器的「时间跳变」判断刚唤醒：在等重试就立即重连并清零退避；连接开着就发探测 ping，
+   * 短时间没回音直接重连。
+   */
+  #watchWake(): void {
+    if (this.#wake !== null) clearInterval(this.#wake);
+    const every = this.#options.wakeCheckMs ?? DEFAULT_WAKE_CHECK_MS;
+    const drift = this.#options.wakeDriftMs ?? DEFAULT_WAKE_DRIFT_MS;
+    let last = Date.now();
+    this.#wake = setInterval(() => {
+      const now = Date.now();
+      const jumped = now - last - every > drift;
+      last = now;
+      if (jumped && !this.#stopped) this.#woke();
+    }, every);
+    (this.#wake as { unref?: () => void }).unref?.();
+  }
+
+  #woke(): void {
+    this.#failures = 0;
+    if (this.#retry !== null) {
+      clearTimeout(this.#retry);
+      this.#retry = null;
+      this.#connect();
+      return;
+    }
+    const socket = this.#socket;
+    if (socket === null || socket.readyState !== OPEN || this.#probe !== null) return;
+    const sentAt = Date.now();
+    try {
+      socket.send("ping");
+    } catch {
+      this.#lost("中转连接已断开");
+      return;
+    }
+    this.#probe = setTimeout(() => {
+      this.#probe = null;
+      if (this.#socket === socket && this.#lastSeen < sentAt) this.#lost("唤醒后中转连接已失效");
+    }, this.#options.wakeProbeMs ?? DEFAULT_WAKE_PROBE_MS);
+    (this.#probe as { unref?: () => void }).unref?.();
+  }
+
   #teardown(): void {
     if (this.#ping !== null) clearInterval(this.#ping);
     this.#ping = null;
+    if (this.#probe !== null) clearTimeout(this.#probe);
+    this.#probe = null;
     const socket = this.#socket;
     this.#socket = null;
     try {
@@ -404,6 +498,10 @@ export class TelegramRelayClient {
         ...(typeof frame.routerDeviceId === "string" || frame.routerDeviceId === null
           ? { routerDeviceId: frame.routerDeviceId }
           : {}),
+        ...(() => {
+          const directory = parseRelayDirectory(frame.directory);
+          return directory ? { directory } : {};
+        })(),
         devices,
       });
     } else if (frame.t === "message" && frame.message && typeof frame.message === "object") {

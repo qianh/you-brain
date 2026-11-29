@@ -136,6 +136,11 @@ export type TunnelTarget = "t3" | "tty7";
 
 /** 握手时协商的能力标记：双方都带时启用 WebSocket / 实时终端消息的 gzip 压缩与分片重组。 */
 export const TUNNEL_WS_GZIP_CAP = "ws-gzip";
+/**
+ * 握手时协商的能力标记：双方都带时互发 `ping` 心跳，久未收到对端任何帧即判定隧道已死。
+ * 旧版本对端（含 Android）不认识 `ping`，收到会当作坏帧关闭会话，所以只在双方都声明时才发。
+ */
+export const TUNNEL_HEARTBEAT_CAP = "heartbeat";
 
 /** 隧道里的内层消息（加密后才上线）。请求与响应用 `id` 配对；每个 HTTP/WebSocket 流各有一个 `id`。 */
 export type TunnelMessage =
@@ -150,9 +155,11 @@ export type TunnelMessage =
   | { k: "ws-close"; id: string; code: number; reason: string }
   | { k: "pair"; id: string }
   | { k: "pair-res"; id: string; credential: string | null }
-  | { k: "bye" };
+  | { k: "bye" }
+  /** 心跳（仅双方协商了 TUNNEL_HEARTBEAT_CAP 时发送），由通道自己消化，不交给上层。 */
+  | { k: "ping" };
 
-const MESSAGE_KINDS = new Set(["req", "body", "head", "chunk", "err", "ws-open", "ws-ok", "ws-msg", "ws-close", "pair", "pair-res", "bye"]);
+const MESSAGE_KINDS = new Set(["req", "body", "head", "chunk", "err", "ws-open", "ws-ok", "ws-msg", "ws-close", "pair", "pair-res", "bye", "ping"]);
 
 export function encodeTunnelMessage(message: TunnelMessage): Buffer {
   return Buffer.from(JSON.stringify(message), "utf8");
@@ -164,6 +171,6 @@ export function decodeTunnelMessage(bytes: Uint8Array): TunnelMessage {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("隧道消息格式不对");
   const record = value as Record<string, unknown>;
   if (typeof record.k !== "string" || !MESSAGE_KINDS.has(record.k)) throw new Error("隧道消息类型不认识");
-  if (record.k !== "bye" && typeof record.id !== "string") throw new Error("隧道消息缺少 id");
+  if (record.k !== "bye" && record.k !== "ping" && typeof record.id !== "string") throw new Error("隧道消息缺少 id");
   return value as TunnelMessage;
 }

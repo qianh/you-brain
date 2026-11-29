@@ -10,6 +10,7 @@ import { isReferenceTrigger, preserveTerminalImeInput, terminalDroppedPaths } fr
 import { createOscLinkHandler, createUrlLinkProvider, openTerminalUrl } from "./deck-terminal-links.js";
 import { createLatencyProbe } from "./deck-terminal-latency.js";
 import { createBatchedTerminalOutput } from "./deck-terminal-output.js";
+import { isRetryableTerminalError, terminalReconnectDelay } from "./deck-terminal-reconnect.js";
 import { muteReplayReplies } from "./deck-terminal-replies.js";
 import type { TerminalAppearance } from "./deck-terminal-font.js";
 
@@ -73,6 +74,8 @@ export function DeckTty7Terminal({
   /** 上一次发给会话的输入的最后一个字符，用来判断 `%` 是不是紧跟在数字后面。 */
   const lastInputRef = useRef("");
   const [revision, setRevision] = useState(0);
+  /** 连续重连失败的次数，决定下次等多久；连上（ready）后清零。跨 revision 保留，所以放 ref。 */
+  const reconnectAttemptsRef = useRef(0);
   const [status, setStatus] = useState<Status>("connecting");
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +92,8 @@ export function DeckTty7Terminal({
     let disposed = false;
     let connected = false;
     let failed = false;
+    /** 收到的错误是隧道一时断开之类，断线后照样自动重连。 */
+    let retryableError = false;
     let exited = false;
     let hasLease = true;
     let lastServerSize: { cols: number; rows: number } | null = null;
@@ -305,6 +310,7 @@ export function DeckTty7Terminal({
         if (disposed) return;
         if (message.type === "ready") {
           connected = true;
+          reconnectAttemptsRef.current = 0;
           terminal.options.disableStdin = false;
           setStatus("ready");
           relayout(true);
@@ -348,6 +354,7 @@ export function DeckTty7Terminal({
           reveal("exit");
         } else if (message.type === "error" && typeof message.message === "string") {
           failed = true;
+          retryableError = isRetryableTerminalError(message.message, deviceId !== null);
           setError(message.message);
         }
       });
@@ -361,9 +368,25 @@ export function DeckTty7Terminal({
       void output.whenIdle().finally(() => {
         if (disposed || exited) return;
         setStatus("disconnected");
-        if (!failed) retry = setTimeout(() => setRevision((value) => value + 1), 1500);
+        if (failed && !retryableError) return;
+        const attempt = reconnectAttemptsRef.current;
+        reconnectAttemptsRef.current = attempt + 1;
+        retry = setTimeout(reconnectNow, terminalReconnectDelay(attempt));
       });
     };
+    // 正在等重连时网络恢复或页面回到前台（手机切回、电脑唤醒），不必等完退避。
+    const reconnectNow = (): void => {
+      if (disposed || retry === undefined) return;
+      clearTimeout(retry);
+      retry = undefined;
+      setRevision((value) => value + 1);
+    };
+    const onOnline = (): void => reconnectNow();
+    const onVisible = (): void => {
+      if (document.visibilityState === "visible") reconnectNow();
+    };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
     socket.onerror = () => { /* close 负责重连和显示连接状态。 */ };
     const observer = new ResizeObserver(() => {
       if (activeRef.current) scheduleRelayout(false);
@@ -429,6 +452,8 @@ export function DeckTty7Terminal({
       cancelAnimationFrame(webglFrame);
       if (liveRef.current?.terminal === terminal) liveRef.current = null;
       observer.disconnect();
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
       host.removeEventListener("pointerdown", onPointerDown);
       host.removeEventListener("focusin", onFocus);
       host.removeEventListener("focusout", onBlur);

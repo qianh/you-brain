@@ -127,6 +127,32 @@ class RelayClient(
             return trimmed
         }
 
+        /** 切换中转前确认对方认这个令牌（两台中转同步了入网记录才认），免得切过去就再也连不上。 */
+        suspend fun check(relayUrl: String, token: String) = withContext(Dispatchers.IO) {
+            val cleanUrl = normalizeRelayUrl(relayUrl)
+            val client = OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .build()
+            val req = Request.Builder()
+                .url("$cleanUrl/check")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            val resp = try {
+                client.newCall(req).execute()
+            } catch (t: Throwable) {
+                throw IllegalStateException("连不上中转：${t.message ?: "网络错误"}")
+            }
+            resp.use { response ->
+                if (response.code == 401) throw IllegalStateException("这台中转还不认识本设备（两台中转的入网记录可能还没同步）")
+                if (!response.isSuccessful) throw IllegalStateException("中转返回 HTTP ${response.code}")
+                val obj = runCatching { Json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject }.getOrNull()
+                if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull != true) throw IllegalStateException("这个地址不像 U-Brain 中转")
+            }
+        }
+
         suspend fun enroll(
             relayUrl: String,
             code: String,

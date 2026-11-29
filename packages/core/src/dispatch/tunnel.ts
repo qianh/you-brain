@@ -5,6 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 import {
   TUNNEL_CHUNK_BYTES,
+  TUNNEL_HEARTBEAT_CAP,
   TUNNEL_RELAY_FRAME_MAX,
   TUNNEL_OPEN_KIND,
   TUNNEL_RESET_FRAME,
@@ -38,8 +39,12 @@ export const TUNNEL_TTY7_HEADER = "x-ubrain-tty7";
 export const TUNNEL_TTY7_CHUNK_BYTES = 48 * 1024;
 /** 启用 ws-gzip 时单次尝试压缩的终端输出原始块大小（典型 ANSI/UTF-8 压缩率 8～15 倍，192 KB 压缩后约 15 KB）。 */
 const TTY7_GZIP_RAW_BLOCK_BYTES = 192 * 1024;
-/** 终端小碎帧聚合时间窗（毫秒）：合并高频细碎输出，碰到控制事件时同步立即刷出。 */
-const TERMINAL_COALESCE_MS = 4;
+/**
+ * 终端输出两次发出之间的最短间隔（毫秒）：距上次发出已超过该间隔时立即发出（交互回显不加延迟），
+ * 否则攒到间隔届满再合并成一帧发出；碰到控制事件时同步立即刷出。每个终端每秒最多约 30 帧数据，
+ * 远低于中转的单设备限流（每分钟 12000 帧），长时间刷屏也不会被限流丢帧。
+ */
+const TERMINAL_COALESCE_MS = 33;
 const WS_GZIP_MIN_BYTES = 512;
 const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
 const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
@@ -56,59 +61,186 @@ const MAX_SESSIONS = 16;
 type Send = (to: string, sid: string, data: string) => Promise<void>;
 type Headers2 = Array<[string, string]>;
 
-/** 一条隧道的一端：负责加密、按计数器保序、重放与篡改一律丢弃并关闭。 */
+/** 心跳间隔：距上次发帧满这么久就发一个 ping。 */
+const HEARTBEAT_MS = 15_000;
+/** 缺帧等待上限：后面的帧已到、前面某一帧这么久还没到，就认定它丢了。中转按连接保序转发，正常情况下不会乱序。 */
+const GAP_MS = 10_000;
+
+/** 通道的计时参数；缺省值用于线上，测试可调小。 */
+export interface TunnelTiming {
+  /** 心跳间隔；连续 3 个间隔收不到对端任何帧即判定隧道已死。 */
+  heartbeatMs?: number;
+  gapMs?: number;
+}
+
+/**
+ * 一条隧道的一端：负责加密、按计数器保序、重放与篡改一律丢弃并关闭。
+ *
+ * 帧在封装时就占用了计数器，对端严格按计数器顺序处理，所以任何一帧没送到，后面的帧都会永远排队。
+ * 因此以下情况一律判定通道已坏（关闭、给对端发明文 reset、交上层重新握手），不再静默卡住：
+ * - 发送失败（中转限流、对端不在线、中转无响应）；
+ * - 后面的帧已到、缺的那一帧超过 `gapMs` 仍未到；
+ * - 协商了心跳时，连续 3 个心跳间隔收不到对端任何帧。
+ */
 export class TunnelChannel {
   readonly #cipher: TunnelCipher;
   readonly #send: (data: string) => Promise<void>;
   readonly #onMessage: (message: TunnelMessage) => void;
   readonly #onBroken: () => void;
+  readonly #gapMs: number;
+  readonly #heartbeatMs: number;
+  /** 是否与对端协商了心跳。 */
+  readonly heartbeat: boolean;
   #expected = 0;
   readonly #ahead = new Map<number, Buffer>();
+  #closed = false;
+  #gapTimer: ReturnType<typeof setTimeout> | null = null;
+  #heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  #lastSent = Date.now();
+  #lastHeard = Date.now();
+  /** 最近一次收发业务帧的时间（心跳不算），用于空闲回收。 */
   lastUsed = Date.now();
   /** 最近一次收到对端合法帧的时间（0 表示还没收到过）；请求超时时据此判断对端是否已经不认这条会话。 */
   lastReceived = 0;
 
-  constructor(cipher: TunnelCipher, send: (data: string) => Promise<void>, onMessage: (message: TunnelMessage) => void, onBroken: () => void) {
+  constructor(
+    cipher: TunnelCipher,
+    send: (data: string) => Promise<void>,
+    onMessage: (message: TunnelMessage) => void,
+    onBroken: () => void,
+    options: { heartbeat?: boolean; timing?: TunnelTiming } = {},
+  ) {
     this.#cipher = cipher;
     this.#send = send;
     this.#onMessage = onMessage;
     this.#onBroken = onBroken;
+    this.#gapMs = options.timing?.gapMs ?? GAP_MS;
+    this.#heartbeatMs = options.timing?.heartbeatMs ?? HEARTBEAT_MS;
+    this.heartbeat = options.heartbeat === true;
+    if (this.heartbeat) {
+      this.#heartbeatTimer = setInterval(() => this.#tick(), Math.max(1, Math.floor(this.#heartbeatMs / 3)));
+      (this.#heartbeatTimer as { unref?: () => void }).unref?.();
+    }
+  }
+
+  get closed(): boolean {
+    return this.#closed;
   }
 
   receive(data: string): void {
+    if (this.#closed) return;
     let opened: { counter: number; plaintext: Buffer };
     try {
       opened = this.#cipher.open(data);
     } catch {
-      this.#onBroken();
+      this.#break();
       return;
     }
-    this.lastUsed = Date.now();
-    this.lastReceived = this.lastUsed;
+    const now = Date.now();
+    this.#lastHeard = now;
+    this.lastReceived = now;
     if (opened.counter < this.#expected || this.#ahead.has(opened.counter)) return;
     this.#ahead.set(opened.counter, opened.plaintext);
     if (this.#ahead.size > MAX_AHEAD) {
-      this.#onBroken();
+      this.#break();
       return;
     }
+    const before = this.#expected;
     for (let next = this.#ahead.get(this.#expected); next !== undefined; next = this.#ahead.get(this.#expected)) {
       this.#ahead.delete(this.#expected);
       this.#expected += 1;
+      let message: TunnelMessage;
       try {
-        this.#onMessage(decodeTunnelMessage(next));
+        message = decodeTunnelMessage(next);
       } catch {
-        this.#onBroken();
+        this.#break();
         return;
       }
+      if (message.k === "ping") continue;
+      this.lastUsed = now;
+      try {
+        this.#onMessage(message);
+      } catch {
+        this.#break();
+        return;
+      }
+      if (this.#closed) return;
     }
+    if (this.#expected !== before) this.#clearGap();
+    this.#armGap();
   }
 
   post(message: TunnelMessage): Promise<void> {
-    this.lastUsed = Date.now();
+    if (this.#closed) return Promise.reject(new Error("隧道已关闭"));
+    const now = Date.now();
+    if (message.k !== "ping") this.lastUsed = now;
     const plain = encodeTunnelMessage(message);
     // 先估算再封装：封装会消耗计数器，超限的帧被中转丢掉后，对端按计数器保序会永远等它。
     if (Math.ceil((plain.length + 24) / 3) * 4 > TUNNEL_RELAY_FRAME_MAX) return Promise.reject(new Error("隧道帧超过中转上限"));
-    return this.#send(this.#cipher.seal(plain));
+    this.#lastSent = now;
+    const sealed = this.#cipher.seal(plain);
+    // 计数器已经用掉：这一帧没送到，对端会永远等它，只能关掉重建。
+    const broken = (error: unknown): never => {
+      this.#break();
+      throw error;
+    };
+    try {
+      return this.#send(sealed).catch(broken);
+    } catch (error) {
+      return Promise.reject(error).catch(broken);
+    }
+  }
+
+  /** 正常关闭：只停计时器，不通知对端（由上层决定发 bye 还是什么都不发）。 */
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#clearGap();
+    if (this.#heartbeatTimer !== null) {
+      clearInterval(this.#heartbeatTimer);
+      this.#heartbeatTimer = null;
+    }
+    this.#ahead.clear();
+  }
+
+  /** 通道已坏：关闭、尽力给对端发明文 reset（让它也立刻关掉而不是干等），再交上层清理。 */
+  #break(): void {
+    if (this.#closed) return;
+    this.close();
+    try {
+      void this.#send(TUNNEL_RESET_FRAME).catch(() => undefined);
+    } catch {
+      // 发不出去就算了，对端靠缺帧检测或心跳自己发现。
+    }
+    this.#onBroken();
+  }
+
+  #armGap(): void {
+    if (this.#ahead.size === 0 || this.#gapTimer !== null || this.#closed) return;
+    const waiting = this.#expected;
+    this.#gapTimer = setTimeout(() => {
+      this.#gapTimer = null;
+      if (this.#closed) return;
+      if (this.#expected === waiting && this.#ahead.size > 0) this.#break();
+      else this.#armGap();
+    }, this.#gapMs);
+    (this.#gapTimer as { unref?: () => void }).unref?.();
+  }
+
+  #clearGap(): void {
+    if (this.#gapTimer === null) return;
+    clearTimeout(this.#gapTimer);
+    this.#gapTimer = null;
+  }
+
+  #tick(): void {
+    if (this.#closed) return;
+    const now = Date.now();
+    if (now - this.#lastHeard > this.#heartbeatMs * 3) {
+      this.#break();
+      return;
+    }
+    if (now - this.#lastSent >= this.#heartbeatMs) void this.post({ k: "ping" }).catch(() => undefined);
   }
 }
 
@@ -260,6 +392,8 @@ export interface TunnelHostOptions {
   tty7?: TunnelTty7Handler;
   send: Send;
   fetch?: typeof fetch;
+  /** 通道计时参数（测试用）。 */
+  timing?: TunnelTiming;
 }
 
 interface HostTerminal {
@@ -271,6 +405,8 @@ interface HostTerminal {
   pendingOut: Buffer[];
   pendingOutBytes: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  /** 上一次把终端输出发出去的时间，用于限制发帧频率。 */
+  lastFlushAt: number;
   inbound: WsReassembler;
   closed: boolean;
 }
@@ -312,6 +448,8 @@ export class TunnelHost {
     if (!SID_RE.test(sid) || epk === "") return { ok: false, error: "参数不对：隧道握手" };
     const peerCaps = Array.isArray(args?.caps) ? args.caps.filter((cap): cap is string => typeof cap === "string") : [];
     const wsGzip = peerCaps.includes(TUNNEL_WS_GZIP_CAP);
+    const heartbeat = peerCaps.includes(TUNNEL_HEARTBEAT_CAP);
+    const caps = [...(wsGzip ? [TUNNEL_WS_GZIP_CAP] : []), ...(heartbeat ? [TUNNEL_HEARTBEAT_CAP] : [])];
     const key = `${frame.from}\0${sid}`;
     if (this.#sessions.has(key)) return { ok: false, error: "隧道会话已存在" };
     const mine = [...this.#sessions.values()].filter((session) => session.from === frame.from);
@@ -343,12 +481,13 @@ export class TunnelHost {
       (data) => this.#options.send(frame.from, sid, data),
       (message) => void this.#handle(session, message).catch(() => undefined),
       () => this.#close(session),
+      { heartbeat, ...(this.#options.timing ? { timing: this.#options.timing } : {}) },
     );
     this.#sessions.set(key, session);
     this.#startSweeper();
     return {
       ok: true,
-      result: { epk: ephemeral.publicKey, sig, ...(wsGzip ? { caps: [TUNNEL_WS_GZIP_CAP] } : {}) },
+      result: { epk: ephemeral.publicKey, sig, ...(caps.length > 0 ? { caps } : {}) },
     };
   }
 
@@ -377,6 +516,7 @@ export class TunnelHost {
   #close(session: HostSession): void {
     if (session.closed) return;
     session.closed = true;
+    session.channel.close();
     this.#sessions.delete(`${session.from}\0${session.sid}`);
     for (const entry of session.sockets.values()) {
       try {
@@ -413,7 +553,9 @@ export class TunnelHost {
     this.#sweeper = setInterval(() => {
       const now = Date.now();
       for (const session of [...this.#sessions.values()]) {
-        if (now - session.channel.lastUsed > IDLE_MS) this.#close(session);
+        // 有心跳时死链会被及时发现，开着的 WebSocket / 终端即使长时间没有输出也不回收。
+        const busy = session.channel.heartbeat && (session.sockets.size > 0 || session.terminals.size > 0);
+        if (!busy && now - session.channel.lastUsed > IDLE_MS) this.#close(session);
       }
     }, 60_000);
     (this.#sweeper as { unref?: () => void }).unref?.();
@@ -593,6 +735,7 @@ export class TunnelHost {
         pendingOut: [],
         pendingOutBytes: 0,
         flushTimer: null,
+        lastFlushAt: 0,
         inbound: new WsReassembler(),
         closed: false,
       };
@@ -641,6 +784,7 @@ export class TunnelHost {
         terminal.flushTimer = null;
       }
       if (terminal.pendingOut.length === 0) return;
+      terminal.lastFlushAt = Date.now();
       const combined = terminal.pendingOut.length === 1 ? terminal.pendingOut[0]! : Buffer.concat(terminal.pendingOut);
       terminal.pendingOut = [];
       terminal.pendingOutBytes = 0;
@@ -735,7 +879,9 @@ export class TunnelHost {
               if (terminal.pendingOutBytes >= TTY7_GZIP_RAW_BLOCK_BYTES) {
                 flushPendingOut();
               } else if (terminal.flushTimer === null) {
-                terminal.flushTimer = setTimeout(flushPendingOut, TERMINAL_COALESCE_MS);
+                const wait = TERMINAL_COALESCE_MS - (Date.now() - terminal.lastFlushAt);
+                if (wait <= 0) flushPendingOut();
+                else terminal.flushTimer = setTimeout(flushPendingOut, wait);
               }
             },
             size: (size) => sendControl({ type: "size", size }),
@@ -978,6 +1124,11 @@ export class TunnelSession {
     return this.#channel.lastUsed;
   }
 
+  /** 进行中的请求与开着的 WebSocket 数。 */
+  openStreams(): number {
+    return this.#streams.size;
+  }
+
   /** 经隧道向对端的 T3 或 tty7 发一次 HTTP 请求。路径是以单 `/` 开头的绝对路径（带查询串）。 */
   async fetch(path: string, init: { method: string; headers: Headers2; body?: Uint8Array; target?: TunnelTarget }): Promise<Response> {
     if (this.closed) throw new Error("隧道已关闭");
@@ -1075,6 +1226,10 @@ export class TunnelSession {
       this.wsGzip,
     );
     this.#streams.set(id, { socket, onError: (message) => socket._failed(message) });
+    // 本端主动关闭时对端不一定回 ws-close（终端就不回），在这里收掉，免得会话一直算作有流。
+    socket.addEventListener("close", () => {
+      if (this.#streams.get(id)?.socket === socket) this.#streams.delete(id);
+    });
     void this.#channel
       .post({ k: "ws-open", id, path, headers, ...(target !== undefined ? { target } : {}) })
       .catch((error: unknown) => socket._failed(error instanceof Error ? error.message : undefined));
@@ -1116,6 +1271,7 @@ export class TunnelSession {
       this.close(false);
       return;
     }
+    if (message.k === "ping") return;
     const stream = this.#streams.get(message.id);
     if (!stream) return;
     switch (message.k) {
@@ -1151,6 +1307,7 @@ export class TunnelSession {
     if (this.closed) return;
     this.closed = true;
     if (notify) void this.#channel.post({ k: "bye" }).catch(() => undefined);
+    this.#channel.close();
     for (const stream of this.#streams.values()) stream.onError("隧道已关闭");
     this.#streams.clear();
     this.#onClosed();
@@ -1167,6 +1324,8 @@ export interface TunnelClientOptions {
   deviceId: string;
   /** 请求等响应头的超时，默认 60 秒；测试用。 */
   headTimeoutMs?: number;
+  /** 通道计时参数（测试用）。 */
+  timing?: TunnelTiming;
 }
 
 export class TunnelClient {
@@ -1210,7 +1369,7 @@ export class TunnelClient {
     const outcome = await this.#options.dispatch(
       deviceId,
       TUNNEL_OPEN_KIND,
-      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP] },
+      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP] },
       { timeoutMs: OPEN_TIMEOUT_MS },
     );
     if (!outcome.ok) throw new Error(outcome.error);
@@ -1218,6 +1377,7 @@ export class TunnelClient {
     if (typeof result?.epk !== "string" || typeof result.sig !== "string") throw new Error("对端的握手应答不合法");
     const peerCaps = Array.isArray(result.caps) ? result.caps.filter((cap): cap is string => typeof cap === "string") : [];
     const wsGzip = peerCaps.includes(TUNNEL_WS_GZIP_CAP);
+    const heartbeat = peerCaps.includes(TUNNEL_HEARTBEAT_CAP);
     const publicKey = await this.#options.pins.resolve(deviceId, this.#options.peerKey(deviceId));
     const transcript = tunnelTranscript({
       sid,
@@ -1237,6 +1397,7 @@ export class TunnelClient {
           (data) => this.#options.send(deviceId, sid, data),
           (message) => self.handle(message),
           () => self.close(false),
+          { heartbeat, ...(this.#options.timing ? { timing: this.#options.timing } : {}) },
         ),
       () => {
         if (this.#sessions.get(deviceId) === session) this.#sessions.delete(deviceId);
@@ -1256,7 +1417,9 @@ export class TunnelClient {
     this.#sweeper = setInterval(() => {
       const now = Date.now();
       for (const session of [...this.#sessions.values()]) {
-        if (now - session.lastUsed() > IDLE_MS) session.close();
+        // 有心跳时死链会被及时发现，开着的 WebSocket / 进行中的请求即使长时间没有流量也不回收。
+        const busy = session.channel.heartbeat && session.openStreams() > 0;
+        if (!busy && now - session.lastUsed() > IDLE_MS) session.close();
       }
       if (this.#sessions.size === 0 && this.#sweeper) {
         clearInterval(this.#sweeper);

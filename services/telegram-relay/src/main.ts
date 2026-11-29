@@ -1,3 +1,4 @@
+import { parseRelayDirectory, type RelayDirectory } from "./directory.js";
 import { startRelayServer } from "./server.js";
 
 /**
@@ -39,6 +40,22 @@ const turnUrls = optional("RELAY_TURN_URLS", "")
   .filter((item) => item.length > 0);
 const turnSecret = optional("RELAY_TURN_SECRET", "").trim();
 
+let directory: RelayDirectory | null = null;
+try {
+  directory = parseRelayDirectory(optional("RELAY_DIRECTORY", ""), optional("RELAY_DIRECTORY_DEFAULT", ""), optional("RELAY_PUBLIC_ORIGIN", ""));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+const peerSecret = optional("RELAY_PEER_SECRET", "").trim();
+if (peerSecret !== "" && peerSecret.length < 16) {
+  console.error("RELAY_PEER_SECRET 至少 16 个字符");
+  process.exit(1);
+}
+if (directory && directory.self === null) {
+  console.error("提示：RELAY_PUBLIC_ORIGIN 不在 RELAY_DIRECTORY 里，本机不会和其他中转同步入网记录");
+}
+
 const server = await startRelayServer({
   port,
   host,
@@ -48,6 +65,8 @@ const server = await startRelayServer({
   acceptLegacyKey,
   publicOrigin: optional("RELAY_PUBLIC_ORIGIN", ""),
   routerDeviceId: optional("RELAY_ROUTER_DEVICE", ""),
+  directory,
+  ...(peerSecret !== "" ? { peerSecret } : {}),
   ...(turnUrls.length > 0
     ? {
         turn: {

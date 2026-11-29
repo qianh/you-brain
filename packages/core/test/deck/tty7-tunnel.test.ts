@@ -113,8 +113,8 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
         calls.push({ op: "pasteImage", args: { size: data.byteLength, contentType } });
         return { path: "/tmp/remote-img.png" };
       },
-      tty7Terminal(pane, size, events) {
-        calls.push({ op: "terminal", args: { pane, size } });
+      tty7Terminal(pane, size, events, _deviceId, terminalOptions) {
+        calls.push({ op: "terminal", args: { pane, size, ...(terminalOptions ? { options: terminalOptions } : {}) } });
         terminalSizes.push(size);
         hostEvents = events;
         if (options.syncError) {
@@ -160,6 +160,7 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
     const sender = { deviceId: A, name: "A", publicKey: "unused" };
     let host!: TunnelHost;
     let client!: TunnelClient;
+    const hostFrames = { count: 0 };
     host = new TunnelHost({
       deviceId: B,
       authorize: async () => ({ ok: true, sender }),
@@ -168,6 +169,7 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
       pairCredential: async () => null,
       ...(options.legacyHost ? {} : { tty7: createTty7TunnelHostHandler(() => port) }),
       send: async (_to, sid, data) => {
+        hostFrames.count += 1;
         queueMicrotask(() => client.onFrame(B, sid, data));
       },
     });
@@ -183,7 +185,7 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
       peerKey: () => bKey.publicKey,
       pins: new PeerPins(dir),
     });
-    return { client, host, calls, terminalInputs, terminalSizes, flow, hostEvents: () => hostEvents };
+    return { client, host, calls, terminalInputs, terminalSizes, flow, hostFrames, hostEvents: () => hostEvents };
   }
 
   it("所有 tty7 HTTP 接口按白名单路由并附带标识头；非白名单路径一律返回 404", async () => {
@@ -303,6 +305,50 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
     conn.close();
     await until(() => flow.closes >= 1);
     expect(closed).toBe(true);
+  });
+
+  it("终端输出限频：空闲后的第一段立即发出，持续的细碎输出合并成少量帧（不再每 4 ms 一帧撞中转限流）", async () => {
+    const { client, calls, hostFrames, hostEvents } = await setup();
+    const received: Buffer[] = [];
+    const events: string[] = [];
+    const conn = openRemoteTty7Terminal(() => client.session(B), 3, SIZE, {
+      ready() {},
+      live() { events.push("live"); },
+      output(bytes) { received.push(Buffer.from(bytes)); },
+      size() {},
+      warning() {},
+      lease() {},
+      exit() {},
+      error() {},
+      close() {},
+    });
+    await until(() => events.includes("live"));
+    // 远程终端回放上限 128 KB（每次重连都整段经中转重放）。
+    expect(calls.find((call) => call.op === "terminal")?.args).toMatchObject({ options: { maxReplayBytes: 128 * 1024 } });
+    await Bun.sleep(80);
+
+    // 交互回显：空闲之后的一个字节不等合并窗口。
+    received.length = 0;
+    const sentAt = performance.now();
+    hostEvents()!.output(Buffer.from("x"));
+    await until(() => received.length > 0);
+    expect(performance.now() - sentAt).toBeLessThan(25);
+
+    // 持续刷屏：约 120 ms 内 60 段细碎输出。
+    await Bun.sleep(80);
+    received.length = 0;
+    const before = hostFrames.count;
+    const expected: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const line = `line-${i}\r\n`;
+      expected.push(line);
+      hostEvents()!.output(Buffer.from(line));
+      await Bun.sleep(2);
+    }
+    await until(() => Buffer.concat(received).toString("utf8") === expected.join(""));
+    // 旧实现每 4 ms 一帧，这里会有 25 帧以上。
+    expect(hostFrames.count - before).toBeLessThanOrEqual(10);
+    conn.close();
   });
 
   it("目标端同步报错后立刻关闭时，错误帧仍先于关闭送达发起端", async () => {

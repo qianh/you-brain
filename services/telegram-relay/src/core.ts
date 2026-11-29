@@ -17,6 +17,8 @@
  * - 心跳：设备发文本 `ping`，运行时自动回 `pong`，不唤醒 Durable Object。
  */
 
+import type { RelayDirectory } from "./directory.js";
+
 export interface RelayStorage {
   get<T>(key: string): Promise<T | undefined>;
   put(key: string, value: unknown): Promise<void>;
@@ -51,6 +53,8 @@ export interface RelayPorts {
   botConfigured?: boolean;
   /** 可选：为 state.devices 补充入网状态、公钥与最近一次 hello 的 dispatch 信息。 */
   deviceMeta?: (deviceId: string) => Promise<RelayDeviceMeta | undefined> | RelayDeviceMeta | undefined;
+  /** 可选：中转目录（可切换的几台中转、推荐哪台、本机是哪台），随 state 发给设备。 */
+  directory?: RelayDirectory;
 }
 
 export interface TgMessage {
@@ -127,6 +131,7 @@ export interface RelayState {
   bot: { username: string; name: string } | null;
   bound: { name: string } | null;
   routerDeviceId?: string | null;
+  directory?: RelayDirectory;
   devices: RelayStateDevice[];
 }
 
@@ -241,6 +246,7 @@ export class RelayCore {
       bot: bot ? { username: bot.username, name: bot.name } : null,
       bound: chat ? { name: chat.name } : null,
       ...(this.#ports.routerDeviceId ? { routerDeviceId: this.#ports.routerDeviceId } : {}),
+      ...(this.#ports.directory ? { directory: this.#ports.directory } : {}),
       devices: list,
     };
   }

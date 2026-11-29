@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Server } from "bun";
 
-import { TUNNEL_RELAY_FRAME_MAX, TUNNEL_RESET_FRAME, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
+import { TUNNEL_HEARTBEAT_CAP, TUNNEL_RELAY_FRAME_MAX, TUNNEL_RESET_FRAME, TUNNEL_WS_GZIP_CAP, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
-import { PeerPins, TUNNEL_VIRTUAL_ORIGIN, TunnelClient, TunnelHost } from "../../src/dispatch/tunnel.js";
+import { PeerPins, TUNNEL_VIRTUAL_ORIGIN, TunnelClient, TunnelHost, type TunnelTiming } from "../../src/dispatch/tunnel.js";
 
 const A = "device-a";
 const B = "device-b";
@@ -30,8 +30,11 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       /** B 收到帧一律不理也不回（模拟不会回 reset 的旧版本对端已丢了会话）。 */
       silentHost?: boolean;
       headTimeoutMs?: number;
+      timing?: TunnelTiming;
     } = {},
   ) {
+    /** 假中转的故障注入：failClient 让 A 接下来几次发送被拒，dropClient 让 A 接下来几帧「回成功但没送到」，dropHost 让 B 发的帧全部丢掉。 */
+    const net = { failClient: 0, dropClient: 0, dropHost: false };
     dir = await mkdtemp(join(tmpdir(), "ub-tunnel-"));
     const seen: Array<{ method: string; path: string; origin: string | null; cookie: string | null; body: string }> = [];
     t3 = Bun.serve<undefined, never>({
@@ -76,7 +79,9 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       }) as typeof fetch,
       pairCredential: async () => "one-time-credential",
       // 和 hub 一样：收方两边都不认识这条会话、且不是 reset 本身时回 reset。
+      ...(options.timing ? { timing: options.timing } : {}),
       send: async (_to, sid, data) => {
+        if (net.dropHost) return;
         queueMicrotask(() => {
           const known = client.onFrame(B, sid, options.tamper ? `${data.slice(0, -2)}AA` : data);
           if (!known && data !== TUNNEL_RESET_FRAME) host.onFrame(A, sid, TUNNEL_RESET_FRAME);
@@ -91,6 +96,14 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       },
       send: async (_to, sid, data) => {
         frames.push(data);
+        if (net.failClient > 0) {
+          net.failClient -= 1;
+          throw new Error("隧道流量过大");
+        }
+        if (net.dropClient > 0) {
+          net.dropClient -= 1;
+          return;
+        }
         if (options.silentHost) return;
         queueMicrotask(() => {
           const known = host.onFrame(A, sid, data);
@@ -100,8 +113,9 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       peerKey: () => options.offeredKey ?? bKey.publicKey,
       pins: new PeerPins(dir),
       ...(options.headTimeoutMs !== undefined ? { headTimeoutMs: options.headTimeoutMs } : {}),
+      ...(options.timing ? { timing: options.timing } : {}),
     });
-    return { host, client, seen, frames, bKey };
+    return { host, client, seen, frames, bKey, net };
   }
 
   it("HTTP：路径与头原样到本机 T3，Origin 换回本机地址，Location 换成虚拟源，Set-Cookie 带回", async () => {
@@ -235,6 +249,94 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
     expect(await slow).toBe("对端 T3 响应超时");
     expect(session.closed).toBe(false);
     expect(await client.session(B)).toBe(session);
+  });
+
+  async function until(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error("等待超时");
+      await Bun.sleep(5);
+    }
+  }
+
+  async function openSocket(session: Awaited<ReturnType<TunnelClient["session"]>>) {
+    const socket = session.socket("/ws", []);
+    const messages: string[] = [];
+    let closed = false;
+    socket.addEventListener("message", ((event: { data: string }) => messages.push(event.data)) as never);
+    socket.addEventListener("close", (() => {
+      closed = true;
+    }) as never);
+    await new Promise<void>((resolve) => socket.addEventListener("open", (() => resolve()) as never));
+    return { socket, messages, closed: () => closed };
+  }
+
+  it("发送失败（中转拒收，计数器已用掉）：通道立即关闭并给对端发 reset，下次请求重新握手", async () => {
+    const { host, client, net } = await setup();
+    const session = await client.session(B);
+    expect(await (await session.fetch("/a", { method: "GET", headers: [] })).text()).toBe("echo:GET:");
+    expect(host.size()).toBe(1);
+
+    net.failClient = 1;
+    await expect(session.fetch("/b", { method: "GET", headers: [] })).rejects.toThrow();
+    expect(session.closed).toBe(true);
+    // reset 送到了对端，对端也收掉了这条会话，而不是留着等那一帧。
+    await until(() => host.size() === 0);
+
+    const fresh = await client.session(B);
+    expect(fresh).not.toBe(session);
+    expect(await (await fresh.fetch("/c", { method: "GET", headers: [] })).text()).toBe("echo:GET:");
+  });
+
+  it("中转回了成功却丢了一帧：后面的帧到了、缺的那帧超时未到，两端都关闭会话，WebSocket 收到关闭", async () => {
+    const { host, client, net } = await setup({ timing: { gapMs: 50 } });
+    const session = await client.session(B);
+    const ws = await openSocket(session);
+    ws.socket.send("one");
+    await until(() => ws.messages.includes("ws:one"));
+
+    net.dropClient = 1;
+    ws.socket.send("lost");
+    ws.socket.send("after");
+    await until(() => ws.closed() && session.closed && host.size() === 0);
+    expect(ws.messages).not.toContain("ws:after");
+  });
+
+  it("心跳：空闲时互发 ping 保活且不算业务流量；对端的帧全断了，在 3 个心跳间隔内判定死链并关闭", async () => {
+    const { client, net } = await setup({ timing: { heartbeatMs: 60 } });
+    const session = await client.session(B);
+    const ws = await openSocket(session);
+    expect(session.channel.heartbeat).toBe(true);
+
+    const usedAt = session.lastUsed();
+    await Bun.sleep(300); // 5 个心跳间隔，没有任何业务帧
+    expect(session.closed).toBe(false);
+    expect(session.lastUsed()).toBe(usedAt);
+
+    net.dropHost = true;
+    const started = Date.now();
+    await until(() => session.closed && ws.closed());
+    expect(Date.now() - started).toBeLessThan(600);
+  });
+
+  it("旧版本对端没声明 heartbeat：握手不回 heartbeat，也就不会发 ping", async () => {
+    const { host } = await setup();
+    const open = (caps: string[]) =>
+      host.open({
+        t: "cmd",
+        cmdId: "c",
+        from: A,
+        to: B,
+        cmd: { kind: "t3.tunnel.open", args: { sid: `sid-${caps.length}-xxxxxxxx`, epk: Buffer.alloc(32, 9).toString("base64url"), caps } },
+        ts: 0,
+        nonce: "n",
+        sig: "s",
+      } as unknown as CmdFrame);
+    const legacy = await open([TUNNEL_WS_GZIP_CAP]);
+    expect(legacy.ok && (legacy.result as { caps?: string[] }).caps).toEqual([TUNNEL_WS_GZIP_CAP]);
+    const fresh = await open([TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP]);
+    expect(fresh.ok && (fresh.result as { caps?: string[] }).caps).toEqual([TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP]);
+    host.closeAll();
   });
 
   it("peers.json 损坏当作没记录", async () => {

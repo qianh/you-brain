@@ -11,7 +11,8 @@ export interface DispatchSocket {
   deviceId: string;
   name: string;
   auth: SocketAuth;
-  send(frame: string): void;
+  /** 返回 `false` 表示没有发出去（连接已关或发送缓冲满被丢弃）；返回 void 视为已发出。 */
+  send(frame: string): void | boolean;
 }
 
 export interface HelloDispatch {
@@ -115,8 +116,7 @@ function safeAuditKind(raw: unknown, fallback: string): string {
 
 function sendJson(socket: DispatchSocket, payload: Record<string, unknown>): boolean {
   try {
-    socket.send(JSON.stringify(payload));
-    return true;
+    return socket.send(JSON.stringify(payload)) !== false;
   } catch {
     return false;
   }
@@ -212,6 +212,23 @@ export class DispatchRouter {
     const clear = this.#ports.clearTimer ?? ((timer: DispatchTimer) => globalThis.clearTimeout(timer));
     for (const entry of this.#pending.values()) clear(entry.timer);
     this.#pending.clear();
+  }
+
+  /**
+   * 隧道帧快速通道：不进串行队列，免得被前面的 Telegram 调用、落盘等慢任务堵住。
+   * 转发成功路径上没有 await，同一连接的隧道帧仍按到达顺序转出。返回 `false` 表示不是隧道帧。
+   */
+  tryTunnelFrame(socket: DispatchSocket, raw: string): boolean {
+    if (!raw.includes('"tun"')) return false;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!isPlainObject(parsed) || parsed.t !== "req" || parsed.op !== "tun" || typeof parsed.id !== "string") return false;
+    void this.#handleTun(socket, parsed.id, parsed, Buffer.byteLength(raw, "utf8")).catch(() => undefined);
+    return true;
   }
 
   /**
@@ -312,7 +329,7 @@ export class DispatchRouter {
       return;
     }
     const delivered = sendJson(target, { t: "tun", from: socket.deviceId, sid, d: frame.d });
-    sendJson(socket, delivered ? { t: "res", id, ok: true, result: {} } : { t: "res", id, ok: false, error: "目标设备不在线" });
+    sendJson(socket, delivered ? { t: "res", id, ok: true, result: {} } : { t: "res", id, ok: false, error: "隧道帧转发失败" });
   }
 
   async #handleHello(socket: DispatchSocket, id: string, frame: Record<string, unknown>): Promise<void> {

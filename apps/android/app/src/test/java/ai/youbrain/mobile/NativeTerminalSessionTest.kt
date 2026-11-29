@@ -130,15 +130,23 @@ class NativeTerminalSessionTest {
             assertFalse(states.lastOrNull()?.revealed == true)
             assertTrue(sentBinary.isEmpty())
 
-            // 收到 replayEnd 即刻 0 延迟揭幕，不白等 live 或 1.2s 超时
+            // 收到 replayEnd + 紧随其后的 lease("U-Brain")：
+            // 1. 短收口窗吸收完首波 SIGWINCH 重绘后一次性亮屏停在最底部；
+            // 2. 重复收到 lease("U-Brain") 绝不再回发 resize，避免 lease <-> resize 死循环！
             firstListener.onMessageText("""{"type":"replayEnd"}""")
+            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
             assertTrue(revealedLatch.await(3, TimeUnit.SECONDS))
 
             assertEquals(TerminalConnectionStatus.READY, states.last().status)
             assertTrue(states.last().revealed)
             assertEquals(60, session.withEmulator { it.mColumns })
             assertEquals(24, session.withEmulator { it.mRows })
-            assertTrue(sentText.any { it.contains(""""type":"resize"""") && it.contains(""""cols":60""") })
+            val resizeCountAfterReveal = sentText.count { it.contains(""""type":"resize"""") }
+            assertEquals(1, resizeCountAfterReveal)
+            // 再次收到我方 lease 广播时，不应触发任何额外 resize
+            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
+            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
+            assertEquals(resizeCountAfterReveal, sentText.count { it.contains(""""type":"resize"""") })
             // 回放解析期间 replaying 必须为 true，DA1 查询应答不得泄漏进 sentBinary
             assertTrue(sentBinary.isEmpty())
 

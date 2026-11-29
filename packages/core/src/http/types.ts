@@ -1338,6 +1338,7 @@ export const DeckTelegramActionBodySchema = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ action: z.literal("clear-relay") }).strict(),
+  z.object({ action: z.literal("switch-relay"), target: z.string().trim().min(1).max(40) }).strict(),
 ]);
 
 export type DeckTelegramActionBody = z.infer<typeof DeckTelegramActionBodySchema>;

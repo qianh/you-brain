@@ -34,6 +34,7 @@ import ai.youbrain.mobile.data.RdPeerEvent
 import ai.youbrain.mobile.data.RdStateEventPayload
 import ai.youbrain.mobile.data.RdTurnResponse
 import ai.youbrain.mobile.data.RelayDevice
+import ai.youbrain.mobile.data.RelayDirectory
 import ai.youbrain.mobile.data.RelayState
 import ai.youbrain.mobile.data.T3StartResponse
 import ai.youbrain.mobile.data.TaskBoard
@@ -56,6 +57,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -119,6 +122,12 @@ data class AppUiState(
     val deviceId: String = "",
     val deviceName: String = "",
     val relayUrl: String = "",
+    /** true：手动选定了当前中转；false：自动跟随中转目录推荐。 */
+    val relayPinned: Boolean = false,
+    /** 中转目录（缓存，连不上当前中转时也能列出别的去切换）。 */
+    val relayDirectory: RelayDirectory? = null,
+    /** 自动跟随推荐时切换失败的原因。 */
+    val relaySwitchError: String? = null,
     val publicKey: String = "",
     val publicKeyFingerprint: String = "",
     val connectionState: ConnectionState = ConnectionState.OFF,
@@ -145,6 +154,9 @@ data class AppUiState(
 
     fun hasCustomAlias(id: String): Boolean = id != deviceId && !deviceAliases[id].isNullOrBlank()
 }
+
+/** 自动跟随推荐失败后，至少隔这么久再试（state 帧很频繁）。 */
+private const val AUTO_SWITCH_RETRY_MS = 5 * 60_000L
 
 class UBrainRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -189,6 +201,7 @@ class UBrainRepository(context: Context) {
             }
         },
         onState = { state ->
+            state.directory?.let { directory -> scope.launch { adoptRelayDirectory(directory) } }
             for (dev in state.devices) {
                 if (!dev.online) {
                     tunnelClient.closeDeviceSession(dev.id)
@@ -287,6 +300,8 @@ class UBrainRepository(context: Context) {
             deviceId = savedEnrollment?.first?.deviceId ?: deviceId,
             deviceName = savedEnrollment?.first?.deviceName ?: identityStore.defaultDeviceName(),
             relayUrl = savedEnrollment?.first?.relayUrl ?: "",
+            relayPinned = savedEnrollment?.first?.relayPinned ?: false,
+            relayDirectory = savedEnrollment?.first?.relayDirectory,
             publicKey = identity.publicKey,
             publicKeyFingerprint = identity.shortFingerprint(),
             deviceAliases = appStore.getDeviceAliases(),
@@ -340,6 +355,67 @@ class UBrainRepository(context: Context) {
             deviceName = config.deviceName,
             identity = identity,
         )
+    }
+
+    private val relaySwitchMutex = Mutex()
+    @Volatile private var autoSwitchAt = 0L
+
+    /** 记下中转发来的目录（有变化才落盘）；自动模式下当前不是推荐那台就切过去。 */
+    private suspend fun adoptRelayDirectory(directory: RelayDirectory) {
+        val cached = directory.copy(self = null)
+        val saved = identityStore.updateEnrollment { config ->
+            if (config.relayDirectory == cached) config else config.copy(relayDirectory = cached)
+        } ?: return
+        _uiState.update { it.copy(relayDirectory = cached) }
+        if (saved.first.relayPinned || directory.self == directory.defaultId) {
+            if (!saved.first.relayPinned) _uiState.update { it.copy(relaySwitchError = null) }
+            return
+        }
+        val target = directory.relays.firstOrNull { it.id == directory.defaultId } ?: return
+        if (target.url == saved.first.relayUrl) return
+        val now = System.currentTimeMillis()
+        if (now - autoSwitchAt < AUTO_SWITCH_RETRY_MS) return
+        autoSwitchAt = now
+        runCatching { switchRelayTo(target.url, pinned = false) }
+            .onFailure { error ->
+                _uiState.update { it.copy(relaySwitchError = "切到推荐的中转「${target.label}」失败：${error.message ?: "未知错误"}") }
+            }
+    }
+
+    /**
+     * 设置页切换中转：`auto` 跟随目录推荐，否则是目录里某台中转的 id（固定连它）。
+     * 新中转不认本机令牌时抛错，留在原来那台。
+     */
+    suspend fun switchRelay(target: String) {
+        val config = identityStore.getEnrollment()?.first ?: throw IllegalStateException("还没有入网")
+        val directory = config.relayDirectory ?: throw IllegalStateException("当前中转没有提供可切换的中转")
+        if (target == "auto") {
+            identityStore.updateEnrollment { it.copy(relayPinned = false) }
+            _uiState.update { it.copy(relayPinned = false, relaySwitchError = null) }
+            val recommended = directory.relays.firstOrNull { it.id == directory.defaultId } ?: return
+            val live = _uiState.value.relayState.directory
+            if (live?.self == directory.defaultId || recommended.url == config.relayUrl) return
+            autoSwitchAt = System.currentTimeMillis()
+            switchRelayTo(recommended.url, pinned = false)
+            return
+        }
+        val entry = directory.relays.firstOrNull { it.id == target } ?: throw IllegalStateException("中转目录里没有这台中转")
+        switchRelayTo(entry.url, pinned = true)
+        _uiState.update { it.copy(relaySwitchError = null) }
+    }
+
+    private suspend fun switchRelayTo(url: String, pinned: Boolean) = relaySwitchMutex.withLock {
+        val (config, token) = identityStore.getEnrollment() ?: return@withLock
+        val moving = url != config.relayUrl
+        if (moving) RelayClient.check(url, token)
+        val updated = identityStore.updateEnrollment { it.copy(relayUrl = url, relayPinned = pinned) } ?: return@withLock
+        _uiState.update { it.copy(relayUrl = url, relayPinned = pinned) }
+        if (moving) {
+            loadedMasterKey = null
+            prewarmedT3.clear()
+            tunnelClient.closeAll()
+            startConnection(updated.first, updated.second)
+        }
     }
 
     fun reconnectNow() {
@@ -424,6 +500,9 @@ class UBrainRepository(context: Context) {
             it.copy(
                 enrolled = false,
                 relayUrl = "",
+                relayPinned = false,
+                relayDirectory = null,
+                relaySwitchError = null,
                 connectionState = ConnectionState.OFF,
                 connectionError = null,
                 relayState = RelayState(),

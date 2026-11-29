@@ -6,7 +6,8 @@ import type { ServerWebSocket } from "bun";
 import { RelayAuditLog } from "./audit.js";
 import { RelayCore, type RelayStorage, type TgUpdate } from "./core.js";
 import { DispatchRouter, type DispatchSocket, type RelayTurnConfig, type SocketAuth } from "./dispatch.js";
-import { cleanText, DEVICE_ID_RE, EnrollStore, sameText, TOKEN_PREFIX } from "./enroll.js";
+import { directoryPeers, type RelayDirectory } from "./directory.js";
+import { cleanText, DEVICE_ID_RE, EnrollStore, sameText, TOKEN_PREFIX, type EnrolledMap } from "./enroll.js";
 
 /**
  * Bun 运行时外壳：
@@ -15,6 +16,7 @@ import { cleanText, DEVICE_ID_RE, EnrollStore, sameText, TOKEN_PREFIX } from "./
  * - `GET /connect`：设备 WebSocket。同一台设备重连踢掉旧连接（4000）；吊销断开（4001）。
  * - `POST /enroll`：公开端点，凭一次性邀请码换取设备令牌并上报 Ed25519 公钥。
  * - `POST /admin/invite`、`POST /admin/revoke`、`GET /admin/devices`：本机管理端点（带转发头一律 404）。
+ * - `GET /peer/enrolled`：目录里的另一台中转凭 `RELAY_PEER_SECRET` 拉取入网记录，两台互相同步。
  * 所有状态读—改—写和设备间路由统一走串行队列。
  */
 
@@ -38,6 +40,14 @@ export interface RelayServerOptions {
   routerDeviceId?: string;
   /** 可选 WebRTC TURN 服务器配置（RELAY_TURN_URLS / RELAY_TURN_SECRET）。 */
   turn?: RelayTurnConfig;
+  /** 中转目录（RELAY_DIRECTORY），随 state 发给设备；目录里的其他中转是同步入网记录的对端。 */
+  directory?: RelayDirectory | null;
+  /** 中转之间同步入网记录用的共享密钥（RELAY_PEER_SECRET）；留空则不同步、不开放 /peer。 */
+  peerSecret?: string;
+  /** 从对端拉取入网记录的周期，默认 60 秒。 */
+  peerSyncMs?: number;
+  /** 测试里替换拉取对端用的 fetch。 */
+  peerFetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
   randomInt?: (max: number) => number;
 }
@@ -70,6 +80,15 @@ type RequestAuth =
 async function webhookSecret(key: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`u-brain-webhook:${key}`));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Bun 的 `ws.send` 在发送缓冲超过上限时返回 0 并丢弃这一帧。隧道按计数器严格保序，
+ * 悄悄丢一帧会让整条隧道卡死，所以要把「没发出去」报给调用方（转发失败会回错给发送端）。
+ */
+function sendFrame(ws: ServerWebSocket<SocketData>, frame: string): boolean {
+  if (ws.readyState !== OPEN) return false;
+  return ws.send(frame) !== 0;
 }
 
 function bearerToken(request: Request): string | null {
@@ -191,6 +210,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const host = options.host ?? "127.0.0.1";
   const token = (options.botToken ?? "").trim();
   const relayKey = options.relayKey;
+  const peerSecret = (options.peerSecret ?? "").trim();
   const acceptLegacyKey = options.acceptLegacyKey ?? true;
   const fixedOrigin = options.publicOrigin?.trim().replace(/\/+$/u, "") || undefined;
   const telegramApi = (options.telegramApi ?? "https://api.telegram.org").replace(/\/$/u, "");
@@ -216,9 +236,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         deviceId: ws.data.deviceId,
         name: ws.data.name,
         auth: ws.data.auth,
-        send: (frame) => {
-          if (ws.readyState === OPEN) ws.send(frame);
-        },
+        send: (frame) => sendFrame(ws, frame),
       });
     }
     return list;
@@ -268,6 +286,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     now,
     randomInt,
     ...(options.routerDeviceId ? { routerDeviceId: options.routerDeviceId } : {}),
+    ...(options.directory ? { directory: options.directory } : {}),
     deviceMeta: async (deviceId) => {
       const active = await enroll.getActive(deviceId);
       const hello = active ? dispatch.getHello(deviceId) : undefined;
@@ -387,6 +406,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         return new Response("not found", { status: 404 });
       }
 
+      if (url.pathname === "/peer/enrolled" && request.method === "GET") {
+        const bearer = bearerToken(request) ?? "";
+        if (peerSecret.length < 16) return new Response("not found", { status: 404 });
+        if (!sameText(bearer, peerSecret)) return Response.json({ error: "unauthorized" }, { status: 401 });
+        return queue.run(async () => Response.json({ enrolled: await enroll.enrolled() }));
+      }
+
       if (url.pathname === "/enroll" && request.method === "POST") {
         return queue.run(async () => {
           let payload: unknown;
@@ -485,7 +511,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       message(ws, message) {
         if (replaced.has(ws)) return;
         if (typeof message !== "string") return;
-        // 心跳不进队列，避免被前面的 Telegram 调用堵住。
+        // 心跳和隧道帧不进队列，避免被前面的 Telegram 调用堵住。
         if (message === "ping") {
           ws.send("pong");
           return;
@@ -494,10 +520,9 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
           deviceId: ws.data.deviceId,
           name: ws.data.name,
           auth: ws.data.auth,
-          send: (frame) => {
-            if (ws.readyState === OPEN) ws.send(frame);
-          },
+          send: (frame) => sendFrame(ws, frame),
         };
+        if (dispatch.tryTunnelFrame(socket, message)) return;
         void queue
           .run(async () => {
             if (replaced.has(ws) || ws.readyState !== OPEN) return;
@@ -520,8 +545,36 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     },
   });
 
+  // 定期从目录里的其他中转拉入网记录并合并：在任一台入网 / 吊销，另一台一分钟内同步，切换中转不用重新入网。
+  const peers = peerSecret.length >= 16 ? directoryPeers(options.directory ?? null) : [];
+  const peerFetch = options.peerFetch ?? ((target: string, init: RequestInit) => fetch(target, init));
+  const syncPeers = async (): Promise<void> => {
+    for (const peer of peers) {
+      try {
+        const response = await peerFetch(`${peer.url}/peer/enrolled`, {
+          headers: { Authorization: `Bearer ${peerSecret}` },
+          signal: AbortSignal.timeout(15_000),
+          redirect: "error",
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body = (await response.json()) as { enrolled?: unknown };
+        const remote = body.enrolled;
+        if (typeof remote !== "object" || remote === null || Array.isArray(remote)) throw new Error("返回格式不对");
+        await queue.run(() => enroll.mergeFrom(remote as EnrolledMap, `peer:${peer.id}`));
+      } catch (error) {
+        console.error(`同步中转 ${peer.id} 的入网记录失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  };
+  let peerTimer: ReturnType<typeof setInterval> | null = null;
+  if (peers.length > 0) {
+    void syncPeers();
+    peerTimer = setInterval(() => void syncPeers(), options.peerSyncMs ?? 60_000);
+  }
+
   const port = server.port;
   if (port === undefined) {
+    if (peerTimer !== null) clearInterval(peerTimer);
     dispatch.stop();
     await server.stop(true);
     throw new Error("中转没有拿到监听端口");
@@ -533,6 +586,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     stop() {
       if (stopped) return stopped;
       stopping = true;
+      if (peerTimer !== null) clearInterval(peerTimer);
       dispatch.stop();
       stopped = (async () => {
         const halting = server.stop(true);

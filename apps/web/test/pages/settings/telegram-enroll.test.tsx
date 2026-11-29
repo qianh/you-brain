@@ -174,4 +174,45 @@ describe("TelegramSection 中转邀请码入网", () => {
     expect(html).not.toContain("未绑定");
     expect(html).not.toContain("@BotFather");
   });
+
+  test("有中转目录时显示中转切换：自动（推荐）与各台中转，自动模式标出跟随推荐", () => {
+    const render = (pinned: boolean, switchError: string | null) =>
+      renderToStaticMarkup(
+        <DaemonProvider>
+          <ToastProvider>
+            <TelegramSection
+              client={({} as unknown) as BrowserDaemon}
+              initialStatus={{
+                ...ENROLLED_STATUS,
+                relay: {
+                  url: "https://cn.example.com:8443",
+                  name: "工作室 Mac",
+                  devices: [{ name: "工作室 Mac", online: true, self: true }],
+                  pinned,
+                  switchError,
+                  directory: {
+                    relays: [
+                      { id: "cn", label: "阿里云（上海）", url: "https://cn.example.com:8443" },
+                      { id: "us", label: "RackNerd（美国）", url: "https://us.example.com" },
+                    ],
+                    default: "cn",
+                    current: "cn",
+                  },
+                },
+              }}
+              initialEnrolled={true}
+            />
+          </ToastProvider>
+        </DaemonProvider>,
+      );
+    const auto = render(false, null);
+    expect(auto).toContain("中转服务器");
+    expect(auto).toContain("自动（阿里云（上海））");
+    expect(auto).toContain("RackNerd（美国）");
+    expect(auto).toContain("当前连接: 阿里云（上海）");
+    expect(auto).toContain("跟随推荐");
+    const pinned = render(true, "切到推荐的中转「阿里云（上海）」失败：连不上中转");
+    expect(pinned).not.toContain("跟随推荐，");
+    expect(pinned).toContain("连不上中转");
+  });
 });

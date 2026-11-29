@@ -637,3 +637,152 @@ describe("TelegramRelayClient 扩展与入网", () => {
     bridge.stop();
   });
 });
+
+describe("TelegramRelayClient 睡眠唤醒", () => {
+  function harness(options: { retryMs: number[]; refuseFirst?: boolean; answerPing: boolean }) {
+    const sockets: FakeSocket[] = [];
+    const connections: string[] = [];
+    const client = new TelegramRelayClient({
+      url: URL_,
+      token: "ubd_device_token_123456",
+      deviceId: "device-001",
+      name: "MacBook",
+      retryMs: options.retryMs,
+      pingMs: 60_000,
+      wakeCheckMs: 20,
+      wakeDriftMs: 100,
+      wakeProbeMs: 40,
+      onState: () => undefined,
+      onMessage: () => undefined,
+      onConnection: (status) => connections.push(status),
+      socket: () => {
+        const s = new FakeSocket();
+        const index = sockets.length;
+        sockets.push(s);
+        if (options.answerPing) s.onSend = (data) => data === "ping" && s.emit("message", { data: "pong" });
+        queueMicrotask(() => {
+          if (options.refuseFirst && index === 0) {
+            s.close(1006);
+            return;
+          }
+          s.readyState = 1;
+          s.emit("open", {});
+        });
+        return s;
+      },
+    });
+    return { client, sockets, connections };
+  }
+
+  it("在退避等待中唤醒：立即重连，不等剩下的一分钟", async () => {
+    const { client, sockets, connections } = harness({ retryMs: [60_000], refuseFirst: true, answerPing: true });
+    client.start();
+    await until(() => connections.includes("error"), "first connect refused");
+    expect(sockets).toHaveLength(1);
+    Bun.sleepSync(250); // 模拟系统睡眠：期间计时器不走
+    await until(() => sockets.length === 2 && connections.at(-1) === "ok", "reconnected after wake");
+    client.stop();
+  });
+
+  it("连接开着时唤醒：探测 ping 没回音就重连；有回音则保留原连接", async () => {
+    const dead = harness({ retryMs: [5], answerPing: false });
+    dead.client.start();
+    await until(() => dead.connections.at(-1) === "ok", "connected");
+    Bun.sleepSync(250);
+    await until(() => dead.sockets.length === 2, "dead link replaced after wake");
+    dead.client.stop();
+
+    const alive = harness({ retryMs: [5], answerPing: true });
+    alive.client.start();
+    await until(() => alive.connections.at(-1) === "ok", "connected");
+    Bun.sleepSync(250);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(alive.sockets).toHaveLength(1);
+    expect(alive.sockets[0]!.readyState).toBe(1);
+    alive.client.stop();
+  });
+});
+
+describe("TelegramBridge 切换中转", () => {
+  it("自动跟随目录推荐；手动选定后固定；新中转不认凭据时不切", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ub-telegram-switch-"));
+    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
+    const CN = "https://cn.example.com:8443";
+    const US = "https://us.example.com";
+    const relays = [
+      { id: "cn", label: "国内", url: CN },
+      { id: "us", label: "海外", url: US },
+    ];
+    const refused = new Set<string>();
+    const connects: string[] = [];
+    const bridge = new TelegramBridge({
+      configPath: join(dir, "deck", "telegram.json"),
+      token: new MemorySecretStore(null),
+      relayToken: new MemorySecretStore(null),
+      dispatchIdentity: new DeviceIdentity({ store: new MemorySecretStore(null) }),
+      notices: () => list,
+      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
+      send: async () => undefined,
+      dismiss: () => undefined,
+      relayFetch: async (url, init) => {
+        if (url === `${US}/enroll`) return Response.json({ token: "ubd_switch_token_1" });
+        const origin = new URL(url).origin;
+        expect(new Headers(init.headers).get("Authorization")).toBe("Bearer ubd_switch_token_1");
+        if (refused.has(origin)) return Response.json({ ok: false }, { status: 401 });
+        return Response.json({ ok: true, botConfigured: false });
+      },
+      relaySocket: (url) => {
+        const origin = new URL(url.replace(/^ws/, "http")).origin;
+        connects.push(origin);
+        const s = new FakeSocket();
+        queueMicrotask(() => {
+          s.readyState = 1;
+          s.emit("open", {});
+          s.emit("message", {
+            data: JSON.stringify({
+              t: "state",
+              bot: null,
+              bound: null,
+              directory: { relays, default: "cn", self: origin === CN ? "cn" : "us" },
+              devices: [],
+            }),
+          });
+        });
+        return s;
+      },
+      retryMs: [5],
+    });
+    await bridge.start();
+    try {
+      // 在海外那台入网，目录推荐国内：自动切过去。
+      await bridge.action({ action: "enroll-relay", url: US, code: "WXYZ6789", name: "MacBook" });
+      await until(() => bridge.status().relay?.url === CN && bridge.status().connection === "ok", "auto switched to cn");
+      expect(connects).toEqual([US, CN]);
+      expect(bridge.status().relay).toMatchObject({ pinned: false, directory: { default: "cn", current: "cn" }, switchError: null });
+
+      // 手动选海外：固定在海外，收到推荐国内的 state 也不再切。
+      await bridge.action({ action: "switch-relay", target: "us" });
+      await until(() => bridge.status().connection === "ok" && bridge.status().relay?.directory?.current === "us", "pinned to us");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(bridge.status().relay).toMatchObject({ url: US, pinned: true });
+      expect(connects).toEqual([US, CN, US]);
+
+      // 新中转不认本机凭据：报错，留在原来那台。
+      refused.add(CN);
+      await expect(bridge.action({ action: "switch-relay", target: "cn" })).rejects.toThrow("还不认识本设备");
+      await expect(bridge.action({ action: "switch-relay", target: "auto" })).rejects.toThrow("还不认识本设备");
+      expect(bridge.status().relay).toMatchObject({ url: US, pinned: false });
+      expect(connects).toEqual([US, CN, US]);
+      await expect(bridge.action({ action: "switch-relay", target: "jp" })).rejects.toThrow("目录里没有");
+
+      // 恢复后改回自动：回到推荐的国内。
+      refused.clear();
+      await bridge.action({ action: "switch-relay", target: "auto" });
+      await until(() => bridge.status().relay?.directory?.current === "cn", "back to cn");
+      expect(bridge.status().relay).toMatchObject({ url: CN, pinned: false, switchError: null });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -21,6 +21,7 @@ import {
   enrollRelay,
   requestRelayInvite,
   normalizeRelayUrl,
+  checkRelay,
   type DispatchRelayFrame,
   type RelayFetch,
   type RelaySocketFactory,
@@ -52,7 +53,21 @@ export interface TelegramStatus {
   notificationsEnabled: boolean;
   pairing: { code: string; link: string; expiresAt: string } | null;
   /** 用中转时：地址、本机在中转里的名字、中转见过的设备。 */
-  relay: { url: string; name: string; devices: Array<{ name: string; online: boolean; self: boolean }> } | null;
+  relay: {
+    url: string;
+    name: string;
+    devices: Array<{ name: string; online: boolean; self: boolean }>;
+    /** true：用户手动选定了这台；false：自动跟随中转目录推荐的那台。 */
+    pinned?: boolean;
+    /** 中转目录（新版中转才有）：可切换的中转、推荐哪台、当前连的是哪台（不在目录里为 null）。 */
+    directory?: {
+      relays: Array<{ id: string; label: string; url: string }>;
+      default: string;
+      current: string | null;
+    } | null;
+    /** 自动跟随推荐时切换失败的原因（如推荐的那台连不上）。 */
+    switchError?: string | null;
+  } | null;
 }
 
 export type TelegramAction =
@@ -63,7 +78,9 @@ export type TelegramAction =
   | { action: "test" }
   | { action: "set-notifications"; enabled: boolean }
   | { action: "enroll-relay"; url: string; code: string; name?: string | undefined }
-  | { action: "clear-relay" };
+  | { action: "clear-relay" }
+  /** 切换中转：`auto` 跟随目录推荐，否则是目录里某台中转的 id（固定连它）。 */
+  | { action: "switch-relay"; target: string };
 
 export interface TelegramDispatchLink {
   request<T>(op: string, params?: Record<string, unknown>): Promise<T>;
@@ -122,14 +139,24 @@ const StoredSchema = z.object({
   offset: z.number().int().nonnegative().default(0),
   notificationsEnabled: z.boolean().default(false),
   relay: z
-    .object({ url: z.string(), deviceId: z.string(), name: z.string() })
+    .object({ url: z.string(), deviceId: z.string(), name: z.string(), pinned: z.boolean().default(false) })
+    .nullable()
+    .default(null),
+  /** 最近一次从中转拿到的目录。连不上当前中转时设置页也要能列出其他中转来切回去，所以落盘。 */
+  relayDirectory: z
+    .object({
+      relays: z.array(z.object({ id: z.string(), label: z.string(), url: z.string() })),
+      default: z.string(),
+    })
     .nullable()
     .default(null),
 });
 type Stored = z.infer<typeof StoredSchema>;
 
 const EMPTY_BINDING = { botId: null, chatId: null, chatName: null, offset: 0 };
-const EMPTY: Stored = { ...EMPTY_BINDING, relay: null, notificationsEnabled: false };
+const EMPTY: Stored = { ...EMPTY_BINDING, relay: null, relayDirectory: null, notificationsEnabled: false };
+/** 自动跟随推荐失败后，至少隔这么久再试（state 帧很频繁，不能每帧都去探测）。 */
+const AUTO_SWITCH_RETRY_MS = 5 * 60_000;
 
 function defaultDeviceName(): string {
   return hostname().replace(/\.local$/, "").slice(0, 40) || "U-Brain";
@@ -299,6 +326,11 @@ export class TelegramBridge {
   #relay: TelegramRelayClient | null = null;
   #hasRelayToken = false;
   #relayState: TelegramRelayState | null = null;
+  /** 当前中转连接用的凭据，切换中转时原样带过去（两台中转同步了入网记录）。 */
+  #relayAuth: { token?: string; key?: string } = {};
+  #switching: Promise<void> | null = null;
+  #autoSwitchAt = 0;
+  #switchError: string | null = null;
   #relayPair: { code: string; link: string; expiresAt: string } | null = null;
 
   constructor(options: TelegramBridgeOptions) {
@@ -392,8 +424,97 @@ export class TelegramBridge {
           online: device.online,
           self: device.id === relay.deviceId,
         })),
+        pinned: relay.pinned,
+        directory: this.#directoryView(relay),
+        switchError: this.#switchError,
       },
     };
+  }
+
+  #directoryView(relay: NonNullable<Stored["relay"]>): NonNullable<NonNullable<TelegramStatus["relay"]>["directory"]> | null {
+    const directory = this.#stored.relayDirectory;
+    if (!directory) return null;
+    const live = this.#relayState?.directory;
+    // 连着的中转说了自己是哪台就用它（VPS 经回环地址连时地址对不上）；否则按地址匹配。
+    const current = live?.self ?? directory.relays.find((item) => item.url === relay.url)?.id ?? null;
+    return { relays: directory.relays, default: directory.default, current };
+  }
+
+  /** 自动模式：当前不是推荐的那台，就先确认推荐的那台认本机凭据，再切过去。 */
+  async #followDefault(force: boolean): Promise<void> {
+    const relay = this.#stored.relay;
+    const directory = this.#stored.relayDirectory;
+    if (!relay || relay.pinned || !directory || !this.#relay) return;
+    const target = directory.relays.find((item) => item.id === directory.default);
+    if (!target) return;
+    const live = this.#relayState?.directory;
+    if (live ? live.self === directory.default : relay.url === target.url) {
+      this.#switchError = null;
+      return;
+    }
+    if (relay.url === target.url) return;
+    if (!force && this.#now() - this.#autoSwitchAt < AUTO_SWITCH_RETRY_MS) return;
+    this.#autoSwitchAt = this.#now();
+    try {
+      await this.#switchTo(target.url, false);
+      console.error(`[telegram] 已按中转目录切到推荐的中转：${target.label}`);
+    } catch (error) {
+      this.#switchError = `切到推荐的中转「${target.label}」失败：${error instanceof Error ? error.message : String(error)}`;
+      console.error(`[telegram] ${this.#switchError}`);
+      this.#changed();
+      if (force) throw error;
+    }
+  }
+
+  async #switchRelay(target: string): Promise<void> {
+    const relay = this.#stored.relay;
+    if (!relay || !this.#relay) throw new YouBrainError("INVALID_INPUT", "还没有连接中转");
+    if (target === "auto") {
+      await this.#save({ relay: { ...relay, pinned: false } });
+      this.#switchError = null;
+      await this.#followDefault(true).catch((error: unknown) => {
+        throw new YouBrainError("INVALID_INPUT", error instanceof Error ? error.message : String(error));
+      });
+      return;
+    }
+    const entry = this.#stored.relayDirectory?.relays.find((item) => item.id === target);
+    if (!entry) throw new YouBrainError("INVALID_INPUT", "中转目录里没有这台中转");
+    try {
+      await this.#switchTo(entry.url, true);
+    } catch (error) {
+      throw new YouBrainError("INVALID_INPUT", error instanceof Error ? error.message : String(error));
+    }
+    this.#switchError = null;
+  }
+
+  /** 换中转地址并重连；地址变了要先探测新中转认不认本机凭据，免得切过去就再也连不上。 */
+  #switchTo(url: string, pinned: boolean): Promise<void> {
+    const run = async (): Promise<void> => {
+      const relay = this.#stored.relay;
+      if (!relay) return;
+      const auth = this.#relayAuth;
+      const moving = url !== relay.url;
+      if (moving) {
+        try {
+          await checkRelay(url, auth.token ?? auth.key ?? "", this.#options.relayFetch);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(message.includes("不认这个密钥") ? "这台中转还不认识本设备（两台中转的入网记录可能还没同步）" : message);
+        }
+      }
+      const next = { ...relay, url, pinned };
+      await this.#save({ relay: next });
+      if (moving && this.#started && this.#stored.relay === next) {
+        this.#relayState = null;
+        this.#runRelay(next, auth);
+      }
+    };
+    const previous = this.#switching ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(run);
+    this.#switching = current;
+    return current.finally(() => {
+      if (this.#switching === current) this.#switching = null;
+    });
   }
 
   async action(input: TelegramAction): Promise<TelegramStatus> {
@@ -410,6 +531,11 @@ export class TelegramBridge {
     }
     if (input.action === "clear-relay") {
       await this.#clearRelay();
+      this.#changed();
+      return this.status();
+    }
+    if (input.action === "switch-relay") {
+      await this.#switchRelay(input.target);
       this.#changed();
       return this.status();
     }
@@ -527,7 +653,7 @@ export class TelegramBridge {
     }
     await relayToken.set(token);
     await this.#options.relayKey?.delete();
-    const relay = { url, name, deviceId };
+    const relay = { url, name, deviceId, pinned: false };
     // 换到中转：本机不再自己收 Telegram 消息，直连的绑定作废（中转里另行绑定）。
     this.#loop?.abort();
     this.#loop = null;
@@ -552,7 +678,9 @@ export class TelegramBridge {
     this.#recent = null;
     await this.#options.relayKey?.delete();
     await this.#options.relayToken?.delete();
-    await this.#save({ relay: null });
+    this.#relayAuth = {};
+    this.#switchError = null;
+    await this.#save({ relay: null, relayDirectory: null });
     // 还留着 Bot Token 就回到直连。
     const token = (await this.#options.token.get().catch(() => null))?.trim() ?? "";
     if (token && this.#started) this.#run(token);
@@ -564,6 +692,7 @@ export class TelegramBridge {
       this.#options.dispatch?.attach(null);
     }
     this.#hasRelayToken = Boolean(auth.token);
+    this.#relayAuth = auth;
     this.#connection = "connecting";
     this.#error = null;
     const client = new TelegramRelayClient({
@@ -581,6 +710,7 @@ export class TelegramBridge {
           this.#recent = null;
         }
         this.#options.dispatch?.setState(state);
+        if (state.directory) void this.#adoptDirectory(state.directory);
         this.#changed();
       },
       onMessage: (message) => {
@@ -610,6 +740,15 @@ export class TelegramBridge {
     });
     this.#relay = client;
     client.start();
+  }
+
+  /** 记下中转发来的目录（有变化才落盘），自动模式下据此跟随推荐。 */
+  async #adoptDirectory(directory: NonNullable<TelegramRelayState["directory"]>): Promise<void> {
+    const next = { relays: directory.relays, default: directory.default };
+    if (JSON.stringify(next) !== JSON.stringify(this.#stored.relayDirectory)) {
+      await this.#save({ relayDirectory: next }).catch(() => undefined);
+    }
+    await this.#followDefault(false).catch(() => undefined);
   }
 
   #newCode(): string {

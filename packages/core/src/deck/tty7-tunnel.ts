@@ -208,6 +208,12 @@ async function parseRemoteTty7Response<T>(response: Response): Promise<T> {
  * 发起端实时终端连接：把 `TerminalConnection` / `Tty7TerminalEvents` 经加密隧道桥接到对端 tty7。
  * 隧道握手与打开前收到的输入/尺寸/暂停会被排队，握手完成后按序发出。
  */
+/**
+ * 远程终端的历史回放上限（本机默认 512 KB）。回放要经中转一帧帧送过来，每次断线重连都整段重放，
+ * 太长会让重连后好几秒才看到最新屏幕；128 KB 仍够覆盖当前屏和最近上千行。
+ */
+const REMOTE_MAX_REPLAY_BYTES = 128 * 1024;
+
 export function openRemoteTty7Terminal(
   getSession: () => Promise<TunnelSession>,
   pane: number,
@@ -265,7 +271,7 @@ export function openRemoteTty7Terminal(
           return;
         }
         opened = true;
-        sendControl(ws, { type: "connect", pane, size: lastSize ?? size });
+        sendControl(ws, { type: "connect", pane, size: lastSize ?? size, maxReplayBytes: REMOTE_MAX_REPLAY_BYTES });
         lastSize = null;
         if (pendingPause !== null) {
           sendControl(ws, { type: pendingPause ? "pause" : "resume" });

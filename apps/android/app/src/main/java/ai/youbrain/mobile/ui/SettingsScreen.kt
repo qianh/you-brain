@@ -17,11 +17,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.net.AppUiState
 import ai.youbrain.mobile.net.UBrainRepository
+import kotlinx.coroutines.launch
 import ai.youbrain.mobile.ui.components.IosHairline
 import ai.youbrain.mobile.ui.components.IosIconBadge
 import ai.youbrain.mobile.ui.components.IosIcons
@@ -58,6 +61,9 @@ fun SettingsScreen(
     var copiedTip by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var switchingRelay by remember { mutableStateOf(false) }
+    var relaySwitchError by remember { mutableStateOf<String?>(null) }
+    val switchScope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
@@ -129,6 +135,53 @@ fun SettingsScreen(
                         text = state.connectionError,
                         fontSize = 12.5.sp,
                         color = c.red,
+                    )
+                }
+            }
+        }
+
+        val directory = state.relayDirectory
+        if (directory != null && directory.relays.isNotEmpty()) {
+            val liveSelf = state.relayState.directory?.self
+            val currentId = liveSelf ?: directory.relays.firstOrNull { it.url == state.relayUrl }?.id
+            val recommended = directory.relays.firstOrNull { it.id == directory.defaultId }
+            val selected = if (state.relayPinned && currentId != null) currentId else "auto"
+            IosInsetGroup(
+                header = "中转服务器",
+                footer = relaySwitchError ?: state.relaySwitchError
+                    ?: "设备只有连在同一台中转上才能互相看到，一般保持「自动」，由中转统一换推荐，所有设备会一起切过去。",
+            ) {
+                val options = listOf("auto" to "自动（${recommended?.label ?: "推荐"}）") +
+                    directory.relays.map { it.id to it.label }
+                options.forEachIndexed { idx, (id, label) ->
+                    val subtitle = when {
+                        id == "auto" -> null
+                        id == currentId -> "当前连接"
+                        else -> null
+                    }
+                    IosRow(
+                        title = label,
+                        subtitle = subtitle,
+                        icon = IosIcons.Server,
+                        iconBg = if (id == selected) c.green else c.secondaryLabel,
+                        showChevron = false,
+                        showDivider = idx < options.lastIndex,
+                        onClick = if (switchingRelay || id == selected) null else {
+                            {
+                                switchingRelay = true
+                                relaySwitchError = null
+                                switchScope.launch {
+                                    runCatching { repository.switchRelay(id) }
+                                        .onFailure { relaySwitchError = it.message ?: "切换失败" }
+                                    switchingRelay = false
+                                }
+                            }
+                        },
+                        trailing = if (id == selected) {
+                            { Icon(IosIcons.Check, contentDescription = "已选", tint = c.blue, modifier = Modifier.size(18.dp)) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
