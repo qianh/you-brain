@@ -38,10 +38,27 @@ const NOT_CONNECTED_ERROR = "还没连上中转";
 const DEFAULT_VERSION = "0.0.0";
 /** 同一条不认识的隧道会话，回 reset 的最小间隔。 */
 const TUNNEL_RESET_INTERVAL_MS = 5_000;
+/**
+ * 和中转断开后先把隧道留这么久：睡眠唤醒、换网络这类闪断重连回来，空闲的终端和 T3 会话不用重新握手、重放历史。
+ * 期间丢了帧的会话照样会被缺帧检测或心跳判坏，交上层重建。
+ */
+const DEFAULT_RECONNECT_GRACE_MS = 30_000;
+/** 断开期间要发的隧道帧先攒着，这么久还没连回来才算发送失败（通道判坏）。 */
+const DEFAULT_RECONNECT_HOLD_MS = 8_000;
+/** 断开期间最多攒这么多帧，再多直接失败。 */
+const RECONNECT_HOLD_MAX = 512;
 const TUNNEL_RESET_TRACK_MAX = 256;
 
 export interface DispatchLink {
   request<T>(op: string, params?: Record<string, unknown>): Promise<T>;
+}
+
+interface HeldTunFrame {
+  to: string;
+  sid: string;
+  d: string;
+  resolve(): void;
+  reject(error: Error): void;
 }
 
 export type OutboxStatus = "sending" | "running" | "waiting" | "done" | "failed";
@@ -132,6 +149,10 @@ export interface DispatchHubOptions {
   version?: string;
   now?: () => number;
   timeoutMs?: number;
+  /** 断开后保留隧道多久，0 表示立刻关闭；测试用。 */
+  reconnectGraceMs?: number;
+  /** 断开期间要发的隧道帧最多攒多久；测试用。 */
+  reconnectHoldMs?: number;
   onEvent?(entry: OutboxEntry, event: { kind: string; data: unknown }): void;
   newId?: () => string;
   /** T3 / tty7 隧道：本机 T3 的地址、配对凭据与 tty7 处理器。缺省则本机既不开放也不发起隧道。 */
@@ -277,6 +298,14 @@ export class DispatchHub {
   readonly #tunResets = new Map<string, number>();
 
   #link: DispatchLink | null = null;
+  readonly #graceMs: number;
+  readonly #holdMs: number;
+  /** 断开后还在保留隧道时，记着断开前的连接；连回来的不是它（换了中转）就照常全关。 */
+  #graceLink: DispatchLink | null = null;
+  #graceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 断开期间攒下的隧道帧，按发送顺序；连回来时同步依次发出，保证对端按计数器收到的顺序不乱。 */
+  #held: HeldTunFrame[] = [];
+  #holdTimer: ReturnType<typeof setTimeout> | null = null;
   #devices: DispatchDeviceInfo[] = [];
   readonly #waiters = new Map<string, PendingWaiter>();
   readonly #inFlight = new Map<string, Promise<CommandOutcome>>();
@@ -293,12 +322,14 @@ export class DispatchHub {
     this.#version = options.version ?? DEFAULT_VERSION;
     this.#now = options.now ?? Date.now;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#graceMs = options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS;
+    this.#holdMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
     this.#onEvent = options.onEvent;
     this.#newId = options.newId ?? (() => ulid(this.#now()));
     const tunnel = options.t3Tunnel;
     const sendTun = async (to: string, sid: string, d: string): Promise<void> => {
       const link = this.#link;
-      if (!link) throw new Error(NOT_CONNECTED_ERROR);
+      if (!link) return this.#hold(to, sid, d);
       await link.request("tun", { to, sid, d });
     };
     this.#sendTun = sendTun;
@@ -373,21 +404,94 @@ export class DispatchHub {
     };
   }
 
-  /** 连上或断开中转时由桥调用；连上自动发 hello，断开立即让等待中的请求失败。 */
+  /**
+   * 连上或断开中转时由桥调用；连上自动发 hello，断开立即让等待中的请求失败。
+   * 断开时隧道先保留一会儿（见 `DEFAULT_RECONNECT_GRACE_MS`），同一条连接重连回来就接着用；
+   * 换成了另一条连接（切换中转）或超时没回来，才全部关闭。
+   */
   attach(link: DispatchLink | null): void {
     const previous = this.#link;
     if (link === null) {
       this.#link = null;
       this.#failAllWaiters(DISCONNECTED_ERROR);
-      this.#closeTunnels();
+      if (previous !== null) this.#startGrace(previous);
       return;
     }
-    if (previous !== null && previous !== link) {
+    const kept = previous ?? this.#graceLink;
+    this.#endGrace();
+    if (kept !== null && kept !== link) {
       this.#failAllWaiters(DISCONNECTED_ERROR);
+      this.#failHeld();
       this.#closeTunnels();
     }
     this.#link = link;
+    this.#flushHeld(link);
     void this.refreshHello();
+  }
+
+  #startGrace(previous: DispatchLink): void {
+    if (this.#graceTimer !== null) return;
+    if (this.#graceMs <= 0) {
+      this.#closeTunnels();
+      return;
+    }
+    this.#graceLink = previous;
+    this.#graceTimer = setTimeout(() => {
+      this.#graceTimer = null;
+      this.#graceLink = null;
+      this.#failHeld();
+      this.#closeTunnels();
+    }, this.#graceMs);
+    (this.#graceTimer as { unref?: () => void }).unref?.();
+  }
+
+  #endGrace(): void {
+    if (this.#graceTimer !== null) clearTimeout(this.#graceTimer);
+    this.#graceTimer = null;
+    this.#graceLink = null;
+  }
+
+  /** 断开期间的隧道帧：还在保留期就先攒着等重连，否则直接失败。 */
+  #hold(to: string, sid: string, d: string): Promise<void> {
+    if (this.#graceTimer === null || this.#held.length >= RECONNECT_HOLD_MAX) return Promise.reject(new Error(NOT_CONNECTED_ERROR));
+    return new Promise<void>((resolve, reject) => {
+      this.#held.push({ to, sid, d, resolve, reject });
+      if (this.#holdTimer === null) {
+        this.#holdTimer = setTimeout(() => {
+          this.#holdTimer = null;
+          this.#failHeld();
+        }, this.#holdMs);
+        (this.#holdTimer as { unref?: () => void }).unref?.();
+      }
+    });
+  }
+
+  #flushHeld(link: DispatchLink): void {
+    const held = this.#takeHeld();
+    for (const item of held) {
+      let sent: Promise<unknown>;
+      try {
+        sent = link.request("tun", { to: item.to, sid: item.sid, d: item.d });
+      } catch (error) {
+        sent = Promise.reject(error);
+      }
+      sent.then(
+        () => item.resolve(),
+        (error: unknown) => item.reject(error instanceof Error ? error : new Error(String(error))),
+      );
+    }
+  }
+
+  #failHeld(): void {
+    for (const item of this.#takeHeld()) item.reject(new Error(NOT_CONNECTED_ERROR));
+  }
+
+  #takeHeld(): HeldTunFrame[] {
+    if (this.#holdTimer !== null) clearTimeout(this.#holdTimer);
+    this.#holdTimer = null;
+    const held = this.#held;
+    this.#held = [];
+    return held;
   }
 
   /** 策略或 T3 状态变化后调用，重新向中转上报能力。失败吞掉不抛。 */

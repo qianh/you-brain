@@ -146,6 +146,7 @@ async function makeDevice(
   t3Url?: string,
   /** 复用已入网设备的数据目录、身份与令牌，模拟这台设备的 daemon 重启。 */
   restart?: { dir: string; identity: DeviceIdentity; token: string },
+  hubOptions: { reconnectGraceMs?: number; reconnectHoldMs?: number } = {},
 ) {
   const dir = restart?.dir ?? (await tmp());
   const identity = restart?.identity ?? new DeviceIdentity({ store: new MemorySecretStore(null) });
@@ -172,6 +173,7 @@ async function makeDevice(
     identity,
     executor,
     t3Tunnel: { localUrl: async () => t3Url ?? "http://127.0.0.1:1/", pairCredential: async () => "one-time" },
+    ...hubOptions,
   });
   const client: TelegramRelayClient = new TelegramRelayClient({
     url: relayUrl,
@@ -339,5 +341,71 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     });
     await until(() => a.hub.devices().find((d) => d.id === "device-bbb-0002")?.online === false, "B 下线");
     await expect(a.hub.t3Tunnel("device-bbb-0002").then((next) => next.fetch("/x", { method: "GET", headers: [] }))).rejects.toThrow();
+  }, 30_000);
+  test("中转闪断：同一条连接连回来隧道接着用，断开期间的请求攒着连回来再发；换了连接或超时才关", async () => {
+    const telegram = startFakeTelegram();
+    cleanups.push(() => telegram.stop(true));
+    const relay: RelayServer = await startRelayServer({
+      port: 0,
+      host: "127.0.0.1",
+      botToken: "123456:TEST-TOKEN",
+      relayKey: RELAY_KEY,
+      dataDir: await tmp(),
+      telegramApi: `http://127.0.0.1:${telegram.port}`,
+    });
+    cleanups.push(() => relay.stop());
+    const url = `http://127.0.0.1:${relay.port}`;
+    const t3 = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => new Response(`B 的 T3：${new URL(request.url).pathname}`),
+    });
+    cleanups.push(() => t3.stop(true));
+
+    const a = await makeDevice(url, "device-aaa-0001", "Mac A", true);
+    const quick = await makeDevice(url, "device-ccc-0003", "Mac C", true, undefined, undefined, { reconnectGraceMs: 300, reconnectHoldMs: 100 });
+    const b = await makeDevice(url, "device-bbb-0002", "Mac B", true, `http://127.0.0.1:${t3.port}/`);
+    await b.executor!.updatePolicy({
+      viewT3: true,
+      allowedSenders: [
+        { deviceId: "device-aaa-0001", name: "Mac A", publicKey: a.publicKey },
+        { deviceId: "device-ccc-0003", name: "Mac C", publicKey: quick.publicKey },
+      ],
+    });
+    await b.hub.refreshHello();
+    await until(() => a.hub.devices().find((d) => d.id === "device-bbb-0002")?.dispatch?.viewT3 === true, "A 看到 B 开放了 T3");
+    await until(() => quick.hub.devices().find((d) => d.id === "device-bbb-0002")?.dispatch?.viewT3 === true, "C 看到 B 开放了 T3");
+    const get = (session: Awaited<ReturnType<DispatchHub["t3Tunnel"]>>, path: string) => session.fetch(path, { method: "GET", headers: [] });
+
+    // 闪断后同一条连接连回来：断开期间发的请求连回来后送达，会话不重建
+    const session = await a.hub.t3Tunnel("device-bbb-0002");
+    expect(await (await get(session, "/before")).text()).toBe("B 的 T3：/before");
+    a.hub.attach(null);
+    const during = get(session, "/during");
+    await Bun.sleep(50);
+    a.hub.attach(a.client);
+    expect(await (await during).text()).toBe("B 的 T3：/during");
+    expect(await a.hub.t3Tunnel("device-bbb-0002")).toBe(session);
+
+    // 换成另一条连接（切换中转）：旧会话立刻关闭
+    a.hub.attach(null);
+    a.hub.attach({ request: (op, params) => a.client.request(op, params) });
+    await expect(get(session, "/stale")).rejects.toThrow("隧道已关闭");
+    const fresh = await a.hub.t3Tunnel("device-bbb-0002");
+    expect(fresh).not.toBe(session);
+    expect(await (await get(fresh, "/fresh")).text()).toBe("B 的 T3：/fresh");
+
+    // 断开太久：攒着的请求到时失败，保留期过了会话关闭，连回来重新握手
+    const short = await quick.hub.t3Tunnel("device-bbb-0002");
+    expect(await (await get(short, "/c")).text()).toBe("B 的 T3：/c");
+    quick.hub.attach(null);
+    const heldStarted = Date.now();
+    await expect(get(short, "/held")).rejects.toThrow();
+    expect(Date.now() - heldStarted).toBeLessThan(2_000);
+    await Bun.sleep(400);
+    quick.hub.attach(quick.client);
+    const reopened = await quick.hub.t3Tunnel("device-bbb-0002");
+    expect(reopened).not.toBe(short);
+    expect(await (await get(reopened, "/again")).text()).toBe("B 的 T3：/again");
   }, 30_000);
 });

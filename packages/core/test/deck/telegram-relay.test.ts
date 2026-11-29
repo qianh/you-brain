@@ -639,7 +639,7 @@ describe("TelegramRelayClient 扩展与入网", () => {
 });
 
 describe("TelegramRelayClient 睡眠唤醒", () => {
-  function harness(options: { retryMs: number[]; refuseFirst?: boolean; answerPing: boolean }) {
+  function harness(options: { retryMs: number[]; refuseFirst?: boolean; answerPing: boolean; network?: () => string }) {
     const sockets: FakeSocket[] = [];
     const connections: string[] = [];
     const client = new TelegramRelayClient({
@@ -652,6 +652,7 @@ describe("TelegramRelayClient 睡眠唤醒", () => {
       wakeCheckMs: 20,
       wakeDriftMs: 100,
       wakeProbeMs: 40,
+      ...(options.network ? { networkFingerprint: options.network } : {}),
       onState: () => undefined,
       onMessage: () => undefined,
       onConnection: (status) => connections.push(status),
@@ -700,6 +701,18 @@ describe("TelegramRelayClient 睡眠唤醒", () => {
     expect(alive.sockets).toHaveLength(1);
     expect(alive.sockets[0]!.readyState).toBe(1);
     alive.client.stop();
+  });
+
+  it("不睡眠只换网络（本机地址变了）：同样探测，没回音就重连", async () => {
+    let network = "en0/192.168.1.5";
+    const moved = harness({ retryMs: [5], answerPing: false, network: () => network });
+    moved.client.start();
+    await until(() => moved.connections.at(-1) === "ok", "connected");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(moved.sockets).toHaveLength(1);
+    network = "en0/10.0.0.8";
+    await until(() => moved.sockets.length === 2, "dead link replaced after network change");
+    moved.client.stop();
   });
 });
 

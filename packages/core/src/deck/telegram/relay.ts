@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import type { TelegramMessage } from "./api.js";
 
 /**
@@ -116,6 +117,8 @@ export interface TelegramRelayClientOptions {
   wakeDriftMs?: number;
   /** 唤醒后发探测 ping，这么久没回音就立刻重连。 */
   wakeProbeMs?: number;
+  /** 本机网络地址的指纹；和上次检查不同（换了 Wi-Fi、插拔网线）就按唤醒处理。测试用。 */
+  networkFingerprint?: () => string;
 }
 
 /** 中转给路由设备的候选：最近推送过的一条提醒。 */
@@ -135,6 +138,21 @@ const DEFAULT_WAKE_CHECK_MS = 5_000;
 const DEFAULT_WAKE_DRIFT_MS = 15_000;
 const DEFAULT_WAKE_PROBE_MS = 5_000;
 const OPEN = 1;
+
+/** 所有非回环网卡的地址拼成的指纹；拿不到时返回空串（不触发）。 */
+function defaultNetworkFingerprint(): string {
+  try {
+    const parts: string[] = [];
+    for (const [name, list] of Object.entries(networkInterfaces())) {
+      for (const item of list ?? []) {
+        if (!item.internal) parts.push(`${name}/${item.address}`);
+      }
+    }
+    return parts.sort().join(",");
+  } catch {
+    return "";
+  }
+}
 
 /** 用户填的地址：`https://xxx.workers.dev`（末尾斜杠可有可无）。 */
 /** 回环地址的中转只有本机连得上，不能写进云盘给别的设备用。 */
@@ -323,19 +341,24 @@ export class TelegramRelayClient {
 
   /**
    * 睡眠期间计时器不走：醒来时退避等待可能还剩一分钟，已开的连接也多半已失效却要等心跳超时才发现。
-   * 用一个短周期计时器的「时间跳变」判断刚唤醒：在等重试就立即重连并清零退避；连接开着就发探测 ping，
-   * 短时间没回音直接重连。
+   * 用一个短周期计时器的「时间跳变」判断刚唤醒；不睡眠只换网络（换 Wi-Fi、插拔网线）时看本机地址变没变。
+   * 两种情况都是：在等重试就立即重连并清零退避；连接开着就发探测 ping，短时间没回音直接重连。
    */
   #watchWake(): void {
     if (this.#wake !== null) clearInterval(this.#wake);
     const every = this.#options.wakeCheckMs ?? DEFAULT_WAKE_CHECK_MS;
     const drift = this.#options.wakeDriftMs ?? DEFAULT_WAKE_DRIFT_MS;
+    const fingerprint = this.#options.networkFingerprint ?? defaultNetworkFingerprint;
     let last = Date.now();
+    let network = fingerprint();
     this.#wake = setInterval(() => {
       const now = Date.now();
       const jumped = now - last - every > drift;
       last = now;
-      if (jumped && !this.#stopped) this.#woke();
+      const current = fingerprint();
+      const moved = current !== network;
+      network = current;
+      if ((jumped || moved) && !this.#stopped) this.#woke();
     }, every);
     (this.#wake as { unref?: () => void }).unref?.();
   }
