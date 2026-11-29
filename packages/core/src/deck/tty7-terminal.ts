@@ -12,6 +12,11 @@ export interface TerminalSize {
 export interface Tty7TerminalEvents {
   ready(): void;
   /**
+   * 历史回放（帧 2）生成时的原始终端尺寸（Observe 阶段第一条尺寸帧，区别于 LeaseTake 后的新尺寸），
+   * 客户端可据此判断回放是否来自不同宽度的设备，从而自适应裁剪/吸收 SIGWINCH 重绘。
+   */
+  replaySize?(size: TerminalSize): void;
+  /**
    * 初始历史回放（帧 2）已经推送完毕（即使当前会话静止尚无新实时输出也会触发），
    * 客户端可据此 0 延迟结束首屏遮罩并停在最底部。
    */
@@ -285,6 +290,7 @@ export function openTty7Terminal(options: {
   let live = false;
   let replayDone = false;
   let replayChunks: Buffer[] = [];
+  let firstReplaySize: TerminalSize | null = null;
   let pendingReplaySize: TerminalSize | null = null;
   let replayTimer: ReturnType<typeof setTimeout> | undefined;
   let writing = false;
@@ -302,6 +308,11 @@ export function openTty7Terminal(options: {
     replayDone = true;
     clearTimeout(replayTimer);
     replayTimer = undefined;
+    if (firstReplaySize !== null) {
+      const originSize = firstReplaySize;
+      firstReplaySize = null;
+      events.replaySize?.(originSize);
+    }
     if (pendingReplaySize !== null) {
       const finalSize = pendingReplaySize;
       pendingReplaySize = null;
@@ -328,6 +339,7 @@ export function openTty7Terminal(options: {
     clearTimeout(replayTimer);
     replayTimer = undefined;
     replayChunks = [];
+    firstReplaySize = null;
     pendingReplaySize = null;
     queue = [];
     writer?.destroy();
@@ -426,7 +438,8 @@ export function openTty7Terminal(options: {
             if (replayDone) {
               events.size(next);
             } else {
-              // Observe 回放里夹杂着多条历史尺寸帧，聚合阶段只保留最新一条，避免把客户端缩回旧半屏尺寸。
+              // 保留首条 Observe 原始尺寸（回放字节的真实排版宽度），同时聚合最新一条作为 LeaseTake 后的最终尺寸。
+              if (firstReplaySize === null) firstReplaySize = next;
               pendingReplaySize = next;
               armReplayFlush();
             }

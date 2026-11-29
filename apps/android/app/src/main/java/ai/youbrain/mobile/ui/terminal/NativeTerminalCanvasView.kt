@@ -70,8 +70,72 @@ class NativeTerminalCanvasView(
     var onFontSizeSpChanged: ((Float) -> Unit)? = null
     var onScrolledUpChanged: ((Boolean) -> Unit)? = null
     var onLongPressMenu: (() -> Unit)? = null
+    /** 长按画布时返回按住位置的单行文本与可见链接，供快捷复制单行/打开链接。 */
+    var onLongPressContext: ((rowText: String, urls: List<String>) -> Unit)? = null
+    /** 单击命中终端输出中的 http(s) 链接时直接回调打开。 */
+    var onOpenUrl: ((String) -> Unit)? = null
+    /** 工具栏 Ctrl 修饰开关状态同步（发出一次 Ctrl+字母 后自动复位）。 */
+    var onCtrlArmedChanged: ((Boolean) -> Unit)? = null
     /** 输入法直接粘贴图片/截图（如系统或第三方输入法剪贴板贴图）时触发。 */
     var onCommitImageUri: ((uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit)? = null
+
+    private var ctrlArmed: Boolean = false
+
+    fun setCtrlArmed(armed: Boolean) {
+        ctrlArmed = armed
+    }
+
+    fun currentGridSize(): TerminalGridSize? = computeGridSize(width, height) ?: lastMeasuredGrid
+
+    companion object {
+        private val HTTP_URL_REGEX = Regex("""https?://[^\s<>"'`\u3000\uFF00-\uFFEF\u4E00-\u9FFF]+""")
+        private const val TRAILING_URL_PUNCT = ".,;:!?)'\"`]}】）》」』、。，；：！？"
+
+        internal fun extractHttpUrls(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            val out = LinkedHashSet<String>()
+            for (match in HTTP_URL_REGEX.findAll(text)) {
+                val cleaned = cleanUrlCandidate(match.value)
+                if (cleaned.length > 8) out.add(cleaned)
+            }
+            return out.toList()
+        }
+
+        private fun cleanUrlCandidate(raw: String): String {
+            var end = raw.length
+            while (end > 0) {
+                val ch = raw[end - 1]
+                if (ch == ')') {
+                    val opens = raw.substring(0, end).count { it == '(' }
+                    val closes = raw.substring(0, end).count { it == ')' }
+                    if (closes > opens) {
+                        end -= 1
+                        continue
+                    }
+                    break
+                }
+                if (ch in TRAILING_URL_PUNCT) {
+                    end -= 1
+                } else {
+                    break
+                }
+            }
+            return raw.substring(0, end)
+        }
+
+        internal fun mapCtrlCharToByte(ch: Char): Byte? = when (ch) {
+            in 'a'..'z' -> (ch.code - 'a'.code + 1).toByte()
+            in 'A'..'Z' -> (ch.code - 'A'.code + 1).toByte()
+            '@', ' ' -> 0x00
+            '[' -> 0x1B
+            '\\' -> 0x1C
+            ']' -> 0x1D
+            '^' -> 0x1E
+            '_' -> 0x1F
+            '?' -> 0x7F
+            else -> null
+        }
+    }
 
     private var fontSizeSp: Float = 10.5f
     private var widthMode: TerminalWidthMode = TerminalWidthMode.FIT
@@ -159,13 +223,32 @@ class NativeTerminalCanvasView(
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                // 仅在纯单击（无滑动/缩放/长按）时唤起软键盘，直接在终端原输入框输入。
+                // 1. 优先识别点击 http(s) 链接直接打开
+                val tappedUrl = findUrlAtTouch(e.x, e.y)
+                if (tappedUrl != null) {
+                    onOpenUrl?.invoke(tappedUrl)
+                    return true
+                }
+                // 2. 向上翻阅历史期间防误触：不强行拉回底部弹键盘（点底栏「键盘」或「回到底部」即可恢复输入）
+                if (scrollRowOffset > 0) {
+                    return true
+                }
+                // 3. 在底部纯单击时唤起软键盘，直接在终端原输入框输入
                 showSoftKeyboard()
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
-                onLongPressMenu?.invoke()
+                val rowText = extractRowTextAtY(e.y).trim()
+                val urls = LinkedHashSet<String>()
+                urls.addAll(extractHttpUrls(rowText))
+                session?.copyVisibleScreen()?.let { urls.addAll(extractHttpUrls(it)) }
+                val cb = onLongPressContext
+                if (cb != null) {
+                    cb(rowText, urls.toList())
+                } else {
+                    onLongPressMenu?.invoke()
+                }
             }
 
             override fun onScroll(
@@ -174,7 +257,39 @@ class NativeTerminalCanvasView(
                 distanceX: Float,
                 distanceY: Float,
             ): Boolean {
-                // 纵向：手指向下拉（distanceY < 0）增加 scrollRowOffset 查看历史。
+                val s = session
+                val isAltScreen = s?.withEmulator { it.isAlternateBufferActive } == true
+                if (isAltScreen && s != null) {
+                    // 备用屏全屏 TUI（vim / less / htop / tmux / Codex 等）将手指上下滑动转为滚轮或方向键。
+                    verticalRemainderPx -= distanceY
+                    val rowHeight = max(1, fontLineSpacing).toFloat()
+                    val deltaRows = (verticalRemainderPx / rowHeight).toInt()
+                    if (deltaRows != 0) {
+                        verticalRemainderPx -= deltaRows * rowHeight
+                        val steps = min(6, kotlin.math.abs(deltaRows))
+                        // deltaRows > 0 表示手指向下拉（查看上方内容 -> 向上滚/按上方向键）
+                        val scrollUp = deltaRows > 0
+                        if (s.isSgrMouseTrackingEnabled()) {
+                            val col = ((e2.x - padH + scrollXPx) / max(1f, fontWidth)).toInt().coerceAtLeast(0) + 1
+                            val row = ((e2.y - padV) / rowHeight).toInt().coerceAtLeast(0) + 1
+                            val btn = if (scrollUp) 64 else 65
+                            val seq = "\u001b[<$btn;$col;${row}M".repeat(steps)
+                            s.sendBytes(seq.toByteArray(Charsets.US_ASCII))
+                        } else {
+                            val appCursor = s.withEmulator { it.isCursorKeysApplicationMode }
+                            val arrow = when {
+                                scrollUp && appCursor -> "\u001bOA"
+                                scrollUp -> "\u001b[A"
+                                appCursor -> "\u001bOB"
+                                else -> "\u001b[B"
+                            }
+                            s.sendBytes(arrow.repeat(steps).toByteArray(Charsets.US_ASCII))
+                        }
+                    }
+                    return true
+                }
+
+                // 主屏纵向：手指向下拉（distanceY < 0）增加 scrollRowOffset 查看历史。
                 verticalRemainderPx -= distanceY
                 val rowHeight = max(1, fontLineSpacing).toFloat()
                 val deltaRows = (verticalRemainderPx / rowHeight).toInt()
@@ -477,6 +592,58 @@ class NativeTerminalCanvasView(
         }
     }
 
+    private fun extractRowTextAtY(y: Float): String {
+        val s = session ?: return ""
+        val screenRow = ((y - padV) / max(1, fontLineSpacing).toFloat()).toInt()
+        return s.withEmulator { em ->
+            val rows = em.mRows
+            val cols = em.mColumns
+            if (rows <= 0 || cols <= 0 || screenRow !in 0 until rows) return@withEmulator ""
+            val screen = em.screen
+            val liveTranscript = if (em.isAlternateBufferActive) 0 else screen.activeTranscriptRows
+            val earlierWrapped = getWrappedEarlierLines(cols)
+            val totalScrollRows = liveTranscript + earlierWrapped.size
+            val clampedOffset = scrollRowOffset.coerceIn(0, totalScrollRows)
+            val externalRow = -clampedOffset + screenRow
+            if (externalRow < -liveTranscript) {
+                val earlierIdx = earlierWrapped.size + (externalRow + liveTranscript)
+                return@withEmulator earlierWrapped.getOrNull(earlierIdx).orEmpty()
+            }
+            screen.getSelectedText(0, externalRow, cols - 1, externalRow, true, true).orEmpty()
+        }
+    }
+
+    private fun findUrlAtTouch(x: Float, y: Float): String? {
+        val rowText = extractRowTextAtY(y)
+        if (!rowText.contains("http://") && !rowText.contains("https://")) return null
+        val tappedCol = ((x - padH + scrollXPx) / max(1f, fontWidth)).toInt()
+        if (tappedCol < 0) return null
+        for (match in HTTP_URL_REGEX.findAll(rowText)) {
+            val cleaned = cleanUrlCandidate(match.value)
+            if (cleaned.length <= 8) continue
+            val startCol = displayColumnsBefore(rowText, match.range.first)
+            val endCol = startCol + displayColumnsOf(cleaned)
+            if (tappedCol in (startCol - 1)..(endCol + 1)) {
+                return cleaned
+            }
+        }
+        return null
+    }
+
+    private fun displayColumnsBefore(text: String, endIndex: Int): Int {
+        var cols = 0
+        var i = 0
+        val limit = min(text.length, endIndex)
+        while (i < limit) {
+            val cp = text.codePointAt(i)
+            cols += max(1, WcWidth.width(cp))
+            i += Character.charCount(cp)
+        }
+        return cols
+    }
+
+    private fun displayColumnsOf(text: String): Int = displayColumnsBefore(text, text.length)
+
     private fun maxHorizontalScrollPx(): Float {
         val s = session ?: return 0f
         val cols = s.withEmulator { it.mColumns }
@@ -523,12 +690,25 @@ class NativeTerminalCanvasView(
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
         outAttrs.contentMimeTypes = arrayOf("image/png", "image/jpeg", "image/webp", "image/gif", "image/*")
         return object : BaseInputConnection(this, true) {
+            private var batchEditDepth = 0
+            private var needsSelectionSync = false
+
             private fun updateComposingPreview(ed: Editable?) {
                 val next = ed?.toString().orEmpty()
                 if (next != composingPreview) {
                     composingPreview = next
                     invalidate()
                 }
+            }
+
+            private fun notifySelectionResetIfIdle() {
+                if (batchEditDepth > 0) {
+                    needsSelectionSync = true
+                    return
+                }
+                needsSelectionSync = false
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.updateSelection(this@NativeTerminalCanvasView, 0, 0, -1, -1)
             }
 
             private fun syncEmptyEditable(ed: Editable) {
@@ -538,8 +718,21 @@ class NativeTerminalCanvasView(
                     composingPreview = ""
                     invalidate()
                 }
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.updateSelection(this@NativeTerminalCanvasView, 0, 0, -1, -1)
+                notifySelectionResetIfIdle()
+            }
+
+            override fun beginBatchEdit(): Boolean {
+                batchEditDepth += 1
+                return super.beginBatchEdit()
+            }
+
+            override fun endBatchEdit(): Boolean {
+                val ok = super.endBatchEdit()
+                if (batchEditDepth > 0) batchEditDepth -= 1
+                if (batchEditDepth == 0 && needsSelectionSync) {
+                    notifySelectionResetIfIdle()
+                }
+                return ok
             }
 
             private fun flushEditableToTerminal(ed: Editable) {
@@ -661,6 +854,16 @@ class NativeTerminalCanvasView(
 
     private fun sendCommittedText(raw: String) {
         if (raw.isEmpty()) return
+        if (ctrlArmed && raw.length == 1) {
+            val ctrlByte = mapCtrlCharToByte(raw[0])
+            if (ctrlByte != null) {
+                ctrlArmed = false
+                onCtrlArmedChanged?.invoke(false)
+                session?.sendBytes(byteArrayOf(ctrlByte))
+                scrollToBottom()
+                return
+            }
+        }
         val normalized = raw.replace("\r\n", "\r").replace("\n", "\r")
         session?.sendBytes(normalized.toByteArray(Charsets.UTF_8))
         scrollToBottom()
@@ -676,18 +879,33 @@ class NativeTerminalCanvasView(
         val appCursor = s.withEmulator { it.isCursorKeysApplicationMode }
         val appKeypad = s.withEmulator { it.isKeypadApplicationMode }
         var keyMod = 0
-        if (event.isCtrlPressed) keyMod = keyMod or KeyHandler.KEYMOD_CTRL
+        val useArmedCtrl = ctrlArmed
+        if (event.isCtrlPressed || useArmedCtrl) keyMod = keyMod or KeyHandler.KEYMOD_CTRL
         if (event.isAltPressed) keyMod = keyMod or KeyHandler.KEYMOD_ALT
         if (event.isShiftPressed) keyMod = keyMod or KeyHandler.KEYMOD_SHIFT
 
         val mapped = KeyHandler.getCode(keyCode, keyMod, appCursor, appKeypad)
         if (mapped != null) {
+            if (useArmedCtrl) {
+                ctrlArmed = false
+                onCtrlArmedChanged?.invoke(false)
+            }
             s.sendBytes(mapped.toByteArray(Charsets.UTF_8))
             scrollToBottom()
             return true
         }
         val unicode = event.unicodeChar
         if (unicode != 0) {
+            if (useArmedCtrl) {
+                val ctrlByte = mapCtrlCharToByte(unicode.toChar())
+                if (ctrlByte != null) {
+                    ctrlArmed = false
+                    onCtrlArmedChanged?.invoke(false)
+                    s.sendBytes(byteArrayOf(ctrlByte))
+                    scrollToBottom()
+                    return true
+                }
+            }
             val str = String(Character.toChars(unicode))
             s.sendBytes(str.toByteArray(Charsets.UTF_8))
             scrollToBottom()

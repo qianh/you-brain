@@ -867,6 +867,7 @@ export class TunnelHost {
           request.size,
           {
             ready: () => sendControl({ type: "ready" }),
+            replaySize: (size) => sendControl({ type: "replaySize", size }),
             replayEnd: () => sendControl({ type: "replayEnd" }),
             live: () => sendControl({ type: "live" }),
             output(bytes) {

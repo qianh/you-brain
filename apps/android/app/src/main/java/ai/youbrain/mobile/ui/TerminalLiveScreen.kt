@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -62,6 +64,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import ai.youbrain.mobile.data.ActiveTerminalTarget
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.net.UBrainRepository
@@ -95,10 +100,17 @@ private val QUICK_TERM_KEYS = listOf(
     QuickTermKey("↓", byteArrayOf(0x1B, '['.code.toByte(), 'B'.code.toByte())),
     QuickTermKey("←", byteArrayOf(0x1B, '['.code.toByte(), 'D'.code.toByte())),
     QuickTermKey("→", byteArrayOf(0x1B, '['.code.toByte(), 'C'.code.toByte())),
+    // 换行不提交（Ctrl+J / LF，Claude Code / Codex / Shell 通用换行）
+    QuickTermKey("换行", byteArrayOf(0x0A)),
+    QuickTermKey("↵", byteArrayOf(0x0D)),
     QuickTermKey("Ctrl+D", byteArrayOf(0x04)),
     QuickTermKey("Ctrl+L", byteArrayOf(0x0C)),
-    QuickTermKey("↵", byteArrayOf(0x0D)),
 )
+
+private const val TERM_PREFS_NAME = "terminal_prefs"
+private const val KEY_FONT_COMPACT = "font_sp_compact"
+private const val KEY_FONT_WIDE = "font_sp_wide"
+private const val KEY_WIDTH_MODE = "width_mode"
 
 // 终端界面与桌面端 tty7 对齐，始终保持深色终端外观，避免电脑端深色 TrueColor 输出在白底上错乱。
 private val TermCanvasBg = Color(NativeTerminalSession.DARK_BG)
@@ -123,13 +135,29 @@ fun TerminalLiveScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val iosColors = IosTheme.colors
     val scope = rememberCoroutineScope()
+    val termPrefs = remember { context.getSharedPreferences(TERM_PREFS_NAME, Context.MODE_PRIVATE) }
+    val isCompactScreen = LocalConfiguration.current.screenWidthDp < 540
 
-    var fontSizeSp by remember { mutableFloatStateOf(10.5f) }
-    var widthMode by remember { mutableStateOf(TerminalWidthMode.FIT) }
+    fun loadSavedFontSp(compact: Boolean): Float {
+        val key = if (compact) KEY_FONT_COMPACT else KEY_FONT_WIDE
+        val fallback = if (compact) 10.5f else 11.0f
+        return termPrefs.getFloat(key, fallback).coerceIn(8.5f, 20f)
+    }
+
+    var fontSizeSp by remember { mutableFloatStateOf(loadSavedFontSp(isCompactScreen)) }
+    var widthMode by remember {
+        val savedName = termPrefs.getString(KEY_WIDTH_MODE, null)
+        val initial = TerminalWidthMode.entries.firstOrNull { it.name == savedName } ?: TerminalWidthMode.FIT
+        mutableStateOf(initial)
+    }
     var isScrolledUp by remember { mutableStateOf(false) }
+    var ctrlArmed by remember { mutableStateOf(false) }
     var showCopyMenu by remember { mutableStateOf(false) }
+    var longPressRowText by remember { mutableStateOf("") }
+    var longPressUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var copyToast by remember { mutableStateOf<String?>(null) }
     var uploadingImages by remember { mutableStateOf(false) }
 
@@ -141,6 +169,28 @@ fun TerminalLiveScreen(
     var startedSessionKey by remember(target.deviceId, target.pane) { mutableStateOf(false) }
 
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    // 折叠屏在紧凑态与展开态之间切换时，自动加载对应形态记住的舒适字号。
+    LaunchedEffect(isCompactScreen) {
+        val nextSp = loadSavedFontSp(isCompactScreen)
+        if (kotlin.math.abs(nextSp - fontSizeSp) >= 0.05f) {
+            fontSizeSp = nextSp
+            canvasViewRef?.setFontSizeSp(nextSp, notify = false)
+        }
+    }
+
+    // App 从后台切回前台（ON_RESUME）时主动校验并恢复终端连接。
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                sessionRef?.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     // 进入深色全屏终端时切换状态栏与导航栏为深色样式，离开时恢复主界面配色。
     DisposableEffect(view, iosColors.isDark) {
@@ -204,10 +254,19 @@ fun TerminalLiveScreen(
         }
     }
 
-    LaunchedEffect(copyToast) {
-        if (copyToast != null) {
+    LaunchedEffect(copyToast, uploadingImages) {
+        // 图片上传进行中时不提前清除“正在上传图片…”提示，上传结束后再定时消失。
+        if (copyToast != null && !uploadingImages) {
             delay(1_800L)
             copyToast = null
+        }
+    }
+
+    // 切换不同终端会话（例如从通知直跳新 pane）时，若画布已测量过尺寸则立即启动新会话，防止永久转圈。
+    LaunchedEffect(target.deviceId, target.pane) {
+        val grid = canvasViewRef?.currentGridSize()
+        if (grid != null && !startedSessionKey) {
+            ensureSessionStarted(grid)
         }
     }
 
@@ -217,9 +276,22 @@ fun TerminalLiveScreen(
             repository.setTty7ViewingAsync(target.deviceId, null)
             canvasViewRef?.hideSoftKeyboard()
             canvasViewRef?.session = null
-            canvasViewRef = null
             sessionRef?.close()
             sessionRef = null
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        val ok = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.isSuccess
+        if (!ok) {
+            copyToast = "无法打开链接，已复制到剪贴板"
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("链接", url))
         }
     }
 
@@ -280,7 +352,7 @@ fun TerminalLiveScreen(
                 }
                 if (remotePaths.isNotEmpty()) {
                     val payload = remotePaths.joinToString(" ") + " "
-                    sessionRef?.sendText(payload, sendEnter = false)
+                    sessionRef?.sendPaste(payload)
                     canvasViewRef?.scrollToBottom()
                     copyToast = if (firstError != null) {
                         "已插入 ${remotePaths.size} 张图片（部分失败：$firstError）"
@@ -332,14 +404,20 @@ fun TerminalLiveScreen(
             copyToast = "剪贴板为空"
             return
         }
-        sessionRef?.sendText(text, sendEnter = false)
+        sessionRef?.sendPaste(text)
         canvasViewRef?.scrollToBottom()
+    }
+
+    fun saveFontSp(sp: Float) {
+        val key = if (isCompactScreen) KEY_FONT_COMPACT else KEY_FONT_WIDE
+        termPrefs.edit().putFloat(key, sp).apply()
     }
 
     fun adjustFont(delta: Float) {
         val next = (fontSizeSp + delta).coerceIn(8.5f, 20f)
         if (kotlin.math.abs(next - fontSizeSp) < 0.05f) return
         fontSizeSp = next
+        saveFontSp(next)
         canvasViewRef?.setFontSizeSp(next, notify = false)
     }
 
@@ -347,6 +425,7 @@ fun TerminalLiveScreen(
         val modes = TerminalWidthMode.entries
         val next = modes[(modes.indexOf(widthMode) + 1) % modes.size]
         widthMode = next
+        termPrefs.edit().putString(KEY_WIDTH_MODE, next.name).apply()
         canvasViewRef?.setWidthMode(next)
     }
 
@@ -634,11 +713,27 @@ fun TerminalLiveScreen(
                         }
                         onFontSizeSpChanged = { nextSp ->
                             fontSizeSp = nextSp
+                            saveFontSp(nextSp)
                         }
                         onScrolledUpChanged = { scrolledUp ->
                             isScrolledUp = scrolledUp
                         }
+                        onOpenUrl = { url ->
+                            openExternalUrl(url)
+                        }
+                        onCtrlArmedChanged = { armed ->
+                            ctrlArmed = armed
+                        }
+                        onLongPressContext = { rowText, urls ->
+                            longPressRowText = rowText
+                            longPressUrls = urls
+                            showCopyMenu = true
+                        }
                         onLongPressMenu = {
+                            longPressRowText = ""
+                            longPressUrls = NativeTerminalCanvasView.extractHttpUrls(
+                                sessionRef?.copyVisibleScreen().orEmpty(),
+                            )
                             showCopyMenu = true
                         }
                         onCommitImageUri = { uri, mimeHint, releasePermission ->
@@ -684,20 +779,45 @@ fun TerminalLiveScreen(
                 }
             }
 
-            if (snapshot.revealed && isScrolledUp && snapshot.earlierHistoryLoading) {
-                Box(
+            // 顶部居中提示胶囊统一垂直排布，避免“加载更早历史”与操作 Toast 相互重叠。
+            val showLoadingHistory = snapshot.revealed && isScrolledUp && snapshot.earlierHistoryLoading
+            if (showLoadingHistory || copyToast != null) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                        .clip(CircleShape)
-                        .background(TermChromeBg.copy(alpha = 0.92f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                        .padding(top = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "正在加载更早历史…",
-                        fontSize = 11.5.sp,
-                        color = TermSecondaryText,
-                    )
+                    if (showLoadingHistory) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(TermChromeBg.copy(alpha = 0.92f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "正在加载更早历史…",
+                                fontSize = 11.5.sp,
+                                color = TermSecondaryText,
+                            )
+                        }
+                    }
+                    copyToast?.let { tip ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.82f))
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = tip,
+                                fontSize = 12.5.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -719,27 +839,9 @@ fun TerminalLiveScreen(
                     )
                 }
             }
-
-            copyToast?.let { tip ->
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.82f))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = tip,
-                        fontSize = 12.5.sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
         }
 
-        // 底部单行终端快捷键条（不仿造输入框；点击终端画面或「键盘」按钮直接调起系统输入法写入终端原始输入框）
+        // 底部单行终端工具栏：折叠态首屏直接露出最高频的「键盘 / 图片 / 粘贴 / Ctrl / Esc」，其余快捷键向右顺滑展开。
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -785,29 +887,6 @@ fun TerminalLiveScreen(
                     )
                 }
 
-                QUICK_TERM_KEYS.forEach { key ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (key.accent) TermRed.copy(alpha = 0.2f) else TermPillBg)
-                            .clickable {
-                                sessionRef?.sendBytes(key.bytes)
-                                canvasViewRef?.scrollToBottom()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = key.label,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = if (key.accent) TermRed else TermPrimaryText,
-                            softWrap = false,
-                        )
-                    }
-                }
-
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
@@ -846,11 +925,70 @@ fun TerminalLiveScreen(
                     )
                 }
 
+                // 单次 Ctrl 修饰键：点亮后再在键盘敲任意字母即可发送 Ctrl+<字母>（如 Ctrl+U/R/A/E/Z）并自动复位
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (ctrlArmed) TermBlue else TermPillBg)
+                        .clickable {
+                            val next = !ctrlArmed
+                            ctrlArmed = next
+                            canvasViewRef?.setCtrlArmed(next)
+                            if (next && !isImeVisible) {
+                                canvasViewRef?.showSoftKeyboard()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Ctrl",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (ctrlArmed) FontWeight.Bold else FontWeight.Medium,
+                        color = if (ctrlArmed) Color.White else TermPrimaryText,
+                        softWrap = false,
+                    )
+                }
+
+                QUICK_TERM_KEYS.forEach { key ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (key.accent) TermRed.copy(alpha = 0.2f) else TermPillBg)
+                            .clickable {
+                                if (ctrlArmed) {
+                                    ctrlArmed = false
+                                    canvasViewRef?.setCtrlArmed(false)
+                                }
+                                sessionRef?.sendBytes(key.bytes)
+                                canvasViewRef?.scrollToBottom()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = key.label,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            color = if (key.accent) TermRed else TermPrimaryText,
+                            softWrap = false,
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
                         .background(TermPillBg)
-                        .clickable { showCopyMenu = true }
+                        .clickable {
+                            longPressRowText = ""
+                            longPressUrls = NativeTerminalCanvasView.extractHttpUrls(
+                                sessionRef?.copyVisibleScreen().orEmpty(),
+                            )
+                            showCopyMenu = true
+                        }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -868,7 +1006,7 @@ fun TerminalLiveScreen(
 
     if (showCopyMenu) {
         IosModalSheet(
-            title = "复制终端输出",
+            title = "终端快捷操作",
             onDismiss = { showCopyMenu = false },
             confirmText = "复制当前屏幕",
             onConfirm = {
@@ -881,12 +1019,92 @@ fun TerminalLiveScreen(
                 copyToClipboard("最近终端输出", sessionRef?.copyRecentOutput(200).orEmpty())
             },
         ) {
-            Text(
-                text = "长按终端画布或点击底部「复制」按钮可随时复制当前屏幕或最近历史输出。",
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                color = iosColors.secondaryLabel,
-            )
+            if (longPressRowText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iosColors.tertiaryFill)
+                        .clickable {
+                            val line = longPressRowText
+                            showCopyMenu = false
+                            copyToClipboard("所选行", line)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "复制所选行",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = iosColors.blue,
+                        )
+                        Text(
+                            text = longPressRowText,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = iosColors.label,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (longPressUrls.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "识别到的链接（点击打开）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = iosColors.secondaryLabel,
+                    )
+                    longPressUrls.take(4).forEach { url ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(iosColors.tertiaryFill)
+                                .clickable {
+                                    showCopyMenu = false
+                                    openExternalUrl(url)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = url,
+                                fontSize = 12.sp,
+                                color = iosColors.blue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "复制",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = iosColors.secondaryLabel,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        showCopyMenu = false
+                                        copyToClipboard("链接", url)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (longPressRowText.isBlank() && longPressUrls.isEmpty()) {
+                Text(
+                    text = "单击终端中的链接可直接打开；长按任意行可复制该行、打开链接，或复制整屏/最近历史输出。",
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = iosColors.secondaryLabel,
+                )
+            }
         }
     }
 }

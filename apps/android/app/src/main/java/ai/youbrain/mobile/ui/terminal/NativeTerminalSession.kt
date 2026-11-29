@@ -52,22 +52,104 @@ data class TerminalSessionSnapshot(
 )
 
 /**
- * 流式过滤 Termux v0.118.1 不支持的 Kitty 键盘协议私有 CSI 序列（CSI [<=>?] ... u）：
- * Termux v0.118.1 不认识 `<` / `=` 前缀，遇到 `\x1b[<u` 会在 `<` 处中止转义并把尾巴 `u` 当成普通字符画在光标处。
- * 支持跨分包边界的状态机过滤，标准 CSI（含无前缀的 `CSI u` 恢复光标、`CSI ? 1049 h` 等）原样透传。
+ * 流式终端输出净化器（支持任意分包边界）：
+ * 1. 过滤 Termux v0.118.1 不支持的 Kitty 键盘协议私有 CSI 序列（CSI [<=>?] ... u），
+ *    避免 `<` / `=` 前缀中止转义导致尾巴 `u` 被画进输入框；标准 CSI（含 `CSI u`、`CSI ? 1049 h`）原样透传。
+ * 2. 当 `maxRuleCols > 0` 时，将连续超过当前设备列宽的纯水平分隔线（`─` / `━` / `═`）自适应截齐为 `maxRuleCols`，
+ *    彻底杜绝电脑宽屏（如 233 列）的分隔线在手机/折叠屏（52~116 列）折成 2~4 条堆叠横线并挤坏 `> ` 输入框；
+ *    表格内的短横线段被 `┌┬┐├┼┤└┴┘` 自然打断重置，不受影响。
  */
 internal class KittyCsiSanitizer {
-    private enum class State { NORMAL, ESC, CSI, PRIVATE_BODY }
+    private enum class State { NORMAL, ESC, CSI, PRIVATE_BODY, UTF8_E2, UTF8_E2_94, UTF8_E2_95 }
 
     private var state = State.NORMAL
     private val pending = ByteArrayOutputStream(32)
+    private var ruleKind = 0
+    private var ruleCount = 0
+
+    /** 实时跟踪远端应用开启的 DEC 私有模式（供括号粘贴与备用屏滚轮上报使用，不依赖 Termux 内部私有字段）。 */
+    @Volatile
+    var bracketedPasteEnabled: Boolean = false
+        private set
+
+    @Volatile
+    var sgrMouseEnabled: Boolean = false
+        private set
+
+    @Volatile
+    var mouseTrackingEnabled: Boolean = false
+        private set
+
+    private fun trackDecPrivateMode(seqBytes: ByteArray, finalByte: Int) {
+        // seqBytes 形如 ESC [ ? Ps1 ; Ps2 ...，finalByte 为 'h'(开启) 或 'l'(关闭)
+        if (finalByte != 'h'.code && finalByte != 'l'.code) return
+        if (seqBytes.size < 4 || seqBytes[2].toInt() != '?'.code) return
+        val enabled = finalByte == 'h'.code
+        val params = String(seqBytes, 3, seqBytes.size - 3, Charsets.US_ASCII)
+        for (part in params.split(';')) {
+            when (part.toIntOrNull()) {
+                2004 -> bracketedPasteEnabled = enabled
+                1006 -> sgrMouseEnabled = enabled
+                1000, 1002, 1003 -> mouseTrackingEnabled = enabled
+            }
+        }
+    }
+
+    companion object {
+        /** 扫描字节流中最长的连续水平分隔线（─/━/═）字符数，用于兜底识别宽屏历史回放。 */
+        fun detectMaxRuleRun(bytes: ByteArray): Int {
+            var maxRun = 0
+            var curKind = 0
+            var curRun = 0
+            var i = 0
+            val n = bytes.size
+            while (i < n) {
+                val b0 = bytes[i].toInt() and 0xFF
+                if (b0 == 0xE2 && i + 2 < n) {
+                    val b1 = bytes[i + 1].toInt() and 0xFF
+                    val b2 = bytes[i + 2].toInt() and 0xFF
+                    val kind = when {
+                        b1 == 0x94 && b2 == 0x80 -> 1 // ─
+                        b1 == 0x94 && b2 == 0x81 -> 2 // ━
+                        b1 == 0x95 && b2 == 0x90 -> 3 // ═
+                        else -> 0
+                    }
+                    if (kind != 0) {
+                        if (kind == curKind) {
+                            curRun += 1
+                        } else {
+                            curKind = kind
+                            curRun = 1
+                        }
+                        if (curRun > maxRun) maxRun = curRun
+                        i += 3
+                        continue
+                    }
+                }
+                curKind = 0
+                curRun = 0
+                i += 1
+            }
+            return maxRun
+        }
+    }
 
     fun reset() {
         state = State.NORMAL
         pending.reset()
+        ruleKind = 0
+        ruleCount = 0
+        bracketedPasteEnabled = false
+        sgrMouseEnabled = false
+        mouseTrackingEnabled = false
     }
 
-    fun filter(input: ByteArray, offset: Int = 0, length: Int = input.size): ByteArray {
+    fun filter(
+        input: ByteArray,
+        offset: Int = 0,
+        length: Int = input.size,
+        maxRuleCols: Int = 0,
+    ): ByteArray {
         if (length <= 0) return ByteArray(0)
         val out = ByteArrayOutputStream(length)
         val end = offset + length
@@ -76,12 +158,83 @@ internal class KittyCsiSanitizer {
             val b = input[i].toInt() and 0xFF
             when (state) {
                 State.NORMAL -> {
-                    if (b == 0x1B) {
-                        state = State.ESC
-                    } else {
-                        out.write(b)
+                    when (b) {
+                        0x1B -> {
+                            ruleKind = 0
+                            ruleCount = 0
+                            state = State.ESC
+                        }
+                        0xE2 -> {
+                            state = State.UTF8_E2
+                        }
+                        else -> {
+                            ruleKind = 0
+                            ruleCount = 0
+                            out.write(b)
+                        }
                     }
                     i += 1
+                }
+                State.UTF8_E2 -> {
+                    when (b) {
+                        0x94 -> {
+                            state = State.UTF8_E2_94
+                            i += 1
+                        }
+                        0x95 -> {
+                            state = State.UTF8_E2_95
+                            i += 1
+                        }
+                        else -> {
+                            ruleKind = 0
+                            ruleCount = 0
+                            out.write(0xE2)
+                            state = State.NORMAL
+                        }
+                    }
+                }
+                State.UTF8_E2_94 -> {
+                    if (b == 0x80 || b == 0x81) {
+                        val k = if (b == 0x80) 1 else 2
+                        if (k == ruleKind) ruleCount += 1 else {
+                            ruleKind = k
+                            ruleCount = 1
+                        }
+                        if (maxRuleCols <= 0 || ruleCount <= maxRuleCols) {
+                            out.write(0xE2)
+                            out.write(0x94)
+                            out.write(b)
+                        }
+                        state = State.NORMAL
+                        i += 1
+                    } else {
+                        ruleKind = 0
+                        ruleCount = 0
+                        out.write(0xE2)
+                        out.write(0x94)
+                        state = State.NORMAL
+                    }
+                }
+                State.UTF8_E2_95 -> {
+                    if (b == 0x90) {
+                        if (ruleKind == 3) ruleCount += 1 else {
+                            ruleKind = 3
+                            ruleCount = 1
+                        }
+                        if (maxRuleCols <= 0 || ruleCount <= maxRuleCols) {
+                            out.write(0xE2)
+                            out.write(0x95)
+                            out.write(0x90)
+                        }
+                        state = State.NORMAL
+                        i += 1
+                    } else {
+                        ruleKind = 0
+                        ruleCount = 0
+                        out.write(0xE2)
+                        out.write(0x95)
+                        state = State.NORMAL
+                    }
                 }
                 State.ESC -> {
                     if (b == '['.code) {
@@ -90,7 +243,6 @@ internal class KittyCsiSanitizer {
                     } else {
                         out.write(0x1B)
                         state = State.NORMAL
-                        // 重新按 NORMAL 处理当前字节（可能是连续的 0x1B）
                     }
                 }
                 State.CSI -> {
@@ -105,7 +257,6 @@ internal class KittyCsiSanitizer {
                         out.write(0x1B)
                         out.write('['.code)
                         state = State.NORMAL
-                        // 当前字节留给 NORMAL 处理（避免吞掉紧随其后的 ESC）
                     }
                 }
                 State.PRIVATE_BODY -> {
@@ -117,8 +268,9 @@ internal class KittyCsiSanitizer {
                             // 命中 Kitty 键盘协议 CSI [<=>?] ... u：整条静默吞掉
                             pending.reset()
                         } else {
-                            // 普通私有 CSI（如 ?1049h、?25l、>c 等）：完整原样放行
+                            // 普通私有 CSI（如 ?1049h、?25l、?2004h、?1006h、>c 等）：记录模式并原样放行
                             val buf = pending.toByteArray()
+                            trackDecPrivateMode(buf, b)
                             out.write(buf, 0, buf.size)
                             out.write(b)
                             pending.reset()
@@ -375,9 +527,9 @@ class NativeTerminalSession(
         colors[TextStyle.COLOR_INDEX_CURSOR] = if (dark) DARK_CURSOR else LIGHT_CURSOR
     }
 
-    private fun appendSanitizedLocked(bytes: ByteArray) {
+    private fun appendSanitizedLocked(bytes: ByteArray, maxRuleCols: Int = if (hasLease) currentTargetSize.cols else emulator.mColumns) {
         if (bytes.isEmpty()) return
-        val clean = csiSanitizer.filter(bytes)
+        val clean = csiSanitizer.filter(bytes, maxRuleCols = maxRuleCols)
         if (clean.isNotEmpty()) {
             emulator.append(clean, clean.size)
         }
@@ -386,6 +538,35 @@ class NativeTerminalSession(
     fun <T> withEmulator(block: (TerminalEmulator) -> T): T = synchronized(lock) { block(emulator) }
 
     fun getEarlierHistoryLines(): List<String> = earlierHistoryLines
+
+    fun isBracketedPasteEnabled(): Boolean = csiSanitizer.bracketedPasteEnabled
+
+    fun isSgrMouseTrackingEnabled(): Boolean = csiSanitizer.mouseTrackingEnabled && csiSanitizer.sgrMouseEnabled
+
+    /** App 从后台切回前台（ON_RESUME）时调用：断线立刻加速重连，在线则轻发探测刷新状态。 */
+    fun onAppResumed() {
+        val wsToPing: UpstreamWs?
+        val needReconnect: Boolean
+        synchronized(lock) {
+            if (closed || snapshot.status == TerminalConnectionStatus.EXITED) return
+            if (!connected) {
+                wsToPing = null
+                needReconnect = true
+            } else {
+                wsToPing = remoteWs
+                needReconnect = false
+            }
+        }
+        if (needReconnect) {
+            autoReconnectJob?.cancel()
+            autoReconnectJob = null
+            reconnect(preserveScreen = hasEverRevealed)
+        } else if (wsToPing != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { wsToPing.sendText("""{"type":"ack","bytes":0}""") }
+            }
+        }
+    }
 
     fun setTheme(dark: Boolean) {
         val changed: Boolean
@@ -748,12 +929,23 @@ class NativeTerminalSession(
                     startTimers = true
                     startKeepaliveNow = true
                 }
+                "replaySize" -> {
+                    val szObj = obj["size"]?.jsonObject
+                    val cols = szObj?.get("cols")?.jsonPrimitive?.intOrNull
+                    val rows = szObj?.get("rows")?.jsonPrimitive?.intOrNull
+                    val cw = szObj?.get("cell_w")?.jsonPrimitive?.intOrNull ?: currentTargetSize.cellW
+                    val ch = szObj?.get("cell_h")?.jsonPrimitive?.intOrNull ?: currentTargetSize.cellH
+                    if (cols != null && rows != null && cols in 20..400 && rows in 6..200) {
+                        replayHintSize = TerminalGridSize(cols, rows, cw.coerceAtLeast(1), ch.coerceAtLeast(1))
+                    }
+                }
                 "replayEnd" -> {
                     replayEnded = true
                     if (!revealed || pendingScreenSwap) {
                         val hintDiffers = replayHintSize != null &&
                             (replayHintSize!!.cols != currentTargetSize.cols || replayHintSize!!.rows != currentTargetSize.rows)
-                        if (hintDiffers) {
+                        val ruleWiderThanDevice = KittyCsiSanitizer.detectMaxRuleRun(replayBuffer.toByteArray()) > currentTargetSize.cols
+                        if (hintDiffers || ruleWiderThanDevice) {
                             // 刚把电脑宽屏切到手机窄屏，短暂吸收紧随其后的 SIGWINCH 窄屏重绘再一次性亮屏停在底部
                             armSettleWindow = true
                         } else {
@@ -796,7 +988,8 @@ class NativeTerminalSession(
                         val srv = TerminalGridSize(cols, rows, cw.coerceAtLeast(1), ch.coerceAtLeast(1))
                         lastServerSize = srv
                         if (!revealed || pendingScreenSwap) {
-                            replayHintSize = srv
+                            // 若未收到显式 replaySize，仅保留首条尺寸作为回放提示，不被 LeaseTake 新尺寸覆盖
+                            if (replayHintSize == null) replayHintSize = srv
                         } else if (!hasLease) {
                             if (emulator.mColumns != srv.cols || emulator.mRows != srv.rows) {
                                 emulator.resize(srv.cols, srv.rows)
@@ -934,35 +1127,32 @@ class NativeTerminalSession(
 
         val target = currentTargetSize
         val hint = replayHintSize
+        // 持有手机租约时直接在当前设备列宽下解析，并通过 KittyCsiSanitizer 将宽屏超长水平分隔线（─/━/═）
+        // 自适应截齐为 target.cols，彻底避免 Termux shrink reflow 把 1 条桌面横线折成 2~4 条堆叠横线并挤坏输入框！
+        val renderCols = if (hasLease) target.cols else (hint?.cols ?: target.cols)
+        val renderRows = if (hasLease) target.rows else (hint?.rows ?: target.rows)
+
         if (wasSwap) {
-            val initCols = hint?.cols ?: target.cols
-            val initRows = hint?.rows ?: target.rows
             csiSanitizer.reset()
-            emulator = createEmulator(initCols, initRows, isDark)
+            emulator = createEmulator(renderCols, renderRows, isDark)
+        } else if (emulator.mColumns != renderCols || emulator.mRows != renderRows) {
+            emulator.resize(renderCols, renderRows)
         }
 
         if (replayBytes.isNotEmpty()) {
-            if (!wasSwap && hint != null && (hint.cols != emulator.mColumns || hint.rows != emulator.mRows)) {
-                emulator.resize(hint.cols, hint.rows)
-            }
-            appendSanitizedLocked(replayBytes)
+            appendSanitizedLocked(replayBytes, maxRuleCols = renderCols)
         }
 
         var resizeToSend: TerminalGridSize? = null
-        if (hasLease) {
-            if (emulator.mColumns != target.cols || emulator.mRows != target.rows) {
-                emulator.resize(target.cols, target.rows)
-            }
-            if (sendResizeIfNeeded && connected &&
-                (lastServerSize == null || lastServerSize!!.cols != target.cols || lastServerSize!!.rows != target.rows)
-            ) {
-                lastServerSize = target
-                resizeToSend = target
-            }
+        if (hasLease && sendResizeIfNeeded && connected &&
+            (lastServerSize == null || lastServerSize!!.cols != target.cols || lastServerSize!!.rows != target.rows)
+        ) {
+            lastServerSize = target
+            resizeToSend = target
         }
 
         if (liveBytes.isNotEmpty()) {
-            appendSanitizedLocked(liveBytes)
+            appendSanitizedLocked(liveBytes, maxRuleCols = renderCols)
         }
 
         // 关键：必须等历史回放彻底 append 完成后才开放终端查询应答！
@@ -1013,6 +1203,7 @@ class NativeTerminalSession(
         if (next.cols < 20 || next.rows < 6) return
         var immediateResize: TerminalGridSize? = null
         var scheduleDebouncedResize = false
+        var majorColsJump = false
         var myGen = 0L
         var stateChanged = false
         var screenDirty = false
@@ -1020,6 +1211,7 @@ class NativeTerminalSession(
         synchronized(lock) {
             if (closed) return
             myGen = connectionGen
+            val prevCols = currentTargetSize.cols
             val sizeChanged = next.cols != currentTargetSize.cols || next.rows != currentTargetSize.rows
             currentTargetSize = next
             ws = remoteWs
@@ -1029,7 +1221,11 @@ class NativeTerminalSession(
                 stateChanged = true
             }
             if (hasLease && revealed && !pendingScreenSwap && (sizeChanged || claimLease)) {
-                if (emulator.mColumns != next.cols || emulator.mRows != next.rows) {
+                val colDelta = kotlin.math.abs(next.cols - prevCols)
+                // 折叠屏合上/展开或横竖屏切换导致列宽剧变（>= 20% 且 >= 12 列）时，
+                // 不做本地强行折行（会把已有横线折碎），改为防抖后无感刷新一次该宽度下的干净画面。
+                majorColsJump = !claimLease && prevCols > 0 && colDelta >= maxOf(12, prevCols / 5)
+                if (!majorColsJump && (emulator.mColumns != next.cols || emulator.mRows != next.rows)) {
                     emulator.resize(next.cols, next.rows)
                     screenDirty = true
                 }
@@ -1038,7 +1234,7 @@ class NativeTerminalSession(
                         lastServerSize = next
                         immediateResize = next
                     } else {
-                        // 软键盘弹出/收起动画逐帧触发 onSizeChanged，防抖 160ms 等稳定后再发 1 次远端 resize。
+                        // 软键盘弹出/收起动画与折叠切换防抖 160ms 等稳定后再发 1 次远端操作。
                         scheduleDebouncedResize = true
                     }
                 }
@@ -1049,9 +1245,17 @@ class NativeTerminalSession(
             resizeDebounceJob = null
             ws?.sendText(buildResizePayload(immediateResize!!))
         } else if (scheduleDebouncedResize) {
+            val triggerCleanRefresh = majorColsJump
             resizeDebounceJob?.cancel()
             resizeDebounceJob = scope.launch(Dispatchers.IO) {
                 delay(RESIZE_DEBOUNCE_MS)
+                if (triggerCleanRefresh) {
+                    val stillValid = synchronized(lock) { !closed && connected && hasLease && myGen == connectionGen }
+                    if (stillValid) {
+                        reconnect(preserveScreen = true)
+                    }
+                    return@launch
+                }
                 val pair: Pair<UpstreamWs, TerminalGridSize>? = synchronized(lock) {
                     if (closed || !connected || !hasLease || myGen != connectionGen) return@synchronized null
                     val target = currentTargetSize
@@ -1104,6 +1308,24 @@ class NativeTerminalSession(
         if (stateChanged) emitState()
         resizeToSend?.let { ws?.sendText(buildResizePayload(it)) }
         ws?.sendBinary(bytes)
+    }
+
+    /**
+     * 粘贴文本（支持多行）：
+     * 当对端启用了括号粘贴模式（DECSET 2004，如 Claude Code / Codex / zsh）时，
+     * 用 `\x1b[200~...\x1b[201~` 包裹并保留换行，防止多行文本被逐行当成回车立即执行！
+     */
+    fun sendPaste(text: String) {
+        if (text.isEmpty()) return
+        val safe = text.replace("\u001b[201~", "").replace("\u001b[200~", "")
+        if (csiSanitizer.bracketedPasteEnabled) {
+            val normalized = safe.replace("\r\n", "\n").replace("\r", "\n")
+            val wrapped = "\u001b[200~$normalized\u001b[201~"
+            sendBytes(wrapped.toByteArray(Charsets.UTF_8))
+        } else {
+            val normalized = safe.replace("\r\n", "\r").replace("\n", "\r")
+            sendBytes(normalized.toByteArray(Charsets.UTF_8))
+        }
     }
 
     fun sendText(text: String, sendEnter: Boolean) {

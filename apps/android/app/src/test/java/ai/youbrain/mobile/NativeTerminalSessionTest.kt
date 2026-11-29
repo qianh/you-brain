@@ -3,6 +3,7 @@ package ai.youbrain.mobile
 import ai.youbrain.mobile.net.UpstreamWs
 import ai.youbrain.mobile.net.UpstreamWsListener
 import ai.youbrain.mobile.ui.terminal.KittyCsiSanitizer
+import ai.youbrain.mobile.ui.terminal.NativeTerminalCanvasView
 import ai.youbrain.mobile.ui.terminal.NativeTerminalSession
 import ai.youbrain.mobile.ui.terminal.TerminalConnectionStatus
 import ai.youbrain.mobile.ui.terminal.TerminalGridSize
@@ -48,6 +49,55 @@ class NativeTerminalSessionTest {
         }
         val text = out.toString(Charsets.UTF_8.name())
         assertEquals("\u001b[?1049h\u001b[32m> 好, 数据出来后直接改\u001b[u\u001b[0m", text)
+    }
+
+    @Test
+    fun sanitizerClampsDesktopHorizontalDividersToMobileDeviceWidthWithoutBreakingTables() {
+        val sanitizer = KittyCsiSanitizer()
+        val desktopRule = "─".repeat(233)
+        val tableBorder = "┌──────────┬──────────┐"
+        val raw = "$tableBorder\r\n$desktopRule\r\n> \r\n$desktopRule\r\n▶▶ bypass permissions on".toByteArray(Charsets.UTF_8)
+
+        assertEquals(233, KittyCsiSanitizer.detectMaxRuleRun(raw))
+
+        // 模拟 116 列折叠屏展开宽度，并故意按 5 字节跨 UTF-8 字符拆分
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < raw.size) {
+            val len = minOf(5, raw.size - i)
+            out.write(sanitizer.filter(raw, i, len, maxRuleCols = 116))
+            i += len
+        }
+        val expectedRule = "─".repeat(116)
+        assertEquals(
+            "$tableBorder\r\n$expectedRule\r\n> \r\n$expectedRule\r\n▶▶ bypass permissions on",
+            out.toString(Charsets.UTF_8.name()),
+        )
+    }
+
+    @Test
+    fun tracksDecPrivateModesForBracketedPasteAndSgrMouseAndExtractsUrlsAndCtrlBytes() {
+        val sanitizer = KittyCsiSanitizer()
+        assertFalse(sanitizer.bracketedPasteEnabled)
+        assertFalse(sanitizer.sgrMouseEnabled)
+        assertFalse(sanitizer.mouseTrackingEnabled)
+
+        sanitizer.filter("\u001b[?2004;1000;1006h".toByteArray(Charsets.US_ASCII))
+        assertTrue(sanitizer.bracketedPasteEnabled)
+        assertTrue(sanitizer.sgrMouseEnabled)
+        assertTrue(sanitizer.mouseTrackingEnabled)
+
+        sanitizer.filter("\u001b[?2004l".toByteArray(Charsets.US_ASCII))
+        assertFalse(sanitizer.bracketedPasteEnabled)
+
+        val urls = NativeTerminalCanvasView.extractHttpUrls(
+            "打开 https://example.com/a(b)/c，或看 http://127.0.0.1:3773/status。",
+        )
+        assertEquals(listOf("https://example.com/a(b)/c", "http://127.0.0.1:3773/status"), urls)
+
+        assertEquals(0x03.toByte(), NativeTerminalCanvasView.mapCtrlCharToByte('c'))
+        assertEquals(0x15.toByte(), NativeTerminalCanvasView.mapCtrlCharToByte('U'))
+        assertEquals(0x12.toByte(), NativeTerminalCanvasView.mapCtrlCharToByte('r'))
     }
 
     @Test
@@ -154,6 +204,12 @@ class NativeTerminalSessionTest {
             assertTrue(visible.contains("第一行历史"))
             assertTrue(visible.contains("> 好, 最新提示"))
             assertFalse(visible.contains("> u"))
+
+            // 启用括号粘贴后，多行粘贴应被 \x1b[200~...\x1b[201~ 包裹且保留换行
+            firstListener.onMessageBinary("\u001b[?2004h".toByteArray(Charsets.US_ASCII))
+            session.sendPaste("第一行\r\n第二行")
+            val lastPaste = String(sentBinary.last(), Charsets.UTF_8)
+            assertEquals("\u001b[200~第一行\n第二行\u001b[201~", lastPaste)
 
             // 模拟隧道意外断开：应保留当前画面不黑屏，并在短退避后自动重连
             firstListener.onClose(1011, "隧道已关闭")

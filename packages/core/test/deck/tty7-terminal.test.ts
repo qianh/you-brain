@@ -147,19 +147,25 @@ describe("tty7 real terminal transport", () => {
     });
   });
 
-  it("coalesces stale Observe size frames when LeaseTake updates the grid during replay", async () => {
+  it("coalesces stale Observe size frames while reporting original replaySize before LeaseTake", async () => {
     await fixture(async (h) => {
       const fullScreen: TerminalSize = { cols: 320, rows: 78, cell_w: 9, cell_h: 18 };
       const heard: TerminalSize[] = [];
+      const replaySizes: TerminalSize[] = [];
       const connection = openTty7Terminal({
         pane: 9,
         size: fullScreen,
         socketPath: h.path,
-        events: events({ size(size) { heard.push(size); } }),
+        events: events({
+          replaySize(size) { replaySizes.push(size); },
+          size(size) { heard.push(size); },
+        }),
       });
       try {
         await until(() => heard.length > 0);
-        // fixture 在 Observe 阶段先发了旧半屏 SIZE (100x30)，紧接着 LeaseTake 发了 320x78；聚合后只应向下游暴露最新的 320x78。
+        // fixture 在 Observe 阶段先发了旧尺寸 SIZE (100x30)，紧接着 LeaseTake 发了 320x78：
+        // replaySize 报告回放的真实原始宽度 100x30，size 仍只暴露最终 320x78。
+        expect(replaySizes).toEqual([SIZE]);
         expect(heard).toEqual([fullScreen]);
       } finally {
         connection.close();

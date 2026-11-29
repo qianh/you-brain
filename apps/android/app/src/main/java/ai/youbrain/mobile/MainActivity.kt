@@ -441,13 +441,16 @@ private fun MainTabsShell(
         }
 
         if (activeTerminal != null) {
-            TerminalLiveScreen(
-                target = activeTerminal!!,
-                deviceDisplayName = activeTerminalDeviceName,
-                relayConnectionState = state.connectionState,
-                repository = repository,
-                onClose = { activeTerminal = null },
-            )
+            val currentTerminal = activeTerminal!!
+            androidx.compose.runtime.key(currentTerminal.deviceId, currentTerminal.pane) {
+                TerminalLiveScreen(
+                    target = currentTerminal,
+                    deviceDisplayName = activeTerminalDeviceName,
+                    relayConnectionState = state.connectionState,
+                    repository = repository,
+                    onClose = { activeTerminal = null },
+                )
+            }
         }
 
         if (activeRdDevice != null) {
