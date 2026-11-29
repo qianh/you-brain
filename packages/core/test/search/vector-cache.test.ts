@@ -33,7 +33,8 @@ function countingDatabase(): { database: Database; fullReads: () => number } {
   let reads = 0;
   const prepare = database.prepare.bind(database);
   database.prepare = ((sql: string) => {
-    if (/SELECT drive_file_id, chunk_id, vector FROM search_vectors\s*$/u.test(sql.trim())) reads += 1;
+    // A one-shot read, or the first statement of a paged warm-up build.
+    if (/SELECT (rowid, )?drive_file_id, chunk_id, vector FROM search_vectors(\s*$| WHERE rowid > \?)/u.test(sql.trim())) reads += 1;
     return prepare(sql);
   }) as typeof database.prepare;
   return { database, fullReads: () => reads };
@@ -76,6 +77,57 @@ describe("resident vector cache", () => {
     expect(found.searchMode).toBe("semantic");
     expect(found.results[0]?.conversationId).toBe("b");
     expect(fullReads()).toBe(1);
+  });
+
+  it("drops a warm-up build that a commit made stale", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    const { database } = countingDatabase();
+    const search = new SearchService({ drive, embedder, database });
+    await search.sync();
+    const warming = search.warm();
+    await put(drive, "b", "kiwi orchard");
+    await search.sync();
+    await warming;
+    const found = await search.query({ query: "kiwi", limit: 1, remote: false });
+    expect(found.searchMode).toBe("semantic");
+    expect(found.results[0]?.conversationId).toBe("b");
+  });
+
+  it("stops scanning for holes once backfill has filled them, until a text-only sync adds one", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    const database = new Database(":memory:");
+    let holeScans = 0;
+    const prepare = database.prepare.bind(database);
+    database.prepare = ((sql: string) => {
+      const statement = prepare(sql);
+      if (!/LEFT JOIN search_vectors/u.test(sql)) return statement;
+      // Count runs, not preparations: a prepared statement that never runs costs nothing.
+      for (const method of ["all", "get"] as const) {
+        const run = statement[method].bind(statement) as (...args: unknown[]) => unknown;
+        (statement as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+          holeScans += 1;
+          return run(...args);
+        };
+      }
+      return statement;
+    }) as typeof database.prepare;
+    const search = new SearchService({ drive, embedder, database });
+    await search.sync({ embed: false });
+    expect((await search.backfillVectors()).embedded).toBeGreaterThan(0);
+    await search.backfillVectors();
+    const scansWhenFull = holeScans;
+    expect(await search.backfillVectors()).toEqual({ embedded: 0, remaining: 0, warnings: [] });
+    await search.sync({ embed: false });
+    expect(holeScans).toBe(scansWhenFull);
+
+    await put(drive, "b", "kiwi orchard");
+    await search.sync({ embed: false });
+    expect((await search.backfillVectors()).embedded).toBeGreaterThan(0);
+    const found = await search.query({ query: "kiwi", limit: 1, remote: false });
+    expect(found.searchMode).toBe("semantic");
+    expect(found.results[0]?.conversationId).toBe("b");
   });
 
   it("drops a removed document from the cache", async () => {

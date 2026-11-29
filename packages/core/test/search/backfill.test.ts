@@ -218,6 +218,61 @@ describe("vector backfill", () => {
     expect(ranked.searchMode).toBe("semantic");
   });
 
+  it("fills holes added after a full table newest-first, from the commits alone", async () => {
+    const drive = new MemoryDrive();
+    const put = (day: string) =>
+      drive.put({
+        path: `inbox/mac/${day}.md`,
+        bytes: markdown({ conversationId: `conv-${day}`, updatedAt: `2026-07-${day}T00:00:00.000Z`, text: `token-${day} rollback` }),
+        mimeType: "text/markdown",
+      });
+    await put("01");
+    const seen: string[][] = [];
+    const embedder: Embedder = {
+      model: "ordered",
+      revision: "v1",
+      dimensions: 3,
+      embedQuery: () => Promise.resolve([1, 0, 0]),
+      embedPassages: (texts) => {
+        seen.push([...texts]);
+        return Promise.resolve(texts.map(() => [1, 0, 0]));
+      },
+    };
+    const database = openDatabase();
+    let holeScans = 0;
+    const prepare = database.prepare.bind(database);
+    database.prepare = ((sql: string) => {
+      const statement = prepare(sql);
+      if (!/LEFT JOIN search_vectors/u.test(sql)) return statement;
+      // Count runs, not preparations: a prepared statement that never runs costs nothing.
+      for (const method of ["all", "get"] as const) {
+        const run = statement[method].bind(statement) as (...args: unknown[]) => unknown;
+        (statement as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+          holeScans += 1;
+          return run(...args);
+        };
+      }
+      return statement;
+    }) as typeof database.prepare;
+    const service = new SearchService({ drive, embedder, database, chunkTokens: 10_000, chunkOverlap: 0 });
+    await service.sync({ embed: false });
+    await service.backfillVectors();
+    const scans = holeScans;
+
+    for (let day = 2; day <= BACKFILL_CHUNK_BATCH + 3; day += 1) await put(String(day).padStart(2, "0"));
+    await service.sync({ embed: false });
+    seen.length = 0;
+    const first = await service.backfillVectors({ budgetMs: 0 });
+    expect(first.embedded).toBe(BACKFILL_CHUNK_BATCH);
+    expect(first.remaining).toBe(2);
+    expect(seen[0]?.[0]).toContain(`token-${String(BACKFILL_CHUNK_BATCH + 3).padStart(2, "0")}`);
+    expect(seen[0]?.some((text) => text.includes("token-02") || text.includes("token-03"))).toBe(false);
+    const rest = await service.backfillVectors();
+    expect(rest).toEqual({ embedded: 2, remaining: 0, warnings: [] });
+    expect(vectorCount(database)).toBe(BACKFILL_CHUNK_BATCH + 3);
+    expect(holeScans).toBe(scans);
+  });
+
   it("treats a stuck embedder as unavailable until the retry window passes", async () => {
     const drive = new MemoryDrive();
     await drive.put({

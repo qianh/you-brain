@@ -69,6 +69,20 @@ interface RankRow {
   vector: Float32Array | null;
 }
 
+/** A chunk waiting for its vector. */
+interface HoleKey {
+  drive_file_id: string;
+  chunk_id: string;
+  updated_at: string;
+}
+
+/** A row of search_vectors as SQLite returns it. */
+interface StoredVector {
+  drive_file_id: string;
+  chunk_id: string;
+  vector: Uint8Array;
+}
+
 interface ChunkMeta {
   drive_file_id: string;
   drive_path: string;
@@ -192,6 +206,13 @@ const QUERY_VECTOR_CACHE = 64;
 
 /** Resident decoded vectors are kept only under this budget; beyond it every query re-reads. */
 const VECTOR_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+
+/** Vectors read per page while warming the cache: a few megabytes, tens of milliseconds. */
+const WARM_PAGE_ROWS = 2_000;
+/** Warm-up builds a write may cut short before the first query is left to build the cache. */
+const WARM_ATTEMPTS = 3;
+/** Files whose metadata is read per page while warming the cache. */
+const WARM_PAGE_FILES = 300;
 
 /** Hits read from Drive per query; each costs one download. */
 const REMOTE_HITS = 6;
@@ -337,6 +358,16 @@ export class SearchService {
   }
 
   #vectorCache: VectorCache | null = null;
+  /** Bumped by every index write, so a cache built across awaits can tell it went stale. */
+  #writeEpoch = 0;
+  /**
+   * Chunks still without a vector, or null while unknown (after a start or a rebuild).
+   * Finding them in SQLite is an anti-join over every chunk, 40 to 240 ms on the main
+   * thread, and it ran several times a minute even with nothing to fill. Once a backfill
+   * pass has seen the table without holes, commits record the holes they add here; the
+   * daemon is the only writer, so the set stays exact without asking SQLite again.
+   */
+  #holes: Map<string, HoleKey> | null = null;
 
   /**
    * Decoded vectors stay resident between queries. Reading all of them per query was the
@@ -352,10 +383,22 @@ export class SearchService {
     if (this.#vectorCache !== null) return this.#vectorCache;
     const vectors = this.#database
       .prepare("SELECT drive_file_id, chunk_id, vector FROM search_vectors")
-      .all() as Array<{ drive_file_id: string; chunk_id: string; vector: Uint8Array }>;
-    // Every chunk of a file carries the same metadata, so one row per file is enough.
-    // GROUP BY walks the primary-key index and reads one row per file. DISTINCT read all
-    // ninety thousand rows in index order, a random page read each: about nine seconds.
+      .all() as StoredVector[];
+    const toRow = this.#vectorRowBuilder(this.#fileMeta());
+    const rows: VectorRow[] = [];
+    for (const entry of vectors) {
+      const row = toRow(entry);
+      if (row !== null) rows.push(row);
+    }
+    return this.#keepCache(rows);
+  }
+
+  /**
+   * Every chunk of a file carries the same metadata, so one row per file is enough:
+   * GROUP BY walks the primary-key index and reads one row per file. DISTINCT read all
+   * ninety thousand rows in index order, a random page read each: about nine seconds.
+   */
+  #fileMeta(): Map<string, ChunkMeta> {
     const files = this.#database
       .prepare(
         `
@@ -365,7 +408,34 @@ export class SearchService {
       `,
       )
       .all() as ChunkMeta[];
-    const byFile = new Map(files.map((file) => [file.drive_file_id, file]));
+    return new Map(files.map((file) => [file.drive_file_id, file]));
+  }
+
+  /** `#fileMeta` a page of files at a time, handing the thread back between pages. */
+  async #fileMetaPaged(): Promise<Map<string, ChunkMeta>> {
+    const page = this.#database.prepare(
+      `
+      SELECT drive_file_id, drive_path, source, conversation_id, started_at, updated_at
+      FROM search_chunks
+      WHERE drive_file_id > ?
+      GROUP BY drive_file_id
+      ORDER BY drive_file_id
+      LIMIT ?
+    `,
+    );
+    const byFile = new Map<string, ChunkMeta>();
+    let after = "";
+    while (true) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const files = page.all(after, WARM_PAGE_FILES) as ChunkMeta[];
+      for (const file of files) byFile.set(file.drive_file_id, file);
+      if (files.length < WARM_PAGE_FILES) return byFile;
+      after = files[files.length - 1]!.drive_file_id;
+    }
+  }
+
+  /** Turns stored vectors into cache rows, with metadata from `byFile` or, for a file it lacks, the chunk's own row. */
+  #vectorRowBuilder(byFile: ReadonlyMap<string, ChunkMeta>): (entry: StoredVector) => VectorRow | null {
     const selectOne = this.#database.prepare(
       `
       SELECT drive_file_id, drive_path, source, conversation_id, started_at, updated_at
@@ -373,19 +443,18 @@ export class SearchService {
       WHERE drive_file_id = ? AND chunk_id = ?
     `,
     );
-    const rows: VectorRow[] = [];
-    for (const entry of vectors) {
+    return (entry) => {
       let meta = byFile.get(entry.drive_file_id);
       if (meta === undefined) {
         const fetched = selectOne.get(entry.drive_file_id, entry.chunk_id) as
           | ChunkMeta
           | undefined;
-        if (fetched === undefined) continue;
+        if (fetched === undefined) return null;
         meta = fetched;
       }
       const blob = new Uint8Array(entry.vector.byteLength);
       blob.set(entry.vector);
-      rows.push({
+      return {
         drive_file_id: entry.drive_file_id,
         drive_path: meta.drive_path,
         source: meta.source,
@@ -394,8 +463,11 @@ export class SearchService {
         updated_at: meta.updated_at,
         chunk_id: entry.chunk_id,
         vector: new Float32Array(blob.buffer),
-      });
-    }
+      };
+    };
+  }
+
+  #keepCache(rows: VectorRow[]): VectorCache {
     const cache: VectorCache = {
       rows,
       keys: new Set(rows.map((row) => chunkKey(row.drive_file_id, row.chunk_id))),
@@ -407,9 +479,46 @@ export class SearchService {
     return cache;
   }
 
+  /**
+   * The same cache as `#vectorRows`, read a page at a time with the thread handed back
+   * between pages. Reading the whole vector table in one call held the daemon's thread
+   * for three to four seconds after every start (130 thousand vectors, cold pages).
+   * A write during the build makes the result stale; the build then starts over, and
+   * after a few tries leaves the cache to the next query's synchronous build.
+   */
+  async #buildVectorCache(): Promise<void> {
+    const page = this.#database.prepare(
+      "SELECT rowid, drive_file_id, chunk_id, vector FROM search_vectors WHERE rowid > ? ORDER BY rowid LIMIT ?",
+    );
+    attempts: for (let attempt = 0; attempt < WARM_ATTEMPTS; attempt += 1) {
+      if (this.#vectorCache !== null) return;
+      const epoch = this.#writeEpoch;
+      const byFile = await this.#fileMetaPaged();
+      if (this.#writeEpoch !== epoch) continue;
+      const toRow = this.#vectorRowBuilder(byFile);
+      const rows: VectorRow[] = [];
+      let after = 0;
+      while (true) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (this.#vectorCache !== null) return;
+        if (this.#writeEpoch !== epoch) continue attempts;
+        const entries = page.all(after, WARM_PAGE_ROWS) as Array<StoredVector & { rowid: number }>;
+        for (const entry of entries) {
+          const row = toRow(entry);
+          if (row !== null) rows.push(row);
+        }
+        if (entries.length < WARM_PAGE_ROWS) break;
+        after = entries[entries.length - 1]!.rowid;
+      }
+      this.#keepCache(rows);
+      return;
+    }
+  }
+
   /** True when semantic search is on and a stored chunk has no vector. */
   #missingVector(): boolean {
     if (!this.#semantic) return false;
+    if (this.#holes !== null) return this.#holes.size > 0;
     const row = this.#database
       .prepare(
         `
@@ -685,6 +794,7 @@ export class SearchService {
    */
   #commit(input: SyncBatch): void {
     const database = this.#database;
+    this.#writeEpoch += 1;
     const commit = database.transaction(() => {
       const deleteVectors = database.prepare(
         "DELETE FROM search_vectors WHERE drive_file_id = ?",
@@ -800,6 +910,7 @@ export class SearchService {
       this.#clearPending();
     });
     commit();
+    this.#trackHoles(input);
     if (input.applyListing && input.work.reset) {
       this.#vectorCache = null;
       return;
@@ -829,6 +940,40 @@ export class SearchService {
         }];
       }),
     );
+  }
+
+  /** Keeps the known holes in step with a committed batch. */
+  #trackHoles(input: SyncBatch): void {
+    const holes = this.#holes;
+    if (holes === null) return;
+    if (input.applyListing && input.work.reset) {
+      this.#holes = null;
+      return;
+    }
+    const touched = new Set(input.batch.map((entry) => entry.id));
+    if (input.applyListing) for (const id of input.work.removed) touched.add(id);
+    for (const [key, hole] of holes) if (touched.has(hole.drive_file_id)) holes.delete(key);
+    for (const chunk of input.chunks) {
+      if (chunk.vector || chunk.stored) continue;
+      holes.set(chunkKey(chunk.driveFileId, chunk.chunkId), {
+        drive_file_id: chunk.driveFileId,
+        chunk_id: chunk.chunkId,
+        updated_at: chunk.updatedAt,
+      });
+    }
+  }
+
+  /** The next known holes in the order the SQL lookup uses: newest first, then by key. */
+  #nextHoles(holes: ReadonlyMap<string, HoleKey>, limit: number): HoleKey[] {
+    return [...holes.values()]
+      .sort((left, right) =>
+        left.updated_at !== right.updated_at
+          ? (left.updated_at < right.updated_at ? 1 : -1)
+          : left.drive_file_id !== right.drive_file_id
+            ? (left.drive_file_id < right.drive_file_id ? -1 : 1)
+            : left.chunk_id < right.chunk_id ? -1 : left.chunk_id > right.chunk_id ? 1 : 0,
+      )
+      .slice(0, limit);
   }
 
   /** Drops the cached rows of `touched` files and adds `added`. A no-op while nothing is cached. */
@@ -861,15 +1006,15 @@ export class SearchService {
   async warm(): Promise<void> {
     if (!this.#semantic) return;
     ensureSearchSchema(this.#database);
-    this.#vectorRows();
-    if (this.#embedder === null) return;
-    try {
-      // Straight to the embedder, not the query cache: a cached answer would not start a
-      // worker the idle timer has stopped.
-      await this.#embedder.embedQuery("warm up");
-    } catch {
-      // The query path falls back to keywords and reports it.
-    }
+    // Straight to the embedder, not the query cache: a cached answer would not start a
+    // worker the idle timer has stopped. It loads while the cache builds, and is called
+    // before the first await, so a service replaced meanwhile does not start it late.
+    // Errors are dropped: the query path falls back to keywords and reports it.
+    const model = this.#embedder === null
+      ? Promise.resolve()
+      : this.#embedder.embedQuery("warm up").then(() => undefined, () => undefined);
+    await this.#buildVectorCache();
+    await model;
   }
 
   status(): SearchStatus {
@@ -909,6 +1054,7 @@ export class SearchService {
       return { embedded: 0, remaining: 0, warnings: [] };
     }
     ensureSearchSchema(this.#database);
+    if (this.#holes?.size === 0) return { embedded: 0, remaining: 0, warnings: [] };
     this.#dropStaleRetryWindow();
     const retryAfter = Number(metadataMap(this.#database)[VECTOR_RETRY_KEY] ?? "0");
     if (Date.now() < retryAfter) {
@@ -937,10 +1083,18 @@ export class SearchService {
     let queue: Array<{ drive_file_id: string; chunk_id: string }> = [];
     while (true) {
       if (queue.length === 0) {
-        queue = missing.all(BACKFILL_KEY_BATCH) as Array<{ drive_file_id: string; chunk_id: string }>;
+        queue = this.#holes !== null
+          ? this.#nextHoles(this.#holes, BACKFILL_KEY_BATCH)
+          : missing.all(BACKFILL_KEY_BATCH) as Array<{ drive_file_id: string; chunk_id: string }>;
+        if (queue.length === 0) {
+          // Nothing left to fill: from now on commits report new holes, so no scan is needed.
+          this.#holes ??= new Map();
+          return { embedded, remaining: 0, warnings };
+        }
       }
       const batch = queue.splice(0, BACKFILL_CHUNK_BATCH).flatMap((key) => {
         const row = textOf.get(key.drive_file_id, key.chunk_id) as { text: string } | null;
+        if (!row) this.#holes?.delete(chunkKey(key.drive_file_id, key.chunk_id));
         return row ? [{ ...key, text: row.text }] : [];
       });
       if (batch.length === 0) break;
@@ -970,6 +1124,7 @@ export class SearchService {
   }
 
   #countMissingVectors(): number {
+    if (this.#holes !== null) return this.#holes.size;
     const row = this.#database
       .prepare(
         `
@@ -989,6 +1144,7 @@ export class SearchService {
     vectors: number[][],
   ): void {
     const database = this.#database;
+    this.#writeEpoch += 1;
     const write = database.transaction(() => {
       const insert = database.prepare(
         `
@@ -1004,6 +1160,12 @@ export class SearchService {
       }
     });
     write();
+    if (this.#holes !== null) {
+      for (let index = 0; index < batch.length; index += 1) {
+        const row = batch[index];
+        if (row && vectors[index]) this.#holes.delete(chunkKey(row.drive_file_id, row.chunk_id));
+      }
+    }
     if (this.#vectorCache === null) return;
     const meta = database.prepare(
       `SELECT drive_path, source, conversation_id, started_at, updated_at

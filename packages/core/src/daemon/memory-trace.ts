@@ -91,7 +91,8 @@ function startBlockMonitor(path: string, thresholdMs = 200): () => void {
         at: new Date().toISOString(),
         blockMs: Math.round(blocked),
         active,
-        ...(blocked >= 500 ? { profile: summarizeSamples(batch) } : {}),
+        // Every logged block gets its stacks: the 200 to 500 ms ones were the open question.
+        profile: summarizeSamples(batch),
       })}\n`);
     } catch {
       // Diagnostics must never disturb the daemon.
