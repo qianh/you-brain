@@ -102,6 +102,10 @@ function insertChunk(database: Database, id: string): void {
       "chunk-1",
       `text ${id}`,
     );
+  // As a commit leaves it: every indexed file also has its search_files row.
+  database
+    .prepare("INSERT OR IGNORE INTO search_files(drive_file_id, drive_path, md5) VALUES (?, ?, '')")
+    .run(id, `inbox/mac/${id}.md`);
 }
 
 function countingDrive(inner: MemoryDrive): { drive: SearchDrive; reads: string[] } {

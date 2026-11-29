@@ -281,6 +281,27 @@ describe("sqlite store", () => {
     });
   });
 
+  it("counts pending and in-flight outbox items and their sessions, not acked ones", () => {
+    withStore((store) => {
+      const put = (id: string, sessionKey: string | null) =>
+        store.enqueueOutbox({ id, kind: "event", payload: { data: sessionKey ? { sessionKey } : {} } });
+      put("a1", "s-a");
+      put("a2", "s-a");
+      put("b1", "s-b");
+      put("c1", "s-c");
+      put("n1", null);
+      expect(store.countOutbox()).toBe(5);
+      expect(store.countOutboxSessions()).toBe(3);
+      store.dequeueOutbox(2);
+      expect(store.countOutbox()).toBe(5);
+      expect(store.countOutboxSessions()).toBe(3);
+      store.ackOutbox(["a1", "a2", "c1"]);
+      expect(store.countOutbox()).toBe(2);
+      expect(store.countOutbox("acked")).toBe(3);
+      expect(store.countOutboxSessions()).toBe(1);
+    });
+  });
+
   it("reads and writes cursors, devices, portraits, and reminders", () => {
     withStore((store) => {
       expect(store.getCursor("capture")).toBeNull();

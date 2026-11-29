@@ -454,8 +454,11 @@ describe("vector backfill", () => {
          started_at, updated_at, content_sha256, chunk_id, text
        ) VALUES (?, ?, 'codex', ?, '2026-07-18T01:00:00.000Z', '2026-07-18T02:00:00.000Z', ?, 'chunk-1', ?)`,
     );
+    // As a commit leaves them: every indexed file also has its search_files row.
+    const record = database.prepare("INSERT INTO search_files(drive_file_id, drive_path, md5) VALUES (?, ?, '')");
     for (const entry of entries.slice(0, 2)) {
       insert.run(entry.id, entry.path, entry.id, "b".repeat(64), `already-indexed-${entry.id}`);
+      record.run(entry.id, entry.path);
     }
     const pending = {
       fingerprint: JSON.stringify({

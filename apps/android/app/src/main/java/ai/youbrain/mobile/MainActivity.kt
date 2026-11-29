@@ -444,6 +444,7 @@ private fun MainTabsShell(
             TerminalLiveScreen(
                 target = activeTerminal!!,
                 deviceDisplayName = activeTerminalDeviceName,
+                relayConnectionState = state.connectionState,
                 repository = repository,
                 onClose = { activeTerminal = null },
             )

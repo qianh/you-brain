@@ -130,6 +130,66 @@ describe("resident vector cache", () => {
     expect(found.results[0]?.conversationId).toBe("b");
   });
 
+  it("counts documents of an index built before search_files, and files without chunks not at all", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    await put(drive, "b", "kiwi orchard");
+    const database = new Database(":memory:");
+    const first = new SearchService({ drive, embedder, database });
+    expect((await first.sync()).documents).toBe(2);
+    // An older index: chunks without search_files rows, plus a file row with no chunks.
+    database.exec("DELETE FROM search_files");
+    database.exec("DELETE FROM manifest WHERE key = 'search_files_v1'");
+    database.exec("INSERT INTO search_files(drive_file_id, drive_path, md5) VALUES ('empty', 'inbox/mac/empty.md', 'x')");
+    const reopened = new SearchService({ drive, embedder, database });
+    expect(reopened.status().documents).toBe(2);
+    const rows = database.prepare("SELECT drive_path, md5 FROM search_files ORDER BY drive_path").all();
+    expect(rows).toEqual([
+      { drive_path: "inbox/mac/a.md", md5: "" },
+      { drive_path: "inbox/mac/b.md", md5: "" },
+      { drive_path: "inbox/mac/empty.md", md5: "x" },
+    ]);
+  });
+
+  it("keeps the document count from commits, counting in SQLite only once", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    await put(drive, "b", "kiwi orchard");
+    const database = new Database(":memory:");
+    let counts = 0;
+    const prepare = database.prepare.bind(database);
+    database.prepare = ((sql: string) => {
+      if (/FROM search_files f/u.test(sql)) counts += 1;
+      return prepare(sql);
+    }) as typeof database.prepare;
+    const truth = () =>
+      (prepare("SELECT COUNT(DISTINCT drive_file_id) AS count FROM search_chunks").get() as { count: number }).count;
+    const search = new SearchService({ drive, embedder, database, soleWriter: true });
+    expect(search.status().documents).toBe(0);
+    expect((await search.sync()).documents).toBe(2);
+
+    await put(drive, "a", "plain notes, rewritten");
+    await put(drive, "c", "third");
+    await search.sync();
+    expect(search.status().documents).toBe(3);
+    const id = drive.list({ prefix: "inbox/" }).find((entry) => entry.path.endsWith("b.md"))!.id;
+    drive.trash(id);
+    expect((await search.sync()).documents).toBe(2);
+    expect(search.status().documents).toBe(truth());
+    expect(counts).toBe(1);
+  });
+
+  it("asks SQLite each time when another connection may write the index", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    const database = new Database(":memory:");
+    const writer = new SearchService({ drive, embedder, database, soleWriter: true });
+    const reader = new SearchService({ drive, embedder, database });
+    expect(reader.status().documents).toBe(0);
+    await writer.sync();
+    expect(reader.status().documents).toBe(1);
+  });
+
   it("drops a removed document from the cache", async () => {
     const drive = new MemoryDrive();
     await put(drive, "a", "plain notes");

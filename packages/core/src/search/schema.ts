@@ -57,6 +57,7 @@ export function ensureSearchSchema(database: Database): void {
   database.exec(schema);
   ensureCursors(database);
   backfillFtsRows(database);
+  backfillSearchFiles(database);
 }
 
 const FTS_ROWS_KEY = "fts_rows_v1";
@@ -74,6 +75,26 @@ function backfillFtsRows(database: Database): void {
     database.exec("DELETE FROM search_fts_rows");
     database.exec("INSERT INTO search_fts_rows(fts_rowid, drive_file_id) SELECT rowid, drive_file_id FROM search_chunks_fts");
     database.prepare("INSERT INTO manifest(key, value) VALUES (?, '1')").run(FTS_ROWS_KEY);
+  })();
+}
+
+const SEARCH_FILES_KEY = "search_files_v1";
+
+/**
+ * Every file with chunks must have a `search_files` row, so documents can be counted from
+ * it. Commits keep that true; indexes built before the table existed get the missing rows
+ * once. An empty md5 never matches a listing, so those files are reread on the next 410
+ * reconcile, the same as before they had a row.
+ */
+function backfillSearchFiles(database: Database): void {
+  const done = database.prepare("SELECT 1 FROM manifest WHERE key = ?").get(SEARCH_FILES_KEY);
+  if (done) return;
+  database.transaction(() => {
+    database.exec(`
+      INSERT OR IGNORE INTO search_files(drive_file_id, drive_path, md5)
+      SELECT drive_file_id, MIN(drive_path), '' FROM search_chunks GROUP BY drive_file_id
+    `);
+    database.prepare("INSERT INTO manifest(key, value) VALUES (?, '1')").run(SEARCH_FILES_KEY);
   })();
 }
 

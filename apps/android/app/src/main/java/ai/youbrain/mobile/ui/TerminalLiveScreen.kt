@@ -4,8 +4,14 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -57,6 +63,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import ai.youbrain.mobile.data.ActiveTerminalTarget
+import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.IosModalSheet
@@ -70,6 +77,8 @@ import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 private data class QuickTermKey(
     val label: String,
@@ -108,6 +117,7 @@ private val TermRed = Color(0xFFFF453A)
 fun TerminalLiveScreen(
     target: ActiveTerminalTarget,
     deviceDisplayName: String,
+    relayConnectionState: ConnectionState = ConnectionState.OK,
     repository: UBrainRepository,
     onClose: () -> Unit,
 ) {
@@ -121,6 +131,7 @@ fun TerminalLiveScreen(
     var isScrolledUp by remember { mutableStateOf(false) }
     var showCopyMenu by remember { mutableStateOf(false) }
     var copyToast by remember { mutableStateOf<String?>(null) }
+    var uploadingImages by remember { mutableStateOf(false) }
 
     var snapshot by remember(target.deviceId, target.pane) {
         mutableStateOf(TerminalSessionSnapshot(isDark = true))
@@ -178,10 +189,19 @@ fun TerminalLiveScreen(
             onScreenDirty = { resetBottom ->
                 canvasViewRef?.notifyContentChanged(resetBottom)
             },
+            fetchEarlierScreen = { lines ->
+                repository.fetchTty7Screen(target.deviceId, target.pane, lines)
+            },
         )
         sessionRef = created
         canvasViewRef?.session = created
         created.start()
+    }
+
+    LaunchedEffect(relayConnectionState) {
+        if (relayConnectionState == ConnectionState.OK) {
+            sessionRef?.onRelayRecovered()
+        }
     }
 
     LaunchedEffect(copyToast) {
@@ -222,9 +242,90 @@ fun TerminalLiveScreen(
         copyToast = "已复制$label"
     }
 
+    fun uploadAndPasteImages(
+        items: List<Pair<Uri, String?>>,
+        onFinally: () -> Unit = {},
+    ) {
+        if (items.isEmpty()) {
+            onFinally()
+            return
+        }
+        if (uploadingImages) {
+            copyToast = "正在上传上一张图片，请稍候"
+            onFinally()
+            return
+        }
+        scope.launch {
+            uploadingImages = true
+            copyToast = if (items.size > 1) "正在上传 ${items.size} 张图片…" else "正在上传图片…"
+            try {
+                val remotePaths = ArrayList<String>(items.size)
+                var firstError: String? = null
+                for ((uri, mimeHint) in items) {
+                    val prepared = withContext(Dispatchers.IO) {
+                        runCatching { prepareTerminalImageBytes(context, uri, mimeHint) }
+                    }
+                    val (bytes, mime) = prepared.getOrElse { err ->
+                        if (firstError == null) firstError = err.message ?: "读取图片失败"
+                        continue
+                    }
+                    val res = repository.pasteTty7Image(target.deviceId, bytes, mime)
+                    res.onSuccess { path ->
+                        remotePaths.add(path)
+                    }.onFailure { err ->
+                        if (firstError == null) firstError = err.message ?: "上传图片失败"
+                    }
+                }
+                if (remotePaths.isNotEmpty()) {
+                    val payload = remotePaths.joinToString(" ") + " "
+                    sessionRef?.sendText(payload, sendEnter = false)
+                    canvasViewRef?.scrollToBottom()
+                    copyToast = if (firstError != null) {
+                        "已插入 ${remotePaths.size} 张图片（部分失败：$firstError）"
+                    } else if (remotePaths.size > 1) {
+                        "已插入 ${remotePaths.size} 张图片路径"
+                    } else {
+                        "已插入图片路径"
+                    }
+                } else {
+                    copyToast = firstError ?: "图片上传失败"
+                }
+            } finally {
+                uploadingImages = false
+                onFinally()
+            }
+        }
+    }
+
+    val pickImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(6),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uploadAndPasteImages(uris.map { it to null })
+        }
+    }
+
     fun pasteFromClipboard() {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount <= 0) {
+            copyToast = "剪贴板为空"
+            return
+        }
+        val imageItems = ArrayList<Pair<Uri, String?>>()
+        val clipHasImageMime = clip.description.hasMimeType("image/*")
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val resolvedMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (resolvedMime?.startsWith("image/", ignoreCase = true) == true || clipHasImageMime) {
+                imageItems.add(uri to resolvedMime)
+            }
+        }
+        if (imageItems.isNotEmpty()) {
+            uploadAndPasteImages(imageItems)
+            return
+        }
+        val text = clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         if (text.isEmpty()) {
             copyToast = "剪贴板为空"
             return
@@ -247,18 +348,20 @@ fun TerminalLiveScreen(
         canvasViewRef?.setWidthMode(next)
     }
 
-    val statusColor = when (snapshot.status) {
-        TerminalConnectionStatus.READY -> TermGreen
-        TerminalConnectionStatus.CONNECTING -> TermOrange
-        TerminalConnectionStatus.EXITED -> TermSecondaryText
-        TerminalConnectionStatus.DISCONNECTED, TerminalConnectionStatus.ERROR -> TermRed
+    val statusColor = when {
+        snapshot.reconnecting -> TermOrange
+        snapshot.status == TerminalConnectionStatus.READY -> TermGreen
+        snapshot.status == TerminalConnectionStatus.CONNECTING -> TermOrange
+        snapshot.status == TerminalConnectionStatus.EXITED -> TermSecondaryText
+        else -> TermRed
     }
-    val statusLabel = when (snapshot.status) {
-        TerminalConnectionStatus.READY -> if (snapshot.revealed) "已连接" else "同步中"
-        TerminalConnectionStatus.CONNECTING -> "连接中"
-        TerminalConnectionStatus.EXITED -> "已退出"
-        TerminalConnectionStatus.DISCONNECTED -> "已断开"
-        TerminalConnectionStatus.ERROR -> "异常"
+    val statusLabel = when {
+        snapshot.reconnecting -> "重连中"
+        snapshot.status == TerminalConnectionStatus.READY -> if (snapshot.revealed) "已连接" else "同步中"
+        snapshot.status == TerminalConnectionStatus.CONNECTING -> "连接中"
+        snapshot.status == TerminalConnectionStatus.EXITED -> "已退出"
+        snapshot.status == TerminalConnectionStatus.DISCONNECTED -> "已断开"
+        else -> "异常"
     }
 
     Column(
@@ -462,16 +565,23 @@ fun TerminalLiveScreen(
             }
         }
 
-        if (snapshot.status == TerminalConnectionStatus.ERROR ||
+        if (snapshot.reconnecting ||
+            snapshot.status == TerminalConnectionStatus.ERROR ||
             snapshot.status == TerminalConnectionStatus.DISCONNECTED ||
             snapshot.status == TerminalConnectionStatus.EXITED
         ) {
             val isExited = snapshot.status == TerminalConnectionStatus.EXITED
+            val isAutoReconnecting = snapshot.reconnecting && !isExited
+            val bannerColor = when {
+                isExited -> TermSecondaryText
+                isAutoReconnecting -> TermOrange
+                else -> TermRed
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .zIndex(2f)
-                    .background((if (isExited) TermSecondaryText else TermRed).copy(alpha = 0.16f))
+                    .background(bannerColor.copy(alpha = 0.16f))
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -479,18 +589,18 @@ fun TerminalLiveScreen(
                 Text(
                     text = snapshot.detail.ifBlank { statusLabel },
                     fontSize = 12.5.sp,
-                    color = if (isExited) TermSecondaryText else TermRed,
+                    color = bannerColor,
                     modifier = Modifier.weight(1f),
                 )
                 if (!isExited) {
                     Text(
-                        text = "重连",
+                        text = if (isAutoReconnecting) "立即重连" else "重连",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TermBlue,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable { sessionRef?.reconnect() }
+                            .clickable { sessionRef?.reconnect(preserveScreen = snapshot.revealed) }
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
@@ -529,6 +639,9 @@ fun TerminalLiveScreen(
                         onLongPressMenu = {
                             showCopyMenu = true
                         }
+                        onCommitImageUri = { uri, mimeHint, releasePermission ->
+                            uploadAndPasteImages(listOf(uri to mimeHint), onFinally = releasePermission)
+                        }
                         canvasViewRef = this
                         session = sessionRef
                     }
@@ -566,6 +679,23 @@ fun TerminalLiveScreen(
                             color = TermSecondaryText,
                         )
                     }
+                }
+            }
+
+            if (snapshot.revealed && isScrolledUp && snapshot.earlierHistoryLoading) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .clip(CircleShape)
+                        .background(TermChromeBg.copy(alpha = 0.92f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "正在加载更早历史…",
+                        fontSize = 11.5.sp,
+                        color = TermSecondaryText,
+                    )
                 }
             }
 
@@ -679,8 +809,29 @@ fun TerminalLiveScreen(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
+                        .background(if (uploadingImages) TermBlue.copy(alpha = 0.22f) else TermPillBg)
+                        .clickable(enabled = !uploadingImages) {
+                            pickImagesLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (uploadingImages) "传图中…" else "图片",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (uploadingImages) TermBlue else TermPrimaryText,
+                        softWrap = false,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
                         .background(TermPillBg)
-                        .clickable { pasteFromClipboard() }
+                        .clickable(enabled = !uploadingImages) { pasteFromClipboard() }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -735,5 +886,102 @@ fun TerminalLiveScreen(
                 color = iosColors.secondaryLabel,
             )
         }
+    }
+}
+
+private const val MAX_PASTE_IMAGE_BYTES = 10 * 1024 * 1024
+private val SUPPORTED_TTY7_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
+
+private fun sniffSupportedImageMime(bytes: ByteArray): String? {
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+    ) {
+        return "image/png"
+    }
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+    ) {
+        return "image/jpeg"
+    }
+    if (bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()
+    ) {
+        return "image/gif"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+    ) {
+        return "image/webp"
+    }
+    return null
+}
+
+/**
+ * 读取手机相册/剪贴板/输入法图片用于上传到对端 tty7：
+ * - PNG / JPEG / WebP / GIF 且不超过 10 MB 直接原样无损上传；
+ * - HEIC/HEIF/BMP 或超大拍照自动按合适分辨率解码并转码为 JPEG（<= 10 MB）。
+ */
+private fun prepareTerminalImageBytes(
+    context: Context,
+    uri: Uri,
+    mimeHint: String?,
+): Pair<ByteArray, String> {
+    val resolver = context.contentResolver
+    val rawMime = (resolver.getType(uri) ?: mimeHint).orEmpty()
+        .substringBefore(';').trim().lowercase()
+        .let { if (it == "image/jpg") "image/jpeg" else it }
+
+    // 先尝试限量读取原字节（超过 10 MB + 1B 则走降采样转码）
+    var overLimit = false
+    val rawBytes = resolver.openInputStream(uri)?.use { input ->
+        val bos = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            if (bos.size() + n > MAX_PASTE_IMAGE_BYTES) {
+                overLimit = true
+                break
+            }
+            bos.write(buf, 0, n)
+        }
+        bos.toByteArray()
+    } ?: error("无法读取图片内容")
+
+    if (!overLimit && rawBytes.isNotEmpty()) {
+        val detected = sniffSupportedImageMime(rawBytes)
+        val effectiveMime = detected ?: rawMime.takeIf { it in SUPPORTED_TTY7_IMAGE_MIMES }
+        if (effectiveMime != null && effectiveMime in SUPPORTED_TTY7_IMAGE_MIMES) {
+            return rawBytes to effectiveMime
+        }
+    }
+
+    // HEIC / BMP / 超大原图：先量尺寸再降采样解码并压成 JPEG
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sampleSize = 1
+    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+    if (maxDim > 2560) {
+        while (maxDim / (sampleSize * 2) >= 1600) {
+            sampleSize *= 2
+        }
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+        ?: error("不支持的图片格式或无法解码")
+    try {
+        for (quality in intArrayOf(90, 80, 68)) {
+            val out = ByteArrayOutputStream()
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= MAX_PASTE_IMAGE_BYTES) {
+                return out.toByteArray() to "image/jpeg"
+            }
+        }
+        error("图片压缩后仍超过 10 MB 上限")
+    } finally {
+        bitmap.recycle()
     }
 }

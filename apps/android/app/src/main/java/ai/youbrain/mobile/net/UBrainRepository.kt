@@ -1898,5 +1898,77 @@ class UBrainRepository(context: Context) {
             runCatching { fetchTty7Json(deviceId, "POST", "/api/deck/tty7/viewing", body) }
         }
     }
+
+    suspend fun fetchTty7Screen(deviceId: String, pane: Int, lines: Int = 400): Result<String> {
+        val clamped = lines.coerceIn(40, 400)
+        return fetchTty7Json(deviceId, "GET", "/api/deck/tty7/screen?pane=$pane&lines=$clamped").mapCatching { raw ->
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+    }
+
+    suspend fun pasteTty7Image(
+        deviceId: String,
+        bytes: ByteArray,
+        contentType: String,
+    ): Result<String> {
+        if (!_uiState.value.enrolled) {
+            return Result.failure(IllegalStateException("设备尚未入网"))
+        }
+        if (bytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("图片内容为空"))
+        }
+        if (bytes.size > 10 * 1024 * 1024) {
+            return Result.failure(IllegalArgumentException("图片超过 10 MB 上限"))
+        }
+        if (!relayClient.awaitConnected(6_000L)) {
+            return Result.failure(IllegalStateException("连不上中转，请检查手机网络"))
+        }
+        val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
+        if (dev != null && !dev.online) {
+            return Result.failure(IllegalStateException("该设备当前离线"))
+        }
+        if (dev != null && dev.dispatch?.viewT3 != true) {
+            return Result.failure(IllegalStateException("该设备尚未开启「允许远程查看 T3/终端」"))
+        }
+        val cleanMime = contentType.substringBefore(';').trim().lowercase()
+        val headers = listOf("content-type" to cleanMime)
+        return try {
+            val s1 = tunnelClient.session(deviceId)
+            val resp = try {
+                s1.fetch("/api/deck/tty7/paste-image", "POST", headers, bytes, target = TUNNEL_TARGET_TTY7)
+            } catch (t: Throwable) {
+                if (s1.closed) {
+                    tunnelClient.session(deviceId)
+                        .fetch("/api/deck/tty7/paste-image", "POST", headers, bytes, target = TUNNEL_TARGET_TTY7)
+                } else {
+                    throw t
+                }
+            }
+            val hasMarker = resp.headers.any {
+                it.first.equals(TUNNEL_TTY7_HEADER, ignoreCase = true) && it.second.trim() == "1"
+            }
+            if (!hasMarker) {
+                return Result.failure(IllegalStateException("对端设备版本较旧，升级对端 U-Brain 后即可发送图片"))
+            }
+            val text = String(resp.body, Charsets.UTF_8)
+            if (resp.status !in 200..299) {
+                val errMsg = runCatching {
+                    json.parseToJsonElement(text).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                return Result.failure(IllegalStateException(errMsg ?: "上传图片失败（HTTP ${resp.status}）"))
+            }
+            val remotePath = runCatching {
+                json.parseToJsonElement(text).jsonObject["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            }.getOrDefault("")
+            if (remotePath.isEmpty()) {
+                Result.failure(IllegalStateException("对端未返回图片路径"))
+            } else {
+                Result.success(remotePath)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
 }
 

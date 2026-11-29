@@ -12,6 +12,11 @@ export interface TerminalSize {
 export interface Tty7TerminalEvents {
   ready(): void;
   /**
+   * 初始历史回放（帧 2）已经推送完毕（即使当前会话静止尚无新实时输出也会触发），
+   * 客户端可据此 0 延迟结束首屏遮罩并停在最底部。
+   */
+  replayEnd?(): void;
+  /**
    * 连接时的历史回放（帧 2）已经结束，此后是实时输出（帧 3）。在第一帧实时输出之前触发一次。
    * 回放里有程序当初发出的终端查询（DA、CPR、OSC 颜色等），浏览器要据此不再回答它们。
    */
@@ -308,6 +313,7 @@ export function openTty7Terminal(options: {
       const compacted = compactTerminalReplay(combined, options.maxReplayBytes);
       if (compacted.length > 0) events.output(compacted);
     }
+    events.replayEnd?.();
   };
 
   const armReplayFlush = (): void => {

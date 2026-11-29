@@ -723,6 +723,7 @@ export class TunnelHost {
           request.size,
           {
             ready: () => sendControl({ type: "ready" }),
+            replayEnd: () => sendControl({ type: "replayEnd" }),
             live: () => sendControl({ type: "live" }),
             output(bytes) {
               if (terminal.closed || session.closed || bytes.length === 0) return;

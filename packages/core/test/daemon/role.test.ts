@@ -146,16 +146,14 @@ describe("device role", () => {
     });
     await daemon.settled();
 
-    // 扫描结果先落到 capture.files 指纹；会话进库要等空闲上传那一轮。
+    // 扫描结果先落到 capture_files 指纹；会话进库要等空闲上传那一轮。
     const store = new SqliteStore(platformPaths({
       platform: "darwin",
       homeDir: dirs.homeDir,
       env: dirs.env,
     }).stateFile);
     try {
-      const raw = store.getCursor("capture.files");
-      const files = raw === null ? [] : (JSON.parse(raw) as unknown[]);
-      expect(Array.isArray(files) ? files.length : 0).toBeGreaterThan(0);
+      expect(store.listCaptureFiles().length).toBeGreaterThan(0);
     } finally {
       store.close();
     }

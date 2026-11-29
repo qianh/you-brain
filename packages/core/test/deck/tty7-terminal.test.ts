@@ -107,23 +107,24 @@ describe("tty7 real terminal transport", () => {
     });
   });
 
-  it("announces live output once, after the replay and before the first live frame", async () => {
+  it("announces replayEnd after replay flush and live once before the first live frame", async () => {
     await fixture(async (h) => {
       const order: string[] = [];
       const connection = openTty7Terminal({ pane: 3, size: SIZE, socketPath: h.path,
         events: events({
+          replayEnd() { order.push("replayEnd"); },
           live() { order.push("live"); },
           output(bytes) { order.push(Buffer.from(bytes).toString()); },
         }),
       });
       try {
-        await until(() => order.length > 0);
-        expect(order).toEqual(["\x1b[?1049h\x1b[32m原终端\x1b[0m"]);
+        await until(() => order.includes("replayEnd"));
+        expect(order).toEqual(["\x1b[?1049h\x1b[32m原终端\x1b[0m", "replayEnd"]);
         // fixture 把输入原样作为实时输出（帧 3）回显。
         connection.input(Buffer.from("a"));
         connection.input(Buffer.from("b"));
         await until(() => order.includes("b"));
-        expect(order.slice(1)).toEqual(["live", "a", "b"]);
+        expect(order.slice(2)).toEqual(["live", "a", "b"]);
       } finally { connection.close(); }
       await until(h.released);
     });

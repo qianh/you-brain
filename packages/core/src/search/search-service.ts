@@ -207,6 +207,17 @@ const QUERY_VECTOR_CACHE = 64;
 /** Resident decoded vectors are kept only under this budget; beyond it every query re-reads. */
 const VECTOR_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 
+/**
+ * Documents in the index: files with at least one chunk. COUNT(DISTINCT drive_file_id) over
+ * search_chunks walked the whole 130-thousand-entry key index, about 0.1 s on the daemon's
+ * thread on every status poll; this probes the chunk index once per file. ensureSearchSchema
+ * guarantees every file with chunks has a search_files row.
+ */
+const DOCUMENT_COUNT_SQL = `
+  SELECT COUNT(*) AS count FROM search_files f
+  WHERE EXISTS (SELECT 1 FROM search_chunks c WHERE c.drive_file_id = f.drive_file_id)
+`;
+
 /** Vectors read per page while warming the cache: a few megabytes, tens of milliseconds. */
 const WARM_PAGE_ROWS = 2_000;
 /** Warm-up builds a write may cut short before the first query is left to build the cache. */
@@ -320,7 +331,14 @@ export class SearchService {
     chunkOverlap?: number;
     redact?: (text: string) => string;
     redaction?: RedactionOptions;
+    /**
+     * True when no other connection writes the search tables (the daemon), so counts can be
+     * kept from this service's own commits. Another process reading the same index (the MCP
+     * server) must leave it off and ask SQLite each time.
+     */
+    soleWriter?: boolean;
   }) {
+    this.#soleWriter = options.soleWriter === true;
     this.#drive = options.drive;
     this.#scope = options.scope ?? null;
     this.#embedder = options.embedder;
@@ -358,6 +376,14 @@ export class SearchService {
   }
 
   #vectorCache: VectorCache | null = null;
+  /**
+   * Documents in the index, or null until first asked. Counting in SQLite probes the chunk
+   * index once per file; whenever another connection has written, this connection's page
+   * cache is gone and that read reached the disk, about 0.1 s on the daemon's thread on
+   * every status poll. The daemon is the only writer, so commits keep the number exact.
+   */
+  #documents: number | null = null;
+  readonly #soleWriter: boolean;
   /** Bumped by every index write, so a cache built across awaits can tell it went stale. */
   #writeEpoch = 0;
   /**
@@ -584,10 +610,7 @@ export class SearchService {
       });
       offset += batch.length;
     } while (offset < work.entries.length && Date.now() < deadline);
-    const count = this.#database
-      .prepare("SELECT COUNT(DISTINCT drive_file_id) AS count FROM search_chunks")
-      .get() as CountRow;
-    return { documents: count.count, warnings, done: offset >= work.entries.length };
+    return { documents: this.#documentCount(), warnings, done: offset >= work.entries.length };
   }
 
   /** Lists what changed in Drive and remembers it as the work to do. */
@@ -795,7 +818,19 @@ export class SearchService {
   #commit(input: SyncBatch): void {
     const database = this.#database;
     this.#writeEpoch += 1;
+    let documents = this.#documents;
     const commit = database.transaction(() => {
+      if (documents !== null) {
+        if (input.applyListing && input.work.reset) {
+          documents = 0;
+        } else {
+          // Files this batch rewrites or drops stop counting; the ones it gives chunks count again below.
+          const touched = new Set(input.batch.map((entry) => entry.id));
+          if (input.applyListing) for (const id of input.work.removed) touched.add(id);
+          const indexed = database.prepare("SELECT 1 FROM search_chunks WHERE drive_file_id = ? LIMIT 1");
+          for (const id of touched) if (indexed.get(id)) documents -= 1;
+        }
+      }
       const deleteVectors = database.prepare(
         "DELETE FROM search_vectors WHERE drive_file_id = ?",
       );
@@ -872,6 +907,7 @@ export class SearchService {
         const fts = insertFts.run(indexBody(chunk.text), chunk.driveFileId, chunk.chunkId);
         insertFtsRow.run(fts.lastInsertRowid, chunk.driveFileId);
       }
+      if (documents !== null) documents += new Set(input.chunks.map((chunk) => chunk.driveFileId)).size;
       const finished = input.next >= input.work.entries.length;
       if (!finished) {
         if (input.work.entries.length > SYNC_BATCH_ENTRIES) {
@@ -910,6 +946,7 @@ export class SearchService {
       this.#clearPending();
     });
     commit();
+    this.#documents = documents;
     this.#trackHoles(input);
     if (input.applyListing && input.work.reset) {
       this.#vectorCache = null;
@@ -1017,11 +1054,16 @@ export class SearchService {
     await model;
   }
 
+  #documentCount(): number {
+    if (this.#documents !== null) return this.#documents;
+    const count = (this.#database.prepare(DOCUMENT_COUNT_SQL).get() as CountRow).count;
+    if (this.#soleWriter) this.#documents = count;
+    return count;
+  }
+
   status(): SearchStatus {
     ensureSearchSchema(this.#database);
-    const count = this.#database
-      .prepare("SELECT COUNT(DISTINCT drive_file_id) AS count FROM search_chunks")
-      .get() as CountRow;
+    const documents = this.#documentCount();
     const metadata = metadataMap(this.#database);
     const cursor = this.#database
       .prepare("SELECT value FROM cursors WHERE key = ?")
@@ -1033,7 +1075,7 @@ export class SearchService {
         : null;
     return {
       ready: Boolean(cursor?.value) && !(PENDING_KEY in metadata),
-      documents: count.count,
+      documents,
       ...(progress ? { progress } : {}),
       ...(cursor?.value ? { cursor: cursor.value } : {}),
       ...(metadata.generated_at ? { generatedAt: metadata.generated_at } : {}),

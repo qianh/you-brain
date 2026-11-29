@@ -563,11 +563,54 @@ function readCaptureMeta(value: unknown): CaptureMeta | null {
   };
 }
 
+/** One stored fingerprint, or null when it is malformed. */
+function readCaptureFile(value: unknown): CaptureFileCursor | null {
+  if (!value || typeof value !== "object") return null;
+  const cursor = value as {
+    stamp?: unknown;
+    key?: unknown;
+    generation?: unknown;
+    meta?: unknown;
+  };
+  if (typeof cursor.stamp !== "string" || typeof cursor.generation !== "string") return null;
+  if (cursor.key !== null && typeof cursor.key !== "string") return null;
+  const meta = readCaptureMeta(cursor.meta);
+  return {
+    stamp: cursor.stamp,
+    key: cursor.key as string | null,
+    generation: cursor.generation,
+    ...(meta ? { meta } : {}),
+  };
+}
+
 /**
- * Reads back the fingerprints written by {@link YouBrainDaemon#rememberCaptureFiles}.
- * Unreadable or malformed data yields an empty map, which only costs one full scan.
+ * Reads back the fingerprints written by {@link YouBrainDaemon#rememberCaptureFiles}. A
+ * malformed row is skipped and its path returned in `bad`, so it can be dropped; at worst
+ * that file is parsed again.
  */
-function readCaptureFiles(raw: string | null): Map<string, CaptureFileCursor> {
+function readCaptureFileRows(
+  rows: ReadonlyArray<{ path: string; value: string }>,
+): { files: Map<string, CaptureFileCursor>; bad: string[] } {
+  const files = new Map<string, CaptureFileCursor>();
+  const bad: string[] = [];
+  for (const row of rows) {
+    let cursor: CaptureFileCursor | null = null;
+    try {
+      cursor = readCaptureFile(JSON.parse(row.value) as unknown);
+    } catch {
+      cursor = null;
+    }
+    if (cursor && row.path.length > 0) files.set(row.path, cursor);
+    else bad.push(row.path);
+  }
+  return { files, bad };
+}
+
+/**
+ * Reads the single `capture.files` cursor that held every fingerprint before they had a
+ * table. Unreadable or malformed data yields an empty map, which only costs one full scan.
+ */
+function readLegacyCaptureFiles(raw: string | null): Map<string, CaptureFileCursor> {
   const files = new Map<string, CaptureFileCursor>();
   if (!raw) return files;
   try {
@@ -577,22 +620,8 @@ function readCaptureFiles(raw: string | null): Map<string, CaptureFileCursor> {
       if (!Array.isArray(entry) || entry.length !== 2) continue;
       const [path, value] = entry as [unknown, unknown];
       if (typeof path !== "string" || path.length === 0) continue;
-      if (!value || typeof value !== "object") continue;
-      const cursor = value as {
-        stamp?: unknown;
-        key?: unknown;
-        generation?: unknown;
-        meta?: unknown;
-      };
-      if (typeof cursor.stamp !== "string" || typeof cursor.generation !== "string") continue;
-      if (cursor.key !== null && typeof cursor.key !== "string") continue;
-      const meta = readCaptureMeta(cursor.meta);
-      files.set(path, {
-        stamp: cursor.stamp,
-        key: cursor.key as string | null,
-        generation: cursor.generation,
-        ...(meta ? { meta } : {}),
-      });
+      const cursor = readCaptureFile(value);
+      if (cursor) files.set(path, cursor);
     }
   } catch {
     return new Map();
@@ -986,6 +1015,11 @@ export class YouBrainDaemon {
   #lockRelease: (() => Promise<void>) | null = null;
   #live = new Map<string, LiveSession>();
   #files = new Map<string, CaptureFileCursor>();
+  /** Fingerprints changed or dropped since they were last written, so a scan writes only those. */
+  #filesDirty = new Set<string>();
+  #filesRemoved = new Set<string>();
+  /** The pre-table `capture.files` cursor is still there, to delete once its rows are written. */
+  #legacyFilesCursor = false;
   #watchers: FSWatcher[] = [];
   #watchTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the last scan a file change triggered started; spaces the next by watchMinGapMs. */
@@ -1191,7 +1225,7 @@ export class YouBrainDaemon {
     this.#log = new EventLog(this.#store, this.#local.deviceId, {
       now: () => this.#clock.now(),
     });
-    this.#files = readCaptureFiles(this.#store.getCursor(CAPTURE_FILES_CURSOR));
+    this.#loadCaptureFiles(this.#store);
     this.#restoreLiveFromFiles();
     const consent = new FilePortraitConsentStore(portraitConsentPath(this.#paths.dataDir));
     this.#consent = consent;
@@ -2326,16 +2360,31 @@ export class YouBrainDaemon {
     for (const hit of hits) {
       // An unchanged hit carries no metadata. Keep what the file earned on an earlier
       // scan, or the next restart would have fingerprints but nothing to restore.
-      const known = hit.meta ?? this.#files.get(hit.path)?.meta;
-      this.#files.set(hit.path, {
+      const before = this.#files.get(hit.path);
+      const known = hit.meta ?? before?.meta;
+      const next: CaptureFileCursor = {
         stamp: hit.stamp,
         key: hit.key,
         generation,
         ...(known ? { meta: known } : {}),
-      });
+      };
+      if (
+        !before ||
+        before.stamp !== next.stamp ||
+        before.key !== next.key ||
+        before.generation !== next.generation ||
+        before.meta !== next.meta
+      ) {
+        this.#filesDirty.add(hit.path);
+        this.#filesRemoved.delete(hit.path);
+      }
+      this.#files.set(hit.path, next);
     }
     for (const path of this.#files.keys()) {
-      if (!visited.has(path)) this.#files.delete(path);
+      if (visited.has(path)) continue;
+      this.#files.delete(path);
+      this.#filesDirty.delete(path);
+      this.#filesRemoved.add(path);
     }
     this.#lastScanParsed = hits.filter((hit) => !hit.unchanged).length;
     this.#rememberCaptureFiles();
@@ -2523,13 +2572,45 @@ export class YouBrainDaemon {
     }
   }
 
-  /** Persists the fingerprints so a restart does not re-parse the whole library. */
+  #loadCaptureFiles(store: SqliteStore): void {
+    const legacy = store.getCursor(CAPTURE_FILES_CURSOR);
+    const rows = store.listCaptureFiles();
+    if (rows.length === 0 && legacy !== null) {
+      // Fingerprints from before the table: the next scan writes them all as rows.
+      this.#files = readLegacyCaptureFiles(legacy);
+      for (const path of this.#files.keys()) this.#filesDirty.add(path);
+      this.#legacyFilesCursor = true;
+      return;
+    }
+    const read = readCaptureFileRows(rows);
+    this.#files = read.files;
+    for (const path of read.bad) this.#filesRemoved.add(path);
+    // Left behind if a move to rows stopped between its two writes.
+    if (legacy !== null) this.#legacyFilesCursor = true;
+  }
+
+  /**
+   * Persists the fingerprints so a restart does not re-parse the whole library. Only rows
+   * a scan changed are written: the whole set is about 4 MB, and rewriting it each scan
+   * took about 0.2 s on the daemon's thread.
+   */
   #rememberCaptureFiles(): void {
     if (!this.#store) return;
+    const put: Array<[string, string]> = [];
+    for (const path of this.#filesDirty) {
+      const cursor = this.#files.get(path);
+      if (cursor) put.push([path, JSON.stringify(cursor)]);
+    }
     try {
-      this.#store.setCursor(CAPTURE_FILES_CURSOR, JSON.stringify([...this.#files]));
+      this.#store.writeCaptureFiles(put, [...this.#filesRemoved]);
+      this.#filesDirty.clear();
+      this.#filesRemoved.clear();
+      if (this.#legacyFilesCursor) {
+        this.#store.deleteCursor(CAPTURE_FILES_CURSOR);
+        this.#legacyFilesCursor = false;
+      }
     } catch {
-      // A failed write only costs an extra full scan after the next restart.
+      // Kept for the next scan; at worst a restart re-parses the files not yet written.
     }
   }
 
@@ -3391,6 +3472,7 @@ export class YouBrainDaemon {
     });
     this.#searchSemantic = semantic;
     this.#search = new SearchService({
+      soleWriter: true,
       drive: asSearchDrive(this.#drive),
       scope: () => this.#searchInboxScope(),
       embedder,

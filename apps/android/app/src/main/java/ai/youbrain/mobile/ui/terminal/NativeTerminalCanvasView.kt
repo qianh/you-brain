@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.Selection
@@ -22,6 +24,7 @@ import android.view.Window
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
 import androidx.core.view.WindowCompat
@@ -67,6 +70,8 @@ class NativeTerminalCanvasView(
     var onFontSizeSpChanged: ((Float) -> Unit)? = null
     var onScrolledUpChanged: ((Boolean) -> Unit)? = null
     var onLongPressMenu: (() -> Unit)? = null
+    /** 输入法直接粘贴图片/截图（如系统或第三方输入法剪贴板贴图）时触发。 */
+    var onCommitImageUri: ((uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit)? = null
 
     private var fontSizeSp: Float = 10.5f
     private var widthMode: TerminalWidthMode = TerminalWidthMode.FIT
@@ -102,6 +107,11 @@ class NativeTerminalCanvasView(
     /** 中文输入法组合态（尚未选词上屏的拼音/笔画），就地绘制在终端原始光标处。 */
     private var composingPreview: String = ""
 
+    /** 懒加载的更早历史折行缓存（按原始列表引用 + 列宽缓存，避免每帧重复折行分配）。 */
+    private var cachedEarlierSource: List<String> = emptyList()
+    private var cachedEarlierCols: Int = -1
+    private var cachedEarlierWrapped: List<String> = emptyList()
+
     private val scroller = OverScroller(context)
 
     private val flingRunnable = object : Runnable {
@@ -112,6 +122,7 @@ class NativeTerminalCanvasView(
             val maxTranscript = currentMaxTranscriptRows()
             scrollRowOffset = currY.coerceIn(0, maxTranscript)
             scrollXPx = currX.toFloat().coerceIn(0f, maxHorizontalScrollPx())
+            maybeTriggerEarlierHistoryLoad()
             reportScrollUpState()
             invalidate()
             if (!scroller.isFinished) {
@@ -171,7 +182,11 @@ class NativeTerminalCanvasView(
                     verticalRemainderPx -= deltaRows * rowHeight
                     val maxRows = currentMaxTranscriptRows()
                     scrollRowOffset = (scrollRowOffset + deltaRows).coerceIn(0, maxRows)
+                    if (deltaRows > 0) maybeTriggerEarlierHistoryLoad()
                     reportScrollUpState()
+                } else if (distanceY < -4f && scrollRowOffset >= max(0, currentLiveTranscriptRows() - 6)) {
+                    // 已在历史顶部继续下拉时立即按需拉取更早历史
+                    maybeTriggerEarlierHistoryLoad()
                 }
 
                 // 横向：仅在宽屏模式内容超出屏宽时滚动。
@@ -344,10 +359,121 @@ class NativeTerminalCanvasView(
         }
     }
 
-    private fun currentMaxTranscriptRows(): Int {
+    private fun getWrappedEarlierLines(cols: Int): List<String> {
+        val src = session?.getEarlierHistoryLines().orEmpty()
+        if (src.isEmpty() || cols <= 0) return emptyList()
+        if (src === cachedEarlierSource && cols == cachedEarlierCols) return cachedEarlierWrapped
+        val out = ArrayList<String>(src.size)
+        for (rawLine in src) {
+            if (rawLine.isEmpty()) {
+                out.add("")
+                continue
+            }
+            var i = 0
+            val len = rawLine.length
+            var colWidth = 0
+            var segStart = 0
+            while (i < len) {
+                val cp = rawLine.codePointAt(i)
+                val charCount = Character.charCount(cp)
+                val w = max(1, WcWidth.width(cp))
+                if (colWidth + w > cols && i > segStart) {
+                    out.add(rawLine.substring(segStart, i))
+                    segStart = i
+                    colWidth = 0
+                }
+                colWidth += w
+                i += charCount
+            }
+            out.add(rawLine.substring(segStart, len))
+        }
+        cachedEarlierSource = src
+        cachedEarlierCols = cols
+        cachedEarlierWrapped = out
+        return out
+    }
+
+    private fun currentLiveTranscriptRows(): Int {
         val s = session ?: return 0
         return s.withEmulator { em ->
             if (em.isAlternateBufferActive) 0 else em.screen.activeTranscriptRows
+        }
+    }
+
+    private fun currentMaxTranscriptRows(): Int {
+        val s = session ?: return 0
+        val (liveRows, cols) = s.withEmulator { em ->
+            (if (em.isAlternateBufferActive) 0 else em.screen.activeTranscriptRows) to em.mColumns
+        }
+        return liveRows + getWrappedEarlierLines(cols).size
+    }
+
+    private fun maybeTriggerEarlierHistoryLoad() {
+        val s = session ?: return
+        val liveRows = currentLiveTranscriptRows()
+        if (scrollRowOffset >= max(0, liveRows - 6)) {
+            s.ensureEarlierHistoryLoaded()
+        }
+    }
+
+    private fun drawEarlierHistoryLine(
+        canvas: Canvas,
+        line: String,
+        baselineY: Float,
+        viewVisibleColsStart: Int,
+        viewVisibleColsEnd: Int,
+        fgColor: Int,
+    ) {
+        if (line.isEmpty()) return
+        val mutedColor = Color.argb(215, Color.red(fgColor), Color.green(fgColor), Color.blue(fgColor))
+        textPaint.color = mutedColor
+        textPaint.isFakeBoldText = false
+        textPaint.textSkewX = 0f
+        fallbackPaint.color = mutedColor
+        fallbackPaint.isFakeBoldText = false
+        fallbackPaint.textSkewX = 0f
+
+        var col = 0
+        var i = 0
+        val len = line.length
+        while (i < len && col < viewVisibleColsEnd) {
+            val cp = line.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val charCols = max(1, WcWidth.width(cp))
+            if (col + charCols <= viewVisibleColsStart) {
+                col += charCols
+                i += charCount
+                continue
+            }
+            if (cp in 32..126 && charCols == 1) {
+                val runStart = i
+                val runStartCol = col
+                i += 1
+                col += 1
+                while (i < len && col < viewVisibleColsEnd) {
+                    val nc = line[i].code
+                    if (nc !in 32..126) break
+                    i += 1
+                    col += 1
+                }
+                canvas.drawText(line, runStart, i, runStartCol * fontWidth, baselineY, textPaint)
+            } else {
+                val x = col * fontWidth
+                val targetW = charCols * fontWidth
+                val ch = line.substring(i, i + charCount)
+                val paintToUse = if (textPaint.hasGlyph(ch)) textPaint else fallbackPaint
+                val actualW = paintToUse.measureText(ch)
+                if (actualW > targetW * 1.03f && actualW > 0f) {
+                    canvas.save()
+                    canvas.scale(targetW / actualW, 1f, x, baselineY)
+                    canvas.drawText(ch, x, baselineY, paintToUse)
+                    canvas.restore()
+                } else {
+                    canvas.drawText(ch, x, baselineY, paintToUse)
+                }
+                col += charCols
+                i += charCount
+            }
         }
     }
 
@@ -395,6 +521,7 @@ class NativeTerminalCanvasView(
         // 组合态由内部 Editable 托管并就地显示在终端原始光标处，选词上屏后直发终端原始输入框。
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
+        outAttrs.contentMimeTypes = arrayOf("image/png", "image/jpeg", "image/webp", "image/gif", "image/*")
         return object : BaseInputConnection(this, true) {
             private fun updateComposingPreview(ed: Editable?) {
                 val next = ed?.toString().orEmpty()
@@ -484,6 +611,29 @@ class NativeTerminalCanvasView(
                 if (beforeLength > 0) {
                     session?.sendBytes(ByteArray(beforeLength) { 0x7F })
                     scrollToBottom()
+                }
+                return true
+            }
+
+            override fun commitContent(
+                inputContentInfo: InputContentInfo,
+                flags: Int,
+                opts: Bundle?,
+            ): Boolean {
+                val callback = onCommitImageUri ?: return false
+                val grantPermission = (flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0
+                if (grantPermission) {
+                    val granted = runCatching { inputContentInfo.requestPermission() }.isSuccess
+                    if (!granted) return false
+                }
+                val desc = inputContentInfo.description
+                val mimeHint = (0 until desc.mimeTypeCount)
+                    .map { desc.getMimeType(it) }
+                    .firstOrNull { it.startsWith("image/", ignoreCase = true) }
+                callback(inputContentInfo.contentUri, mimeHint) {
+                    if (grantPermission) {
+                        runCatching { inputContentInfo.releasePermission() }
+                    }
                 }
                 return true
             }
@@ -580,8 +730,10 @@ class NativeTerminalCanvasView(
             val cols = em.mColumns
             if (rows <= 0 || cols <= 0) return@withEmulator
 
-            val activeTranscript = if (em.isAlternateBufferActive) 0 else screen.activeTranscriptRows
-            val clampedOffset = scrollRowOffset.coerceIn(0, activeTranscript)
+            val liveTranscript = if (em.isAlternateBufferActive) 0 else screen.activeTranscriptRows
+            val earlierWrapped = getWrappedEarlierLines(cols)
+            val totalScrollRows = liveTranscript + earlierWrapped.size
+            val clampedOffset = scrollRowOffset.coerceIn(0, totalScrollRows)
             scrollRowOffset = clampedOffset
             val topRow = -clampedOffset
 
@@ -603,14 +755,29 @@ class NativeTerminalCanvasView(
 
             for (screenRow in 0 until rows) {
                 val externalRow = topRow + screenRow
+                val rowTopY = (screenRow * fontLineSpacing).toFloat()
+                val rowBottomY = rowTopY + fontLineSpacing
+                val baselineY = rowTopY + fontAscent
+
+                if (externalRow < -liveTranscript) {
+                    val earlierIdx = earlierWrapped.size + (externalRow + liveTranscript)
+                    if (earlierIdx in earlierWrapped.indices) {
+                        drawEarlierHistoryLine(
+                            canvas = canvas,
+                            line = earlierWrapped[earlierIdx],
+                            baselineY = baselineY,
+                            viewVisibleColsStart = viewVisibleColsStart,
+                            viewVisibleColsEnd = viewVisibleColsEnd,
+                            fgColor = baseFgColor,
+                        )
+                    }
+                    continue
+                }
+
                 val internalRow = screen.externalToInternalRow(externalRow)
                 val lineObj = screen.allocateFullLineIfNecessary(internalRow)
                 val lineChars = lineObj.mText
                 val spaceUsed = lineObj.spaceUsed
-
-                val rowTopY = (screenRow * fontLineSpacing).toFloat()
-                val rowBottomY = rowTopY + fontLineSpacing
-                val baselineY = rowTopY + fontAscent
                 val rowStartCol = alignToCellStart(lineObj, viewVisibleColsStart)
 
                 // Pass 1: 按真实字符列宽（charCols = 1 或 2）步进绘制背景，
@@ -812,6 +979,27 @@ class NativeTerminalCanvasView(
             }
 
             canvas.restore()
+
+            // 右侧绘制细长竖向滚动指示条，反馈当前所在历史位置。
+            if (totalScrollRows > 0 && (clampedOffset > 0 || !scroller.isFinished)) {
+                val trackH = max(dp(24f), height - dp(16f))
+                val totalVisibleAndHistory = (rows + totalScrollRows).toFloat()
+                val thumbH = max(dp(22f), trackH * (rows.toFloat() / totalVisibleAndHistory))
+                // clampedOffset == 0 在最底部（progress = 1f），clampedOffset == totalScrollRows 在最顶部（progress = 0f）。
+                val progress = 1f - (clampedOffset.toFloat() / totalScrollRows.toFloat()).coerceIn(0f, 1f)
+                val top = dp(8f) + (trackH - thumbH) * progress
+                val barW = dp(3f)
+                scrollIndicatorPaint.color = if (isDark) 0x66FFFFFF else 0x55000000
+                canvas.drawRoundRect(
+                    width - barW - dp(2.5f),
+                    top,
+                    width - dp(2.5f),
+                    top + thumbH,
+                    barW,
+                    barW,
+                    scrollIndicatorPaint,
+                )
+            }
 
             // 宽屏模式下底部绘制柔和水平滚动进度条。
             val maxX = maxHorizontalScrollPx()

@@ -68,7 +68,8 @@ class RelayClient(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        // 服务端（server.ts / worker.ts）明确关闭协议层 ping，改由应用层文本 "ping"/"pong" 保活；
+        // 移除 OkHttp 协议层 pingInterval 避免 VPN/代理或 Worker 休眠下 20s 误杀整条中转连接。
         .build()
 
     private val json = Json {
@@ -585,7 +586,7 @@ class RelayClient(
         }
         scope.launch {
             try {
-                withTimeout(12_000L) { deferred.await() }
+                withTimeout(25_000L) { deferred.await() }
             } catch (t: Throwable) {
                 pendingReqs.remove(id, deferred)
                 onDeliveryFailure?.invoke(t)

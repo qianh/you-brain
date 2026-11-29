@@ -443,7 +443,8 @@ export class SqliteStore {
       status === undefined
         ? this.#db
             .query<{ count: number }, []>(
-              "SELECT COUNT(*) AS count FROM outbox WHERE status != 'acked'",
+              // IN, not != 'acked': only an equality range can use outbox_pending, and acked rows are nearly all of the table.
+              "SELECT COUNT(*) AS count FROM outbox WHERE status IN ('pending', 'inflight')",
             )
             .get()
         : this.#db
@@ -454,12 +455,16 @@ export class SqliteStore {
     return row?.count ?? 0;
   }
 
-  /** 会话维度的积压：未 ack 事件里出现过的不同 sessionKey。事件数可能是它的几十倍。 */
+  /**
+   * 会话维度的积压：未 ack 事件里出现过的不同 sessionKey。事件数可能是它的几十倍。
+   * 用 IN 而不是 != 'acked'：outbox 几乎全是已 ack 的行，!= 只能整表扫描并逐行解析 payload
+   * （约 0.1～0.2 s，每次状态轮询都在主线程上跑一次）；IN 走 outbox_pending 索引，只读未 ack 的行。
+   */
   countOutboxSessions(): number {
     const row = this.#db
       .query<{ count: number }, []>(
         "SELECT COUNT(DISTINCT json_extract(payload, '$.data.sessionKey')) AS count " +
-          "FROM outbox WHERE status != 'acked' " +
+          "FROM outbox WHERE status IN ('pending', 'inflight') " +
           "AND json_extract(payload, '$.data.sessionKey') IS NOT NULL",
       )
       .get();
@@ -834,6 +839,28 @@ export class SqliteStore {
       `,
       )
       .run(key, value, new Date().toISOString());
+  }
+
+  deleteCursor(key: string): void {
+    this.#db.query("DELETE FROM cursors WHERE key = ?").run(key);
+  }
+
+  /** Every stored capture fingerprint: the source file's path and its JSON value. */
+  listCaptureFiles(): Array<{ path: string; value: string }> {
+    return this.#db.query<{ path: string; value: string }, []>("SELECT path, value FROM capture_files").all();
+  }
+
+  /** Writes changed fingerprints and drops removed ones in one transaction. */
+  writeCaptureFiles(put: ReadonlyArray<readonly [string, string]>, remove: readonly string[]): void {
+    if (put.length === 0 && remove.length === 0) return;
+    this.#db.transaction(() => {
+      const upsert = this.#db.query(
+        "INSERT INTO capture_files (path, value) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET value = excluded.value",
+      );
+      for (const [path, value] of put) upsert.run(path, value);
+      const drop = this.#db.query("DELETE FROM capture_files WHERE path = ?");
+      for (const path of remove) drop.run(path);
+    })();
   }
 
   /** Keys that start with `prefix`, ordered by key. The match is case-sensitive. */

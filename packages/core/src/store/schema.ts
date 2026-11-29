@@ -132,11 +132,24 @@ const MIGRATION_4 = `
 ALTER TABLE reminders ADD COLUMN session_key TEXT;
 `;
 
+/**
+ * Capture fingerprints, one row per source file. They lived in one `capture.files` cursor,
+ * about 4 MB of JSON rewritten on every scan although a scan changes a few files; that
+ * write took about 0.2 s on the daemon's thread. Rows let a scan write only what changed.
+ */
+const MIGRATION_5 = `
+CREATE TABLE IF NOT EXISTS capture_files (
+  path TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, sql: MIGRATION_1 },
   { version: 2, sql: MIGRATION_2 },
   { version: 3, sql: MIGRATION_3 },
   { version: 4, sql: MIGRATION_4 },
+  { version: 5, sql: MIGRATION_5 },
 ];
 
 const latest = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1];

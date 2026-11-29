@@ -42,6 +42,7 @@ const val TUNNEL_WS_GZIP_CAP = "ws-gzip"
 const val TUNNEL_TARGET_T3 = "t3"
 const val TUNNEL_TARGET_TTY7 = "tty7"
 const val TUNNEL_TTY7_HEADER = "x-ubrain-tty7"
+const val TUNNEL_RESET_FRAME = "__reset__"
 
 private const val WS_GZIP_MIN_BYTES = 512
 private const val WS_CHUNK_BYTES = 48 * 1024
@@ -467,6 +468,8 @@ class TunnelSession(
 
     fun lastUsed(): Long = channel.lastUsed
 
+    fun hasActiveStreams(): Boolean = wsStreams.isNotEmpty()
+
     fun receiveFrame(data: String) = channel.receive(data)
 
     override suspend fun fetch(
@@ -535,7 +538,8 @@ class TunnelSession(
                 true
             } ?: false
             if (!gotHead) {
-                if (channel.lastReceived < sentAt) {
+                // 若当前隧道上有活跃终端/WS 长连接，单个普通 HTTP 请求超时绝不连坐杀掉整条隧道。
+                if (channel.lastReceived < sentAt && wsStreams.isEmpty()) {
                     close(notify = false)
                 }
                 throw IllegalStateException(
@@ -549,7 +553,7 @@ class TunnelSession(
                 if (completed != null) return completed
                 val now = System.currentTimeMillis()
                 if (now - stream.lastChunkAt > BODY_IDLE_TIMEOUT_MS || now - sentAt > BODY_MAX_TIMEOUT_MS) {
-                    if (channel.lastReceived < stream.lastChunkAt) {
+                    if (channel.lastReceived < stream.lastChunkAt && wsStreams.isEmpty()) {
                         close(notify = false)
                     }
                     throw IllegalStateException(
@@ -847,7 +851,12 @@ class TunnelClient(
     }
 
     fun onFrame(from: String, sid: String, data: String) {
-        bySid["$from\u0000$sid"]?.receiveFrame(data)
+        val session = bySid["$from\u0000$sid"] ?: return
+        if (data == TUNNEL_RESET_FRAME) {
+            session.close(notify = false)
+        } else {
+            session.receiveFrame(data)
+        }
     }
 
     fun closeDeviceSession(deviceId: String) {
@@ -880,7 +889,8 @@ class TunnelClient(
                 delay(60_000L)
                 val now = System.currentTimeMillis()
                 for (session in sessions.values.toList()) {
-                    if (now - session.lastUsed() > CLIENT_IDLE_SWEEP_MS) {
+                    // 仍有活跃终端/WS 流时不按空闲踢断，由长连接保活维护两端生命周期。
+                    if (!session.hasActiveStreams() && now - session.lastUsed() > CLIENT_IDLE_SWEEP_MS) {
                         session.close(notify = true)
                     }
                 }
