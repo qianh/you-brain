@@ -35,6 +35,8 @@ export function fakeThread(overrides: Partial<FakeThread> = {}): FakeThread {
 export interface FakeProviderCapability {
   providerInstanceId: string;
   driverKind?: string;
+  displayName?: string | null;
+  models?: Array<{ id: string; label?: string }>;
   runtimeModes?: string[];
 }
 

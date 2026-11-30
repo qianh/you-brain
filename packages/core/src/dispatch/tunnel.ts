@@ -54,6 +54,7 @@ const SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const IDLE_MS = 10 * 60_000;
 const HEAD_TIMEOUT_MS = 60_000;
 const OPEN_TIMEOUT_MS = 20_000;
+const LAN_RETRY_MS = 60_000;
 const MAX_AHEAD = 1024;
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_SESSIONS_PER_PEER = 4;
@@ -1396,6 +1397,7 @@ export class TunnelClient {
   readonly #sessions = new Map<string, TunnelSession>();
   readonly #opening = new Map<string, Promise<TunnelSession>>();
   readonly #bySid = new Map<string, TunnelSession>();
+  readonly #lanRetryAfter = new Map<string, number>();
   #sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: TunnelClientOptions) {
@@ -1417,7 +1419,10 @@ export class TunnelClient {
   onFrame(from: string, sid: string, data: string): boolean {
     const session = this.#bySid.get(`${from}\0${sid}`);
     if (!session) return false;
-    if (data === TUNNEL_RESET_FRAME) session.close(false);
+    if (data === TUNNEL_RESET_FRAME) {
+      if (session.direct !== null) this.#deferLan(from);
+      session.close(false);
+    }
     else session.channel.receive(data);
     return true;
   }
@@ -1426,10 +1431,17 @@ export class TunnelClient {
     for (const session of [...this.#sessions.values()]) session.close(false);
   }
 
+  #deferLan(deviceId: string): void {
+    this.#lanRetryAfter.set(deviceId, Date.now() + LAN_RETRY_MS);
+  }
+
   async #open(deviceId: string): Promise<TunnelSession> {
     const sid = randomBytes(12).toString("base64url");
     const ephemeral = newTunnelEphemeral();
-    const lanEnabled = this.#options.lan !== false;
+    const retryAfter = this.#lanRetryAfter.get(deviceId);
+    const coolingDown = retryAfter !== undefined && retryAfter > Date.now();
+    if (!coolingDown) this.#lanRetryAfter.delete(deviceId);
+    const lanEnabled = this.#options.lan !== false && !coolingDown;
     const outcome = await this.#options.dispatch(
       deviceId,
       TUNNEL_OPEN_KIND,
@@ -1462,7 +1474,10 @@ export class TunnelClient {
           cipher,
           (data) => (route.lan ? route.lan.send(data) : this.#options.send(deviceId, sid, data)),
           (message) => self.handle(message),
-          () => self.close(false),
+          () => {
+            if (route.lan !== null) this.#deferLan(deviceId);
+            self.close(false);
+          },
           { heartbeat, ...(this.#options.timing ? { timing: this.#options.timing } : {}) },
         ),
       () => {
@@ -1486,14 +1501,14 @@ export class TunnelClient {
 
   /** 后台试着直连对端；连不上（不在同一局域网）就一直走中转，什么都不变。 */
   async #upgradeLan(session: TunnelSession, sid: string, offer: LanOffer, route: { lan: LanLink | null }): Promise<void> {
-    const timing = typeof this.#options.lan === "object" ? this.#options.lan.timing : undefined;
-    const socket = await connectLan(offer, timing).catch(() => null);
+    const lanOptions = typeof this.#options.lan === "object" ? this.#options.lan : undefined;
+    const socket = await connectLan(offer, lanOptions?.timing, lanOptions?.loopback).catch(() => null);
     if (!socket) return;
     if (session.closed || session.channel.closed) {
       socket.destroy();
       return;
     }
-    const link = new LanLink(socket, timing);
+    const link = new LanLink(socket, lanOptions?.timing);
     let hello: string;
     try {
       hello = lanHello(this.#options.deviceId, sid, session.channel.sealNow({ k: "ping" }));
@@ -1507,6 +1522,7 @@ export class TunnelClient {
     link.onFrame = (text) => session.channel.receive(text);
     link.onClose = () => {
       if (route.lan !== link) return;
+      this.#deferLan(session.deviceId);
       route.lan = null;
       session.direct = null;
       session.channel.abort();

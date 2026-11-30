@@ -70,6 +70,14 @@ class MockAgentT3 implements DispatchT3Port {
   threadStatus = "running";
   messages: Array<{ position: number; role: "user" | "assistant"; text: string; runId: string | null }> = [];
   projectList = [{ id: "proj-1", name: "you-brain", cwd: "/repo" }];
+  providerModels = [
+    { instanceId: "codex", driverKind: "codex", displayName: "Codex", models: [{ id: "gpt-5.5", label: "GPT-5.5" }] },
+    { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] },
+  ];
+
+  async models() {
+    return this.providerModels;
+  }
 
   async projects() {
     return this.projectList;
@@ -609,5 +617,54 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
         options: [{ id: "thought_level", value: "medium" }],
       },
     });
+  });
+
+  test("agent.models 列出可选模型；agent.send 指定模型时覆盖策略模型并记入会话，已开线程后不再换模型", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ub-agent-model-pick-"));
+    tempDirs.push(dir);
+    const phoneKeys = generateKeyPair();
+    const now = 1_760_000_000_000;
+    const t3 = new MockAgentT3();
+    const executor = new DispatchExecutor({ dataDir: dir, deviceId: "device-vps", now: () => now, t3, role: "server", emitEvent: () => undefined });
+    await executor.updatePolicy({
+      enabled: true,
+      allProjects: true,
+      maxMode: "full-access",
+      allowedSenders: [{ deviceId: "device-phone", name: "Android", publicKey: phoneKeys.publicKey }],
+      masterModelSelection: { instanceId: "codex", model: "gpt-5.5" },
+    });
+
+    const modelsRes = await executor.handle(makeSignedFrame(phoneKeys, "device-phone", "device-vps", "agent.models", {}, now));
+    expect(modelsRes).toEqual({
+      ok: true,
+      result: { providers: t3.providerModels, defaultSelection: { instanceId: "codex", model: "gpt-5.5" } },
+    });
+
+    const sessRes = await executor.handle(makeSignedFrame(phoneKeys, "device-phone", "device-vps", "agent.session", { create: true }, now));
+    const { activeSessionId } = (sessRes as { ok: true; result: { activeSessionId: string } }).result;
+    const picked = { instanceId: "claude", model: "claude-opus-5-5" };
+    const first = await executor.handle(
+      makeSignedFrame(phoneKeys, "device-phone", "device-vps", "agent.send", { sessionId: activeSessionId, text: "梳理任务", modelSelection: picked, requestId: "req-pick-1" }, now),
+    );
+    expect(first.ok).toBe(true);
+    expect(t3.launches).toHaveLength(1);
+    expect(t3.launches[0]!.modelSelection).toEqual(picked);
+    expect(t3.launches[0]!.fastOrchestrator).toBe(true);
+
+    const second = await executor.handle(
+      makeSignedFrame(phoneKeys, "device-phone", "device-vps", "agent.send", {
+        sessionId: activeSessionId,
+        text: "继续",
+        modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+        requestId: "req-pick-2",
+      }, now),
+    );
+    expect(second.ok).toBe(true);
+    expect(t3.launches).toHaveLength(1);
+    expect(t3.sent).toHaveLength(1);
+
+    const listed = await executor.handle(makeSignedFrame(phoneKeys, "device-phone", "device-vps", "agent.session", { sessionId: activeSessionId }, now));
+    const sessions = (listed as { ok: true; result: { sessions: Array<{ sessionId: string; model: unknown }> } }).result.sessions;
+    expect(sessions.find((item) => item.sessionId === activeSessionId)?.model).toEqual(picked);
   });
 });

@@ -72,6 +72,14 @@
   flex: 1;
 }
 
+.devices-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  max-width: 60%;
+}
+
 .devices-card-title {
   display: flex;
   flex-wrap: wrap;

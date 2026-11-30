@@ -3,7 +3,7 @@ import { connect, type Socket } from "node:net";
 
 import { deriveTunnelCipher, newTunnelEphemeral } from "@you-brain/protocol";
 
-import { isPrivateIpv4, LanLink, LanListener, lanHello, parseLanOffer, type LanAccept } from "../../src/dispatch/lan.js";
+import { connectLan, isPrivateIpv4, LanLink, LanListener, lanHello, parseLanOffer, type LanAccept } from "../../src/dispatch/lan.js";
 import { TunnelChannel } from "../../src/dispatch/tunnel.js";
 
 const cleanups: Array<() => void> = [];
@@ -74,6 +74,13 @@ describe("局域网直连", () => {
     expect(parseLanOffer({ port: 4000, addrs: ["8.8.8.8", "127.0.0.1"] })).toBeNull();
     expect(parseLanOffer({ port: 4000, addrs: ["8.8.8.8", "192.168.1.9"] })).toEqual({ port: 4000, addrs: ["192.168.1.9"] });
     expect(parseLanOffer({ port: 0, addrs: ["192.168.1.9"] })).toBeNull();
+  });
+
+  test("TCP 已连上但源地址不符合直连要求时，返回空以保留中转", async () => {
+    const offer = await listen(() => false);
+    const rejected = await connectLan(offer);
+    if (rejected) cleanups.push(() => rejected.destroy());
+    expect(rejected).toBeNull();
   });
 
   test("握手帧解不开或是重放的：拒绝连接，会话不受影响；新帧才认", async () => {

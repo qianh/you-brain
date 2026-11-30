@@ -36,6 +36,7 @@ export const DISPATCH_KINDS = [
   "agent.session",
   "agent.send",
   "agent.read",
+  "agent.models",
   "dispatch.list",
   "dispatch.followup",
   "dispatch.refresh",
@@ -121,8 +122,21 @@ export const AgentSendArgsSchema = z.strictObject({
   title: z.string().trim().min(1).max(200).optional(),
   projectId: z.string().min(1).max(200).optional(),
   mode: LaunchModeSchema.optional(),
+  /** 新会话首条消息时指定主控模型；会话已开线程后 T3 不支持换模型，会被忽略。 */
+  modelSelection: z
+    .strictObject({
+      instanceId: z.string().trim().min(1).max(200),
+      model: z.string().trim().min(1).max(200),
+      options: z
+        .array(z.strictObject({ id: z.string().min(1).max(100), value: z.union([z.string().max(200), z.number(), z.boolean()]) }))
+        .max(20)
+        .optional(),
+    })
+    .optional(),
   requestId: z.string().min(1).max(128),
 });
+
+export const AgentModelsArgsSchema = z.strictObject({});
 
 export const AgentReadArgsSchema = z.strictObject({
   sessionId: z.string().min(1).max(128).optional(),
@@ -295,6 +309,7 @@ export const DispatchCommandSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("agent.session"), args: AgentSessionArgsSchema }),
   z.strictObject({ kind: z.literal("agent.send"), args: AgentSendArgsSchema }),
   z.strictObject({ kind: z.literal("agent.read"), args: AgentReadArgsSchema }),
+  z.strictObject({ kind: z.literal("agent.models"), args: AgentModelsArgsSchema }),
   z.strictObject({ kind: z.literal("dispatch.list"), args: DispatchListArgsSchema }),
   z.strictObject({ kind: z.literal("dispatch.followup"), args: DispatchFollowupArgsSchema }),
   z.strictObject({ kind: z.literal("dispatch.refresh"), args: DispatchRefreshArgsSchema }),

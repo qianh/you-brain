@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.youbrain.mobile.data.AgentMessage
+import ai.youbrain.mobile.data.AgentModelSelection
+import ai.youbrain.mobile.data.AgentProviderModels
 import ai.youbrain.mobile.data.OutboxEntry
 import ai.youbrain.mobile.data.RelayDevice
 import ai.youbrain.mobile.net.AppUiState
@@ -96,6 +98,7 @@ fun AgentScreen(
     var input by remember { mutableStateOf("") }
     var showKanban by remember { mutableStateOf(false) }
     var showControlMenu by remember { mutableStateOf(false) }
+    var showModelMenu by remember { mutableStateOf(false) }
     var showDirectDispatch by remember { mutableStateOf(false) }
     var followupTarget by remember { mutableStateOf<OutboxEntry?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
@@ -306,6 +309,75 @@ fun AgentScreen(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box {
+                    val sessionStarted = activeSession?.threadId != null
+                    val shownModel = (if (sessionStarted) activeSession?.model else null)
+                        ?: agent.selectedModel
+                        ?: agent.defaultModel
+                    QuickChip(
+                        icon = IosIcons.BubbleSparkle,
+                        label = shownModel?.let { agentModelLabel(agent.models, it) } ?: "默认模型",
+                        accent = c.indigo,
+                        onClick = {
+                            showModelMenu = true
+                            if (agent.models.isEmpty() && !agent.modelsLoading) {
+                                scope.launch { repository.loadAgentModels() }
+                            }
+                        },
+                    )
+                    DropdownMenu(
+                        expanded = showModelMenu,
+                        onDismissRequest = { showModelMenu = false },
+                    ) {
+                        Text(
+                            text = if (sessionStarted) "当前会话已开始，选其他模型将新建会话" else "主控模型（新会话首条消息生效）",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.secondaryLabel,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                        val defaultLabel = agent.defaultModel?.let { agentModelLabel(agent.models, it) } ?: "项目默认"
+                        DropdownMenuItem(
+                            text = { Text("${if (agent.selectedModel == null) "✓ " else ""}默认（$defaultLabel）") },
+                            onClick = {
+                                showModelMenu = false
+                                repository.selectAgentModel(null)
+                            },
+                        )
+                        when {
+                            agent.modelsLoading && agent.models.isEmpty() -> Text(
+                                text = "正在读取主控可用模型…",
+                                fontSize = 13.sp,
+                                color = c.secondaryLabel,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                            agent.modelsError != null && agent.models.isEmpty() -> DropdownMenuItem(
+                                text = { Text("读取失败：${agent.modelsError}，点此重试") },
+                                onClick = { scope.launch { repository.loadAgentModels() } },
+                            )
+                        }
+                        agent.models.forEach { provider ->
+                            HorizontalDivider()
+                            Text(
+                                text = provider.displayName,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.secondaryLabel,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                            provider.models.forEach { m ->
+                                val sel = AgentModelSelection(provider.instanceId, m.id)
+                                DropdownMenuItem(
+                                    text = { Text("${if (agent.selectedModel == sel) "✓ " else ""}${m.label}") },
+                                    onClick = {
+                                        showModelMenu = false
+                                        repository.selectAgentModel(sel)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 QuickChip(
                     icon = IosIcons.Bolt,
                     label = "设备快查",
@@ -775,6 +847,11 @@ private fun HeaderPillButton(
         )
     }
 }
+
+private fun agentModelLabel(providers: List<AgentProviderModels>, selection: AgentModelSelection): String =
+    providers.firstOrNull { it.instanceId == selection.instanceId }
+        ?.models?.firstOrNull { it.id == selection.model }?.label
+        ?: selection.model
 
 @Composable
 private fun QuickChip(

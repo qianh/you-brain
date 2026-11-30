@@ -271,6 +271,35 @@ test("DingTalk list and link share a local draft, persist action receipts and di
   }
 });
 
+test("DingTalk recent browsing uses a fixed seven-day window across pages without reading details", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-recent-"));
+  const end = "2026-11-30T02:00:00.000Z";
+  const firstPage = ["minutes", "list", "all", "--limit=20", "--start=2026-11-23T02:00:00.000Z", `--end=${end}`];
+  const calls: string[][] = [];
+  const note = { taskUuid: "recent", title: "最近听记", startTime: "2026-11-27T02:00:00.000Z" };
+  const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    calls.push(args);
+    const more = !args.includes("--cursor=next");
+    return { result: { itemList: more ? [{ ...note, summary: "private fixture data" }] : [], hasMore: more, nextToken: "next" } };
+  } });
+  const service = new TaskService({ ...fixture(dataDir).options, dingtalkMinutes });
+  const server = await startDaemonHttp({ dataDir, deps: { meetingImport: service } as unknown as HttpDeps });
+  const list = (params: Record<string, string>) => fetch(`${server.baseUrl}/api/tasks/meeting-import/dingtalk?${new URLSearchParams(params)}`, {
+    headers: { authorization: `Bearer ${server.token}` },
+  });
+  try {
+    expect((await list({ weekEndingAt: "invalid" })).status).toBe(400);
+    expect(await (await list({ weekEndingAt: end })).json()).toEqual({ items: [note], nextCursor: "next" });
+    expect(await (await list({ weekEndingAt: end, cursor: "next" })).json()).toEqual({ items: [], nextCursor: null });
+    expect(calls).toEqual([firstPage, [...firstPage, "--cursor=next"]]);
+    expect((await service.board()).tasks).toBeEmpty();
+  } finally {
+    await server.stop();
+    await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("DingTalk pulls into the inbox without a page, then queues or ignores only explicitly selected items", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-inbox-"));
   const fixtureData = fixture(dataDir);
@@ -279,10 +308,11 @@ test("DingTalk pulls into the inbox without a page, then queues or ignores only 
   const taskUuid = "review-notes";
   const detailCalls: string[] = [];
   const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    if (args[0] === "auth") return { success: true, authenticated: true };
     if (args[1] === "list") {
       started.resolve();
       await releaseList.promise;
-      return { result: { itemList: [{ taskUuid, ignoredExternalField: "not persisted" }], hasMore: false, nextToken: "" } };
+      return { success: true, result: { itemList: [{ taskUuid, ignoredExternalField: "not persisted" }], hasMore: false, nextToken: "terminal-cursor" } };
     }
     detailCalls.push(args[2]!);
     return { complete: true, taskUuid, basic: { result: { title: "项目评审" } }, todos: {
@@ -366,7 +396,7 @@ test("DingTalk pulls into the inbox without a page, then queues or ignores only 
   }
 });
 
-test("DingTalk incrementally resumes list windows and retries unfinished details after restart", async () => {
+test("DingTalk backfills a week on upgrade, resumes pages after restart and retries details", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-checkpoint-"));
   const { options: base } = fixture(dataDir);
   const started = Date.parse("2026-11-27T01:00:00.000Z");
@@ -376,14 +406,14 @@ test("DingTalk incrementally resumes list windows and retries unfinished details
   const listCalls: string[][] = [];
   const details: string[] = [];
   const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
-    if (!authorized) throw new DingTalkMinutesError("DINGTALK_AUTH_REQUIRED");
+    if (args[0] === "auth") return { success: true, authenticated: authorized };
     if (args[1] === "list") {
       listCalls.push(args);
-      const shared = args[2] === "shared";
-      if (shared) return { result: { itemList: [] } };
-      if (args.includes("--cursor=next")) return { result: { itemList: [{ taskUuid: "newer" }], nextToken: "", hasNext: false } };
-      const taskUuid = now === started ? "recent" : "delayed";
-      return { result: { itemList: [{ taskUuid }], nextToken: now === started ? "old-history" : "next", hasMore: true } };
+      if (args[2] !== "all") throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+      if (args.includes("--cursor=week-next")) return { result: { itemList: [], nextToken: "week-next", hasMore: false } };
+      if (args.includes("--cursor=next")) return { result: { itemList: [{ taskUuid: "newer" }], nextToken: "next", hasNext: false } };
+      return { result: { itemList: [{ taskUuid: "recent" }, { taskUuid: now === started ? "already-checked" : "delayed" }],
+        nextToken: now === started ? "week-next" : "next", hasMore: true } };
     }
     const taskUuid = args[2]!.slice("--id=".length);
     details.push(taskUuid);
@@ -395,16 +425,30 @@ test("DingTalk incrementally resumes list windows and retries unfinished details
   let service = new TaskService(options);
 
   try {
+    const boardPath = join(dataDir, "tasks", "board.json");
+    const taskStore = new TaskStore(boardPath);
+    const saved = await taskStore.read();
+    const previousScan = started - 60_000;
+    await taskStore.write({ ...saved, dingtalkInbox: {
+      meetings: [], ignored: [], checked: ["already-checked"], details: [], lastScan: previousScan,
+      scan: { start: previousScan - 30 * 60_000, end: started, cursor: "old-cursor" },
+    } });
     await service.syncDingTalk();
-    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: null, error: expect.stringContaining("dws auth login") });
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T00:59:00.000Z", errorCode: "DINGTALK_AUTH_REQUIRED" });
     authorized = true;
     await service.syncDingTalk();
-    expect(listCalls[0]).toEqual(["minutes", "list", "mine", "--limit=20", "--start=2026-11-26T01:00:00.000Z", "--end=2026-11-27T01:00:00.000Z"]);
-    expect(listCalls.flat()).not.toContain("--cursor=old-history");
-    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:00:00.000Z", error: null });
+    expect(listCalls[0]).toEqual(["minutes", "list", "all", "--limit=20", "--start=2026-11-20T01:00:00.000Z", "--end=2026-11-27T01:00:00.000Z"]);
+    expect(details).toEqual(["recent"]);
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T00:59:00.000Z", error: null });
+    await service.stop();
+
     now += 5 * 60_000;
+    service = new TaskService(options);
     await service.syncDingTalk();
-    expect(listCalls[2]).toContain("--start=2026-11-27T00:30:00.000Z");
+    expect(listCalls[1]).toEqual([...listCalls[0]!, "--cursor=week-next"]);
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:00:00.000Z", error: null });
+    await service.syncDingTalk();
+    expect(listCalls[2]).toEqual(["minutes", "list", "all", "--limit=20", "--start=2026-11-27T00:30:00.000Z", "--end=2026-11-27T01:05:00.000Z"]);
     expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:00:00.000Z", error: expect.any(String) });
     expect(details).toEqual(["recent", "delayed"]);
     await service.stop();
@@ -413,13 +457,31 @@ test("DingTalk incrementally resumes list windows and retries unfinished details
     ready = true;
     service = new TaskService(options);
     await service.syncDingTalk();
-    expect(listCalls[4]).toEqual([...listCalls[2]!, "--cursor=next"]);
-    expect(listCalls).toHaveLength(5);
+    expect(listCalls[3]).toEqual([...listCalls[2]!, "--cursor=next"]);
+    expect(listCalls).toHaveLength(4);
     expect(details).toEqual(["recent", "delayed", "delayed", "newer"]);
     const board = await service.board();
     expect(board.tasks).toBeEmpty();
     expect(board.dingtalkInbox).toMatchObject({ lastSyncedAt: "2026-11-27T01:05:00.000Z", error: null });
     expect(board.dingtalkInbox?.meetings.map((meeting) => meeting.source.taskUuid)).toEqual(["newer", "delayed", "recent"]);
+  } finally {
+    await service.stop();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("DingTalk marks an empty final all-accessible page as synced even with a token", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-empty-scan-"));
+  const now = "2026-11-27T01:00:00.000Z";
+  const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
+    if (args[0] === "auth") return { authenticated: true };
+    if (args[1] !== "list" || args[2] !== "all") throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+    return { success: true, result: { itemList: [], hasMore: false, nextToken: "terminal-cursor" } };
+  } });
+  const service = new TaskService({ ...fixture(dataDir).options, dingtalkMinutes, now: () => new Date(now) });
+  try {
+    await service.syncDingTalk();
+    expect((await service.board()).dingtalkInbox).toMatchObject({ lastSyncedAt: now, error: null, meetings: [] });
   } finally {
     await service.stop();
     await rm(dataDir, { recursive: true, force: true });
@@ -434,6 +496,7 @@ test.skipIf(process.platform === "win32")("DingTalk CLI maps business errors wit
     [{ category: "auth", code: 2, message: "private fixture details" }, 2, "DINGTALK_AUTH_REQUIRED"],
     [{ ok: false, error: { type: "auth", server_error_code: "CLI_ORG_NOT_AUTHORIZED", message: "private fixture details" } }, 2, "DINGTALK_FORBIDDEN"],
     [{ ok: false, error: { reason: "deadline_exceeded", message: "private fixture details" } }, 1, "DINGTALK_TIMEOUT"],
+    [{ error: { category: "internal", code: 5, message: "open private fixture details: no such file or directory" } }, 5, "DINGTALK_BAD_RESPONSE"],
     [{ ok: true, data: { unknown: ["private fixture details"] } }, 0, "DINGTALK_BAD_RESPONSE"],
   ] as const;
   try {
@@ -442,6 +505,37 @@ test.skipIf(process.platform === "win32")("DingTalk CLI maps business errors wit
       await expect(cli.list({})).rejects.toMatchObject({ code, message: expect.not.stringContaining("private fixture details") });
     }
   } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")("DingTalk inbox offers login when dws v1.0.70 reports missing credentials as an internal error", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-missing-login-"));
+  const { options } = fixture(dataDir);
+  const dingtalkMinutes = createDingTalkMinutes({ homeDir: dataDir, env: { PATH: dataDir } });
+  const service = new TaskService({ ...options, dingtalkMinutes });
+  const message = "resolve access token: load access token: read secure file: open /private-fixture-path: no such file or directory";
+  const syncError = { error: { category: "internal", code: 5, message } };
+  const listError = { ok: false, error: { type: "internal", exit_code: 5, message } };
+  const detailError = { complete: false, failures: [{ artifact: "basic", error: message }, { artifact: "todos", error: message }] };
+  try {
+    await writeFile(join(dataDir, "dws"), [
+      "#!/bin/sh", 'case "$2" in', `  status) printf '%s' '{"success":true,"authenticated":true}'; exit 0 ;;`,
+      `  +list-all) printf '%s' '${JSON.stringify(listError)}'; exit 5 ;;`,
+      `  +detail) printf '%s' '${JSON.stringify(detailError)}'; exit 1 ;;`,
+      `  *) printf '%s' '${JSON.stringify(syncError)}' >&2; exit 5 ;;`, "esac", "",
+    ].join("\n"), { mode: 0o700 });
+    await service.syncDingTalk();
+    expect((await service.board()).dingtalkInbox).toMatchObject({
+      errorCode: "DINGTALK_AUTH_REQUIRED", error: expect.stringContaining("尚未登录钉钉"), lastSyncedAt: null,
+    });
+    await expect(service.listDingTalkMinutes({})).rejects.toMatchObject({
+      code: "DINGTALK_AUTH_REQUIRED", message: expect.not.stringContaining("private-fixture-path"),
+    });
+    await expect(service.meetingImportAction({ action: "import-dingtalk", url: "https://shanji.dingtalk.com/app/transcribes/fixture" }))
+      .rejects.toMatchObject({ code: "DINGTALK_AUTH_REQUIRED", message: expect.not.stringContaining("private-fixture-path") });
+  } finally {
+    await service.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
@@ -522,16 +616,17 @@ test("in-flight analysis does not block the queue or resurrect a discarded draft
   }
 });
 
-test("钉钉一键安装：装好后仍未登录就自动拉起授权，授权完成后同步并清除提示", async () => {
+test.each([false, true])("钉钉已安装=%s：主动判断登录态，从页面授权并自动同步", async (preinstalled) => {
   const dataDir = await mkdtemp(join(tmpdir(), "yb-dingtalk-setup-"));
   const { options: base } = fixture(dataDir);
-  let installed = false;
+  let installed = preinstalled;
   let authorized = false;
   const steps: string[] = [];
-  let finishLogin!: () => void;
+  const finishLogin = Promise.withResolvers<void>();
   const dingtalkMinutes = createDingTalkMinutes({ async run(args) {
     if (!installed) throw new DingTalkMinutesError("DINGTALK_NOT_INSTALLED");
-    if (!authorized) throw new DingTalkMinutesError("DINGTALK_AUTH_REQUIRED");
+    if (args[0] === "auth") return { success: true, authenticated: authorized };
+    if (!authorized) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
     if (args[1] === "list") return { result: { itemList: [], nextToken: "", hasMore: false } };
     throw new Error("unexpected detail");
   } });
@@ -540,7 +635,7 @@ test("钉钉一键安装：装好后仍未登录就自动拉起授权，授权�
     async login(onUrl) {
       steps.push("login");
       onUrl("https://login.dingtalk.com/oauth2/auth?x=1");
-      await new Promise<void>((resolve) => { finishLogin = resolve; });
+      await finishLogin.promise;
       authorized = true;
     },
   } });
@@ -555,18 +650,23 @@ test("钉钉一键安装：装好后仍未登录就自动拉起授权，授权�
 
   try {
     await service.syncDingTalk();
-    expect((await service.board()).dingtalkInbox).toMatchObject({ errorCode: "DINGTALK_NOT_INSTALLED", setup: null });
-    await expect(service.action({ action: "dingtalk-install" }, { deviceId: "remote" } as never)).rejects.toThrow("只能在本机");
+    const action = preinstalled ? "dingtalk-login" : "dingtalk-install";
+    expect((await service.board()).dingtalkInbox).toMatchObject({
+      errorCode: preinstalled ? "DINGTALK_AUTH_REQUIRED" : "DINGTALK_NOT_INSTALLED", setup: null, lastSyncedAt: null,
+    });
+    expect(steps).toEqual([]);
+    await expect(service.action({ action }, { deviceId: "remote" } as never)).rejects.toThrow("只能在本机");
 
-    await service.action({ action: "dingtalk-install" });
+    await service.action({ action });
     const waiting = await until((board) => board.dingtalkInbox?.setup?.loginUrl !== undefined);
     expect(waiting.dingtalkInbox).toMatchObject({ errorCode: "DINGTALK_AUTH_REQUIRED", setup: { step: "login", loginUrl: "https://login.dingtalk.com/oauth2/auth?x=1" } });
-    expect(steps).toEqual(["install", "login"]);
+    expect(steps).toEqual(preinstalled ? ["login"] : ["install", "login"]);
 
-    finishLogin();
+    finishLogin.resolve();
     const done = await until((board) => board.dingtalkInbox?.setup === null);
     expect(done.dingtalkInbox).toMatchObject({ error: null, errorCode: null, lastSyncedAt: expect.any(String) });
   } finally {
+    finishLogin.resolve();
     await service.stop();
     await rm(dataDir, { recursive: true, force: true });
   }

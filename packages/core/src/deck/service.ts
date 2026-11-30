@@ -274,7 +274,15 @@ export class DeckService {
       assetCache: this.#t3AssetCache,
       pairCredential: async () => (await session()).pair(),
       transport: {
-        fetch: async (path, init) => (await session()).fetch(path, init),
+        fetch: async (path, init) => {
+          const current = await session();
+          try {
+            return await current.fetch(path, init);
+          } catch (error) {
+            if (!current.closed || (init.method !== "GET" && init.method !== "HEAD")) throw error;
+            return (await session()).fetch(path, init);
+          }
+        },
         openSocket: async (path, headers) => (await session()).socket(path, headers),
       },
     });

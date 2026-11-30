@@ -271,9 +271,9 @@ export class LanListener {
 }
 
 /**
- * 发起方：同时连对端给的几个地址，最先连上的那条胜出，其余关掉；都连不上（不在同一局域网）返回 null。
+ * 发起方：同时连对端给的几个地址，最先连上且源地址为私有 IPv4 的那条胜出，其余关掉；没有合格连接则返回 null。
  */
-export function connectLan(offer: LanOffer, timing: LanTiming = {}): Promise<Socket | null> {
+export function connectLan(offer: LanOffer, timing: LanTiming = {}, allowLoopback = false): Promise<Socket | null> {
   const timeoutMs = timing.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   return new Promise((resolve) => {
     let pending = offer.addrs.length;
@@ -291,9 +291,12 @@ export function connectLan(offer: LanOffer, timing: LanTiming = {}): Promise<Soc
     for (const host of offer.addrs) {
       const socket = connect({ host, port: offer.port });
       sockets.push(socket);
-      socket.once("connect", () => finish(socket));
-      socket.once("error", () => {
-        socket.destroy();
+      socket.once("connect", () => {
+        if (isPrivateIpv4(socket.localAddress ?? "", allowLoopback)) finish(socket);
+        else socket.destroy();
+      });
+      socket.once("error", () => socket.destroy());
+      socket.once("close", () => {
         pending -= 1;
         if (pending === 0) finish(null);
       });

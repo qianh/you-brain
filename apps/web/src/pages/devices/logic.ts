@@ -71,3 +71,25 @@ export function resolvedWebDevice(mainId: string | null, webId: string | null): 
 export function showAddDeviceHint(count: number): boolean {
   return count === 1;
 }
+
+export const HIDDEN_RELAY_PEERS_PREF = "you-brain.devices.hidden-relay-peers";
+
+type RelayPeer = { id: string; self: boolean; online: boolean };
+
+export function readHiddenRelayPeers(value: string | null): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(value ?? "[]");
+    if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
+  } catch {
+    return new Set();
+  }
+  return new Set();
+}
+
+export function canHideRelayPeer(peer: RelayPeer): boolean {
+  return !peer.self && !peer.online;
+}
+
+export function isRelayPeerVisible(peer: RelayPeer, hidden: ReadonlySet<string>): boolean {
+  return !canHideRelayPeer(peer) || !hidden.has(peer.id);
+}

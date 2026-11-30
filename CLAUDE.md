@@ -2,6 +2,10 @@
 
 领域术语见 `CONTEXT.md`，部署细节见 `docs/部署.md`。
 
+## 打包安装（Android）
+
+正式 APK 只从 [Android 发包流程](apps/android/README.md#正式安卓发包)交付。必须沿用原签名及包名，通过新装和覆盖安装测试，文件名为 `you-brain-mobile-<版本号>.apk`。不得把 Debug 包、Gradle 中间产物或新签名包交付给用户；签名不匹配或验收失败就停止发包。
+
 ## 打包安装（macOS）
 
 依赖安装一律走 npmmirror，不要直接从 registry.npmjs.org 下载；`build:daemon` 已默认使用，不用手动设置。完整流程：

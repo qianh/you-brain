@@ -108,7 +108,8 @@ class TunnelClientTest {
             val pins = PeerPinStore(dir.resolve("peers.json"))
             val handshakeCount = AtomicInteger(0)
             val advertisedCaps = CopyOnWriteArrayList<List<String>>()
-            var lastFailureCallback: ((Throwable) -> Unit)? = null
+            var lastOpenedSid: String? = null
+            var failedSid: String? = null
 
             val client = TunnelClient(
                 scope = scope,
@@ -117,6 +118,7 @@ class TunnelClientTest {
                 pins = pins,
                 dispatchOpen = { to, sid, epk, caps ->
                     val attempt = handshakeCount.incrementAndGet()
+                    lastOpenedSid = sid
                     advertisedCaps.add(caps)
                     // 模拟第一次握手超时、自动重试一次成功
                     if (attempt == 1) {
@@ -140,8 +142,8 @@ class TunnelClientTest {
                         )
                     }
                 },
-                sendTun = { _, _, _, onFailure ->
-                    lastFailureCallback = onFailure
+                sendTun = { _, sid, _, onFailure ->
+                    if (sid == failedSid) onFailure(IllegalStateException("目标设备不在线"))
                 },
             )
 
@@ -161,8 +163,8 @@ class TunnelClientTest {
                 assertEquals(3, handshakeCount.get())
 
                 // 中转投递失败（如对端掉线）时回调立刻关闭坏会话，避免后续请求苦等 60 秒超时
-                runCatching { s2.pairCredential() }
-                lastFailureCallback?.invoke(IllegalStateException("目标设备不在线"))
+                failedSid = checkNotNull(lastOpenedSid)
+                assertNull(s2.pairCredential())
                 assertTrue(s2.closed)
 
                 val s3 = client.session("mac-1")
@@ -182,6 +184,7 @@ class TunnelClientTest {
         assertTrue(isPrivateIpv4("172.31.255.1"))
         assertFalse(isPrivateIpv4("172.32.0.1"))
         assertFalse(isPrivateIpv4("8.133.233.209"))
+        assertFalse(isPrivateIpv4("198.18.0.1"))
         assertFalse(isPrivateIpv4("127.0.0.1"))
         assertFalse(isPrivateIpv4("192.168.1"))
         val offer = parseLanOffer(

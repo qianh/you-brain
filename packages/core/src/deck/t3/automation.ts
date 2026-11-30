@@ -37,6 +37,13 @@ export interface T3ThreadMessage {
   runId: string | null;
 }
 
+export interface T3ProviderModels {
+  instanceId: string;
+  driverKind: string | null;
+  displayName: string;
+  models: Array<{ id: string; label: string }>;
+}
+
 export interface T3ThreadConversation {
   threadId: string;
   state: "running" | "waiting" | "ready" | "failed";
@@ -358,7 +365,7 @@ export class T3Automation implements TaskAutomationPort {
     maxMode?: RuntimeMode;
     modelSelection?: ModelSelection;
     fastOrchestrator?: boolean;
-  }): Promise<{ threadId: string; threadUrl: string }> {
+  }): Promise<{ threadId: string; threadUrl: string; modelSelection: { instanceId: string; model: string } }> {
     const url = await this.#url();
     let project = (await this.#projects()).find((item) => item.id === input.projectId);
     if (!project) {
@@ -412,7 +419,32 @@ export class T3Automation implements TaskAutomationPort {
     }
     if (lastError !== undefined) throw lastError;
     if (!object(launched) || !text(launched.threadId)) invalidResponse();
-    return { threadId: launched.threadId, threadUrl: await this.#threadUrl(url, launched.threadId) };
+    return {
+      threadId: launched.threadId,
+      threadUrl: await this.#threadUrl(url, launched.threadId),
+      modelSelection: { instanceId: selection.instanceId, model: selection.model },
+    };
+  }
+
+  /** 本机 T3 可选的模型（取自 orchestrator_capabilities 的短名单），供手机端主控会话选择。 */
+  async models(): Promise<T3ProviderModels[]> {
+    const value = await this.#call("orchestrator_capabilities", {});
+    if (!object(value) || !Array.isArray(value.providers)) invalidResponse();
+    const providers: T3ProviderModels[] = [];
+    for (const provider of value.providers) {
+      if (!object(provider) || !text(provider.providerInstanceId) || !Array.isArray(provider.models)) continue;
+      const models = provider.models
+        .filter((item): item is { id: string; label?: unknown } => object(item) && text(item.id))
+        .map((item) => ({ id: item.id, label: text(item.label) ? item.label : item.id }));
+      if (models.length === 0) continue;
+      providers.push({
+        instanceId: provider.providerInstanceId,
+        driverKind: text(provider.driverKind) ? provider.driverKind : null,
+        displayName: text(provider.displayName) ? provider.displayName : provider.providerInstanceId,
+        models,
+      });
+    }
+    return providers;
   }
 
   async #uploadImage(url: string, image: TaskImageData): Promise<{ id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number }> {

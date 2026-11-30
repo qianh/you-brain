@@ -274,7 +274,7 @@ export interface BrowserDaemon
   deckTty7Terminal(pane: number, size: DeckTerminalSize, deviceId?: string | null): WebSocket;
   taskBoard(deviceId?: string | null): Promise<TaskBoard>;
   meetingImport(): Promise<MeetingImportView>;
-  listDingTalkMinutes(query?: string, cursor?: string): Promise<DingTalkMinutesPage>;
+  listDingTalkMinutes(query?: string, cursor?: string, weekEndingAt?: string): Promise<DingTalkMinutesPage>;
   meetingImportAction(body: MeetingImportAction): Promise<MeetingImportResult>;
   createTask(body: TaskCreateInput, images?: readonly File[], deviceId?: string | null): Promise<TaskBoard>;
   updateTask(body: TaskUpdateInput, images?: readonly File[], deviceId?: string | null): Promise<TaskBoard>;
@@ -356,7 +356,9 @@ export function createBrowserDaemon(options?: {
     baseUrl,
     taskBoard: (deviceId) => request<TaskBoard>("GET", `/api/tasks${deviceQuery(deviceId)}`),
     meetingImport: () => request<MeetingImportView>("GET", "/api/tasks/meeting-import"),
-    listDingTalkMinutes: (query, cursor) => request<DingTalkMinutesPage>("GET", `/api/tasks/meeting-import/dingtalk?${new URLSearchParams({ ...(query ? { query } : {}), ...(cursor ? { cursor } : {}) })}`),
+    listDingTalkMinutes: (query, cursor, weekEndingAt) => request<DingTalkMinutesPage>("GET", `/api/tasks/meeting-import/dingtalk?${new URLSearchParams({
+      ...(query ? { query } : {}), ...(cursor ? { cursor } : {}), ...(weekEndingAt ? { weekEndingAt } : {}),
+    })}`),
     meetingImportAction: (body) => request<MeetingImportResult>("POST", "/api/tasks/meeting-import", body),
     createTask: (body, images, deviceId) =>
       request<TaskBoard>("POST", `/api/tasks${deviceQuery(deviceId)}`, taskMutationBody(body, images)),

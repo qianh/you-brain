@@ -321,6 +321,7 @@ class TunnelSession(
     cipher: TunnelCipher,
     val wsGzip: Boolean = false,
     sendCiphertext: suspend (String) -> Unit,
+    private val onLanFailed: () -> Unit = {},
     private val onClosedCallback: () -> Unit,
 ) : T3Upstream {
     @Volatile
@@ -331,7 +332,7 @@ class TunnelSession(
         cipher = cipher,
         sendCiphertext = sendCiphertext,
         onMessage = { handle(it) },
-        onBroken = { close(notify = false) },
+        onBroken = { lostLink() },
     )
 
     /** 已连上的局域网直连；有就走它，没有走中转。 */
@@ -512,7 +513,11 @@ class TunnelSession(
     /** 直连断了（离开 Wi-Fi、保活超时）：会话判坏，下次请求经中转重新握手。 */
     fun lanBroken(link: LanLink) {
         if (lanLink !== link) return
-        lanLink = null
+        lostLink()
+    }
+
+    fun lostLink() {
+        if (lanLink != null) onLanFailed()
         close(notify = false)
     }
 
@@ -790,6 +795,7 @@ class TunnelClient(
     private val mutex = Mutex()
     private val sessions = ConcurrentHashMap<String, TunnelSession>()
     private val bySid = ConcurrentHashMap<String, TunnelSession>()
+    private val lanRetryAfter = ConcurrentHashMap<String, Long>()
     private val opening = HashMap<String, CompletableDeferred<TunnelSession>>()
     private var sweeperJob: Job? = null
 
@@ -844,7 +850,11 @@ class TunnelClient(
     private suspend fun openInternal(deviceId: String): TunnelSession {
         val sid = Base64Url.newNonce(12)
         val ephemeral = TunnelCrypto.newEphemeral()
-        val outcome = dispatchOpen(deviceId, sid, ephemeral.publicKey, listOf(TUNNEL_WS_GZIP_CAP, TUNNEL_LAN_CAP))
+        val retryAfter = lanRetryAfter[deviceId]
+        val coolingDown = retryAfter != null && retryAfter > System.currentTimeMillis()
+        if (!coolingDown && retryAfter != null) lanRetryAfter.remove(deviceId, retryAfter)
+        val caps = if (coolingDown) listOf(TUNNEL_WS_GZIP_CAP) else listOf(TUNNEL_WS_GZIP_CAP, TUNNEL_LAN_CAP)
+        val outcome = dispatchOpen(deviceId, sid, ephemeral.publicKey, caps)
         if (outcome is CommandOutcome.Err) throw IllegalStateException(outcome.error)
         val resultObj = (outcome as CommandOutcome.Ok).result?.jsonObject
             ?: throw IllegalStateException("对端握手应答格式无效")
@@ -855,7 +865,7 @@ class TunnelClient(
         val wsGzip = (resultObj["caps"] as? JsonArray)?.any {
             it.jsonPrimitive.contentOrNull == TUNNEL_WS_GZIP_CAP
         } == true
-        val lanOffer = if ((resultObj["caps"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull == TUNNEL_LAN_CAP } == true) {
+        val lanOffer = if (!coolingDown && (resultObj["caps"] as? JsonArray)?.any { it.jsonPrimitive.contentOrNull == TUNNEL_LAN_CAP } == true) {
             parseLanOffer(resultObj["lan"])
         } else {
             null
@@ -896,6 +906,7 @@ class TunnelClient(
                     }
                 }
             },
+            onLanFailed = { lanRetryAfter[deviceId] = System.currentTimeMillis() + 60_000L },
             onClosedCallback = {
                 sessions.remove(deviceId, session)
                 bySid.remove(key)
@@ -930,7 +941,7 @@ class TunnelClient(
     fun onFrame(from: String, sid: String, data: String) {
         val session = bySid["$from\u0000$sid"] ?: return
         if (data == TUNNEL_RESET_FRAME) {
-            session.close(notify = false)
+            session.lostLink()
         } else {
             session.receiveFrame(data)
         }

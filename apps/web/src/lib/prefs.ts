@@ -44,6 +44,7 @@ export interface CreatePrefsOptions {
 const PREF_KEYS: ReadonlySet<string> = new Set([
   "you-brain-theme",
   "you-brain-today-mode",
+  "you-brain.devices.hidden-relay-peers",
   "you-brain.deck.view",
   "you-brain.deck.rail-top",
   "you-brain.deck.tty7-open",

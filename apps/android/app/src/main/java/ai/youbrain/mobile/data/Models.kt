@@ -98,10 +98,39 @@ data class AgentSessionSummary(
     val threadId: String? = null,
     val threadUrl: String? = null,
     val projectId: String? = null,
+    /** 开线程时实际使用的模型；草稿会话为 null。 */
+    val model: AgentModelSelection? = null,
     val title: String = "主控会话",
     val status: String = "idle",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class AgentModelSelection(
+    val instanceId: String,
+    val model: String,
+)
+
+@Serializable
+data class AgentModelEntry(
+    val id: String,
+    val label: String = id,
+)
+
+@Serializable
+data class AgentProviderModels(
+    val instanceId: String,
+    val driverKind: String? = null,
+    val displayName: String = instanceId,
+    val models: List<AgentModelEntry> = emptyList(),
+)
+
+@Serializable
+data class AgentModelsResponse(
+    val providers: List<AgentProviderModels> = emptyList(),
+    /** 主控设备策略里固定的模型；null 表示由 T3 项目默认模型决定。 */
+    val defaultSelection: AgentModelSelection? = null,
 )
 
 @Serializable

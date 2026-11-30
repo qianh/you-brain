@@ -245,7 +245,10 @@ export async function handleApi(
     if (request.method !== "GET") return methodNotAllowed("GET");
     const port = context.deps.meetingImport;
     if (!port?.listDingTalkMinutes) notSupported();
-    const input = dingTalkMinutesQuery.safeParse({ query: url.searchParams.get("query") ?? undefined, cursor: url.searchParams.get("cursor") ?? undefined });
+    const input = dingTalkMinutesQuery.safeParse({
+      query: url.searchParams.get("query") ?? undefined, cursor: url.searchParams.get("cursor") ?? undefined,
+      weekEndingAt: url.searchParams.get("weekEndingAt") ?? undefined,
+    });
     if (!input.success) throw new HttpError(400, "INVALID_INPUT", "钉钉听记查询参数无效。");
     return json(await port.listDingTalkMinutes(input.data));
   }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  dingTalkMinutesUrl, MEETING_IMPORT_MAX_BYTES, type DingTalkMinutesPage, type MeetingImportAction, type MeetingImportResult, type MeetingImportView, type MeetingTodoDraft,
+  dingTalkMinutesUrl, MEETING_IMPORT_MAX_BYTES, type DingTalkInboxView, type DingTalkMinutesPage, type MeetingImportAction, type MeetingImportResult, type MeetingImportView, type MeetingTodoDraft,
   type TaskBoard, type TaskPriority, type TaskProject,
 } from "@you-brain/core/tasks/types.js";
 
@@ -15,14 +15,18 @@ import { Select } from "../../components/select.js";
 import { Spinner } from "../../components/spinner.js";
 import { useDaemon } from "../../daemon-context.js";
 import { formatDateTime } from "../../lib/format.js";
+import { DingTalkInbox, type InboxAction } from "./dingtalk-inbox.js";
 import { TASK_PRIORITY_KEYS } from "./logic.js";
 import { ProjectPicker } from "./project-picker.js";
 
 type Selection = Pick<MeetingTodoDraft, "id" | "projectId" | "relatedProjectIds" | "priority" | "selected">;
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-export function MeetingImportDialog({ projects, onClose, onCreated }: {
+export function MeetingImportDialog({ projects, inbox, inboxBusy, onInboxAction, onClose, onCreated }: {
   projects: TaskProject[];
+  inbox: DingTalkInboxView | undefined;
+  inboxBusy: boolean;
+  onInboxAction: (action: InboxAction) => Promise<boolean>;
   onClose: () => void;
   onCreated: (board: TaskBoard, count: number) => void;
 }) {
@@ -30,7 +34,7 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
   const [view, setView] = useState<MeetingImportView | null>(null);
   const [error, setError] = useState("");
   const [file, setFile] = useState<{ fileName: string; text: string } | null>(null);
-  const [source, setSource] = useState("file");
+  const [selectedSource, setSource] = useState<string | null>(null);
   const [link, setLink] = useState("");
   const [query, setQuery] = useState("");
   const [listedQuery, setListedQuery] = useState("");
@@ -42,7 +46,10 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
   const [discarding, setDiscarding] = useState(false);
   const working = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
-  const draft = view?.draft;
+  const draftSource = view?.draft ? (view.draft.dingtalk ? "dingtalk" : "file") : null;
+  const source = selectedSource ?? draftSource ?? (inbox ? "dingtalk" : "file");
+  const otherDraft = draftSource !== null && draftSource !== source;
+  const draft = otherDraft ? null : view?.draft;
   const dingTalkDraft = draft?.dingtalk;
   const consentKey = view?.model?.consentKey;
   const selected = draft?.items.filter((item) => item.selected).length ?? 0;
@@ -163,28 +170,31 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
           <Button variant="ghost" disabled={busy !== null} onClick={onClose}>{t("tasksMeetingClose")}</Button>
           {draft?.analysed ? <Button variant="primary" loading={busy === "confirm"} disabled={disabled || !selected}
             onClick={() => void send({ action: "confirm", id: draft.id, revision: draft.revision })}>{t("tasksMeetingConfirm", { count: selected })}</Button>
-            : (draft || source === "file") && <Button variant="primary" loading={busy === "analyse" || busy === "import"} disabled={disabled || !view || !(file || draft) || !consentKey}
+            : (draft || (source === "file" && !otherDraft)) && <Button variant="primary" loading={busy === "analyse" || busy === "import"} disabled={disabled || !view || !(file || draft) || !consentKey}
               onClick={analyse}>{t("tasksMeetingAnalyse")}</Button>}
         </>}
       </div>
     </>}>
     <div className="tasks-meeting-content">
+      <Segmented className="tasks-meeting-sources" labelledBy="radiogroup" label={t("tasksMeetingImport")} value={source} options={[
+        { value: "dingtalk", label: t("tasksDingTalk") }, { value: "file", label: t("tasksMeetingSourceFile") },
+      ]} onChange={(next) => {
+        if (disabled || next === source) return;
+        setError("");
+        setDingtalkEmpty(undefined);
+        setSource(next);
+      }} />
+      {source === "dingtalk" && inbox && <DingTalkInbox inbox={inbox} busy={inboxBusy} onAction={onInboxAction} />}
       {error && <Banner tone="danger" action={!view ? <Button size="sm" onClick={() => {
         setError("");
         void refresh().catch((error: unknown) => setError(errorMessage(error)));
       }}>{t("retry")}</Button> : undefined}>{error}</Banner>}
       {!view && !error && <div className="tasks-loading" role="status"><Spinner /></div>}
       {view && <>
-        {!draft && <Segmented className="tasks-meeting-sources" labelledBy="radiogroup" label={t("tasksMeetingImport")} value={source} options={[
-          { value: "file", label: t("tasksMeetingSourceFile") }, { value: "dingtalk", label: t("tasksDingTalk") },
-        ]} onChange={(next) => {
-          if (disabled || next === source) return;
-          setError("");
-          setDingtalkEmpty(undefined);
-          setSource(next);
-          if (next === "dingtalk" && !meetings) void listMeetings(query.trim());
-        }} />}
-        {!draft && source === "file" && <div className="tasks-meeting-drop" onDragOver={(event) => { event.preventDefault(); }}
+        {otherDraft && <Banner tone="info" action={<Button size="sm" onClick={() => { setError(""); setSource(draftSource); }}>{t("tasksMeetingResumeDraft")}</Button>}>
+          {t("tasksMeetingExistingDraft")}
+        </Banner>}
+        {!draft && !otherDraft && source === "file" && <div className="tasks-meeting-drop" onDragOver={(event) => { event.preventDefault(); }}
           onDrop={(event) => { event.preventDefault(); void loadFile(event.dataTransfer.files); }}>
           <input ref={picker} type="file" accept=".md,.txt" hidden onChange={(event) => {
             void loadFile(event.currentTarget.files);
@@ -193,7 +203,9 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
           <Button disabled={disabled} onClick={() => picker.current?.click()} icon={<Icon name="folder" />}>{t("tasksMeetingFile")}</Button>
           <span>{file?.fileName ?? t("tasksMeetingFileHint")}</span>
         </div>}
-        {!draft && source === "dingtalk" && <div className="tasks-meeting-dingtalk">
+        {!draft && !otherDraft && source === "dingtalk" && <details className="tasks-meeting-extra">
+          <summary>{t("tasksDingTalkSearchOrLink")}</summary>
+          <div className="tasks-meeting-dingtalk">
           <form onSubmit={(event) => { event.preventDefault(); if (link.trim()) void send({ action: "import-dingtalk", url: link.trim() }); }}>
             <Input label={t("tasksDingTalkLink")} placeholder="https://shanji.dingtalk.com/…" value={link} maxLength={4096} disabled={disabled} onChange={(event) => setLink(event.currentTarget.value)} />
             <Button type="submit" disabled={disabled || !link.trim()}>{t("tasksDingTalkLoad")}</Button>
@@ -214,7 +226,8 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
             })}</ul> : !busy && <p className="tasks-meeting-muted">{t("tasksDingTalkNoMeetings")}</p>}
             {meetings.nextCursor && <Button size="sm" disabled={disabled || query.trim() !== listedQuery} onClick={() => void listMeetings(listedQuery, meetings.nextCursor!)}>{t("tasksDingTalkMore")}</Button>}
           </>}
-        </div>}
+          </div>
+        </details>}
         {draft && <div className="tasks-meeting-file"><Icon name="file" />{dingTalkDraft
           ? <a className="text-link" href={dingTalkMinutesUrl(dingTalkDraft.taskUuid)} target="_blank" rel="noreferrer">{t("tasksDingTalkSource", { title: dingTalkDraft.title })}</a>
           : <strong>{draft.fileName}</strong>}</div>}
@@ -269,7 +282,7 @@ export function MeetingImportDialog({ projects, onClose, onCreated }: {
             </form>
           </aside>}
         </div>}
-        {!draft?.analysed && (draft || source === "file") && <p className="tasks-meeting-muted">{consentKey && view.model ? t("tasksMeetingModel", { model: view.model.name }) : t("tasksMeetingNoModel")}</p>}
+        {!draft?.analysed && (draft || (source === "file" && !otherDraft)) && <p className="tasks-meeting-muted">{consentKey && view.model ? t("tasksMeetingModel", { model: view.model.name }) : t("tasksMeetingNoModel")}</p>}
       </>}
     </div>
   </Dialog>;

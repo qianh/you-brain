@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { LlmBackend } from "../llm/types.js";
 import { dingTalkActionItems, DINGTALK_SYNC_MS, newDingTalkScan } from "./dingtalk-inbox.js";
-import { DINGTALK_SYNC_SCOPES, DingTalkMinutesError, parseDingTalkMinutesLink, type DingTalkMinutesPort, type DingTalkMinutesQuery } from "./dingtalk-minutes.js";
+import { DingTalkMinutesError, parseDingTalkMinutesLink, type DingTalkMinutesPort, type DingTalkMinutesQuery } from "./dingtalk-minutes.js";
 import { DingTalkSetupError, type DingTalkSetupPort } from "./dingtalk-setup.js";
 import { TaskActionSchema, TaskCreateSchema, TaskUpdateSchema, type TaskState } from "./schema.js";
 import { TaskAlreadyMergedError, TaskBehindDevelopError, TaskDirtyWorktreeError, TaskMergeBlockedError, TaskNoCommitError } from "./git.js";
@@ -284,7 +284,10 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
           ? error.message : new DingTalkMinutesError("DINGTALK_BAD_RESPONSE").message;
         this.#dingTalkErrorCode = dingTalkUnavailable(error) ? (error as DingTalkMinutesError).code as NonNullable<DingTalkInboxView["errorCode"]> : null;
       },
-    ).finally(() => { this.#dingTalkJob = null; });
+    ).finally(() => {
+      this.#dingTalkJob = null;
+      if (!this.#stopped) this.options.onChange?.();
+    });
   }
 
   /** 一键安装 dws（装好后若仍未登录，接着拉起浏览器授权），或单独登录；完成后立即同步一次。 */
@@ -324,44 +327,43 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
   async #pullDingTalk(port: DingTalkMinutesPort): Promise<void> {
     const now = Date.parse(this.#now());
     const signal = this.#dingTalkStop.signal;
-    const { scan, first } = await this.#serial(async () => {
+    await port.checkAuth(signal);
+    const scan = await this.#serial(async () => {
       const inbox = (await this.#load()).dingtalkInbox;
-      return { scan: structuredClone(inbox?.scan ?? newDingTalkScan(inbox?.lastScan, now)), first: inbox?.lastScan === undefined };
+      return inbox?.weekSyncStarted ? structuredClone(inbox.scan ?? newDingTalkScan(inbox.lastScan, now)) : newDingTalkScan(undefined, now);
     });
     let failure: unknown;
-    for (const scope of DINGTALK_SYNC_SCOPES) {
-      const cursor = scan.cursors[scope];
-      if (cursor === null || signal.aborted) continue;
-      let page: Awaited<ReturnType<DingTalkMinutesPort["listForSync"]>>;
-      try {
-        page = await port.listForSync({ scope, start: new Date(scan.start).toISOString(), end: new Date(scan.end).toISOString(), cursor }, signal);
-      } catch (error) {
-        if (signal.aborted || dingTalkUnavailable(error)) throw error;
-        failure ??= error;
-        if (cursor && error instanceof DingTalkMinutesError && error.code === "DINGTALK_BAD_RESPONSE") {
-          delete scan.cursors[scope];
-          await this.#serial(async () => {
-            const inbox = (await this.#load()).dingtalkInbox;
-            if (inbox?.scan) {
-              inbox.scan = structuredClone(scan);
-              await this.#save();
-            }
-          });
-        }
-        continue;
+    if (signal.aborted) return;
+    let page: Awaited<ReturnType<DingTalkMinutesPort["listForSync"]>> | undefined;
+    try {
+      page = await port.listForSync({ start: new Date(scan.start).toISOString(), end: new Date(scan.end).toISOString(), cursor: scan.cursor }, signal);
+    } catch (error) {
+      if (signal.aborted || dingTalkUnavailable(error)) throw error;
+      failure = error;
+      if (scan.cursor && error instanceof DingTalkMinutesError && error.code === "DINGTALK_BAD_RESPONSE") {
+        await this.#serial(async () => {
+          const inbox = (await this.#load()).dingtalkInbox;
+          if (inbox?.scan) {
+            delete inbox.scan.cursor;
+            await this.#save();
+          }
+        });
       }
-      scan.cursors[scope] = first ? null : page.nextCursor;
+    }
+    if (page && !signal.aborted) {
+      const { taskUuids, nextCursor } = page;
       await this.#serial(async () => {
         const state = await this.#load();
         const inbox = state.dingtalkInbox ??= { meetings: [], ignored: [], checked: [], details: [] };
         const known = new Set([...inbox.checked, ...inbox.details.map((item) => item.taskUuid)]);
-        for (const taskUuid of new Set(page.taskUuids)) {
+        for (const taskUuid of new Set(taskUuids)) {
           if (!known.has(taskUuid)) inbox.details.push({ taskUuid, retryAt: now });
         }
-        if (DINGTALK_SYNC_SCOPES.every((side) => scan.cursors[side] === null)) {
+        inbox.weekSyncStarted = true;
+        if (nextCursor === null) {
           inbox.lastScan = scan.end;
           delete inbox.scan;
-        } else inbox.scan = structuredClone(scan);
+        } else inbox.scan = { ...scan, cursor: nextCursor };
         await this.#save();
       });
     }

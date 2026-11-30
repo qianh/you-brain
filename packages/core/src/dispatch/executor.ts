@@ -45,6 +45,7 @@ const SUMMARY_LIMIT = 32_000;
 /** 中转对单条 result 帧上限为 256 KB，这里预留外层封装与转义空间。 */
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
 const UNLEDGERED_READ_KINDS = new Set<string>([
+  "agent.models",
   "tasks.board",
   "tasks.review",
   "tasks.blob.put",
@@ -152,7 +153,7 @@ export interface DispatchT3Port {
     maxMode?: RuntimeModeName;
     modelSelection?: MasterModelSelection;
     fastOrchestrator?: boolean;
-  }): Promise<{ threadId: string; threadUrl: string }>;
+  }): Promise<{ threadId: string; threadUrl: string; modelSelection?: { instanceId: string; model: string } }>;
   followup(threadId: string, prompt: string, commandId: string): Promise<void>;
   inspect(threadId: string): Promise<{ state: "planning" | "running" | "ready" | "failed"; summary: string; error?: string }>;
   threadStates(): Promise<T3ThreadBrief[]>;
@@ -160,6 +161,7 @@ export interface DispatchT3Port {
   sendMessage?(threadId: string, message: string, requestId: string): Promise<string>;
   readMessages?(threadId: string, options?: { afterPosition?: number; limit?: number }): Promise<T3ThreadConversation>;
   defaultDispatchProject?(): Promise<{ id: string; name: string } | null>;
+  models?(): Promise<Array<{ instanceId: string; driverKind: string | null; displayName: string; models: Array<{ id: string; label: string }> }>>;
 }
 
 export interface DispatchExecutorDeviceSnapshot {
@@ -555,6 +557,8 @@ export class DispatchExecutor {
         return this.#agentSend(command.args, frame, policy, now);
       case "agent.read":
         return this.#agentRead(command.args, frame);
+      case "agent.models":
+        return this.#agentModels(policy);
       case "dispatch.list":
         return { entries: this.#outbox ? await this.#outbox.list() : [] };
       case "dispatch.followup":
@@ -773,6 +777,17 @@ export class DispatchExecutor {
     };
   }
 
+  /** 手机端主控会话可选的模型；default 为本机策略里固定的主控模型（未配置时由项目默认决定）。 */
+  async #agentModels(policy: DispatchPolicy): Promise<unknown> {
+    if (!this.#t3.models) throw new DispatchFailure("当前 T3 适配器不支持列出模型");
+    const providers = await this.#t3.models();
+    const fixed = policy.masterModelSelection;
+    return {
+      providers,
+      defaultSelection: fixed ? { instanceId: fixed.instanceId, model: fixed.model } : null,
+    };
+  }
+
   async #agentSend(
     args: Extract<DispatchCommand, { kind: "agent.send" }>["args"],
     frame: CmdFrame,
@@ -812,7 +827,13 @@ export class DispatchExecutor {
         args.title?.trim() ||
         (session.title !== "主控会话" ? session.title : args.text.trim().slice(0, 36) || "主控会话");
       const preamble = await this.#buildMasterPreamble();
-      const modelSelection = policy.masterModelSelection;
+      const modelSelection: MasterModelSelection | undefined = args.modelSelection
+        ? {
+            instanceId: args.modelSelection.instanceId,
+            model: args.modelSelection.model,
+            ...(args.modelSelection.options ? { options: args.modelSelection.options } : {}),
+          }
+        : policy.masterModelSelection;
       const launched = await this.#t3.launchThread({
         projectId,
         title,
@@ -823,11 +844,13 @@ export class DispatchExecutor {
         ...(modelSelection ? { modelSelection } : {}),
         fastOrchestrator: !hasExplicitReasoningOption(modelSelection),
       });
+      const usedModel = launched.modelSelection ?? (modelSelection ? { instanceId: modelSelection.instanceId, model: modelSelection.model } : null);
       await this.#sessions.bindThread(session.sessionId, {
         threadId: launched.threadId,
         threadUrl: launched.threadUrl,
         projectId,
         title,
+        model: usedModel,
       });
       await this.#ledger.putDispatch(session.sessionId, {
         threadId: launched.threadId,

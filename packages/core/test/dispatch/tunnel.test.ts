@@ -7,6 +7,7 @@ import type { Server } from "bun";
 import { TUNNEL_HEARTBEAT_CAP, TUNNEL_RELAY_FRAME_MAX, TUNNEL_RESET_FRAME, TUNNEL_WS_GZIP_CAP, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
 import { PeerPins, TUNNEL_VIRTUAL_ORIGIN, TunnelClient, TunnelHost, type TunnelTiming } from "../../src/dispatch/tunnel.js";
+import { LanListener, type LanLink } from "../../src/dispatch/lan.js";
 
 const A = "device-a";
 const B = "device-b";
@@ -14,7 +15,9 @@ const B = "device-b";
 describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
   let t3: Server<undefined> | null = null;
   let dir = "";
+  const cleanups: Array<() => void> = [];
   afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup();
     t3?.stop(true);
     t3 = null;
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -31,6 +34,7 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       silentHost?: boolean;
       headTimeoutMs?: number;
       timing?: TunnelTiming;
+      lan?: "accept" | "reject";
     } = {},
   ) {
     /** 假中转的故障注入：failClient 让 A 接下来几次发送被拒，dropClient 让 A 接下来几帧「回成功但没送到」，dropHost 让 B 发的帧全部丢掉。 */
@@ -62,8 +66,21 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
     let host!: TunnelHost;
     let client!: TunnelClient;
     const frames: string[] = [];
+    const directLinks: LanLink[] = [];
+    const lan = options.lan ? new LanListener({
+      loopback: true,
+      accept(hello, link) {
+        directLinks.push(link);
+        return options.lan === "accept" && host.acceptLan(hello, link);
+      },
+    }) : null;
+    if (lan) {
+      await lan.start();
+      cleanups.push(() => lan.stop());
+    }
     host = new TunnelHost({
       deviceId: B,
+      ...(lan ? { lan } : {}),
       authorize: async () => (options.allow === false ? { ok: false, error: "本机没有开放 T3 查看" } : { ok: true, sender }),
       signTranscript: async (transcript) => signTunnelTranscript(bKey.privateKey, transcript),
       localUrl: async () => `http://127.0.0.1:${t3!.port}/`,
@@ -90,6 +107,7 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
     });
     client = new TunnelClient({
       deviceId: A,
+      ...(lan ? { lan: { loopback: true } } : {}),
       dispatch: async (to, kind, args) => {
         const frame = { t: "cmd", cmdId: "c", from: A, to, cmd: { kind, args }, ts: 0, nonce: "n", sig: "s" } as CmdFrame;
         return host.open(frame);
@@ -115,8 +133,30 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
       ...(options.headTimeoutMs !== undefined ? { headTimeoutMs: options.headTimeoutMs } : {}),
       ...(options.timing ? { timing: options.timing } : {}),
     });
-    return { host, client, seen, frames, bKey, net };
+    cleanups.push(() => { client.closeAll(); host.closeAll(); });
+    return { host, client, seen, frames, bKey, net, directLinks };
   }
+
+  it.each(["reject", "accept"] as const)("局域网直连 %s 后无法使用时，新会话继续走中转", async (lan) => {
+    const { client, directLinks } = await setup({ lan });
+    const first = await client.session(B);
+    const deadline = Date.now() + 2_000;
+    while (directLinks.length === 0 && Date.now() < deadline) await Bun.sleep(5);
+    const link = directLinks[0];
+    expect(link).toBeDefined();
+    if (lan === "accept") {
+      expect(first.direct).toBe("127.0.0.1");
+      expect(await (await first.fetch("/using-lan", { method: "GET", headers: [] })).text()).toBe("echo:GET:");
+      link?.close();
+    }
+    while (!first.closed && Date.now() < deadline) await Bun.sleep(5);
+    expect(first.closed).toBe(true);
+    const viaRelay = await client.session(B);
+    expect(viaRelay).not.toBe(first);
+    expect(await (await viaRelay.fetch("/fallback", { method: "GET", headers: [] })).text()).toBe("echo:GET:");
+    expect(viaRelay.direct).toBeNull();
+    expect(directLinks).toHaveLength(1);
+  });
 
   it("HTTP：路径与头原样到本机 T3，Origin 换回本机地址，Location 换成虚拟源，Set-Cookie 带回", async () => {
     const { client, seen } = await setup();

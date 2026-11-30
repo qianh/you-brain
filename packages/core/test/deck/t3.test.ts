@@ -281,6 +281,25 @@ const dispatchSelection = { instanceId: "codex", model: "configured-model" };
 const dispatchProject: FakeProject = { id: "project-1", title: "Project", workspaceRoot: "/repo", defaultModelSelection: null };
 
 describe("T3 dispatch launchThread", () => {
+  test("models 只保留有模型的提供方，label 缺省时用模型 id", async () => {
+    const t3 = fakeT3({
+      projects: [dispatchProject],
+      providers: [
+        { providerInstanceId: "codex", driverKind: "codex", displayName: "Codex", models: [{ id: "gpt-5.5", label: "GPT-5.5" }, { id: "gpt-5.5-mini" }] },
+        { providerInstanceId: "empty", driverKind: "acp", displayName: null, models: [] },
+      ],
+    });
+    const client = new T3Automation({ getUrl: async () => dispatchBaseUrl, getToken: async () => t3.token, fetch: t3.fetch });
+    expect(await client.models()).toEqual([
+      {
+        instanceId: "codex",
+        driverKind: "codex",
+        displayName: "Codex",
+        models: [{ id: "gpt-5.5", label: "GPT-5.5" }, { id: "gpt-5.5-mini", label: "gpt-5.5-mini" }],
+      },
+    ]);
+  });
+
   test("launches at the project root with the dispatch request id and the given runtime mode", async () => {
     const t3 = fakeT3({ projects: [{ ...dispatchProject, defaultModelSelection: dispatchSelection }] });
     const client = new T3Automation({ getUrl: async () => dispatchBaseUrl, getToken: async () => t3.token, fetch: t3.fetch });
@@ -290,6 +309,7 @@ describe("T3 dispatch launchThread", () => {
     expect(started).toEqual({
       threadId: "thread-u-brain-dispatch-d-9",
       threadUrl: `${dispatchBaseUrl}local-env/thread-u-brain-dispatch-d-9`,
+      modelSelection: dispatchSelection,
     });
     const launches = t3.calls.filter((call) => call.name === "t3_thread_launch");
     expect(launches).toHaveLength(1);

@@ -62,7 +62,7 @@ fun parseLanOffer(value: Any?): LanOffer? {
 
 fun lanHello(from: String, sid: String, sealed: String): String = listOf(LAN_HELLO_PREFIX, from, sid, sealed).joinToString(" ")
 
-/** 同时连对端给的几个地址，最先连上的胜出；都连不上（不在同一局域网）返回 null。 */
+/** 同时连对端给的几个地址，最先连上且源地址为私有 IPv4 的胜出。 */
 suspend fun connectLan(scope: CoroutineScope, offer: LanOffer): Socket? {
     val winner = CompletableDeferred<Socket?>()
     val sockets = mutableListOf<Socket>()
@@ -74,7 +74,7 @@ suspend fun connectLan(scope: CoroutineScope, offer: LanOffer): Socket? {
             synchronized(lock) { sockets.add(socket) }
             val ok = runCatching { socket.connect(InetSocketAddress(host, offer.port), LAN_CONNECT_TIMEOUT_MS) }.isSuccess
             synchronized(lock) {
-                if (ok && winner.complete(socket)) return@launch
+                if (ok && isPrivateIpv4(socket.localAddress?.hostAddress.orEmpty()) && winner.complete(socket)) return@launch
                 runCatching { socket.close() }
                 remaining -= 1
                 if (remaining == 0) winner.complete(null)

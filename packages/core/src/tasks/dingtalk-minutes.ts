@@ -7,28 +7,29 @@ import { z } from "zod";
 import type { DingTalkMinutesPage, DingTalkMinutesSource } from "./types.js";
 
 const origin = "https://shanji.dingtalk.com";
+export const DINGTALK_WEEK_MS = 7 * 24 * 60 * 60_000;
 export const dingTalkTaskId = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.~+=-]{0,199}$/u);
 export const dingTalkMinutesQuery = z.object({
   query: z.string().trim().max(200).regex(/^[^\u0000-\u001f]*$/u).optional(),
   cursor: z.string().min(1).max(2048).regex(/^[^\u0000-\u001f]+$/u).optional(),
+  weekEndingAt: z.iso.datetime({ precision: 3 }).optional(),
 });
 export type DingTalkMinutesQuery = z.infer<typeof dingTalkMinutesQuery>;
 export type DingTalkMinutesDetail = { source: DingTalkMinutesSource; actions: Array<{ id?: string; text: string }> };
-export const DINGTALK_SYNC_SCOPES = ["mine", "shared"] as const;
-type DingTalkSyncScope = typeof DINGTALK_SYNC_SCOPES[number];
 export interface DingTalkMinutesPort {
+  checkAuth(signal?: AbortSignal): Promise<void>;
   list(input: DingTalkMinutesQuery): Promise<DingTalkMinutesPage>;
-  listForSync(input: { scope: DingTalkSyncScope; start: string; end: string; cursor?: string | undefined }, signal?: AbortSignal): Promise<{ taskUuids: string[]; nextCursor: string | null }>;
+  listForSync(input: { start: string; end: string; cursor?: string | undefined }, signal?: AbortSignal): Promise<{ taskUuids: string[]; nextCursor: string | null }>;
   detail(taskUuid: string, signal?: AbortSignal): Promise<DingTalkMinutesDetail>;
 }
 
 export const dingTalkMinutesErrors = {
-  DINGTALK_NOT_INSTALLED: [503, "未找到钉钉 CLI，请在运行 U-Brain 的设备上安装 dingtalk-workspace-cli。"],
-  DINGTALK_AUTH_REQUIRED: [503, "请在运行 U-Brain 的设备上执行 dws auth login，然后重试。"],
-  DINGTALK_FORBIDDEN: [403, "当前钉钉账号无权读取此听记，或组织未开通 CLI 权限。"],
+  DINGTALK_NOT_INSTALLED: [503, "尚未安装钉钉连接组件。"],
+  DINGTALK_AUTH_REQUIRED: [503, "尚未登录钉钉，或登录已失效。"],
+  DINGTALK_FORBIDDEN: [403, "当前钉钉账号或组织未授权读取此听记。"],
   DINGTALK_NOT_FOUND: [404, "未找到此听记，请检查链接或当前钉钉账号。"],
   DINGTALK_TIMEOUT: [504, "读取钉钉听记超时，请重试。"],
-  DINGTALK_BAD_RESPONSE: [502, "无法读取钉钉听记，请检查 dws 版本和连接后重试。"],
+  DINGTALK_BAD_RESPONSE: [502, "暂时无法读取钉钉听记，请稍后重试。"],
   DINGTALK_INVALID_LINK: [400, "请输入有效的钉钉听记链接。"],
   DINGTALK_LIMIT: [422, "钉钉行动项数量或长度超过单次导入上限。"],
 } as const;
@@ -72,7 +73,12 @@ function commandError(stdout: string, stderr: string, exitCode?: number | string
   const codes = fields.flatMap((error) => [error.code, error.reason, error.subtype, error.server_error_code]).join(" ");
   const errors = `${codes} ${fields.map((error) => error.message).join(" ")} ${stderr.slice(0, 4096)}`;
   if (/CLI_ORG_NOT_AUTHORIZED|TOKEN_VERIFIED_FAILED|forbidden|permission.denied|access.denied|no.permission|无权|权限不足|组织未开通/iu.test(errors)) return new DingTalkMinutesError("DINGTALK_FORBIDDEN");
-  if (exitCode === 2 || fields.some((error) => error.category === "auth" || error.type === "auth") ||
+  const missingTokenFile = fields.some(({ message, complete, failures }) => {
+    const messages = complete === false && Array.isArray(failures)
+      ? [message, ...failures.map((failure) => record(failure).error)] : [message];
+    return messages.some((value) => typeof value === "string" && /\bresolve access token:[^\r\n]*\bno such file or directory\b/iu.test(value));
+  });
+  if (exitCode === 2 || missingTokenFile || fields.some((error) => error.category === "auth" || error.type === "auth") ||
     /unauthorized|not.logged.in|auth.required|invalid.grant|login.required|未登录|请先登录|dws auth login/iu.test(errors)) return new DingTalkMinutesError("DINGTALK_AUTH_REQUIRED");
   if (/not.found|不存在/iu.test(codes)) return new DingTalkMinutesError("DINGTALK_NOT_FOUND");
   if (/timeout|deadline.exceeded|超时/iu.test(errors)) return new DingTalkMinutesError("DINGTALK_TIMEOUT");
@@ -112,7 +118,10 @@ function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: st
 
 const listRow = z.object({ taskUuid: dingTalkTaskId, title: z.string().trim().min(1).max(255), startTime: z.union([z.number(), z.string().max(64)]).optional() });
 const listData = z.object({ minutes: z.array(listRow).max(100), nextToken: dingTalkMinutesQuery.shape.cursor });
-const syncListRow = z.object({ taskUuid: dingTalkTaskId.optional(), taskUUID: dingTalkTaskId.optional(), task_uuid: dingTalkTaskId.optional(), uuid: dingTalkTaskId.optional() });
+const syncListRow = z.object({
+  taskUuid: dingTalkTaskId.optional(), taskUUID: dingTalkTaskId.optional(), task_uuid: dingTalkTaskId.optional(), uuid: dingTalkTaskId.optional(),
+  title: z.unknown().optional(), startTime: z.unknown().optional(),
+});
 const syncListData = z.object({
   itemList: z.array(syncListRow).max(100), hasMore: z.boolean().optional(), hasNext: z.boolean().optional(),
   nextToken: z.union([dingTalkMinutesQuery.shape.cursor, z.literal(""), z.null()]),
@@ -149,8 +158,39 @@ export function createDingTalkMinutes(options: {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? homedir();
   const run = options.run ?? (async (args, signal) => runDws(await resolveDws(env, homeDir), args, env, homeDir, signal));
+  const listInWindow = async ({ start, end, cursor, query }: { start: string; end: string; cursor?: string | undefined; query?: string | undefined }, signal?: AbortSignal) => {
+    const raw = record(await run(["minutes", "list", "all", "--limit=20", `--start=${start}`, `--end=${end}`,
+      ...(query ? [`--query=${query}`] : []), ...(cursor ? [`--cursor=${cursor}`] : [])], signal));
+    const data = record(raw.data ?? raw);
+    const page = syncListData.safeParse(data.result ?? data);
+    if (data.success === false || !page.success) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+    const pagination = record(record(raw.meta).pagination);
+    const hasMore = page.data.hasMore ?? page.data.hasNext ??
+      (typeof pagination.endpoint_exhausted === "boolean" ? !pagination.endpoint_exhausted : undefined);
+    const next = dingTalkMinutesQuery.shape.cursor.safeParse(hasMore === false ? undefined : pagination.next_token ?? (page.data.nextToken || undefined));
+    if (!next.success || (next.data !== undefined && next.data === cursor) ||
+      (hasMore === true && next.data === undefined)) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+    const items = page.data.itemList.map(({ taskUuid, taskUUID, task_uuid, uuid, title, startTime }) => {
+      const id = taskUuid ?? taskUUID ?? task_uuid ?? uuid;
+      if (!id) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+      return { taskUuid: id, title, startTime };
+    });
+    return { items, nextCursor: next.data ?? null };
+  };
   return {
-    async list({ query, cursor }) {
+    async checkAuth(signal) {
+      const { authenticated } = record(await run(["auth", "status"], signal));
+      if (authenticated === false) throw new DingTalkMinutesError("DINGTALK_AUTH_REQUIRED");
+      if (authenticated !== true) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+    },
+    async list({ query, cursor, weekEndingAt }) {
+      if (weekEndingAt) {
+        const start = new Date(Date.parse(weekEndingAt) - DINGTALK_WEEK_MS).toISOString();
+        const { items, nextCursor } = await listInWindow({ start, end: weekEndingAt, cursor, query });
+        const meetings = z.array(listRow).safeParse(items);
+        if (!meetings.success) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
+        return { items: meetings.data.map(({ taskUuid, title, startTime }) => ({ taskUuid, title, ...(startTime === undefined ? {} : { startTime }) })), nextCursor };
+      }
       const raw = record(await run(["minutes", "+list-all", "--limit=20", ...(query ? [`--query=${query}`] : []), ...(cursor ? [`--cursor=${cursor}`] : [])]));
       const response = listData.safeParse(raw.data ?? raw);
       const pagination = record(record(raw.meta).pagination);
@@ -161,22 +201,9 @@ export function createDingTalkMinutes(options: {
       }));
       return { items, nextCursor: next.data ?? null };
     },
-    async listForSync({ scope, start, end, cursor }, signal) {
-      const raw = record(await run(["minutes", "list", scope, "--limit=20", `--start=${start}`, `--end=${end}`, ...(cursor ? [`--cursor=${cursor}`] : [])], signal));
-      const data = record(raw.data ?? raw);
-      const page = syncListData.safeParse(data.result ?? data);
-      if (data.success === false || !page.success) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
-      const pagination = record(record(raw.meta).pagination);
-      const next = dingTalkMinutesQuery.shape.cursor.safeParse(pagination.next_token ?? (page.data.nextToken || undefined));
-      const hasMore = page.data.hasMore ?? page.data.hasNext ?? (pagination.endpoint_exhausted === false ? true : undefined);
-      if (!next.success || (next.data !== undefined && (next.data === cursor || hasMore === false)) ||
-        (hasMore === true && next.data === undefined)) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
-      const taskUuids = page.data.itemList.map((item) => {
-        const taskUuid = item.taskUuid ?? item.taskUUID ?? item.task_uuid ?? item.uuid;
-        if (!taskUuid) throw new DingTalkMinutesError("DINGTALK_BAD_RESPONSE");
-        return taskUuid;
-      });
-      return { taskUuids, nextCursor: next.data ?? null };
+    async listForSync(input, signal) {
+      const { items, nextCursor } = await listInWindow(input, signal);
+      return { taskUuids: items.map(({ taskUuid }) => taskUuid), nextCursor };
     },
     async detail(taskUuid, signal) {
       const raw = record(await run(["minutes", "+detail", `--id=${taskUuid}`, "--artifacts=basic,todos"], signal));

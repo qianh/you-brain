@@ -1,9 +1,23 @@
+import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+val releaseStore = providers.environmentVariable("YOU_BRAIN_ANDROID_KEYSTORE").orNull?.let(::File)
+val releaseStorePassword = providers.environmentVariable("YOU_BRAIN_ANDROID_STORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("YOU_BRAIN_ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("YOU_BRAIN_ANDROID_KEY_PASSWORD").orNull
+val releaseFingerprintFile = rootProject.file("release-signing.sha256")
+val repositoryPath = rootProject.rootDir.parentFile.parentFile.canonicalFile.toPath()
 
 android {
     namespace = "ai.youbrain.mobile"
@@ -13,17 +27,25 @@ android {
         applicationId = "ai.youbrain.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.0.1"
+        versionCode = 22
+        versionName = "1.0.2"
         resourceConfigurations += listOf("zh", "en")
+    }
+
+    signingConfigs {
+        create("publication") {
+            storeFile = releaseStore
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // 未配置外部发布签名时回退到 debug 签名，确保可直接安装实测。
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("publication")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -65,6 +87,38 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+val verifyReleaseSigning by tasks.registering {
+    doLast {
+        val store = releaseStore ?: throw GradleException("Missing YOU_BRAIN_ANDROID_KEYSTORE; release blocked.")
+        if (!store.isAbsolute || !store.isFile || store.canonicalFile.toPath().startsWith(repositoryPath)) {
+            throw GradleException("Release keystore must be an existing file outside the repository.")
+        }
+        val storePassword = releaseStorePassword?.takeIf { it.isNotEmpty() }
+            ?: throw GradleException("Missing YOU_BRAIN_ANDROID_STORE_PASSWORD; release blocked.")
+        val alias = releaseKeyAlias?.takeIf { it.isNotBlank() }
+            ?: throw GradleException("Missing YOU_BRAIN_ANDROID_KEY_ALIAS; release blocked.")
+        if (releaseKeyPassword.isNullOrEmpty()) {
+            throw GradleException("Missing YOU_BRAIN_ANDROID_KEY_PASSWORD; release blocked.")
+        }
+        val certificate = try {
+            val keyStore = KeyStore.getInstance(store, storePassword.toCharArray())
+            keyStore.getCertificate(alias)?.takeIf { keyStore.isKeyEntry(alias) }
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: IOException) {
+            null
+        } ?: throw GradleException("Cannot use the configured release signing key; release blocked.")
+        val fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.encoded))
+        if (fingerprint != releaseFingerprintFile.readText().trim()) {
+            throw GradleException("Release signing certificate does not match the published APKs; release blocked.")
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRelease" }.configureEach {
+    dependsOn(verifyReleaseSigning)
 }
 
 dependencies {

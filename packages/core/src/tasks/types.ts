@@ -92,7 +92,7 @@ export interface MeetingImportResult extends MeetingImportView {
 export interface MeetingImportHttpPort {
   meetingImport(): Promise<MeetingImportView>;
   meetingImportAction(input: MeetingImportAction): Promise<MeetingImportResult>;
-  listDingTalkMinutes?(input: { query?: string | undefined; cursor?: string | undefined }): Promise<DingTalkMinutesPage>;
+  listDingTalkMinutes?(input: { query?: string | undefined; cursor?: string | undefined; weekEndingAt?: string | undefined }): Promise<DingTalkMinutesPage>;
 }
 
 export const TASK_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;

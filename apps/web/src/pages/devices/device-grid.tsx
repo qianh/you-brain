@@ -11,7 +11,7 @@ import type { MessageKey } from "../../i18n/messages.js";
 import { capabilityLabel, kindLabel, platformLabel } from "../../lib/copy.js";
 import { formatDateTime, type Language } from "../../lib/format.js";
 import { useRelativeTime } from "../../components/use-relative-time.js";
-import { hasRecordedActivity, isDeviceOnline, showAddDeviceHint } from "./logic.js";
+import { canHideRelayPeer, hasRecordedActivity, isDeviceOnline, showAddDeviceHint } from "./logic.js";
 
 export interface RelayPeerTrustInfo {
   relayById: ReadonlyMap<string, DispatchDeviceView>;
@@ -20,6 +20,7 @@ export interface RelayPeerTrustInfo {
   canTrust: boolean;
   trustingIds: Readonly<Record<string, boolean>>;
   onTrust: (deviceId: string, name: string) => void;
+  onHide: (peer: DispatchDeviceView) => void;
 }
 
 export function DeviceGrid({
@@ -86,6 +87,7 @@ export function DeviceGrid({
               showTrustBtn={showTrustBtn}
               trusting={relayTrust.trustingIds[peer.id] === true}
               onTrust={() => relayTrust.onTrust(peer.id, peer.name)}
+              onHide={canHideRelayPeer(peer) ? () => relayTrust.onHide(peer) : undefined}
               t={t}
             />
           );
@@ -221,6 +223,7 @@ function RelayPeerCard({
   showTrustBtn,
   trusting,
   onTrust,
+  onHide,
   t,
 }: {
   peer: DispatchDeviceView;
@@ -228,6 +231,7 @@ function RelayPeerCard({
   showTrustBtn: boolean;
   trusting: boolean;
   onTrust: () => void;
+  onHide: (() => void) | undefined;
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
 }) {
   return (
@@ -250,10 +254,19 @@ function RelayPeerCard({
             <span>{peer.online ? t("dispatchDeviceOnline") : t("dispatchDeviceOffline")}</span>
           </p>
         </div>
-        {showTrustBtn ? (
-          <Button size="sm" variant="secondary" loading={trusting} onClick={onTrust}>
-            {t("dispatchTrustDeviceBtn")}
-          </Button>
+        {showTrustBtn || onHide ? (
+          <div className="devices-card-actions">
+            {showTrustBtn ? (
+              <Button size="sm" variant="secondary" loading={trusting} onClick={onTrust}>
+                {t("dispatchTrustDeviceBtn")}
+              </Button>
+            ) : null}
+            {onHide ? (
+              <Button size="sm" variant="ghost" onClick={onHide}>
+                {t("devicesHideRelayPeer")}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </Card>

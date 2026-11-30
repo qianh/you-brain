@@ -6,6 +6,9 @@ import android.webkit.CookieManager
 import ai.youbrain.mobile.crypto.Base64Url
 import ai.youbrain.mobile.crypto.Ed25519Identity
 import ai.youbrain.mobile.data.AgentMessage
+import ai.youbrain.mobile.data.AgentModelSelection
+import ai.youbrain.mobile.data.AgentModelsResponse
+import ai.youbrain.mobile.data.AgentProviderModels
 import ai.youbrain.mobile.data.AgentReadResponse
 import ai.youbrain.mobile.data.AgentSendResponse
 import ai.youbrain.mobile.data.AgentSessionResponse
@@ -90,6 +93,14 @@ data class AgentUiState(
     val loading: Boolean = false,
     val sending: Boolean = false,
     val error: String? = null,
+    /** 主控设备 T3 可选的模型。 */
+    val models: List<AgentProviderModels> = emptyList(),
+    /** 主控设备策略固定的默认模型；null 表示由项目默认模型决定。 */
+    val defaultModel: AgentModelSelection? = null,
+    /** 手机端为新会话选中的模型；null 表示用主控默认。 */
+    val selectedModel: AgentModelSelection? = null,
+    val modelsLoading: Boolean = false,
+    val modelsError: String? = null,
 )
 
 data class DeviceTodoState(
@@ -319,6 +330,7 @@ class UBrainRepository(context: Context) {
 
     private fun hydratedAgentState(masterId: String?): AgentUiState {
         val snap = appStore.loadAgentSnapshot(masterId)
+        val selectedModel = masterId?.let { appStore.getAgentModel(it) }
         return if (snap != null && masterId != null) {
             AgentUiState(
                 masterDeviceId = masterId,
@@ -327,9 +339,10 @@ class UBrainRepository(context: Context) {
                 sessions = snap.sessions,
                 messages = snap.messages,
                 outbox = snap.outbox,
+                selectedModel = selectedModel,
             )
         } else {
-            AgentUiState(masterDeviceId = masterId)
+            AgentUiState(masterDeviceId = masterId, selectedModel = selectedModel)
         }
     }
 
@@ -707,7 +720,54 @@ class UBrainRepository(context: Context) {
                 if (bundled == null) {
                     readAgentConversation(target, resp.activeSessionId)
                 }
+                if (_uiState.value.agent.models.isEmpty() && !_uiState.value.agent.modelsLoading) {
+                    loadAgentModels(target)
+                }
             }
+        }
+    }
+
+    /** 拉取主控设备 T3 可选的模型；旧版主控不认识 agent.models 时只记错误，不影响对话。 */
+    suspend fun loadAgentModels(masterId: String? = _uiState.value.agent.masterDeviceId) {
+        val target = masterId ?: return
+        _uiState.update { it.copy(agent = it.agent.copy(modelsLoading = true, modelsError = null)) }
+        val outcome = relayClient.dispatchCommand(target, "agent.models", buildJsonObject { }, timeoutMs = 20_000L)
+        _uiState.update { cur ->
+            if (cur.agent.masterDeviceId != target) return@update cur
+            val next = when (outcome) {
+                is CommandOutcome.Err -> cur.agent.copy(modelsLoading = false, modelsError = outcome.error)
+                is CommandOutcome.Ok -> {
+                    val resp = outcome.result?.let {
+                        runCatching { json.decodeFromJsonElement(AgentModelsResponse.serializer(), it) }.getOrNull()
+                    }
+                    if (resp == null) {
+                        cur.agent.copy(modelsLoading = false, modelsError = "模型列表格式不兼容")
+                    } else {
+                        cur.agent.copy(
+                            modelsLoading = false,
+                            modelsError = null,
+                            models = resp.providers,
+                            defaultModel = resp.defaultSelection,
+                        )
+                    }
+                }
+            }
+            cur.copy(agent = next)
+        }
+    }
+
+    /**
+     * 选择主控模型。T3 不支持中途换模型：当前会话已开线程时，自动新建一个会话，下一条消息用新模型开线程。
+     */
+    fun selectAgentModel(selection: AgentModelSelection?) {
+        val agent = _uiState.value.agent
+        val masterId = agent.masterDeviceId ?: return
+        appStore.setAgentModel(masterId, selection)
+        _uiState.update { it.copy(agent = it.agent.copy(selectedModel = selection)) }
+        val active = agent.sessions.firstOrNull { it.sessionId == agent.activeSessionId }
+        val startedWithOther = active?.threadId != null && active.model != selection
+        if (startedWithOther) {
+            scope.launch { loadAgentSessions(masterId, create = true) }
         }
     }
 
@@ -807,9 +867,19 @@ class UBrainRepository(context: Context) {
                 ),
             )
         }
+        val agentNow = _uiState.value.agent
+        val activeSession = agentNow.sessions.firstOrNull { it.sessionId == agentNow.activeSessionId }
+        // 只有会话还没开线程时才带模型；已开线程的会话沿用原模型。
+        val modelForLaunch = agentNow.selectedModel?.takeIf { activeSession?.threadId == null }
         val args = buildJsonObject {
             put("text", trimmed)
-            _uiState.value.agent.activeSessionId?.let { put("sessionId", it) }
+            agentNow.activeSessionId?.let { put("sessionId", it) }
+            modelForLaunch?.let { sel ->
+                put("modelSelection", buildJsonObject {
+                    put("instanceId", sel.instanceId)
+                    put("model", sel.model)
+                })
+            }
             put("requestId", UUID.randomUUID().toString())
         }
         val outcome = relayClient.dispatchCommand(target, "agent.send", args, timeoutMs = 45_000L)
@@ -825,10 +895,17 @@ class UBrainRepository(context: Context) {
                     runCatching { json.decodeFromJsonElement(AgentSendResponse.serializer(), it) }.getOrNull()
                 }
                 _uiState.update {
+                    val sentSessionId = resp?.sessionId ?: it.agent.activeSessionId
+                    // 本地先标记会话已开线程及所用模型，避免换模型时误判为草稿会话。
+                    val sessions = if (resp == null) it.agent.sessions else it.agent.sessions.map { s ->
+                        if (s.sessionId != sentSessionId || s.threadId != null) s
+                        else s.copy(threadId = resp.threadId, model = modelForLaunch ?: it.agent.defaultModel)
+                    }
                     it.copy(
                         agent = it.agent.copy(
                             sending = false,
-                            activeSessionId = resp?.sessionId ?: it.agent.activeSessionId,
+                            sessions = sessions,
+                            activeSessionId = sentSessionId,
                             threadUrl = resp?.threadUrl?.ifBlank { it.agent.threadUrl } ?: it.agent.threadUrl,
                             conversationState = "running",
                             activity = "已送达主控，正在思考与调度…",
@@ -1055,8 +1132,7 @@ class UBrainRepository(context: Context) {
                     } catch (t: Throwable) {
                         val canRetry = s1.closed && (
                             method.equals("GET", ignoreCase = true) ||
-                                method.equals("HEAD", ignoreCase = true) ||
-                                path == "/api/auth/browser-session"
+                                method.equals("HEAD", ignoreCase = true)
                             )
                         if (canRetry) {
                             tunnelClient.session(deviceId).fetch(path, method, headers, body, target)

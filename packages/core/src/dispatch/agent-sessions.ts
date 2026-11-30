@@ -10,9 +10,16 @@ export interface AgentSessionRecord {
   threadId: string | null;
   threadUrl: string | null;
   projectId: string | null;
+  /** 开线程时实际使用的主控模型；草稿会话或旧记录为 null。 */
+  model: AgentSessionModel | null;
   title: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface AgentSessionModel {
+  instanceId: string;
+  model: string;
 }
 
 export interface AgentSessionsState {
@@ -42,11 +49,20 @@ function parseSession(value: unknown): AgentSessionRecord | null {
   const threadId = typeof value.threadId === "string" && value.threadId !== "" ? value.threadId : null;
   const threadUrl = typeof value.threadUrl === "string" && value.threadUrl !== "" ? value.threadUrl : null;
   const projectId = typeof value.projectId === "string" && value.projectId !== "" ? value.projectId : null;
+  const model =
+    isRecord(value.model) &&
+    typeof value.model.instanceId === "string" &&
+    value.model.instanceId !== "" &&
+    typeof value.model.model === "string" &&
+    value.model.model !== ""
+      ? { instanceId: value.model.instanceId, model: value.model.model }
+      : null;
   return {
     sessionId: value.sessionId,
     threadId,
     threadUrl,
     projectId,
+    model,
     title: value.title,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
@@ -125,6 +141,7 @@ export class AgentSessionStore {
           threadId: null,
           threadUrl: null,
           projectId: null,
+          model: null,
           title: opts.title?.trim() || "主控会话",
           createdAt: now,
           updatedAt: now,
@@ -160,6 +177,7 @@ export class AgentSessionStore {
         threadId: null,
         threadUrl: null,
         projectId: null,
+        model: null,
         title: opts.title?.trim() || "主控会话",
         createdAt: now,
         updatedAt: now,
@@ -173,7 +191,7 @@ export class AgentSessionStore {
 
   bindThread(
     sessionId: string,
-    binding: { threadId: string; threadUrl: string; projectId: string; title?: string },
+    binding: { threadId: string; threadUrl: string; projectId: string; title?: string; model?: AgentSessionModel | null },
   ): Promise<AgentSessionRecord | null> {
     return this.#enqueue(async () => {
       const state = await this.#load();
@@ -182,6 +200,7 @@ export class AgentSessionStore {
       target.threadId = binding.threadId;
       target.threadUrl = binding.threadUrl;
       target.projectId = binding.projectId;
+      if (binding.model !== undefined) target.model = binding.model;
       if (binding.title && target.title === "主控会话") target.title = binding.title;
       target.updatedAt = this.#now();
       state.activeSessionId = sessionId;

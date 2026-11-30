@@ -28,6 +28,19 @@ class AppStore(context: Context) {
         }.apply()
     }
 
+    /** 每台主控设备各记一份手机端选中的主控模型；null 表示用主控默认。 */
+    fun getAgentModel(masterId: String): AgentModelSelection? {
+        val raw = prefs.getString("agent_model_$masterId", null) ?: return null
+        return runCatching { json.decodeFromString<AgentModelSelection>(raw) }.getOrNull()
+    }
+
+    fun setAgentModel(masterId: String, selection: AgentModelSelection?) {
+        prefs.edit().apply {
+            if (selection == null) remove("agent_model_$masterId")
+            else putString("agent_model_$masterId", json.encodeToString(selection))
+        }.apply()
+    }
+
     fun getSelectedDeviceId(): String? =
         prefs.getString("selected_device_id", null) ?: prefs.getString("todo_device_id", null)
 

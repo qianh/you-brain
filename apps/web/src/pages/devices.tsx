@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DispatchDevicesResponse, DispatchPolicyResponse } from "@you-brain/core/http/types.js";
+import type { DispatchDeviceView, DispatchDevicesResponse, DispatchPolicyResponse } from "@you-brain/core/http/types.js";
 import type { Roles } from "@you-brain/protocol";
 
 import { useDelayed } from "../components/use-delayed.js";
@@ -7,11 +7,13 @@ import { Button } from "../components/button.js";
 import { EmptyState } from "../components/empty.js";
 import { PageHeader } from "../components/page.js";
 import { Section } from "../components/card.js";
+import { ConfirmDialog } from "../components/dialog.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
 import { deviceLabel } from "../lib/format.js";
+import { prefs } from "../lib/prefs.js";
 import { DeviceGrid, DevicesSkeleton, type RelayPeerTrustInfo } from "./devices/device-grid.js";
-import { orderDevices } from "./devices/logic.js";
+import { HIDDEN_RELAY_PEERS_PREF, canHideRelayPeer, isRelayPeerVisible, orderDevices, readHiddenRelayPeers } from "./devices/logic.js";
 import { RoleSection } from "./devices/role-section.js";
 
 type RolePatch = { mainDevice?: string | null; webProcessor?: string | null };
@@ -31,6 +33,9 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [relayDevices, setRelayDevices] = useState<DispatchDevicesResponse | null>(null);
   const [dispatchPolicy, setDispatchPolicy] = useState<DispatchPolicyResponse | null>(null);
   const [trustingIds, setTrustingIds] = useState<Record<string, boolean>>({});
+  const [hiddenPeers, setHiddenPeers] = useState(() => readHiddenRelayPeers(prefs.getItem(HIDDEN_RELAY_PEERS_PREF)));
+  const [peerToHide, setPeerToHide] = useState<DispatchDeviceView | null>(null);
+  const [hidingPeer, setHidingPeer] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,7 +82,9 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
     if (!relayDevices) return undefined;
     const driveIds = new Set(ordered.map((item) => item.deviceId));
     const relayById = new Map(relayDevices.devices.map((peer) => [peer.id, peer]));
-    const extraRelayPeers = relayDevices.devices.filter((peer) => !driveIds.has(peer.id) && (!peer.self || ordered.length === 0));
+    const extraRelayPeers = relayDevices.devices.filter((peer) =>
+      !driveIds.has(peer.id) && (!peer.self || ordered.length === 0) && isRelayPeerVisible(peer, hiddenPeers),
+    );
     const trustedIds = dispatchPolicy?.trustedDeviceIds ? new Set(dispatchPolicy.trustedDeviceIds) : null;
     return {
       relayById,
@@ -88,8 +95,42 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
       onTrust: (deviceId, name) => {
         void handleTrustDevice(deviceId, name);
       },
+      onHide: setPeerToHide,
     };
-  }, [client.dispatchTrustDevice, dispatchPolicy?.trustedDeviceIds, handleTrustDevice, ordered, relayDevices, trustingIds]);
+  }, [client.dispatchTrustDevice, dispatchPolicy?.trustedDeviceIds, handleTrustDevice, hiddenPeers, ordered, relayDevices, trustingIds]);
+
+  async function hidePeer() {
+    if (!peerToHide || hidingPeer || !client.dispatchDevices) return;
+    const { id, name } = peerToHide;
+    setHidingPeer(true);
+    try {
+      const current = await client.dispatchDevices();
+      setRelayDevices(current);
+      const latest = current.devices.find((peer) => peer.id === id);
+      setPeerToHide(null);
+      if (latest && !canHideRelayPeer(latest)) {
+        push({ message: t("devicesHideRelayPeerUnavailable", { name }), tone: "danger" });
+        return;
+      }
+      const updateHidden = (hide: boolean) => {
+        const updated = readHiddenRelayPeers(prefs.getItem(HIDDEN_RELAY_PEERS_PREF));
+        if (hide) updated.add(id);
+        else updated.delete(id);
+        prefs.setItem(HIDDEN_RELAY_PEERS_PREF, JSON.stringify([...updated]));
+        setHiddenPeers(updated);
+      };
+      updateHidden(true);
+      push({
+        message: t("devicesHideRelayPeerOk", { name }),
+        tone: "success",
+        action: { label: t("undo"), onClick: () => updateHidden(false) },
+      });
+    } catch {
+      push({ message: t("devicesHideRelayPeerFailed"), tone: "danger" });
+    } finally {
+      setHidingPeer(false);
+    }
+  }
 
   async function save(patch: RolePatch, message: string, undoable: boolean) {
     const previous = rolesRef.current;
@@ -182,6 +223,20 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
             )}
           </Section>
         </div>
+      ) : null}
+      {peerToHide ? (
+        <ConfirmDialog
+          open
+          onClose={() => {
+            if (!hidingPeer) setPeerToHide(null);
+          }}
+          onConfirm={() => void hidePeer()}
+          title={t("devicesHideRelayPeerTitle", { name: peerToHide.name })}
+          description={t("devicesHideRelayPeerDescription")}
+          confirmLabel={t("devicesHideRelayPeer")}
+          cancelLabel={t("cancel")}
+          loading={hidingPeer}
+        />
       ) : null}
     </div>
   );

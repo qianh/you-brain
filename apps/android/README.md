@@ -44,8 +44,8 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 # 运行 JVM 单元测试（含与 @you-brain/protocol 的跨端密码学互通向量与本地代理测试）
 ./gradlew testDebugUnitTest
 
-# 打 Debug 与 Release 包（Release 默认开启 R8 压缩与资源裁剪）
-./gradlew assembleDebug assembleRelease
+# 开发测试包，包名 ai.youbrain.mobile.debug，不能作为正式升级包
+./gradlew assembleDebug
 ```
 
 若本机网络需要 HTTP 代理（例如 `127.0.0.1:1082`），可通过环境变量临时传入（切勿写死进提交仓库的 `gradle.properties`）：
@@ -54,6 +54,29 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 export GRADLE_OPTS="-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=1082 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=1082"
 ```
 
-产物输出路径：
-- `apps/android/app/build/outputs/apk/release/app-release.apk`
-- `apps/android/app/build/outputs/apk/debug/app-debug.apk`
+Debug 产物：`apps/android/app/build/outputs/apk/debug/app-debug.apk`。GitHub Actions 同样只上传 Debug 测试包。
+
+## 正式安卓发包
+
+开发者或打包代理从仓库根目录运行唯一交付入口，传入用户手上最新的正式 APK 和一台已启动的专用空白模拟器。不得对用户的手机或日常使用的模拟器执行验收：脚本会安装并卸载测试应用。
+
+本机 macOS 使用登录钥匙串和仓库外的正式签名文件。关闭 shell 命令跟踪后，从仓库根目录执行（模拟器编号按实际替换）：
+
+```bash
+set +x
+export JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export YOU_BRAIN_ANDROID_KEYSTORE="$HOME/.you-brain/android-signing/you-brain-mobile-release.p12"
+export YOU_BRAIN_ANDROID_KEY_ALIAS="you-brain-mobile-release"
+YOU_BRAIN_ANDROID_STORE_PASSWORD="$(security find-generic-password -w -s ai.youbrain.mobile.android-release -a "$USER" "$HOME/Library/Keychains/login.keychain-db")" && (
+  export YOU_BRAIN_ANDROID_STORE_PASSWORD
+  export YOU_BRAIN_ANDROID_KEY_PASSWORD="$YOU_BRAIN_ANDROID_STORE_PASSWORD"
+  bash apps/android/release.sh dist/android/you-brain-mobile-1.0.2.apk emulator-5554
+)
+unset YOU_BRAIN_ANDROID_STORE_PASSWORD
+```
+
+- 每次发包沿用同一把密钥。签名文件及凭据不写入仓库或构建日志；本机加密密钥副本位于 `~/.you-brain/android-signing-backup/`，不能替代独立设备上的安全备份。恢复时需要同时能取得原密钥文件和对应凭据。
+- `release-signing.sha256` 存的是已发布版本的公开证书指纹。缺少原密钥、证书不匹配或者上一版 APK 不可用时停止。不要修改指纹去适配一把新密钥，也不要从 Gradle 构建目录直接分发 APK。
+- 脚本运行单测、核对新旧 APK 的签名及包名并检查版本递增，再在模拟器上验证新装、覆盖上一版以及两种场景下的启动。只有全部通过，才交付 `dist/android/you-brain-mobile-<版本号>.apk`；不覆盖历史包，不使用 `fresh-install`、时间戳或并行版后缀。
+- `1.0.2` 是经确认的签名迁移版本。`1.0.0` 和 `1.0.1` 使用已无法恢复的旧签名，迁移时需要卸载重装。后续发包以 `1.0.2` 或其后最新的正式 APK 为覆盖安装基线，签名不符时停止，不允许把重签和卸载重装当作日常发包流程。

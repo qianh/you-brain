@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { dingTalkMinutesQuery, dingTalkTaskId, DingTalkMinutesError, type DingTalkMinutesDetail } from "./dingtalk-minutes.js";
+import { dingTalkMinutesQuery, dingTalkTaskId, DINGTALK_WEEK_MS, DingTalkMinutesError, type DingTalkMinutesDetail } from "./dingtalk-minutes.js";
 import { dingTalkActionKey, dingTalkMinutesSource, MEETING_IMPORT_MAX_ITEMS } from "./meeting-import.js";
 import { MEETING_IMPORT_MAX_BYTES, type DingTalkInboxMeeting } from "./types.js";
 
 export const DINGTALK_SYNC_MS = 5 * 60_000;
 const time = z.number().int().nonnegative();
-const cursor = dingTalkMinutesQuery.shape.cursor.nullable();
 
 export const DingTalkInboxSchema = z.object({
   meetings: z.array(z.object({
@@ -16,16 +15,17 @@ export const DingTalkInboxSchema = z.object({
   ignored: z.array(dingTalkActionKey),
   checked: z.array(dingTalkTaskId),
   details: z.array(z.object({ taskUuid: dingTalkTaskId, retryAt: time })),
+  weekSyncStarted: z.literal(true).optional(),
   lastScan: time.optional(),
-  scan: z.object({ start: time, end: time, cursors: z.object({ mine: cursor, shared: cursor }) }).optional(),
+  scan: z.object({ start: time, end: time, cursor: dingTalkMinutesQuery.shape.cursor }).optional(),
 });
 
 export type DingTalkInbox = z.infer<typeof DingTalkInboxSchema>;
 
 export function newDingTalkScan(lastScan: number | undefined, now: number): NonNullable<DingTalkInbox["scan"]> {
-  const overlap = lastScan === undefined ? 24 * 60 * 60_000 : 30 * 60_000;
+  const overlap = lastScan === undefined ? DINGTALK_WEEK_MS : 30 * 60_000;
   const end = Math.max(now, lastScan ?? 0);
-  return { start: Math.max(0, (lastScan ?? end) - overlap), end, cursors: {} };
+  return { start: Math.max(0, (lastScan ?? end) - overlap), end };
 }
 
 export function dingTalkActionItems(detail: DingTalkMinutesDetail, seen: Set<string>): DingTalkInboxMeeting["items"] {

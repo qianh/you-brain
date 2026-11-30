@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { dingTalkMinutesUrl, TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT, taskProjectIds, type DevelopmentTask, type TaskActionInput, type TaskBoard, type TaskCreateInput, type TaskDiff, type TaskImage, type TaskPriority, type TaskProject, type TaskReview, type TaskRepositoryPhase } from "@you-brain/core/tasks/types.js";
 
 import { useActiveDevice } from "../active-device-context.js";
@@ -22,7 +22,6 @@ import { projectTasks, TASK_PRIORITY_KEYS, TASK_STATUS_KEYS, taskCounts, taskSta
 import { ProjectPicker, type ProjectChoice } from "./tasks/project-picker.js";
 import { clipboardTaskImages, TaskAttachmentCard, TaskImagePreview } from "./tasks/images.js";
 import { MeetingImportDialog } from "./tasks/meeting-import.js";
-import { DingTalkInbox } from "./tasks/dingtalk-inbox.js";
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const TASK_METRICS = [
@@ -45,6 +44,26 @@ function ThreadLink({ task, deviceId, onOpen }: { task: DevelopmentTask; deviceI
   }}>
     {t("tasksOpenT3")} <Icon name="chevron-right" size={12} />
   </a> : null;
+}
+
+function TaskListItem({ status, summary, actions, children }: {
+  status: DevelopmentTask["status"];
+  summary: ReactNode;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailId = useId();
+  return <li className={`tasks-item is-${status}`}>
+    <div className="tasks-item-header">
+      <button type="button" className="tasks-item-summary" aria-expanded={expanded} aria-controls={detailId} onClick={() => setExpanded((open) => !open)}>
+        <Icon name="chevron-right" size={14} />
+        {summary}
+      </button>
+      <div className="tasks-item-actions">{actions}</div>
+    </div>
+    <div id={detailId} className="tasks-item-detail" hidden={!expanded}>{children}</div>
+  </li>;
 }
 
 export function TasksPage() {
@@ -82,6 +101,8 @@ export function TasksPage() {
   const remoteNoDispatch = isRemote && activeDevice !== null && activeDevice.online && !activeDevice.canTodo;
   const canWrite = !busy && !remoteOffline && !remoteNoDispatch;
   const deviceTitle = activeDevice ? `${t("navTasks")} · ${activeDevice.name}` : t("navTasks");
+  const inbox = !isRemote ? board?.dingtalkInbox : undefined;
+  const pendingMinutes = inbox?.meetings.reduce((total, meeting) => total + meeting.items.length, 0) ?? 0;
 
   const acceptBoard = useCallback((targetKey: string, next: TaskBoard): void => {
     version.current += 1;
@@ -213,7 +234,9 @@ export function TasksPage() {
       <PageHeader title={deviceTitle} description={t("tasksLead")} actions={<>
         <Segmented label={t("tasksProjects")} value={tab} options={[{ value: "tasks", label: t("tasksTabTasks") }, { value: "projects", label: t("tasksTabProjects") }]} onChange={(value) => setTab(value === "projects" ? "projects" : "tasks")} />
         <Button variant="ghost" onClick={() => { void reloadDevices(); void load(activeDeviceId); }} disabled={busy} aria-label={t("tasksRefresh")} icon={<Icon name="refresh" />}>{t("reload")}</Button>
-        {!isRemote && <Button disabled={busy} onClick={() => setMeetingImport(true)} icon={<Icon name="file" />}>{t("tasksMeetingImport")}</Button>}
+        {!isRemote && <Button disabled={busy} aria-haspopup="dialog" aria-expanded={meetingImport} onClick={() => setMeetingImport(true)} icon={<Icon name="file" />}>
+          {t("tasksMeetingImport")}{pendingMinutes > 0 && <span className="tasks-dingtalk-count" aria-label={t("tasksDingTalkPending", { count: pendingMinutes })}>{pendingMinutes}</span>}
+        </Button>}
         <Button variant="primary" disabled={!canWrite} onClick={() => setEditor({ task: null })} icon={<Icon name="plus" />}>{t("tasksNew")}</Button>
       </>} />
 
@@ -317,13 +340,9 @@ export function TasksPage() {
             <span>{t(label)}</span><strong className={pendingBoard ? "is-pending" : undefined}>{shown(counts[key])}</strong>
           </button>)}
         </div>
-        {board?.dingtalkInbox && <DingTalkInbox inbox={board.dingtalkInbox} busy={busy} onAction={(input) => mutate(
-          () => client.taskAction(input, activeDeviceId), input.action === "dingtalk-confirm" ? t("tasksMeetingAdded", { count: input.ids.length }) : undefined,
-          input.action === "dingtalk-confirm" ? () => { setProject("all"); setStatus("all"); } : undefined,
-        )} />}
         <section className="tasks-queue" aria-label={t("navTasks")}>
           <div className="tasks-toolbar">
-            <span>{t("tasksCount", { count: filtered.length })}</span>
+            <span>{t("tasksCount", { count: shown(filtered.length) })}</span>
             <div className="tasks-toolbar-filters">
               <Select label={t("tasksProjectFilter")} value={project} onChange={setProject} options={[
                 { value: "all", label: t("tasksAllProjects") },
@@ -337,44 +356,49 @@ export function TasksPage() {
               ]} />
             </div>
           </div>
-          {loading && !board ? <div className="tasks-loading" role="status"><Spinner /><span>{t("tasksLoadingBoard")}</span></div> : filtered.length === 0 ? <EmptyState title={t(tasks.length === 0 ? "tasksNoTasks" : "tasksNoMatches")} {...(tasks.length === 0 && canWrite ? { description: t("tasksNoTasksHint"), action: <Button onClick={() => setEditor({ task: null })}>{t("tasksNew")}</Button> } : {})} /> : <ul className="tasks-list">
+          {loading && !board ? <div className="tasks-loading" role="status"><Spinner /><span>{t("tasksLoadingBoard")}</span></div> : filtered.length === 0 ? <EmptyState title={t(tasks.length === 0 ? "tasksNoTasks" : "tasksNoMatches")} {...(tasks.length === 0 && canWrite ? { description: t("tasksNoTasksHint"), action: <Button onClick={() => setEditor({ task: null })}>{t("tasksNew")}</Button> } : {})} /> : <ul className="tasks-list" key={deviceKey}>
             {filtered.map((task) => {
               const linked = taskProjectIds(task);
               const projectName = (id: string) => projects.find((item) => item.id === id)?.name ?? t("tasksUnknownProject");
               const batch = task.run?.branch != null ? task.run.batch : undefined;
               const worktreeBlock = task.status === "failed" ? task.worktreeBlock : undefined;
               const taskError = task.error ?? task.run?.error;
-              return <li className={`tasks-item is-${task.status}`} key={task.id}>
-                <span className={`tasks-priority is-p${task.priority}`} title={t(TASK_PRIORITY_KEYS[task.priority])}>P{task.priority}</span>
-                <div className="tasks-item-body">
-                  <div className="tasks-item-title"><h3>{task.title}</h3><span className={`tasks-status is-${worktreeBlock ? "worktree-blocked" : task.status}`}>{t(taskStatusKey(task))}</span></div>
-                  {task.description && <p className="tasks-description">{task.description}</p>}
-                  {task.dingtalk && <a className="text-link tasks-dingtalk-source" href={dingTalkMinutesUrl(task.dingtalk.taskUuid)} target="_blank" rel="noreferrer">
-                    {t("tasksDingTalkSource", { title: task.dingtalk.title })}
-                  </a>}
-                  <div className="tasks-item-meta"><span><Icon name="folder" size={12} />{linked.length ? linked.map((id) => `${projectName(id)}${linked.length > 1 && id === task.projectId ? ` (${t("tasksPrimaryProject")})` : ""}`).join(" · ") : t("tasksUnassigned")}</span>{task.run?.branch && <code>{task.run.branch}</code>}<span>{t("tasksUpdated", { when: formatRelative(task.updatedAt, language, timeZone) })}</span></div>
-                  {batch && (task.status === "failed" || task.status === "merging" || batch.repositories.some((repo) => repo.phase !== "pending")) &&
-                    <ul className="tasks-repository-progress">{linked.map((id) => <li key={id}>{projectName(id)} · {t(REPOSITORY_PHASE_KEYS[batch.repositories.find((repo) => repo.projectId === id)?.phase ?? "pending"])}</li>)}</ul>}
+              return <TaskListItem key={task.id} status={task.status}
+                summary={<>
+                  <span className={`tasks-priority is-p${task.priority}`} title={t(TASK_PRIORITY_KEYS[task.priority])}>P{task.priority}</span>
+                  <strong className="tasks-item-title" title={task.title}>{task.title}</strong>
+                  <span className={`tasks-status is-${worktreeBlock ? "worktree-blocked" : task.status}`}>{t(taskStatusKey(task))}</span>
+                </>}
+                actions={<>
                   {!!task.images?.length && <Button size="sm" variant="ghost" onClick={() => setViewingImages(task)}>{t("tasksImages", { count: task.images.length })}</Button>}
-                  {worktreeBlock ? <p className="tasks-item-error is-worktree-blocked" role="status">{batch && taskError ? `${taskError}。` : ""}{taskWorktreeHint(worktreeBlock, language)}</p>
-                    : taskError && <p className="tasks-item-error" role="alert">{taskError}</p>}
-                </div>
-                <div className="tasks-item-actions">
                   {task.status === "queued" && <Button size="sm" disabled={!canWrite || !!board?.connectionError} loading={launchingId === task.id} onClick={() => void startTask(task.id)} icon={<Icon name="play" size={13} />}>{t("tasksStartOne")}</Button>}
                   {task.status === "queued" && <Button size="sm" variant="ghost" disabled={!canWrite} onClick={() => setEditor({ task })} icon={<Icon name="pencil" size={13} />}>{t("tasksEdit")}</Button>}
                   {task.status === "review" && <Button size="sm" variant="primary" disabled={!canWrite} onClick={() => setReviewing(task)}>{t("tasksInspect")}</Button>}
                   {task.status === "failed" && <Button size="sm" disabled={!canWrite} onClick={() => void act({ action: "retry", id: task.id })}>{t(batch?.approved ? "tasksResumeDelivery" : "tasksRetry")}</Button>}
                   {task.status !== "done" && task.status !== "merging" && <Button size="sm" variant="ghost" disabled={!canWrite} onClick={() => setCompleting(task)} icon={<Icon name="check" size={13} />}>{t("tasksComplete")}</Button>}
                   <ThreadLink task={task} deviceId={activeDeviceId} />
-                </div>
-              </li>;
+                </>}
+              >
+                {task.description && <p className="tasks-description">{task.description}</p>}
+                {task.dingtalk && <a className="text-link tasks-dingtalk-source" href={dingTalkMinutesUrl(task.dingtalk.taskUuid)} target="_blank" rel="noreferrer">
+                  {t("tasksDingTalkSource", { title: task.dingtalk.title })}
+                </a>}
+                <div className="tasks-item-meta"><span><Icon name="folder" size={12} />{linked.length ? linked.map((id) => `${projectName(id)}${linked.length > 1 && id === task.projectId ? ` (${t("tasksPrimaryProject")})` : ""}`).join(" · ") : t("tasksUnassigned")}</span>{task.run?.branch && <code>{task.run.branch}</code>}<span>{t("tasksUpdated", { when: formatRelative(task.updatedAt, language, timeZone) })}</span></div>
+                {batch && (task.status === "failed" || task.status === "merging" || batch.repositories.some((repo) => repo.phase !== "pending")) &&
+                  <ul className="tasks-repository-progress">{linked.map((id) => <li key={id}>{projectName(id)} · {t(REPOSITORY_PHASE_KEYS[batch.repositories.find((repo) => repo.projectId === id)?.phase ?? "pending"])}</li>)}</ul>}
+                {worktreeBlock ? <p className="tasks-item-error is-worktree-blocked" role="status">{batch && taskError ? `${taskError}。` : ""}{taskWorktreeHint(worktreeBlock, language)}</p>
+                  : taskError && <p className="tasks-item-error" role="alert">{taskError}</p>}
+              </TaskListItem>;
             })}
           </ul>}
           <p className="tasks-queue-note"><Icon name="info" size={13} />{t("tasksQueueHint")}</p>
         </section>
       </>}
     </div>
-    {pageActive && !isRemote && meetingImport && <MeetingImportDialog projects={projects} onClose={() => setMeetingImport(false)} onCreated={(next, count) => {
+    {pageActive && !isRemote && meetingImport && <MeetingImportDialog projects={projects} inbox={inbox} inboxBusy={busy} onInboxAction={(input) => mutate(
+      () => client.taskAction(input), input.action === "dingtalk-confirm" ? t("tasksMeetingAdded", { count: input.ids.length }) : undefined,
+      input.action === "dingtalk-confirm" ? () => { setTab("tasks"); setProject("all"); setStatus("all"); } : undefined,
+    )} onClose={() => setMeetingImport(false)} onCreated={(next, count) => {
       acceptBoard("local", next);
       setTab("tasks");
       setProject("all");

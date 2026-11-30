@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  canHideRelayPeer,
   hasRecordedActivity,
   isDeviceOnline,
+  isRelayPeerVisible,
   ONLINE_MS,
   orderDevices,
+  readHiddenRelayPeers,
   resolvedWebDevice,
   roleCandidates,
   showAddDeviceHint,
@@ -76,5 +79,31 @@ describe("resolved roles", () => {
     expect(showAddDeviceHint(1)).toBe(true);
     expect(showAddDeviceHint(0)).toBe(false);
     expect(showAddDeviceHint(3)).toBe(false);
+  });
+});
+
+describe("offline relay devices", () => {
+  const oldPhone = { id: "old-phone", name: "我的 vivo", self: false, online: false };
+  const newPhone = { id: "new-phone", name: "我的 vivo", self: false, online: true };
+
+  test("removing an offline phone does not hide another phone with the same name", () => {
+    const hidden = readHiddenRelayPeers(JSON.stringify([oldPhone.id]));
+    expect(canHideRelayPeer(oldPhone)).toBe(true);
+    expect(canHideRelayPeer(newPhone)).toBe(false);
+    expect(isRelayPeerVisible(oldPhone, hidden)).toBe(false);
+    expect(isRelayPeerVisible(newPhone, hidden)).toBe(true);
+    expect(isRelayPeerVisible({ ...newPhone, online: false }, hidden)).toBe(true);
+  });
+
+  test("a hidden device stays visible when it comes online or is this machine", () => {
+    const hidden = new Set([oldPhone.id]);
+    expect(isRelayPeerVisible({ ...oldPhone, online: true }, hidden)).toBe(true);
+    expect(isRelayPeerVisible({ ...oldPhone, self: true }, hidden)).toBe(true);
+  });
+
+  test("invalid saved preferences do not hide devices", () => {
+    expect(readHiddenRelayPeers(null)).toEqual(new Set());
+    expect(readHiddenRelayPeers("{")).toEqual(new Set());
+    expect(readHiddenRelayPeers('[1,"old-phone","old-phone",null]')).toEqual(new Set([oldPhone.id]));
   });
 });
