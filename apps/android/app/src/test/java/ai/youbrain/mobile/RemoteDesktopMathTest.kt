@@ -1,6 +1,7 @@
 package ai.youbrain.mobile
 
 import ai.youbrain.mobile.ui.NormPoint
+import ai.youbrain.mobile.ui.RdTwoFingerGesture
 import ai.youbrain.mobile.ui.RemoteDesktopMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -80,5 +81,34 @@ class RemoteDesktopMathTest {
         val (dx, dy) = RemoteDesktopMath.toMacScrollPixels(10f, -25f)
         assertEquals(24, dx)
         assertEquals(-60, dy)
+    }
+
+    @Test
+    fun followCursorPanKeepsCursorVisibleWhenZoomed() {
+        val cw = 1000f
+        val ch = 800f
+        val box = RemoteDesktopMath.computeVideoBox(cw, ch, 1000, 800)
+        // 未放大：不平移
+        assertEquals(0f to 0f, RemoteDesktopMath.followCursorPan(NormPoint(0.99f, 0.99f), cw, ch, box, 1f, 30f, 30f))
+
+        // 2 倍居中放大，光标在右下角：画面向左上平移直到光标回到留白内
+        val cursor = NormPoint(0.95f, 0.95f)
+        val (px, py) = RemoteDesktopMath.followCursorPan(cursor, cw, ch, box, 2f, 0f, 0f)
+        val (sx, sy) = RemoteDesktopMath.normalizedToScreen(cursor.x, cursor.y, cw, ch, box, 2f, px, py)
+        assertTrue(px < 0f && py < 0f)
+        assertTrue(sx <= cw * 0.9f + 0.5f && sy <= ch * 0.9f + 0.5f)
+
+        // 光标已在可见区中部：不动
+        assertEquals(10f to -20f, RemoteDesktopMath.followCursorPan(NormPoint(0.5f, 0.5f), cw, ch, box, 2f, 10f, -20f))
+    }
+
+    @Test
+    fun classifyTwoFingerSeparatesPinchFromScroll() {
+        val slop = 8f
+        assertEquals(RdTwoFingerGesture.UNDECIDED, RemoteDesktopMath.classifyTwoFinger(3f, 4f, slop))
+        assertEquals(RdTwoFingerGesture.SCROLL, RemoteDesktopMath.classifyTwoFinger(2f, 12f, slop))
+        assertEquals(RdTwoFingerGesture.ZOOM, RemoteDesktopMath.classifyTwoFinger(20f, 5f, slop))
+        // 间距变化小于重心位移时仍判为滚动
+        assertEquals(RdTwoFingerGesture.SCROLL, RemoteDesktopMath.classifyTwoFinger(14f, 30f, slop))
     }
 }
