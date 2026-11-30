@@ -23,6 +23,7 @@ import {
   type HostClipboardEvent,
   type HostClipboardFile,
   type HostCursorShape,
+  type HostRemoteApp,
   type HostStateSnapshot,
   type HostStreamOptions,
   type HostVideoCounters,
@@ -34,6 +35,7 @@ const VIDEO_MAGIC = 0x55425244; // "UBRD"
 const VIDEO_HEADER_BYTES = 24;
 const MAX_VIDEO_FRAME_BYTES = 16 * 1024 * 1024;
 const CLIPBOARD_IMAGE_TIMEOUT_MS = 10_000;
+const APP_REQUEST_TIMEOUT_MS = 8_000;
 
 export interface RemoteDesktopHostBridge {
   warmup?(): Promise<void>;
@@ -70,6 +72,8 @@ export interface RemoteDesktopHostBridge {
   writeClipboardImage?(pngBase64: string): void;
   /** 读取远端剪贴板里的图片（PNG）；没有图片时为 null。 */
   readClipboardImage?(): Promise<Buffer | null>;
+  listApplications?(): Promise<HostRemoteApp[] | null>;
+  openApplication?(path: string): Promise<boolean>;
   subscribeVideo(listener: (frame: EncodedVideoFrame) => void): () => void;
   subscribeState(listener: (state: HostStateSnapshot) => void): () => void;
   subscribeClipboard(listener: (text: string, meta?: HostClipboardEvent) => void): () => void;
@@ -350,6 +354,7 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   readonly #stateListeners = new Set<(state: HostStateSnapshot) => void>();
   readonly #clipboardListeners = new Set<(text: string, meta?: HostClipboardEvent) => void>();
   readonly #imageWaiters = new Map<string, (data: Buffer | null) => void>();
+  readonly #appWaiters = new Map<string, (data: Record<string, unknown> | null) => void>();
   #imageSeq = 0;
   readonly #cursorListeners = new Set<(cursor: HostCursorShape) => void>();
   readonly #errorListeners = new Set<(error: string) => void>();
@@ -586,6 +591,35 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
     });
   }
 
+  async listApplications(): Promise<HostRemoteApp[] | null> {
+    const result = await this.#requestApp({ op: "apps.list" });
+    if (!Array.isArray(result?.apps)) return null;
+    return result.apps.filter((app): app is HostRemoteApp =>
+      app && typeof app.path === "string" && typeof app.name === "string" &&
+      typeof app.alias === "string" && typeof app.running === "boolean",
+    );
+  }
+
+  async openApplication(path: string): Promise<boolean> {
+    return (await this.#requestApp({ op: "apps.open", path }))?.ok === true;
+  }
+
+  #requestApp(command: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    if (!this.#ctrlSocket) return Promise.resolve(null);
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.#appWaiters.delete(id);
+        resolve(null);
+      }, APP_REQUEST_TIMEOUT_MS);
+      this.#appWaiters.set(id, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+      this.#sendCtrl({ ...command, id });
+    });
+  }
+
   subscribeVideo(listener: (frame: EncodedVideoFrame) => void): () => void {
     this.#videoListeners.add(listener);
     return () => {
@@ -713,6 +747,10 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
                   this.#imageWaiters.delete(msg.id);
                   waiter(typeof msg.png === "string" && msg.png ? Buffer.from(msg.png, "base64") : null);
                 }
+              } else if (ev === "apps" && typeof msg.id === "string") {
+                const waiter = this.#appWaiters.get(msg.id);
+                this.#appWaiters.delete(msg.id);
+                waiter?.(msg);
               } else if (ev === "cursor") {
                 const cursor = parseCursor(msg);
                 if (cursor) {
@@ -833,6 +871,8 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   }
 
   async #teardownSockets(): Promise<void> {
+    for (const waiter of this.#appWaiters.values()) waiter(null);
+    this.#appWaiters.clear();
     for (const waiter of this.#imageWaiters.values()) waiter(null);
     this.#imageWaiters.clear();
     this.#decoder.reset();

@@ -60,6 +60,7 @@ const MAX_ICE_BATCH = 32;
 const STATS_INTERVAL_MS = 2_000;
 const FILE_DRAIN_LOW_WATER = 1024 * 1024;
 const MAX_DOWNLOAD_ALLOW = 200;
+const APP_LIST_CHUNK_SIZE = 24;
 const MDNS_LOOKUP_TIMEOUT_MS = 500;
 const ICE_FAILED_MESSAGE = "远程桌面连接失败：P2P 直连与 TURN 中继均未打通";
 
@@ -239,6 +240,8 @@ interface ActiveRdSession {
   readonly pc: RTCPeerConnection;
   readonly streamer: LowLatencyH264RtpStreamer;
   controlDc: RTCDataChannel | null;
+  appPaths: Map<string, string>;
+  appRequestPending: boolean;
   quality: RdQuality;
   displayId: number | undefined;
   lastActiveAt: number;
@@ -559,6 +562,8 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       pc,
       streamer,
       controlDc: null,
+      appPaths: new Map(),
+      appRequestPending: false,
       quality,
       displayId: snapshot.activeDisplayId,
       lastActiveAt: Date.now(),
@@ -868,6 +873,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
 
     if (dc.label === "control") {
       session.controlDc = dc;
+      session.appPaths.clear();
       const sendInitialState = () => {
         if (session.closed || !this.#bridge) return;
         const snap: HostStateSnapshot = this.#bridge.getStateSnapshot();
@@ -899,6 +905,12 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
         if (!msg || typeof msg !== "object" || typeof msg.t !== "string") return;
 
         switch (msg.t) {
+          case "apps.list":
+          case "apps.open":
+            if (session.controlDc === dc && typeof msg.id === "string" && /^[\w-]{1,64}$/.test(msg.id)) {
+              void this.#handleAppRequest(session, dc, msg);
+            }
+            return;
           case "ping":
             if (typeof msg.ts === "number") {
               this.#sendControlMessage(session, { t: "pong", ts: msg.ts });
@@ -955,6 +967,53 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     }
   }
 
+  async #handleAppRequest(
+    session: ActiveRdSession,
+    dc: RTCDataChannel,
+    msg: Extract<ControlClientMessage, { t: "apps.list" | "apps.open" }>,
+  ): Promise<void> {
+    const bridge = this.#bridge;
+    const live = () => !session.closed && session.controlDc === dc && dc.readyState === "open";
+    const send = (payload: ControlServerMessage) => {
+      if (live()) this.#sendControlMessage(session, payload);
+    };
+    const failure = { t: "apps.error", id: msg.id } as const;
+    if (!live()) return;
+    if (session.appRequestPending || !bridge?.listApplications || !bridge.openApplication) {
+      send(failure);
+      return;
+    }
+    session.appRequestPending = true;
+    try {
+      if (msg.t === "apps.open") {
+        const path = typeof msg.appId === "string" ? session.appPaths.get(msg.appId) : undefined;
+        const opened = path !== undefined && await bridge.openApplication(path);
+        send(opened ? { t: "apps.open", id: msg.id } : failure);
+        return;
+      }
+      session.appPaths.clear();
+      const catalog = await bridge.listApplications();
+      if (!live()) return;
+      if (!catalog) {
+        send(failure);
+        return;
+      }
+      const apps = catalog.map(({ path, name, alias, running }) => {
+        const id = randomUUID();
+        session.appPaths.set(id, path);
+        return { id, name: name.slice(0, 160), alias: alias.slice(0, 160), running };
+      });
+      for (let offset = 0; offset === 0 || offset < apps.length; offset += APP_LIST_CHUNK_SIZE) {
+        const end = offset + APP_LIST_CHUNK_SIZE;
+        send({ t: "apps.list", id: msg.id, apps: apps.slice(offset, end), done: end >= apps.length });
+      }
+    } catch {
+      send(failure);
+    } finally {
+      session.appRequestPending = false;
+    }
+  }
+
   async #reconfigureBridge(session: ActiveRdSession): Promise<void> {
     if (!this.#bridge || session.closed) return;
     try {
@@ -984,6 +1043,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       permissions: snap.permissions,
       quality: session.quality,
       ...(snap.doubleClickMs !== undefined ? { doubleClickMs: snap.doubleClickMs } : {}),
+      ...(this.#bridge?.listApplications && this.#bridge.openApplication ? { appLauncher: true } : {}),
     };
   }
 

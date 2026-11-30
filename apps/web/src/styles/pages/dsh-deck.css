@@ -229,6 +229,56 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.deck-rd-apps:not([open]) { display: none; }
+.deck-rd-apps {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  max-height: calc(100dvh - 32px);
+}
+.deck-rd-apps::backdrop { background: var(--scrim); }
+.deck-rd-apps .dialog-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.deck-rd-apps .dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 0;
+}
+.deck-rd-apps .field-control { flex: none; }
+.deck-rd-apps-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: min(360px, 44dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.deck-rd-apps-list li + li { border-top: 1px solid var(--border); }
+.deck-rd-apps-list button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 42px;
+  padding: var(--sp-2);
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.deck-rd-apps-list button:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
+.deck-rd-apps-list button:focus-visible { outline-offset: -2px; }
+.deck-rd-apps-list small { display: block; color: var(--text-2); }
+.deck-rd-apps-list .deck-rd-apps-running { flex: none; color: var(--accent); }
+.deck-rd-apps-status { padding: var(--sp-2); color: var(--text-2); }
 .deck-rd-device-pill {
   display: inline-flex;
   align-items: center;

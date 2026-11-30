@@ -421,6 +421,10 @@ describe("RemoteDesktopHostManager WebRTC end-to-end loopback", () => {
   test("establishes 60fps H.264 + dual DataChannels (input-fast & control) over localhost ICE", async () => {
     const fastInputs: FastInputMessage[] = [];
     const controlInputs: ControlClientMessage[] = [];
+    const openedApps: string[] = [];
+    const installedApps = Array.from({ length: 26 }, (_, index) => ({
+      path: `/Applications/Test-${index}.app`, name: `应用 ${index}`, alias: `Test-${index}`, running: index === 0,
+    }));
     let keyframeRequests = 0;
     const videoListeners = new Set<(frame: EncodedVideoFrame) => void>();
     const clipboardListeners = new Set<(text: string) => void>();
@@ -459,6 +463,13 @@ describe("RemoteDesktopHostManager WebRTC end-to-end loopback", () => {
         }
       },
       releaseInputs() {},
+      async listApplications() {
+        return installedApps;
+      },
+      async openApplication(path) {
+        openedApps.push(path);
+        return true;
+      },
       subscribeVideo(fn) {
         videoListeners.add(fn);
         return () => videoListeners.delete(fn);
@@ -617,8 +628,36 @@ describe("RemoteDesktopHostManager WebRTC end-to-end loopback", () => {
     expect(controlInputs.some((m) => m.t === "md" && m.b === 0)).toBe(true);
     expect(serverMessages.some((m) => m.t === "pong" && m.ts === 4242)).toBe(true);
     expect(serverMessages.some((m) => m.t === "cb" && m.text === "hello-from-mac")).toBe(true);
-    expect(serverMessages.some((m) => m.t === "state" && m.activeDisplayId === 2)).toBe(true);
+    expect(serverMessages.some((m) => m.t === "state" && m.activeDisplayId === 2 && m.appLauncher)).toBe(true);
     expect(keyframeRequests).toBeGreaterThanOrEqual(1);
+
+    const appRequest = async (msg: Extract<ControlClientMessage, { t: "apps.list" | "apps.open" }>) => {
+      controlDc.send(JSON.stringify(msg));
+      const until = Date.now() + 1_000;
+      while (Date.now() < until) {
+        const replies = serverMessages.filter((reply) => "id" in reply && reply.id === msg.id);
+        if (replies.some((reply) => reply.t === "apps.list" ? reply.done : true)) return replies;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`No response for app request ${msg.id}`);
+    };
+    expect(await appRequest({ t: "apps.open", id: "not-listed", appId: installedApps[0]!.path })).toEqual([
+      { t: "apps.error", id: "not-listed" },
+    ]);
+    const list = await appRequest({ t: "apps.list", id: "list" });
+    const apps = list.flatMap((reply) => reply.t === "apps.list" ? reply.apps : []);
+    expect(list.length).toBeGreaterThan(1);
+    expect(apps).toHaveLength(installedApps.length);
+    expect(apps[0]).toEqual({ id: expect.any(String), name: "应用 0", alias: "Test-0", running: true });
+    expect(JSON.stringify(list)).not.toContain("/Applications/");
+    expect(await appRequest({ t: "apps.open", id: "open", appId: apps[0]!.id })).toEqual([
+      { t: "apps.open", id: "open" },
+    ]);
+    await appRequest({ t: "apps.list", id: "refresh" });
+    expect(await appRequest({ t: "apps.open", id: "stale", appId: apps[0]!.id })).toEqual([
+      { t: "apps.error", id: "stale" },
+    ]);
+    expect(openedApps).toEqual([installedApps[0]!.path]);
 
     await manager.closeSession("peer-web", { sessionId: activeSessionId });
     await clientPc.close();

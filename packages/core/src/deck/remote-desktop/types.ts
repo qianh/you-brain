@@ -66,6 +66,15 @@ export interface HostStateSnapshot {
   doubleClickMs?: number;
 }
 
+export interface RdRemoteApp {
+  id: string;
+  name: string;
+  alias: string;
+  running: boolean;
+}
+
+export type HostRemoteApp = Omit<RdRemoteApp, "id"> & { path: string };
+
 /** 远端系统光标形状（控制端本地渲染，零延迟跟手）。 */
 export interface HostCursorShape {
   /** PNG base64（按 Retina 像素输出）；为空表示光标隐藏。 */
@@ -156,6 +165,8 @@ export type ControlClientMessage =
   | { t: "idr" }
   | { t: "perm" }
   | { t: "ping"; ts: number }
+  | { t: "apps.list"; id: string }
+  | { t: "apps.open"; id: string; appId: string }
   /** 控制端能力声明：本地渲染光标、自动双向剪贴板。旧客户端不发送，行为保持不变。 */
   | { t: "cfg"; localCursor?: boolean; clipboardSync?: boolean };
 
@@ -168,7 +179,11 @@ export type ControlServerMessage =
       permissions: RdPermissions;
       quality: RdQuality;
       doubleClickMs?: number;
+      appLauncher?: true;
     }
+  | { t: "apps.list"; id: string; apps: RdRemoteApp[]; done: boolean }
+  | { t: "apps.open"; id: string }
+  | { t: "apps.error"; id: string }
   | { t: "cb"; text: string; auto?: boolean; chunk?: ClipboardChunkInfo }
   | { t: "cb.files"; files: Array<{ path: string; name: string; size: number }> }
   /** 远端剪贴板是图片：控制端用 `file` 通道 `get` 路径 {@link CLIPBOARD_IMAGE_PATH} 取回 PNG。 */

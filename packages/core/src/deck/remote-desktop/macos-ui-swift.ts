@@ -3,6 +3,63 @@
  */
 export const MACOS_UI_BRIDGE_SWIFT = `import AppKit
 import ApplicationServices
+
+enum DesktopAppLauncher {
+    static func list(running: [URL]) -> [[String: Any]] {
+        let files = FileManager.default
+        let runningPaths = Set(running.map { $0.resolvingSymlinksInPath().path })
+        var apps: [String: [String: Any]] = [:]
+
+        func add(_ url: URL) {
+            guard url.pathExtension.lowercased() == "app", apps[url.path] == nil,
+                  let bundle = Bundle(url: url), bundle.executableURL != nil,
+                  (bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool) != true else { return }
+            let alias = url.deletingPathExtension().lastPathComponent
+            let displayName = files.displayName(atPath: url.path)
+            let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? (displayName.lowercased().hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName)
+            apps[url.path] = ["path": url.path, "name": name.isEmpty ? alias : name,
+                              "alias": alias, "running": runningPaths.contains(url.path)]
+        }
+
+        for path in runningPaths { add(URL(fileURLWithPath: path)) }
+        let roots = [
+            "/Applications", "/System/Applications", "/System/Library/CoreServices/Applications",
+            files.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+        ]
+        for root in roots {
+            guard let entries = files.enumerator(
+                at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            for case let url as URL in entries where url.pathExtension.lowercased() == "app" {
+                entries.skipDescendants()
+                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                add(url.resolvingSymlinksInPath())
+            }
+        }
+
+        return apps.values.sorted { left, right in
+            let leftRunning = left["running"] as? Bool == true
+            let rightRunning = right["running"] as? Bool == true
+            if leftRunning != rightRunning { return leftRunning }
+            return (left["name"] as? String ?? "").localizedStandardCompare(right["name"] as? String ?? "") == .orderedAscending
+        }
+    }
+
+    static func open(path: String, completion: @escaping (Bool) -> Void) {
+        let url = URL(fileURLWithPath: path)
+        guard AXIsProcessTrusted(), url.pathExtension.lowercased() == "app", url.resolvingSymlinksInPath().path == path,
+              let bundle = Bundle(url: url), let executable = bundle.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { completion(false); return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+            completion(app != nil && error == nil)
+        }
+    }
+}
 import Carbon
 import CoreGraphics
 import Foundation

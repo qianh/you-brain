@@ -290,6 +290,25 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
             }
         case "cursor.get":
             onMain { self.cursorMonitor.resend() }
+        case "apps.list":
+            guard let id = cmd["id"] as? String else { return }
+            var running: [URL] = []
+            onMain {
+                running = NSWorkspace.shared.runningApplications
+                    .filter { $0.activationPolicy == .regular }.compactMap { $0.bundleURL }
+            }
+            let snapshot = running
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.emitCtrl(["ev": "apps", "id": id, "apps": DesktopAppLauncher.list(running: snapshot)])
+            }
+        case "apps.open":
+            guard let id = cmd["id"] as? String, let path = cmd["path"] as? String else { return }
+            DispatchQueue.main.async {
+                guard !self.stopping else { return }
+                DesktopAppLauncher.open(path: path) { ok in
+                    self.emitCtrl(["ev": "apps", "id": id, "ok": ok])
+                }
+            }
         case "cb.get":
             var text = ""
             var image: (Int, Int)? = nil

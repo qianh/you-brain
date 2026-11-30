@@ -115,6 +115,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -270,6 +271,11 @@ fun RemoteDesktopScreen(
     var videoHeight by remember { mutableIntStateOf(1080) }
     var rttMs by remember { mutableStateOf<Int?>(null) }
     var reconnectNonce by remember { mutableIntStateOf(0) }
+    var appLauncher by remember { mutableStateOf(false) }
+    var appPickerOpen by remember { mutableStateOf(false) }
+    var remoteApps by remember { mutableStateOf<List<RdRemoteApp>>(emptyList()) }
+    var appRequest by remember { mutableStateOf<RdAppRequest?>(null) }
+    var appError by remember { mutableStateOf<Boolean?>(null) }
 
     var hudExpanded by remember { mutableStateOf(true) }
     var imeBarOpen by remember { mutableStateOf(false) }
@@ -370,6 +376,35 @@ fun RemoteDesktopScreen(
         val escaped = json.encodeToString(payloadJson)
         val fn = if (channel == "f") "window.__rdFast" else "window.__rdCtrl"
         wv.evaluateJavascript("$fn($escaped);", null)
+    }
+
+    fun closeAppPicker() {
+        appPickerOpen = false
+        appRequest = null
+        appError = null
+        remoteApps = emptyList()
+    }
+
+    fun requestApps(appId: String? = null) {
+        if (appRequest != null || status != MobileRdStatus.Ready) return
+        val request = RdAppRequest(UUID.randomUUID().toString(), opening = appId != null)
+        appRequest = request
+        appError = null
+        if (appId == null) remoteApps = emptyList()
+        sendToEngine("c", buildJsonObject {
+            put("t", if (appId == null) "apps.list" else "apps.open")
+            put("id", request.id)
+            appId?.let { put("appId", it) }
+        }.toString())
+    }
+
+    LaunchedEffect(appRequest) {
+        val request = appRequest ?: return@LaunchedEffect
+        delay(12_000L)
+        if (appRequest == request) {
+            appRequest = null
+            appError = request.opening
+        }
     }
 
     fun sendFastMove(pt: NormPoint) {
@@ -615,6 +650,8 @@ fun RemoteDesktopScreen(
         }
         rttMs = null
         activeSessionId = ""
+        appLauncher = false
+        closeAppPicker()
         cursorShape = null
         statsText = ""
 
@@ -655,6 +692,7 @@ fun RemoteDesktopScreen(
         fun failWith(reason: String) {
             if (disposed || settled) return
             settled = true
+            closeAppPicker()
             iceTimeoutJob?.cancel()
             iceTimeoutJob = null
             disconnectJob?.cancel()
@@ -815,6 +853,7 @@ fun RemoteDesktopScreen(
                         if (delta in 0..10_000) rttMs = delta
                     }
                     "state" -> {
+                        appLauncher = obj["appLauncher"]?.jsonPrimitive?.booleanOrNull == true
                         val parsed = runCatching {
                             json.decodeFromJsonElement(
                                 ai.youbrain.mobile.data.RdStateEventPayload.serializer(),
@@ -831,6 +870,24 @@ fun RemoteDesktopScreen(
                         parsed?.activeDisplayId?.let { activeDisplayId = it }
                         parsed?.permissions?.let { permissions = it }
                         obj["quality"]?.jsonPrimitive?.contentOrNull?.let { quality = it }
+                    }
+                    "apps.list", "apps.open", "apps.error" -> {
+                        val request = appRequest ?: return@RdWebBridge
+                        if (obj["id"]?.jsonPrimitive?.contentOrNull != request.id) return@RdWebBridge
+                        when (obj["t"]?.jsonPrimitive?.contentOrNull) {
+                            "apps.list" -> if (!request.opening) {
+                                val apps = obj["apps"]?.let {
+                                    runCatching { json.decodeFromJsonElement(ListSerializer(RdRemoteApp.serializer()), it) }.getOrNull()
+                                } ?: return@RdWebBridge
+                                remoteApps = remoteApps + apps
+                                if (obj["done"]?.jsonPrimitive?.booleanOrNull == true) appRequest = null
+                            }
+                            "apps.open" -> if (request.opening) closeAppPicker()
+                            "apps.error" -> {
+                                appError = request.opening
+                                appRequest = null
+                            }
+                        }
                     }
                     "cb" -> {
                         val raw = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1434,6 +1491,15 @@ fun RemoteDesktopScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HudChip(text = "← 退出", active = false, onClick = onClose)
+                    if (appLauncher && status == MobileRdStatus.Ready) {
+                        HudChip(text = "应用", active = false, onClick = {
+                            if (dragLocked) sendMouseButton(false, cursor, 0)
+                            dragLocked = false
+                            imeBarOpen = false
+                            appPickerOpen = true
+                            requestApps()
+                        })
+                    }
 
                     Text(
                         text = buildString {
@@ -1777,6 +1843,18 @@ fun RemoteDesktopScreen(
                 }
             }
         }
+    }
+
+    if (status == MobileRdStatus.Ready && appPickerOpen) {
+        RemoteDesktopApps(
+            deviceName = displayName,
+            apps = remoteApps,
+            pending = appRequest,
+            error = appError,
+            onOpen = { requestApps(it) },
+            onReload = { requestApps() },
+            onClose = ::closeAppPicker,
+        )
     }
 }
 

@@ -35,6 +35,7 @@ import { Banner } from "../components/banner.js";
 import { Button, IconButton } from "../components/button.js";
 import { Icon } from "../components/icons.js";
 import { Menu, type MenuItem } from "../components/menu.js";
+import { RemoteAppPicker } from "../components/remote-app-picker.js";
 import { Spinner } from "../components/spinner.js";
 import { useOptionalToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
@@ -317,6 +318,9 @@ export function DeckRemoteDesktopPane({
   );
 
   const [status, setStatus] = useState<SessionStatus>({ kind: "connecting", stage: "turn" });
+  const [appLauncher, setAppLauncher] = useState(false);
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+  const closeAppPicker = useCallback(() => setAppPickerOpen(false), []);
   const [quality, setQuality] = useState<RdQuality>(() => readPref<RdQuality>("quality", "hd"));
   const [displays, setDisplays] = useState<RdDisplayInfo[]>([]);
   const [activeDisplayId, setActiveDisplayId] = useState<number>(0);
@@ -821,6 +825,8 @@ export function DeckRemoteDesktopPane({
 
   // 主 WebRTC 会话生命周期：仅当面板处于激活态时维持连接，切走立即释放编码器开销
   useEffect(() => {
+    setAppLauncher(false);
+    closeAppPicker();
     if (!active) return;
     if (typeof client.dispatchSend !== "function") {
       setStatus({ kind: "error", reason: t("dshDeckUnavailable") });
@@ -1013,6 +1019,7 @@ export function DeckRemoteDesktopPane({
     const onServerMessage = (msg: ControlServerMessage) => {
       switch (msg.t) {
         case "state":
+          setAppLauncher(msg.appLauncher === true);
           setDisplays(msg.displays);
           setActiveDisplayId(msg.activeDisplayId);
           setPermissions(msg.permissions);
@@ -1402,7 +1409,7 @@ export function DeckRemoteDesktopPane({
       teardownPc();
       sendCloseIfOpened();
     };
-  }, [active, client, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, setVideoSize, t]);
+  }, [active, client, closeAppPicker, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, setVideoSize, t]);
 
   // 离开面板时重置自动重连计数，避免下次进入沿用旧的退避状态
   useEffect(() => {
@@ -2143,6 +2150,17 @@ export function DeckRemoteDesktopPane({
         </div>
 
         <div className="deck-rd-toolbar-right">
+          {appLauncher && status.kind === "ready" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Icon name="search" size={14} />}
+              aria-haspopup="dialog"
+              onClick={() => setAppPickerOpen(true)}
+            >
+              {t("deckRdApps")}
+            </Button>
+          ) : null}
           {displays.length > 1 ? (
             <div className="deck-rd-segmented" role="group" aria-label="Displays">
               {displays.map((disp, idx) => (
@@ -2265,6 +2283,10 @@ export function DeckRemoteDesktopPane({
           </IconButton>
         </div>
       </div>
+
+      {active && appLauncher && status.kind === "ready" && appPickerOpen && controlDcRef.current ? (
+        <RemoteAppPicker channel={controlDcRef.current} deviceName={deviceName} onClose={closeAppPicker} />
+      ) : null}
 
       {!permissions.screenRecording ? (
         <Banner
