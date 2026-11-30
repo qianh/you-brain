@@ -87,6 +87,8 @@ import type {
   DeckNoticeDismissBody,
   DeckNoticesResponse,
   DeckT3DeviceResponse,
+  DeckDeviceBrowserBody,
+  DeckDeviceBrowserResponse,
   DeckT3WebResponse,
   DeckTelegramActionBody,
   DeckTelegramEnrollInviteResponse,
@@ -238,6 +240,7 @@ export interface BrowserDaemon
   deckDsh(retry?: boolean): Promise<DeckDshWebResponse>;
   deckT3(url: string): Promise<DeckT3WebResponse>;
   deckT3Device(deviceId: string): Promise<DeckT3DeviceResponse>;
+  deckDeviceBrowser(body: DeckDeviceBrowserBody): Promise<DeckDeviceBrowserResponse>;
   deckMuse(): Promise<DeckMuseOverviewResponse>;
   deckMuseSession(id?: string): Promise<DeckMuseSessionResponse>;
   deckMuseAction(body: DeckMuseActionBody): Promise<DeckMuseActionResponse>;
@@ -478,6 +481,7 @@ export function createBrowserDaemon(options?: {
     deckT3: (url: string) => request<DeckT3WebResponse>("GET", `/api/deck/t3?url=${encodeURIComponent(url)}`),
     deckT3Device: (deviceId: string) =>
       request<DeckT3DeviceResponse>("GET", `/api/deck/t3/device?id=${encodeURIComponent(deviceId)}`),
+    deckDeviceBrowser: (body: DeckDeviceBrowserBody) => request<DeckDeviceBrowserResponse>("POST", "/api/deck/browser", body),
     deckMuse: () => request<DeckMuseOverviewResponse>("GET", "/api/deck/muse"),
     deckMuseSession: (id?: string) =>
       request<DeckMuseSessionResponse>(

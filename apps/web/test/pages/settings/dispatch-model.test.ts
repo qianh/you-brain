@@ -17,6 +17,7 @@ function makePolicyResponse(overrides?: Partial<DispatchPolicyResponse>): Dispat
       notify: true,
       viewT3: false,
       remoteDesktop: false,
+      browse: false,
       trustEnrolled: true,
       allProjects: true,
       autoConfigured: true,

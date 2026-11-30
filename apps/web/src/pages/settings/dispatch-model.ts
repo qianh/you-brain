@@ -15,6 +15,7 @@ export function applyOptimisticPolicyPatch(
       ...(patch.notify !== undefined ? { notify: patch.notify } : {}),
       ...(patch.viewT3 !== undefined ? { viewT3: patch.viewT3 } : {}),
       ...(patch.remoteDesktop !== undefined ? { remoteDesktop: patch.remoteDesktop } : {}),
+      ...(patch.browse !== undefined ? { browse: patch.browse } : {}),
       ...(patch.trustEnrolled !== undefined ? { trustEnrolled: patch.trustEnrolled } : {}),
       ...(patch.allProjects !== undefined ? { allProjects: patch.allProjects } : {}),
       ...(patch.maxMode !== undefined ? { maxMode: patch.maxMode } : {}),

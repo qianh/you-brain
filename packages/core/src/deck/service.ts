@@ -19,6 +19,7 @@ import {
 } from "./session-notices.js";
 import type { DeviceIdentity } from "../dispatch/identity.js";
 import type { TunnelSession } from "../dispatch/tunnel.js";
+import { DeviceBrowsers, type DeviceBrowserOpenResult } from "./device-browser.js";
 import { T3AssetCache } from "./t3/asset-cache.js";
 import { startT3Proxy, type T3Proxy } from "./t3/proxy.js";
 import { TelegramBridge, createLlmRouteJudge, type TelegramDispatchPort, type TelegramFetch } from "./telegram/index.js";
@@ -120,6 +121,7 @@ export class DeckService {
   /** T3 转发池（ADR-0004 / M6）：按上游地址复用，最多保留 8 个，用于多端点独立转发与 Cookie 隔离。 */
   readonly #t3Proxies = new Map<string, { proxy: T3Proxy; lastUsed: number }>();
   readonly #t3DeviceProxies = new Map<string, { proxy: T3Proxy; lastUsed: number }>();
+  #deviceBrowsers: DeviceBrowsers | null = null;
   readonly #t3AssetCache: T3AssetCache;
   #localT3Origin: string = "http://127.0.0.1:3773";
   #t3UseSeq = 0;
@@ -315,8 +317,21 @@ export class DeckService {
     }
   }
 
+  /**
+   * 设备浏览器：在本机拉起一个走那台设备网络的 Chrome（见 device-browser.ts）。
+   * 对端没开放、不在线、本机没装 Chrome 时抛带原因的错误。
+   */
+  async openDeviceBrowser(deviceId: string, deviceName: string, url?: string): Promise<DeviceBrowserOpenResult> {
+    const tunnel = this.#options.t3Tunnel;
+    if (this.#stopped || !tunnel) throw new Error("本机不支持设备浏览器（还没加入设备网络）");
+    this.#deviceBrowsers ??= new DeviceBrowsers({ dataDir: this.#options.dataDir, tunnel });
+    return this.#deviceBrowsers.open(deviceId, deviceName, url);
+  }
+
   stop(): void {
     this.#stopped = true;
+    void this.#deviceBrowsers?.stop();
+    this.#deviceBrowsers = null;
     for (const entry of this.#t3Proxies.values()) entry.proxy.stop();
     this.#t3Proxies.clear();
     for (const entry of this.#t3DeviceProxies.values()) entry.proxy.stop();

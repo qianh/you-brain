@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile } from "node:fs/promises";
+import { connect as connectTcp, type Socket as TcpSocket } from "node:net";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -423,6 +424,46 @@ export interface TunnelHostOptions {
   timing?: TunnelTiming;
   /** 本机的局域网直连监听；提供且对端支持时，握手应答里给出地址，对端连上后这条会话改走直连。 */
   lan?: { offer(): LanOffer | null };
+  /**
+   * 握手时取一次本机放行的能力：握手只要开了任一项就过，T3/终端（view）与设备浏览器（browse）在每条流上各自把关。
+   * 不提供时只放行 T3 与终端。策略变了由 `restrict` 收紧已有会话。
+   */
+  permits?(): Promise<TunnelPermits>;
+  /** 设备浏览器：替对端连本机网络上的 host:port（测试可替换）。 */
+  connectNet?(host: string, port: number): TcpSocket;
+}
+
+export interface TunnelPermits {
+  /** T3 与终端会话（viewT3）。 */
+  view: boolean;
+  /** 设备浏览器（browse）。 */
+  browse: boolean;
+}
+
+/** 设备浏览器单条连接在途（已发出、中转还没确认）的字节数上限，超过就暂停读本机连接，避免对端慢时内存无限涨。 */
+const NET_HIGH_WATER = 1024 * 1024;
+const NET_LOW_WATER = 256 * 1024;
+const NET_CONNECT_TIMEOUT_MS = 15_000;
+
+/** 解析 `host:port` / `[v6]:port`；不合法返回 null。 */
+export function parseNetTarget(value: string): { host: string; port: number } | null {
+  const match = /^(?:\[([0-9A-Fa-f:.%a-zA-Z]+)\]|([^\s:/\[\]]+)):(\d{1,5})$/u.exec(value);
+  if (!match) return null;
+  const port = Number(match[3]);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
+  const host = match[1] ?? match[2] ?? "";
+  if (host === "" || host.length > 253) return null;
+  return { host, port };
+}
+
+export function formatNetTarget(host: string, port: number): string {
+  return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
+interface HostNet {
+  socket: TcpSocket;
+  inFlight: number;
+  closed: boolean;
 }
 
 interface HostTerminal {
@@ -455,6 +496,8 @@ interface HostSession {
   requests: Map<string, { method: string; path: string; headers: Headers2; parts: Buffer[]; bytes: number; target: TunnelTarget }>;
   sockets: Map<string, HostSocket>;
   terminals: Map<string, HostTerminal>;
+  nets: Map<string, HostNet>;
+  permits: TunnelPermits;
   closed: boolean;
 }
 
@@ -492,6 +535,14 @@ export class TunnelHost {
     if (mine.length >= MAX_SESSIONS_PER_PEER) this.#closeOldest(mine);
     if (this.#sessions.size >= MAX_SESSIONS) return { ok: false, error: "本机的隧道数量已达上限" };
 
+    let permits: TunnelPermits = { view: true, browse: false };
+    if (this.#options.permits) {
+      try {
+        permits = await this.#options.permits();
+      } catch {
+        return { ok: false, error: "读不到本机策略" };
+      }
+    }
     const ephemeral = newTunnelEphemeral();
     let cipher: TunnelCipher;
     try {
@@ -511,6 +562,8 @@ export class TunnelHost {
       requests: new Map(),
       sockets: new Map(),
       terminals: new Map(),
+      nets: new Map(),
+      permits,
       closed: false,
     };
     session.channel = new TunnelChannel(
@@ -560,6 +613,17 @@ export class TunnelHost {
     for (const session of [...this.#sessions.values()]) this.#close(session);
   }
 
+  /** 本机策略变了：被收回能力的会话发 bye 后关掉（对端下次请求重新握手，按新策略判断）；放开的直接生效。 */
+  restrict(permits: TunnelPermits): void {
+    for (const session of [...this.#sessions.values()]) {
+      const revoked = (session.permits.view && !permits.view) || (session.permits.browse && !permits.browse);
+      session.permits = { ...permits };
+      if (!revoked) continue;
+      void session.channel.post({ k: "bye" }).catch(() => undefined);
+      this.#close(session);
+    }
+  }
+
   size(): number {
     return this.#sessions.size;
   }
@@ -600,6 +664,11 @@ export class TunnelHost {
       }
     }
     session.terminals.clear();
+    for (const net of session.nets.values()) {
+      net.closed = true;
+      net.socket.destroy();
+    }
+    session.nets.clear();
     session.requests.clear();
     if (this.#sessions.size === 0 && this.#sweeper) {
       clearInterval(this.#sweeper);
@@ -613,7 +682,7 @@ export class TunnelHost {
       const now = Date.now();
       for (const session of [...this.#sessions.values()]) {
         // 有心跳时死链会被及时发现，开着的 WebSocket / 终端即使长时间没有输出也不回收。
-        const busy = session.channel.heartbeat && (session.sockets.size > 0 || session.terminals.size > 0);
+        const busy = session.channel.heartbeat && (session.sockets.size > 0 || session.terminals.size > 0 || session.nets.size > 0);
         if (!busy && now - session.channel.lastUsed > IDLE_MS) this.#close(session);
       }
     }, 60_000);
@@ -623,6 +692,10 @@ export class TunnelHost {
   async #handle(session: HostSession, message: TunnelMessage): Promise<void> {
     switch (message.k) {
       case "req": {
+        if (!session.permits.view) {
+          await session.channel.post({ k: "err", id: message.id, message: "本机没有开放 T3 查看" }).catch(() => undefined);
+          return;
+        }
         const entry = {
           method: message.method,
           path: message.path,
@@ -643,11 +716,24 @@ export class TunnelHost {
         if (message.end) await this.#run(session, message.id);
         return;
       }
-      case "ws-open":
-        if (message.target === "tty7") await this.#openTerminal(session, message);
+      case "ws-open": {
+        const target: TunnelTarget = message.target === "tty7" || message.target === "net" ? message.target : "t3";
+        if (!(target === "net" ? session.permits.browse : session.permits.view)) {
+          const denied = target === "net" ? "本机没有开放设备浏览器" : "本机没有开放 T3 查看";
+          await session.channel.post({ k: "err", id: message.id, message: denied }).catch(() => undefined);
+          return;
+        }
+        if (target === "tty7") await this.#openTerminal(session, message);
+        else if (target === "net") this.#openNet(session, message);
         else await this.#openSocket(session, message);
         return;
+      }
       case "ws-msg": {
+        const net = session.nets.get(message.id);
+        if (net) {
+          if (message.body !== undefined && !net.closed) net.socket.write(Buffer.from(message.body, "base64"));
+          return;
+        }
         const terminal = session.terminals.get(message.id);
         if (terminal) {
           this.#handleTerminalMessage(session, message.id, terminal, message);
@@ -662,6 +748,13 @@ export class TunnelHost {
         return;
       }
       case "ws-close": {
+        const net = session.nets.get(message.id);
+        if (net) {
+          net.closed = true;
+          session.nets.delete(message.id);
+          net.socket.end();
+          return;
+        }
         const terminal = session.terminals.get(message.id);
         if (terminal) {
           terminal.closed = true;
@@ -699,6 +792,59 @@ export class TunnelHost {
       default:
         return;
     }
+  }
+
+  /**
+   * 设备浏览器的一条 TCP 连接：用本机网络连 host:port（localhost 就是本机），之后双向原样搬字节。
+   * 连接成功回 ws-ok，失败回 err；任何一端关闭都回 ws-close 收口。
+   */
+  #openNet(session: HostSession, message: Extract<TunnelMessage, { k: "ws-open" }>): void {
+    const target = parseNetTarget(message.path);
+    if (!target) {
+      void session.channel.post({ k: "err", id: message.id, message: "目标地址不合法" }).catch(() => undefined);
+      return;
+    }
+    if (session.nets.has(message.id)) return;
+    const socket = (this.#options.connectNet ?? ((host, port) => connectTcp({ host, port })))(target.host, target.port);
+    const net: HostNet = { socket, inFlight: 0, closed: false };
+    session.nets.set(message.id, net);
+    socket.setNoDelay(true);
+    let opened = false;
+    const timer = setTimeout(() => socket.destroy(new Error("连接超时")), NET_CONNECT_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      opened = true;
+      if (net.closed || session.closed) return;
+      void session.channel.post({ k: "ws-ok", id: message.id }).catch(() => undefined);
+    });
+    socket.on("data", (data: Buffer) => {
+      if (net.closed || session.closed) return;
+      for (let offset = 0; offset < data.length; offset += TUNNEL_TTY7_CHUNK_BYTES) {
+        const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_TTY7_CHUNK_BYTES));
+        net.inFlight += part.length;
+        void session.channel
+          .post({ k: "ws-msg", id: message.id, body: b64(part) })
+          .catch(() => undefined)
+          .finally(() => {
+            net.inFlight = Math.max(0, net.inFlight - part.length);
+            if (!net.closed && socket.isPaused() && net.inFlight <= NET_LOW_WATER) socket.resume();
+          });
+      }
+      if (net.inFlight >= NET_HIGH_WATER) socket.pause();
+    });
+    socket.on("error", () => undefined);
+    socket.once("close", () => {
+      clearTimeout(timer);
+      const wasOpen = !net.closed;
+      net.closed = true;
+      if (session.nets.get(message.id) === net) session.nets.delete(message.id);
+      if (!wasOpen || session.closed) return;
+      const done: TunnelMessage = opened
+        ? { k: "ws-close", id: message.id, code: 1000, reason: "" }
+        : { k: "err", id: message.id, message: `连不上 ${message.path}` };
+      void session.channel.post(done).catch(() => undefined);
+    });
   }
 
   #append(session: HostSession, id: string, entry: { parts: Buffer[]; bytes: number }, body: string): void {
@@ -1089,6 +1235,25 @@ export class TunnelSocket {
     }
   }
 
+  /**
+   * 设备浏览器的原始字节：不压缩、不分消息，按块原样发出；返回的 Promise 在所有块被中转确认后完成，供调用方做背压。
+   */
+  sendRaw(data: Uint8Array): Promise<void> {
+    if (this.readyState !== TunnelSocket.OPEN) return Promise.reject(new Error("连接未就绪"));
+    const sends: Array<Promise<void>> = [];
+    for (let offset = 0; offset < data.length; offset += TUNNEL_TTY7_CHUNK_BYTES) {
+      const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_TTY7_CHUNK_BYTES));
+      sends.push(this.#outbound({ k: "ws-msg", id: this.#id, body: b64(part) }));
+    }
+    return Promise.all(sends).then(
+      () => undefined,
+      (error: unknown) => {
+        this.#finish(1011, "隧道中断");
+        throw error;
+      },
+    );
+  }
+
   close(code = 1000, reason = ""): void {
     if (this.readyState >= TunnelSocket.CLOSING) return;
     this.readyState = TunnelSocket.CLOSING;
@@ -1296,6 +1461,11 @@ export class TunnelSession {
       .post({ k: "ws-open", id, path, headers, ...(target !== undefined ? { target } : {}) })
       .catch((error: unknown) => socket._failed(error instanceof Error ? error.message : undefined));
     return socket;
+  }
+
+  /** 设备浏览器：让对端用它自己的网络连 host:port，返回的连接 open 后用 sendRaw 发、message 收原始字节。 */
+  net(host: string, port: number): TunnelSocket {
+    return this.socket(formatNetTarget(host, port), [], "net");
   }
 
   /** 向对端要一次性的浏览器配对凭据（由对端本机签发）。 */

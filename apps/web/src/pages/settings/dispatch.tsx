@@ -229,6 +229,18 @@ export function DispatchSection(props: DispatchSectionProps = {}) {
                 onChange={(checked) => void savePolicy({ remoteDesktop: checked })}
               />
             </SettingRow>
+            <SettingRow
+              title={t("dispatchPolicyBrowse")}
+              hint={t("dispatchPolicyBrowseHint")}
+              control="toggle"
+            >
+              <Toggle
+                checked={policy.browse}
+                label={t("dispatchPolicyBrowse")}
+                disabled={savingPolicy}
+                onChange={(checked) => void savePolicy({ browse: checked })}
+              />
+            </SettingRow>
           </>
         ) : null}
       </Card>

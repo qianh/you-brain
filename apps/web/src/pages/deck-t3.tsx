@@ -5,6 +5,7 @@ import { useActiveDevice } from "../active-device-context.js";
 import { Button, IconButton } from "../components/button.js";
 import { Dialog } from "../components/dialog.js";
 import { RenameDeviceDialog, type RenameDeviceTarget } from "../components/rename-device-dialog.js";
+import { useOptionalToast } from "../components/toast.js";
 import { Icon } from "../components/icons.js";
 import { FieldError, Input } from "../components/input.js";
 import { Spinner } from "../components/spinner.js";
@@ -69,6 +70,8 @@ export interface DeviceTab {
   online?: boolean;
   canT3: boolean;
   canRd: boolean;
+  /** 对端开放了设备浏览器。 */
+  canBrowse?: boolean;
 }
 
 function DeckT3EndpointPane({
@@ -281,6 +284,7 @@ export function DeckT3Panel({
             online: device.online,
             canT3: device.canT3,
             canRd: device.canRd,
+            canBrowse: device.canBrowse,
           }))
         : [...initialDeviceTabs];
     // 当前选中的同账号远端设备若临时不在列表里，仍保留标签显示离线态，不静默跳走。
@@ -292,10 +296,37 @@ export function DeckT3Panel({
         online: false,
         canT3: globalActiveDevice?.canT3 ?? false,
         canRd: globalActiveDevice?.canRd ?? false,
+        canBrowse: globalActiveDevice?.canBrowse ?? false,
       });
     }
     return source;
   }, [managedDevices, initialDeviceTabs, globalDeviceId, globalActiveDevice]);
+
+  const toast = useOptionalToast();
+  const [browserOpening, setBrowserOpening] = useState<string | null>(null);
+  const openDeviceBrowser = (deviceId: string, name: string): void => {
+    if (typeof client.deckDeviceBrowser !== "function" || browserOpening !== null) return;
+    setBrowserOpening(deviceId);
+    void client
+      .deckDeviceBrowser({ deviceId, name })
+      .then(
+        (result) => {
+          toast?.push(
+            result.restartRequired
+              ? { message: t("deckBrowseRestart", { name }), tone: "warn", duration: 0 }
+              : { message: t("deckBrowseOpened", { name, browser: result.browser }), tone: "success" },
+          );
+        },
+        (error: unknown) => {
+          toast?.push({
+            message: t("deckBrowseFailed", { name, detail: error instanceof Error ? error.message : String(error) }),
+            tone: "danger",
+            duration: 0,
+          });
+        },
+      )
+      .finally(() => setBrowserOpening(null));
+  };
 
   const warmDevice = (deviceId: string): void => {
     if (typeof client.deckT3Device !== "function") return;
@@ -544,6 +575,7 @@ export function DeckT3Panel({
     online?: boolean;
     canT3: boolean;
     canRd: boolean;
+    canBrowse?: boolean;
   }> = [
     { id: LOCAL_T3_ID, name: t("dshDeckT3Local"), url: localUrl, isLocal: true, online: true, canT3: true, canRd: false },
     ...endpoints.map((endpoint) => ({ ...endpoint, isLocal: false, online: true, canT3: true, canRd: false })),
@@ -556,6 +588,7 @@ export function DeckT3Panel({
       online: tab.online !== false,
       canT3: tab.canT3,
       canRd: tab.canRd,
+      canBrowse: tab.canBrowse === true,
     })),
   ];
   const shownActiveId = allEndpoints.some((item) => item.id === activeId) ? activeId : LOCAL_T3_ID;
@@ -589,15 +622,16 @@ export function DeckT3Panel({
           {allEndpoints.map((item) => {
             const selected = item.id === shownActiveId;
             const rdOpen = item.deviceId !== undefined && item.online !== false && item.canRd && rdOpenDevices.has(item.deviceId);
+            const grouped = item.deviceId !== undefined && item.online !== false && (item.canRd || item.canBrowse === true);
             const tabButton = (
               <button
-                key={item.canRd && item.online !== false ? undefined : item.id}
+                key={grouped ? undefined : item.id}
                 type="button"
                 role="tab"
                 aria-selected={selected}
                 className={[
                   "deck-t3-tab",
-                  item.canRd && item.online !== false ? "has-rd" : "",
+                  grouped ? "has-rd" : "",
                   item.deviceId !== undefined && item.online === false ? "is-offline" : "",
                   selected && !rdOpen ? "is-active" : "",
                   selected && rdOpen ? "is-rd-active" : "",
@@ -635,24 +669,40 @@ export function DeckT3Panel({
               </button>
             );
 
-            if (item.deviceId !== undefined && item.online !== false && item.canRd) {
+            if (grouped && item.deviceId !== undefined) {
               const targetDeviceId = item.deviceId;
+              const opening = browserOpening === targetDeviceId;
               return (
                 <div
                   key={item.id}
                   className={["deck-t3-device-group", selected ? "is-selected" : ""].filter(Boolean).join(" ")}
                 >
                   {tabButton}
-                  <button
-                    type="button"
-                    className={["deck-t3-rd-btn", selected && rdOpen ? "is-active" : ""].filter(Boolean).join(" ")}
-                    title={t("deckRdOpen", { name: item.name })}
-                    aria-label={t("deckRdOpen", { name: item.name })}
-                    aria-pressed={selected && rdOpen}
-                    onClick={() => openOrToggleRd(item.id, targetDeviceId, item.canT3)}
-                  >
-                    <Icon name="screen-share" size={13} />
-                  </button>
+                  {item.canBrowse === true ? (
+                    <button
+                      type="button"
+                      className="deck-t3-rd-btn"
+                      title={opening ? t("deckBrowseOpening", { name: item.name }) : t("deckBrowseOpen", { name: item.name })}
+                      aria-label={t("deckBrowseOpen", { name: item.name })}
+                      aria-busy={opening}
+                      disabled={browserOpening !== null}
+                      onClick={() => openDeviceBrowser(targetDeviceId, item.name)}
+                    >
+                      {opening ? <Spinner /> : <Icon name="globe" size={13} />}
+                    </button>
+                  ) : null}
+                  {item.canRd ? (
+                    <button
+                      type="button"
+                      className={["deck-t3-rd-btn", selected && rdOpen ? "is-active" : ""].filter(Boolean).join(" ")}
+                      title={t("deckRdOpen", { name: item.name })}
+                      aria-label={t("deckRdOpen", { name: item.name })}
+                      aria-pressed={selected && rdOpen}
+                      onClick={() => openOrToggleRd(item.id, targetDeviceId, item.canT3)}
+                    >
+                      <Icon name="screen-share" size={13} />
+                    </button>
+                  ) : null}
                 </div>
               );
             }

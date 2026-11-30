@@ -14,6 +14,8 @@ export interface ManagedDevice {
   enrolled: boolean;
   canT3: boolean;
   canRd: boolean;
+  /** 对端开放了设备浏览器（本机 Chrome 经隧道走它的网络）。 */
+  canBrowse: boolean;
   canTodo: boolean;
 }
 
@@ -79,6 +81,7 @@ function sameDevices(a: readonly ManagedDevice[], b: readonly ManagedDevice[]): 
         item.enrolled === b[index]?.enrolled &&
         item.canT3 === b[index]?.canT3 &&
         item.canRd === b[index]?.canRd &&
+        item.canBrowse === b[index]?.canBrowse &&
         item.canTodo === b[index]?.canTodo,
     )
   );
@@ -110,6 +113,7 @@ export function ActiveDeviceProvider({ client, children }: { client: BrowserDaem
             enrolled: device.enrolled,
             canT3: device.dispatch?.viewT3 === true,
             canRd: device.dispatch?.remoteDesktop === true,
+            canBrowse: device.dispatch?.browse === true,
             canTodo: device.dispatch?.enabled === true,
           })),
       );
@@ -171,6 +175,7 @@ export function ActiveDeviceProvider({ client, children }: { client: BrowserDaem
       enrolled: true,
       canT3: false,
       canRd: false,
+      canBrowse: false,
       canTodo: false,
     };
   }, [activeDeviceId, devices]);

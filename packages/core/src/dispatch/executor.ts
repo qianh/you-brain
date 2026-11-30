@@ -401,7 +401,8 @@ export class DispatchExecutor {
       await this.#reject(now, from, kind, reason, error);
       return { ok: false, error };
     };
-    if (!policy.viewT3) return fail("未开放 T3 查看", "本机没有开放 T3 查看");
+    // 隧道同时承载 T3/终端查看与设备浏览器，开了任一项都能握手；每条流再按 tunnelPermits 单独把关。
+    if (!policy.viewT3 && !policy.browse) return fail("未开放 T3 查看", "本机没有开放 T3 查看");
     const sender = await this.#sender(policy, from);
     if (!sender) return fail("发送方未允许");
     if (!verifyCommand(sender.publicKey, frame)) return fail("验签失败");
@@ -427,6 +428,7 @@ export class DispatchExecutor {
         maxMode: policy.maxMode,
         viewT3: policy.viewT3,
         remoteDesktop,
+        browse: policy.browse,
         ...rolePart,
       };
     } catch {
@@ -437,9 +439,16 @@ export class DispatchExecutor {
         maxMode: policy.maxMode,
         viewT3: policy.viewT3,
         remoteDesktop,
+        browse: policy.browse,
         ...rolePart,
       };
     }
+  }
+
+  /** 隧道里各类流的放行情况：T3 与终端看 viewT3，设备浏览器看 browse。 */
+  async tunnelPermits(): Promise<{ view: boolean; browse: boolean }> {
+    const policy = await this.#policy.read();
+    return { view: policy.viewT3, browse: policy.browse };
   }
 
   start(): void {

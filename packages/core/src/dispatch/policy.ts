@@ -29,6 +29,11 @@ export interface DispatchPolicy {
   viewT3: boolean;
   /** 允许「允许的发起设备」通过 WebRTC 查看并操作本机图形桌面。与 enabled、viewT3 各自独立。 */
   remoteDesktop: boolean;
+  /**
+   * 允许「允许的发起设备」打开本机的「设备浏览器」：经加密隧道用本机网络访问页面（含本机 localhost、局域网、本机 VPN 才通的地址）。
+   * 与 enabled、viewT3、remoteDesktop 各自独立，默认关。
+   */
+  browse: boolean;
   /** 信任所有入网设备：云盘 you-brain/relay/members 里登记的设备都算允许的发起设备（公钥取自云盘）。 */
   trustEnrolled: boolean;
   /** 全部项目可派（含以后新加的），不看 allowedProjects。 */
@@ -50,6 +55,7 @@ export function defaultDispatchPolicy(): DispatchPolicy {
     enabled: false,
     viewT3: false,
     remoteDesktop: false,
+    browse: false,
     trustEnrolled: false,
     allProjects: false,
     autoConfigured: false,
@@ -134,6 +140,7 @@ export function normalizeDispatchPolicy(value: unknown): DispatchPolicy {
     enabled: value.enabled === true,
     viewT3: value.viewT3 === true,
     remoteDesktop: value.remoteDesktop === true,
+    browse: value.browse === true,
     trustEnrolled: value.trustEnrolled === true,
     allProjects: value.allProjects === true,
     autoConfigured: value.autoConfigured === true,
@@ -170,6 +177,7 @@ export class PolicyStore {
         enabled: patch.enabled ?? current.enabled,
         viewT3: patch.viewT3 ?? current.viewT3,
         remoteDesktop: patch.remoteDesktop ?? current.remoteDesktop,
+        browse: patch.browse ?? current.browse,
         trustEnrolled: patch.trustEnrolled ?? current.trustEnrolled,
         allProjects: patch.allProjects ?? current.allProjects,
         autoConfigured: patch.autoConfigured ?? current.autoConfigured,

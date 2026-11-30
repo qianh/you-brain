@@ -97,6 +97,7 @@ import {
   DeckTty7DeleteBodySchema,
   UiPrefsPatchBodySchema,
   DeckTty7RenameBodySchema,
+  DeckDeviceBrowserBodySchema,
   DeckTty7ViewingBodySchema,
   DeckNoticeDismissBodySchema,
   DeckTelegramActionBodySchema,
@@ -660,6 +661,18 @@ export async function handleApi(
         return json({ state: "ready", frameUrl: await port.t3DeviceFrame(id) });
       } catch (error) {
         return json({ state: "error", reason: error instanceof Error ? error.message : "连不上对端设备的 T3" });
+      }
+    });
+  }
+  if (path === "/api/deck/browser") {
+    return method(request, "POST", async () => {
+      const body = DeckDeviceBrowserBodySchema.parse(await readJson(request));
+      const port = deck(context);
+      if (!port.deviceBrowser) notSupported();
+      try {
+        return json(await port.deviceBrowser(body));
+      } catch (error) {
+        return apiError(409, "UNAVAILABLE", error instanceof Error ? error.message : "打不开设备浏览器");
       }
     });
   }
@@ -2253,6 +2266,7 @@ export function createDispatchHttpPort(options: DispatchHttpPortOptions): Dispat
       if (body.enabled !== undefined) patch.enabled = body.enabled;
       if (body.viewT3 !== undefined) patch.viewT3 = body.viewT3;
       if (body.remoteDesktop !== undefined) patch.remoteDesktop = body.remoteDesktop;
+      if (body.browse !== undefined) patch.browse = body.browse;
       if (body.trustEnrolled !== undefined) patch.trustEnrolled = body.trustEnrolled;
       if (body.allProjects !== undefined) patch.allProjects = body.allProjects;
       if (body.notify !== undefined) patch.notify = body.notify;

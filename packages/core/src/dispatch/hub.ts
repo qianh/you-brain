@@ -355,6 +355,7 @@ export class DispatchHub {
         ? new TunnelHost({
             deviceId: this.#deviceId,
             authorize: (frame) => this.#executor!.authorizeView(frame),
+            permits: () => this.#executor!.tunnelPermits(),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,
@@ -545,6 +546,7 @@ export class DispatchHub {
       const dispatch: HelloDispatch = this.#executor
         ? await this.#executor.hello()
         : { enabled: false, t3: { ready: false }, projects: [], maxMode: "auto" };
+      this.#tunnelHost?.restrict({ view: dispatch.viewT3 === true, browse: dispatch.browse === true });
       if (this.#link !== link) return;
       await link.request("hello", {
         protocolVersion: DISPATCH_PROTOCOL_VERSION,

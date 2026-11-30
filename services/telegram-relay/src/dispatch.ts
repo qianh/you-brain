@@ -25,6 +25,7 @@ export interface HelloDispatch {
   maxMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
   viewT3?: boolean;
   remoteDesktop?: boolean;
+  browse?: boolean;
   role?: "desktop" | "server";
 }
 
@@ -148,6 +149,9 @@ function validateHelloDispatch(value: unknown): { ok: true; dispatch: HelloDispa
   if (value.remoteDesktop !== undefined && typeof value.remoteDesktop !== "boolean") {
     return { ok: false, error: "hello.dispatch.remoteDesktop 必须是布尔值" };
   }
+  if (value.browse !== undefined && typeof value.browse !== "boolean") {
+    return { ok: false, error: "hello.dispatch.browse 必须是布尔值" };
+  }
   if (value.role !== undefined && value.role !== "desktop" && value.role !== "server") {
     return { ok: false, error: "hello.dispatch.role 不合法" };
   }
@@ -161,6 +165,7 @@ function validateHelloDispatch(value: unknown): { ok: true; dispatch: HelloDispa
     maxMode: value.maxMode as HelloDispatch["maxMode"],
     ...(value.viewT3 !== undefined ? { viewT3: value.viewT3 } : {}),
     ...(value.remoteDesktop !== undefined ? { remoteDesktop: value.remoteDesktop } : {}),
+    ...(value.browse !== undefined ? { browse: value.browse } : {}),
     ...(value.role !== undefined ? { role: value.role } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(normalized), "utf8") > HELLO_DISPATCH_MAX_BYTES) {

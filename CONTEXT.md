@@ -91,6 +91,7 @@ daemon 启动后每五分钟从钉钉的全部可访问听记列表增量检查�
 - **目标端策略**：`enabled`（默认关）、允许的发起设备（按本机确认过的公钥）、允许的项目、权限上限 `maxMode`（`auto-accept-edits` < `auto` < `full-access`，默认 `auto`；没有 `approval-required`）。实际权限取请求值与上限的较小者，被降级时结果里标明。
 - **指令**：第一期只有 T3：`t3.projects` / `t3.start` / `t3.followup` / `t3.read` / `t3.threads`；只能读写账本里由派活创建的会话。目标离线立即失败，不排队；指令 60 秒内有效，幂等由目标端账本保证。
 - **界面与工具**：设置「集成」里有入网入口和「跨设备派活」区；`you-brain mcp` 提供 `list_devices` / `dispatch_to_device` / `get_dispatch_result` / `send_to_dispatch`，技能 `you-brain-dispatch` 约束主控的用法；指挥台可添加多个 T3 端点（经隧道映射到本机回环），每个端点的转发用 Cookie 名前缀隔离登录；同账号其他设备的 T3 经**T3 隧道**（端到端加密、经中转）自动列进设备栏，目标设备的策略有 `viewT3`（查看 T3/终端）与 `remoteDesktop`（远程桌面操作，见 `docs/rea/uu-remote.md`），均与接收派活独立；开启 `remoteDesktop` 的桌面设备在指挥台设备切换栏与手机端应用均提供远程桌面入口，经中转完成签名信令后建立端到端加密 WebRTC 实时桌面与键鼠/触控通道。
+- **设备浏览器**（2026-11-30）：目标设备策略 `browse`（默认关，与 `viewT3`、`remoteDesktop` 独立）开启后，发起端指挥台设备栏该设备旁出现浏览器按钮，点开在本机拉起一个独立的 Chrome（也认 Chromium / Edge / Brave；每台设备一个配置目录，配置名为设备名、主题色按设备区分，登录态保留）。这个窗口的代理是本机回环上按设备固定的 SOCKS5 端口，带 `<-loopback>`，所以 `localhost`、`127.0.0.1` 也走代理；每条连接经 T3 隧道（`ws-open` 的 `target: "net"`，正文是原始 TCP 字节）交给目标设备，由它用自己的网络连接并解析域名。地址栏地址不改写，origin、Cookie、CORS、OAuth 回调与在目标设备上访问一致。本机服务用平时的浏览器访问，按窗口区分而不是按地址区分。目标设备离线或 U-Brain 未运行时请求直接失败，不退回本机网络；页面里的 WebRTC UDP 被禁止直连。隧道握手时开了 `viewT3` 或 `browse` 任一项即可，每条流再分别检查；策略收回后已有隧道会话立刻断开。
 
 ## 提醒
 

@@ -493,6 +493,8 @@ export const HelloDispatchSchema = z.strictObject({
   viewT3: z.boolean().optional(),
   /** 本机允许被同账号的已授权设备发起远程桌面操作（WebRTC）。旧版本不带这个字段，按 false 处理。 */
   remoteDesktop: z.boolean().optional(),
+  /** 本机允许被同账号的已授权设备经隧道用本机网络访问页面（设备浏览器）。旧版本不带这个字段，按 false 处理。 */
+  browse: z.boolean().optional(),
   /** 设备运行角色（server 通常是 VPS 主控节点）。 */
   role: z.enum(["desktop", "server"]).optional(),
 });

@@ -1175,6 +1175,19 @@ export type DeckT3WebResponse = import("../deck/t3/index.js").T3WebState;
 /** 另一台设备的 T3（经设备间隧道）：就绪时给本地转发地址，否则给原因（对端没开放、不在线、身份不对…）。 */
 export type DeckT3DeviceResponse = { state: "ready"; frameUrl: string } | { state: "error"; reason: string };
 
+/** 打开某台设备的浏览器（本机 Chrome 经隧道走那台设备的网络）。 */
+export const DeckDeviceBrowserBodySchema = z
+  .object({
+    deviceId: z.string().trim().min(1).max(200),
+    name: z.string().trim().min(1).max(120),
+    url: z.string().trim().max(4000).optional(),
+  })
+  .strict();
+
+export type DeckDeviceBrowserBody = z.infer<typeof DeckDeviceBrowserBodySchema>;
+
+export type DeckDeviceBrowserResponse = { browser: string; port: number; restartRequired: boolean };
+
 export const DeckBridgeSendBodySchema = z.object({
   app: z.string().min(1).max(60),
   prompt: z.string().min(1).max(20_000),
@@ -1532,6 +1545,7 @@ export const DispatchPolicyPutBodySchema = z
     enabled: z.boolean().optional(),
     viewT3: z.boolean().optional(),
     remoteDesktop: z.boolean().optional(),
+    browse: z.boolean().optional(),
     trustEnrolled: z.boolean().optional(),
     allProjects: z.boolean().optional(),
     notify: z.boolean().optional(),

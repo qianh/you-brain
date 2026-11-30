@@ -1,0 +1,463 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import type { TunnelSession, TunnelSocket } from "../dispatch/tunnel.js";
+
+/**
+ * 设备浏览器：在本机拉起一个独立的 Chrome（每台设备一个配置目录），代理指向本机回环上的 SOCKS5 端口，
+ * 这个端口把每条连接经加密隧道交给那台设备，由它用自己的网络去连。
+ *
+ * - `--proxy-bypass-list=<-loopback>` 让 localhost / 127.0.0.1 也走代理，地址栏里的地址原样不变，
+ *   origin、Cookie、CORS、OAuth 回调与在那台设备上访问时一致。
+ * - SOCKS5 传的是域名，由对端解析，对端的 /etc/hosts、局域网名字、VPN 内网都按对端算。
+ * - 本机 daemon 或隧道断了，请求直接失败，不会悄悄退回本机网络。
+ */
+
+/** 稳定端口区间：按设备 id 哈希取，daemon 重启后不变，已经开着的 Chrome 继续可用。避开 T3 转发（20000–39999）和系统临时端口。 */
+const PORT_BASE = 41_000;
+const PORT_SPAN = 8_000;
+/** 本机连接还没被中转确认的上行字节超过这个数就暂停读，确认到低水位再继续。 */
+const UP_HIGH_WATER = 1024 * 1024;
+const UP_LOW_WATER = 256 * 1024;
+const OPEN_TIMEOUT_MS = 20_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+
+/** 每台设备一种主题色（ARGB），按设备 id 哈希挑，便于一眼区分窗口。 */
+const THEME_COLORS = [0xff2e7d32, 0xff1565c0, 0xff6a1b9a, 0xffc62828, 0xffef6c00, 0xff00838f, 0xff4e342e, 0xffad1457];
+
+export interface DeviceBrowserOpenResult {
+  /** 实际拉起的浏览器名字（Google Chrome、Microsoft Edge…）。 */
+  browser: string;
+  /** 本机 SOCKS5 端口。 */
+  port: number;
+  /** 这台设备的浏览器之前已经开着、但代理端口变了：要先关掉那个窗口再打开才会走新端口。 */
+  restartRequired: boolean;
+}
+
+export interface DeviceBrowserOptions {
+  dataDir: string;
+  /** 到某台设备的隧道（握手后复用，断了下次自动重连）。 */
+  tunnel(deviceId: string): Promise<TunnelSession>;
+  platform?: NodeJS.Platform;
+  /** 测试注入：找浏览器、拉起进程。 */
+  findBrowser?(): BrowserBinary | null;
+  launch?(binary: string, args: string[]): void;
+}
+
+export interface BrowserBinary {
+  name: string;
+  path: string;
+}
+
+interface DeviceProxy {
+  port: number;
+  stop(): Promise<void>;
+}
+
+export class DeviceBrowsers {
+  readonly #options: DeviceBrowserOptions;
+  readonly #proxies = new Map<string, Promise<DeviceProxy>>();
+  #stopped = false;
+
+  constructor(options: DeviceBrowserOptions) {
+    this.#options = options;
+  }
+
+  /** 打开（或聚焦）这台设备的浏览器；url 为空时打开说明页。对端没开放、不在线时在握手处抛带原因的错误。 */
+  async open(deviceId: string, deviceName: string, url?: string): Promise<DeviceBrowserOpenResult> {
+    if (this.#stopped) throw new Error("设备浏览器已停止");
+    const binary = (this.#options.findBrowser ?? (() => findChromium(this.#options.platform ?? process.platform)))();
+    if (!binary) throw new Error("本机没有找到 Chrome（也支持 Chromium、Edge、Brave），请先安装");
+    // 先握手：对端不在线、没开放、身份不对都在这里给出原因，不用等到页面里才报错。
+    await this.#options.tunnel(deviceId);
+    const proxy = await this.#proxy(deviceId);
+    const profile = join(this.#options.dataDir, "deck", "browser", profileKey(deviceId));
+    const running = chromeRunning(profile);
+    const portFile = join(profile, "u-brain-proxy-port");
+    const previousPort = Number((await readFile(portFile, "utf8").catch(() => "")).trim());
+    const restartRequired = running && Number.isInteger(previousPort) && previousPort > 0 && previousPort !== proxy.port;
+    if (!running) {
+      await seedProfile(profile, deviceName, themeColor(deviceId));
+      await writeFile(portFile, `${proxy.port}\n`);
+    }
+    const target = normalizeUrl(url) ?? startPage(deviceName, themeColor(deviceId));
+    const args = [
+      `--user-data-dir=${profile}`,
+      `--proxy-server=socks5://127.0.0.1:${proxy.port}`,
+      "--proxy-bypass-list=<-loopback>",
+      // WebRTC 的 UDP 不经过 SOCKS，禁掉直连，免得页面里的实时连接悄悄用了本机网络。
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--new-window",
+      target,
+    ];
+    (this.#options.launch ?? launchDetached)(binary.path, args);
+    return { browser: binary.name, port: proxy.port, restartRequired };
+  }
+
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    const proxies = [...this.#proxies.values()];
+    this.#proxies.clear();
+    await Promise.all(proxies.map(async (pending) => (await pending.catch(() => null))?.stop()));
+  }
+
+  #proxy(deviceId: string): Promise<DeviceProxy> {
+    const existing = this.#proxies.get(deviceId);
+    if (existing) return existing;
+    const created = startSocksProxy({
+      port: stablePort(deviceId),
+      connect: async (host, port) => {
+        const session = await this.#options.tunnel(deviceId);
+        try {
+          return await openNet(session, host, port);
+        } catch (error) {
+          // 会话刚好断了（对端重启、隧道回收）：重新握手再试一次。
+          if (!session.closed) throw error;
+          return openNet(await this.#options.tunnel(deviceId), host, port);
+        }
+      },
+    });
+    this.#proxies.set(deviceId, created);
+    created.catch(() => this.#proxies.delete(deviceId));
+    return created;
+  }
+}
+
+function openNet(session: TunnelSession, host: string, port: number): Promise<TunnelSocket> {
+  const socket = session.net(host, port);
+  return new Promise<TunnelSocket>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.close();
+      reject(new Error("对端连接超时"));
+    }, OPEN_TIMEOUT_MS);
+    socket.addEventListener("open", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    const fail = (event: { message?: string; reason?: string }): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(event.message ?? (event.reason !== "" ? event.reason : undefined) ?? "对端连不上"));
+    };
+    socket.addEventListener("error", fail as (event: never) => void);
+    socket.addEventListener("close", fail as (event: never) => void);
+  });
+}
+
+// ───────────────────────────── SOCKS5 ─────────────────────────────
+
+export interface SocksProxyOptions {
+  /** 首选端口；被占用时退回系统分配。 */
+  port: number;
+  connect(host: string, port: number): Promise<TunnelSocket>;
+}
+
+/** 只监听 127.0.0.1 的 SOCKS5（无认证、只支持 CONNECT）。 */
+export async function startSocksProxy(options: SocksProxyOptions): Promise<DeviceProxy> {
+  const clients = new Set<Socket>();
+  const server = createServer((client) => {
+    clients.add(client);
+    client.once("close", () => clients.delete(client));
+    handleSocksClient(client, options.connect);
+  });
+  const port = await listen(server, options.port).catch(() => listen(server, 0));
+  return {
+    port,
+    stop: () =>
+      new Promise<void>((resolve) => {
+        for (const client of clients) client.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function listen(server: Server, port: number): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = (): void => {
+      server.off("error", onError);
+      const address = server.address();
+      resolve(typeof address === "object" && address !== null ? address.port : port);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, "127.0.0.1");
+  });
+}
+
+/** SOCKS5 应答码。 */
+const REP_OK = 0x00;
+const REP_FAILURE = 0x01;
+const REP_HOST_UNREACHABLE = 0x04;
+const REP_REFUSED = 0x05;
+const REP_COMMAND_UNSUPPORTED = 0x07;
+const REP_ADDRESS_UNSUPPORTED = 0x08;
+
+export function handleSocksClient(client: Socket, connect: (host: string, port: number) => Promise<TunnelSocket>): void {
+  client.setNoDelay(true);
+  let buffer: Buffer = Buffer.alloc(0);
+  let stage: "greeting" | "request" | "connecting" | "done" = "greeting";
+  const timer = setTimeout(() => client.destroy(), HANDSHAKE_TIMEOUT_MS);
+  (timer as { unref?: () => void }).unref?.();
+  const reply = (code: number): void => {
+    client.write(Buffer.from([0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+  };
+  const onData = (data: Buffer): void => {
+    buffer = buffer.length === 0 ? data : Buffer.concat([buffer, data]);
+    if (stage === "greeting") {
+      if (buffer.length < 2) return;
+      if (buffer[0] !== 0x05) return void client.destroy();
+      const count = buffer[1]!;
+      if (buffer.length < 2 + count) return;
+      const methods = buffer.subarray(2, 2 + count);
+      buffer = buffer.subarray(2 + count);
+      if (!methods.includes(0x00)) {
+        client.end(Buffer.from([0x05, 0xff]));
+        return;
+      }
+      client.write(Buffer.from([0x05, 0x00]));
+      stage = "request";
+    }
+    if (stage === "request") {
+      const parsed = parseSocksRequest(buffer);
+      if (parsed === null) return;
+      if ("error" in parsed) {
+        reply(parsed.error);
+        client.end();
+        return;
+      }
+      buffer = buffer.subarray(parsed.length);
+      stage = "connecting";
+      client.off("data", onData);
+      client.pause();
+      clearTimeout(timer);
+      const early = buffer;
+      buffer = Buffer.alloc(0);
+      void connect(parsed.host, parsed.port).then(
+        (remote) => {
+          if (client.destroyed) {
+            remote.close();
+            return;
+          }
+          stage = "done";
+          reply(REP_OK);
+          bridge(client, remote, early);
+        },
+        (error: unknown) => {
+          if (client.destroyed) return;
+          const message = error instanceof Error ? error.message : "";
+          reply(/拒绝|refused|ECONNREFUSED|连不上/iu.test(message) ? REP_REFUSED : /超时|timeout|不在线/iu.test(message) ? REP_HOST_UNREACHABLE : REP_FAILURE);
+          client.end();
+        },
+      );
+    }
+  };
+  client.on("data", onData);
+  client.on("error", () => undefined);
+  client.once("close", () => clearTimeout(timer));
+}
+
+/** 解析 CONNECT 请求；数据不够返回 null。 */
+export function parseSocksRequest(buffer: Buffer): { host: string; port: number; length: number } | { error: number } | null {
+  if (buffer.length < 4) return null;
+  if (buffer[0] !== 0x05) return { error: REP_FAILURE };
+  if (buffer[1] !== 0x01) return { error: REP_COMMAND_UNSUPPORTED };
+  const type = buffer[3];
+  let host: string;
+  let offset: number;
+  if (type === 0x01) {
+    if (buffer.length < 10) return null;
+    host = [...buffer.subarray(4, 8)].join(".");
+    offset = 8;
+  } else if (type === 0x03) {
+    if (buffer.length < 5) return null;
+    const size = buffer[4]!;
+    if (buffer.length < 5 + size + 2) return null;
+    host = buffer.subarray(5, 5 + size).toString("utf8");
+    offset = 5 + size;
+  } else if (type === 0x04) {
+    if (buffer.length < 22) return null;
+    const parts: string[] = [];
+    for (let index = 0; index < 8; index += 1) parts.push(buffer.readUInt16BE(4 + index * 2).toString(16));
+    host = parts.join(":");
+    offset = 20;
+  } else {
+    return { error: REP_ADDRESS_UNSUPPORTED };
+  }
+  if (host === "") return { error: REP_ADDRESS_UNSUPPORTED };
+  return { host, port: buffer.readUInt16BE(offset), length: offset + 2 };
+}
+
+function bridge(client: Socket, remote: TunnelSocket, early: Buffer): void {
+  let pending = 0;
+  let closed = false;
+  const finish = (): void => {
+    if (closed) return;
+    closed = true;
+    remote.close();
+    client.destroy();
+  };
+  const up = (data: Buffer): void => {
+    if (closed) return;
+    pending += data.length;
+    void remote.sendRaw(data).then(
+      () => {
+        pending -= data.length;
+        if (!closed && client.isPaused() && pending <= UP_LOW_WATER) client.resume();
+      },
+      finish,
+    );
+    if (pending >= UP_HIGH_WATER) client.pause();
+  };
+  remote.addEventListener("message", ((event: { data: ArrayBuffer | string }) => {
+    if (closed) return;
+    client.write(typeof event.data === "string" ? Buffer.from(event.data, "utf8") : Buffer.from(event.data));
+  }) as (event: never) => void);
+  remote.addEventListener("close", (() => {
+    if (closed) return;
+    closed = true;
+    client.end();
+  }) as (event: never) => void);
+  client.on("data", up);
+  client.once("end", finish);
+  client.once("close", finish);
+  if (early.length > 0) up(early);
+  client.resume();
+}
+
+// ───────────────────────────── Chrome ─────────────────────────────
+
+function profileKey(deviceId: string): string {
+  return createHash("sha256").update(deviceId).digest("hex").slice(0, 16);
+}
+
+export function stablePort(deviceId: string): number {
+  return PORT_BASE + (createHash("sha256").update(`browser:${deviceId}`).digest().readUInt16BE(0) % PORT_SPAN);
+}
+
+export function themeColor(deviceId: string): number {
+  const index = createHash("sha256").update(deviceId).digest().readUInt8(0) % THEME_COLORS.length;
+  return THEME_COLORS[index]!;
+}
+
+/** Chrome 偏好里颜色存成有符号 32 位整数。 */
+function signedArgb(color: number): number {
+  return color > 0x7fffffff ? color - 0x1_0000_0000 : color;
+}
+
+/** Chrome 运行时会在配置目录放 SingletonLock（符号链接）；有就说明这台设备的浏览器开着。 */
+function chromeRunning(profile: string): boolean {
+  try {
+    lstatSync(join(profile, "SingletonLock"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readJson(file: string): Promise<Record<string, unknown>> {
+  try {
+    const value: unknown = JSON.parse(await readFile(file, "utf8"));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function child(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = record[key];
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
+  const created: Record<string, unknown> = {};
+  record[key] = created;
+  return created;
+}
+
+/** 只在浏览器没开着时改：配置名用设备名、主题色按设备区分；其余偏好保留。 */
+export async function seedProfile(profile: string, deviceName: string, color: number): Promise<void> {
+  const argb = signedArgb(color);
+  await mkdir(join(profile, "Default"), { recursive: true });
+  const prefsFile = join(profile, "Default", "Preferences");
+  const prefs = await readJson(prefsFile);
+  const theme = child(child(prefs, "browser"), "theme");
+  theme.user_color2 = argb;
+  theme.color_variant2 = 1;
+  child(prefs, "profile").name = deviceName;
+  await writeFile(prefsFile, JSON.stringify(prefs));
+  const stateFile = join(profile, "Local State");
+  const state = await readJson(stateFile);
+  const info = child(child(child(state, "profile"), "info_cache"), "Default");
+  info.name = deviceName;
+  info.is_using_default_name = false;
+  info.profile_color_seed = argb;
+  await writeFile(stateFile, JSON.stringify(state));
+}
+
+function normalizeUrl(url: string | undefined): string | null {
+  const value = url?.trim() ?? "";
+  if (value === "") return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/iu.test(value) && !/^(?:localhost|[\d.]+|\[[^\]]+\]):\d/iu.test(value) ? value : `http://${value}`;
+  try {
+    const parsed = new URL(withScheme);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/gu, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/** 说明页：data: 地址，不走网络。 */
+export function startPage(deviceName: string, color: number): string {
+  const hex = `#${(color & 0xffffff).toString(16).padStart(6, "0")}`;
+  const name = escapeHtml(deviceName);
+  const html = `<!doctype html><meta charset="utf-8"><title>${name} · 设备浏览器</title><style>body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;color:#222;background:#fafafa}header{background:${hex};color:#fff;padding:20px 32px;font-size:20px;font-weight:600}main{padding:24px 32px;max-width:720px}code{background:#eee;padding:1px 5px;border-radius:4px}</style><header>${name} 的浏览器</header><main><p>这个窗口里的所有请求都经由 <b>${name}</b> 发出：<code>localhost</code>、<code>127.0.0.1</code>、局域网地址和它能访问的内网，结果都和在 ${name} 上打开一样。</p><p>在地址栏输入地址即可，地址不会被改写。本机自己的服务请用平时的浏览器打开。</p><p>${name} 离线或 U-Brain 没在运行时，这里的页面会直接打不开，不会退回本机网络。</p></main>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+export function findChromium(platform: NodeJS.Platform = process.platform): BrowserBinary | null {
+  const candidates: BrowserBinary[] =
+    platform === "darwin"
+      ? [
+          ["Google Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome"],
+          ["Chromium", "Chromium.app/Contents/MacOS/Chromium"],
+          ["Microsoft Edge", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+          ["Brave Browser", "Brave Browser.app/Contents/MacOS/Brave Browser"],
+        ].flatMap(([name, rel]) => [
+          { name: name!, path: join("/Applications", rel!) },
+          { name: name!, path: join(homedir(), "Applications", rel!) },
+        ])
+      : platform === "linux"
+        ? [
+            { name: "Google Chrome", path: "/usr/bin/google-chrome" },
+            { name: "Chromium", path: "/usr/bin/chromium" },
+            { name: "Chromium", path: "/usr/bin/chromium-browser" },
+            { name: "Microsoft Edge", path: "/usr/bin/microsoft-edge" },
+            { name: "Brave Browser", path: "/usr/bin/brave-browser" },
+          ]
+        : [];
+  return candidates.find((candidate) => existsSync(candidate.path)) ?? null;
+}
+
+function launchDetached(binary: string, args: string[]): void {
+  const child = spawn(binary, args, { detached: true, stdio: "ignore" });
+  child.on("error", () => undefined);
+  child.unref();
+}
