@@ -42,6 +42,79 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("TaskGit", () => {
+  test("本地没有 develop 时，跟踪 origin/develop 并从其提交开始任务", async () => {
+    const remote = join(dir, "origin.git");
+    command(dir, ["init", "--bare", "--initial-branch=main", remote]);
+    command(repo, ["remote", "add", "origin", remote]);
+    command(repo, ["branch", "main"]);
+    const remoteHead = commit(repo, "remote.txt", "remote develop\n");
+    command(repo, ["push", "--set-upstream", "origin", "main", "develop"]);
+    command(repo, ["checkout", "main"]);
+    command(repo, ["branch", "-d", "develop"]);
+
+    const run = await task();
+    expect(run.baseSha).toBe(remoteHead);
+    expect(command(repo, ["rev-parse", "develop@{upstream}"])).toBe(remoteHead);
+    expect(command(repo, ["branch", "--show-current"])).toBe("main");
+    expect(readFileSync(join(run.worktreePath, "remote.txt"), "utf8")).toBe("remote develop\n");
+  });
+
+  test.each(["main", "master"])("没有远端 develop 时从 %s 初始化，保留当前分支及未提交文件", async (defaultBranch) => {
+    const base = command(repo, ["rev-parse", "HEAD"]);
+    command(repo, ["branch", "-m", defaultBranch]);
+    command(repo, ["checkout", "-b", "user-work"]);
+    const userHead = commit(repo, "private-work.txt", "not part of the default branch\n");
+    writeFileSync(join(repo, "initial.txt"), "keep me\n");
+
+    const [first, second] = await Promise.all([task(), task("two")]);
+    expect(first.baseSha).toBe(base);
+    expect(second.baseSha).toBe(base);
+    expect(command(repo, ["rev-parse", "develop"])).toBe(base);
+    expect(command(repo, ["branch", "--show-current"])).toBe("user-work");
+    expect(command(repo, ["rev-parse", "HEAD"])).toBe(userHead);
+    expect(readFileSync(join(repo, "initial.txt"), "utf8")).toBe("keep me\n");
+    expect(existsSync(join(first.worktreePath, "private-work.txt"))).toBe(false);
+  });
+
+  test("使用 Git Flow 配置指定的主线而不是当前分支或 main", async () => {
+    command(repo, ["branch", "main"]);
+    command(repo, ["branch", "-m", "production"]);
+    const base = commit(repo, "production.txt");
+    command(repo, ["config", "gitflow.branch.master", "production"]);
+    command(repo, ["checkout", "main"]);
+
+    expect((await task()).baseSha).toBe(base);
+    expect(command(repo, ["rev-parse", "develop"])).toBe(base);
+  });
+
+  test("从远端默认分支初始化，不受当前分支及其他本地主线干扰", async () => {
+    const remote = join(dir, "upstream.git");
+    command(dir, ["init", "--bare", "--initial-branch=trunk", remote]);
+    command(repo, ["remote", "add", "upstream", remote]);
+    command(repo, ["branch", "-m", "main"]);
+    const base = command(repo, ["rev-parse", "HEAD"]);
+    command(repo, ["push", "upstream", "main:trunk"]);
+    command(repo, ["remote", "set-head", "upstream", "trunk"]);
+    const local = commit(repo, "local.txt");
+    command(repo, ["branch", "master", local]);
+
+    expect((await task()).baseSha).toBe(base);
+    expect(command(repo, ["rev-parse", "main"])).toBe(local);
+    expect(command(remote, ["branch", "--list", "develop"])).toBe("");
+  });
+
+  test("没有明确默认分支时，不从当前分支或分歧的主线猜测 develop 基线", async () => {
+    command(repo, ["branch", "-m", "user-work"]);
+    await expect(task()).rejects.toThrow("找不到可用的主分支");
+    expect(command(repo, ["branch", "--list", "develop", "task/one"])).toBe("");
+
+    command(repo, ["branch", "main"]);
+    const head = commit(repo, "other.txt");
+    command(repo, ["branch", "master", head]);
+    await expect(task()).rejects.toThrow("main 和 master 不指向同一提交");
+    expect(command(repo, ["branch", "--list", "develop", "task/one"])).toBe("");
+  });
+
   test("隔离任务分支，原工作区的未提交内容不受影响，prepare 可恢复", async () => {
     writeFileSync(join(repo, "initial.txt"), "user edits\n");
     writeFileSync(join(repo, "untracked.txt"), "user file\n");
@@ -281,12 +354,15 @@ describe("TaskGit", () => {
 
   test("develop 被移走或退回到任务起点之前，仍按任务起点核对", async () => {
     const oldBase = command(repo, ["rev-parse", "HEAD"]);
+    command(repo, ["branch", "main"]);
     commit(repo, "already-there.txt", "pre-existing work\n");
     const run = await task();
     const head = commit(run.worktreePath);
     const original = await git.review(project, run);
     command(repo, ["branch", "-m", "archived-develop"]);
     expect(await git.review(project, run)).toEqual(original);
+    await expect(git.merge(project, { ...run, reviewSha: head }, head)).rejects.toThrow("缺少本地 develop");
+    expect(command(repo, ["branch", "--list", "develop"])).toBe("");
     command(repo, ["branch", "develop", oldBase]);
     expect(await git.review(project, run)).toEqual(original);
     await expect(git.merge(project, { ...run, reviewSha: head }, head)).rejects.toThrow("develop 已退回到任务起点之前");
@@ -328,12 +404,17 @@ describe("TaskGit", () => {
     expect(command(repo, ["rev-parse", "develop"])).toBe(run.baseSha);
   });
 
-  test("拒绝无 develop 的项目、路径穿越及子目录", async () => {
+  test("没有初始提交时不创建任务分支", async () => {
+    const empty = join(dir, "empty");
+    command(dir, ["init", "--initial-branch=develop", empty]);
+    await expect(git.prepare({ ...project, cwd: empty }, "one")).rejects.toThrow("没有提交");
+    expect(command(empty, ["branch", "--list"])).toBe("");
+  });
+
+  test("拒绝路径穿越及子目录", async () => {
     const child = join(repo, "nested");
     mkdirSync(child);
     await expect(git.prepare({ ...project, cwd: child }, "one")).rejects.toThrow("Git 仓库根目录");
-    command(repo, ["branch", "-m", "main"]);
-    await expect(task()).rejects.toThrow("缺少本地 develop");
     await expect(task("../escape")).rejects.toThrow("任务编号");
     await expect(git.prepare({ ...project, cwd: "/tmp" }, "one")).rejects.toThrow();
   });
