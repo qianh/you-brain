@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 
 import {
   RELOGIN_REQUIRED_MESSAGE,
-  TEST_MODE_REFRESH_TTL_MS,
 } from "../../src/auth/google-oauth.js";
 import {
   resolveGoogleAccountStatus,
@@ -16,6 +15,8 @@ function config() {
     dataDir: "/tmp/you-brain",
   });
 }
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 describe("Google account status", () => {
   it("reports a missing credential without calling Google", async () => {
@@ -86,7 +87,7 @@ describe("Google account status", () => {
     });
   });
 
-  it("treats a 7-day-old official refresh token as needing login", async () => {
+  it("does not expire an official refresh token on a 7-day clock", async () => {
     let calls = 0;
     const obtained = new Date("2026-01-01T00:00:00.000Z").getTime();
     const result = await resolveGoogleAccountStatus({
@@ -95,18 +96,14 @@ describe("Google account status", () => {
         refresh_token: "old",
         obtained_at: new Date(obtained).toISOString(),
       }),
-      now: obtained + TEST_MODE_REFRESH_TTL_MS,
+      now: obtained + SEVEN_DAYS_MS,
       loadAccount: async () => {
         calls += 1;
-        throw new Error("must not call");
+        return { email: "ada@example.com", displayName: "Ada", permissionId: "perm" };
       },
     });
-    expect(result).toMatchObject({
-      authenticated: false,
-      reason: "relogin_required",
-      message: "需要重新登录",
-    });
-    expect(calls).toBe(0);
+    expect(result.authenticated).toBe(true);
+    expect(calls).toBe(1);
   });
 
   it("does not expire a custom-credential refresh token on the 7-day clock", async () => {
@@ -119,7 +116,7 @@ describe("Google account status", () => {
         refresh_token: "kept",
         obtained_at: new Date(obtained).toISOString(),
       }),
-      now: obtained + TEST_MODE_REFRESH_TTL_MS + 1,
+      now: obtained + SEVEN_DAYS_MS + 1,
       loadAccount: async () => ({
         email: "ada@example.com",
         displayName: "Ada",

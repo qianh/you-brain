@@ -10,7 +10,6 @@ import {
   GOOGLE_DRIVE_SCOPE,
   GoogleOAuth,
   ReloginRequiredError,
-  TEST_MODE_REFRESH_TTL_MS,
   googleAuthorizationOptions,
   parseOAuthClientConfig,
   readOAuthClientConfig,
@@ -70,6 +69,8 @@ function fakeOAuthClient() {
   };
   return client;
 }
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 describe("Google OAuth", () => {
   it("requests the full Drive scope", () => {
@@ -174,7 +175,7 @@ describe("Google OAuth", () => {
     expect(loopback).toBe(0);
   });
 
-  it("refuses an official token that is already 7 days old", async () => {
+  it("keeps using an official token older than 7 days while Google still accepts it", async () => {
     const obtained = Date.parse("2026-03-01T00:00:00.000Z");
     const secrets = new MemorySecretStore(
       JSON.stringify({
@@ -190,13 +191,13 @@ describe("Google OAuth", () => {
     };
     const oauth = new GoogleOAuth(await oauthClientFile(), secrets, {
       createClient: () => client as never,
-      now: () => obtained + TEST_MODE_REFRESH_TTL_MS,
+      now: () => obtained + SEVEN_DAYS_MS,
       startLoopback: async () => {
         throw new Error("must not open a browser");
       },
     });
-    await expect(oauth.getClient({ interactive: false })).rejects.toThrow("需要重新登录");
-    expect(accessCalls).toBe(0);
+    await expect(oauth.getClient({ interactive: false })).resolves.toBe(client as never);
+    expect(accessCalls).toBe(1);
   });
 
   it("uses a user-supplied client id and a keychain client secret", async () => {

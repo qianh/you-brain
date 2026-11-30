@@ -22,9 +22,6 @@ import type { SecretStore } from "./secret-store.js";
 
 export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 
-/** Official test-mode refresh tokens stop working after 7 days. */
-export const TEST_MODE_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
 export const RELOGIN_REQUIRED_MESSAGE = "需要重新登录";
 
 export type GoogleOAuthClient = InstanceType<typeof google.auth.OAuth2>;
@@ -150,24 +147,6 @@ export function isInvalidGrant(error: unknown): boolean {
   }
   if (record.cause && record.cause !== error) return isInvalidGrant(record.cause);
   return false;
-}
-
-export function refreshTokenNeedsRelogin(
-  serialized: string,
-  mode: OauthMode,
-  now = Date.now(),
-): boolean {
-  if (mode !== "official") return false;
-  let parsed: { obtained_at?: unknown };
-  try {
-    parsed = JSON.parse(serialized) as { obtained_at?: unknown };
-  } catch {
-    return false;
-  }
-  if (typeof parsed.obtained_at !== "string") return false;
-  const obtained = Date.parse(parsed.obtained_at);
-  if (Number.isNaN(obtained)) return false;
-  return now - obtained >= TEST_MODE_REFRESH_TTL_MS;
 }
 
 export async function readOAuthClientConfig(
@@ -296,12 +275,6 @@ export class GoogleOAuth {
         throw new YouBrainError("AUTH_REQUIRED", "Google Drive authentication is required");
       }
       const staged = await this.#authorizeInteractive(config, null, options.signal);
-      await staged.commit();
-      return staged.client;
-    }
-    if (refreshTokenNeedsRelogin(stored, this.mode(), this.#now())) {
-      if (!options.interactive) throw new ReloginRequiredError();
-      const staged = await this.#authorizeInteractive(config, stored, options.signal);
       await staged.commit();
       return staged.client;
     }

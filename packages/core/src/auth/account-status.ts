@@ -3,7 +3,6 @@ import type { GoogleDriveAccount } from "./google-account.js";
 import {
   RELOGIN_REQUIRED_MESSAGE,
   isInvalidGrant,
-  refreshTokenNeedsRelogin,
 } from "./google-oauth.js";
 
 export type GoogleAccountStatus =
@@ -58,20 +57,6 @@ export async function resolveGoogleAccountStatus(options: {
   };
   if (!options.credential) {
     return { authenticated: false, reason: "missing_credential", ...base };
-  }
-  if (
-    refreshTokenNeedsRelogin(
-      options.credential,
-      options.config.oauth.mode,
-      options.now ?? Date.now(),
-    )
-  ) {
-    return {
-      authenticated: false,
-      reason: "relogin_required",
-      message: RELOGIN_REQUIRED_MESSAGE,
-      ...base,
-    };
   }
   try {
     const account = await options.loadAccount();
