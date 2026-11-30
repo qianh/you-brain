@@ -17,25 +17,25 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-test("HTTP manual start → T3 plan → parallel TODO → review → develop pushed → tasks retained after Git cleanup", async () => {
+test("HTTP manual start initializes develop → T3 plan → parallel TODO → review → push → tasks retained after Git cleanup", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "yb-todo-flow-")));
   const repo = join(dir, "repo");
   const homeDir = join(dir, "home");
   await mkdir(repo);
   await mkdir(homeDir);
-  await git(repo, "init", "-b", "develop");
+  await git(repo, "init", "-b", "main");
   await git(repo, "config", "user.name", "TODO fixture");
   await git(repo, "config", "user.email", "fixture@example.invalid");
   await git(repo, "config", "commit.gpgsign", "false");
   await writeFile(join(repo, "result.txt"), "base\n");
   await git(repo, "add", "result.txt");
   await git(repo, "commit", "-m", "fixture base");
-  const original = await git(repo, "rev-parse", "develop");
+  const original = await git(repo, "rev-parse", "main");
   const remote = join(dir, "origin.git");
   await mkdir(remote);
-  await git(remote, "init", "--bare", "-b", "develop");
+  await git(remote, "init", "--bare", "-b", "main");
   await git(repo, "remote", "add", "origin", remote);
-  await git(repo, "push", "-u", "origin", "develop");
+  await git(repo, "push", "-u", "origin", "main");
   const exists = (path: string) => access(path).then(() => true, () => false);
   const modelSelection = { instanceId: "codex", model: "dzg/gpt-6.2-sol" };
   const fake = fakeT3({ projects: [{ id: "project", title: "Fixture", workspaceRoot: repo, defaultModelSelection: modelSelection }], environmentId: "test-env" });
@@ -65,6 +65,8 @@ test("HTTP manual start → T3 plan → parallel TODO → review → develop pus
     const launched = await call<TaskBoard>("/api/tasks/action", "POST", { action: "start", id: high.id });
     const active = launched.tasks.find((task) => task.id === high.id)!;
     expect(active.status).toBe("planning");
+    expect(await git(repo, "rev-parse", "develop")).toBe(original);
+    expect(await git(remote, "branch", "--list", "develop")).toBe("");
     const run = active.run;
     if (!run?.worktreePath || !run.threadId) throw new Error("Expected a linked worktree and T3 thread");
     const projectThread = fake.threads.find((thread) => thread.threadId === run.threadId)!;
@@ -90,7 +92,7 @@ test("HTTP manual start → T3 plan → parallel TODO → review → develop pus
     projectThread.interactionMode = "default";
     await automation.followup(run.threadId, "确认需求，按计划执行", "project-plan-fixture");
     expect(run.worktreePath).not.toBe(repo);
-    expect(await git(repo, "symbolic-ref", "--short", "HEAD")).toBe("develop");
+    expect(await git(repo, "symbolic-ref", "--short", "HEAD")).toBe("main");
     await writeFile(join(run.worktreePath, "result.txt"), "task change\n");
     await git(run.worktreePath, "add", "result.txt");
     await git(run.worktreePath, "commit", "-m", "fixture task result");
@@ -112,6 +114,8 @@ test("HTTP manual start → T3 plan → parallel TODO → review → develop pus
     expect(await git(repo, "rev-parse", "develop")).toBe(review.headSha);
     expect(dispatched()).toEqual(["high", "low"]);
     expect(await git(remote, "rev-parse", "develop")).toBe(review.headSha);
+    expect(await git(repo, "rev-parse", "main")).toBe(original);
+    expect(await git(remote, "rev-parse", "main")).toBe(original);
     const board = await call<TaskBoard>("/api/tasks");
     expect(board.tasks.find((task) => task.id === active.id)).toMatchObject({
       title: active.title, status: "done", run: { merged: true, reviewSha: review.headSha, threadUrl: run.threadUrl },

@@ -74,7 +74,7 @@ export class TaskGit implements TaskGitPort {
       const branchExists = await this.#hasRef(repo, `refs/heads/${branch}`);
       if (owner === null) {
         if (existing || branchExists) throw new Error("任务分支或工作树已存在但不属于此任务，已保留原内容");
-        const baseSha = await this.#develop(repo);
+        const baseSha = await this.#initializeDevelop(repo, entries);
         owner = { version: 1, repo, branch, worktreePath: location.worktreePath, baseSha };
         await writeFile(location.ownerFile, JSON.stringify(owner), { encoding: "utf8", mode: 0o600, flag: "wx" });
       }
@@ -359,8 +359,53 @@ export class TaskGit implements TaskGitPort {
   }
 
   async #develop(repo: string): Promise<string> {
-    if (!(await this.#hasRef(repo, "refs/heads/develop"))) throw new Error("项目缺少本地 develop 分支，请先创建 develop");
+    if (!(await this.#hasRef(repo, "refs/heads/develop"))) throw new Error("项目缺少本地 develop 分支，无法继续交付已有任务");
     return this.#sha(repo, "refs/heads/develop");
+  }
+
+  async #initializeDevelop(repo: string, worktrees: Worktree[]): Promise<string> {
+    const developRef = "refs/heads/develop";
+    if (await this.#hasRef(repo, developRef)) return this.#sha(repo, developRef);
+    if (worktrees.some((entry) => entry.branch === developRef)) {
+      throw new Error("develop 已在工作树中检出但没有提交，未自动修改该工作树");
+    }
+
+    const configured = (await this.#git(repo, ["config", "--get", "branch.develop.remote"], { allowFailure: true })).text.trim();
+    const remotes = (await this.#git(repo, ["remote"])).text.trim().split("\n").filter(Boolean);
+    const remote = configured || (remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : "");
+    const remotePrefix = remote && remotes.includes(remote) ? `refs/remotes/${remote}/` : "";
+    const remoteDevelop = `${remotePrefix}develop`;
+    const track = remotePrefix !== "" && await this.#hasRef(repo, remoteDevelop);
+    const start = track ? remoteDevelop : await this.#defaultBranchBase(repo, remotePrefix);
+    const result = await this.#git(repo, ["branch", track ? "--track" : "--no-track", "develop", start], { allowFailure: true, stderr: true });
+    if (result.code !== 0 && !(await this.#hasRef(repo, developRef))) {
+      throw new Error(`无法自动创建本地 develop：${redact(result.err).slice(0, 300) || `Git 退出码 ${result.code}`}`);
+    }
+    return this.#sha(repo, developRef);
+  }
+
+  async #defaultBranchBase(repo: string, remotePrefix: string): Promise<string> {
+    const production = (await this.#git(repo, ["config", "--get", "gitflow.branch.master"], { allowFailure: true })).text.trim();
+    if (production) {
+      const localRef = `refs/heads/${production}`;
+      if (await this.#hasRef(repo, localRef)) return this.#sha(repo, localRef);
+      if (remotePrefix && await this.#hasRef(repo, `${remotePrefix}${production}`)) return this.#sha(repo, `${remotePrefix}${production}`);
+      throw new Error("Git Flow 配置的主分支没有可用提交，无法自动初始化 develop");
+    }
+    if (remotePrefix) {
+      const target = (await this.#git(repo, ["symbolic-ref", "--quiet", `${remotePrefix}HEAD`], { allowFailure: true })).text.trim();
+      if (target.startsWith(remotePrefix) && await this.#hasRef(repo, target)) {
+        const localRef = `refs/heads/${target.slice(remotePrefix.length)}`;
+        return this.#sha(repo, await this.#hasRef(repo, localRef) ? localRef : target);
+      }
+    }
+
+    const main = await this.#hasRef(repo, "refs/heads/main") ? await this.#sha(repo, "refs/heads/main") : null;
+    const master = await this.#hasRef(repo, "refs/heads/master") ? await this.#sha(repo, "refs/heads/master") : null;
+    if (main && master && main !== master) throw new Error("main 和 master 不指向同一提交，无法自动确定 develop 基线");
+    const base = main ?? master;
+    if (!base) throw new Error("找不到可用的主分支，无法自动初始化 develop");
+    return base;
   }
 
   async #reviewBase(repo: string, taskBase: string, headSha: string): Promise<string> {
