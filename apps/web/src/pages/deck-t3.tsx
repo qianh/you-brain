@@ -4,6 +4,7 @@ import { DEFAULT_T3_URL, normalizeT3Url, type T3WebState } from "@you-brain/core
 import { useActiveDevice } from "../active-device-context.js";
 import { Button, IconButton } from "../components/button.js";
 import { Dialog } from "../components/dialog.js";
+import { RenameDeviceDialog, type RenameDeviceTarget } from "../components/rename-device-dialog.js";
 import { Icon } from "../components/icons.js";
 import { FieldError, Input } from "../components/input.js";
 import { Spinner } from "../components/spinner.js";
@@ -231,7 +232,9 @@ export function DeckT3Panel({
     manualT3Endpoint,
     selectDevice: selectGlobalDevice,
     selectManualT3Endpoint,
+    reloadDevices,
   } = useActiveDevice();
+  const [renameTarget, setRenameTarget] = useState<RenameDeviceTarget | null>(null);
   const [localUrl, setLocalUrl] = useState(savedLocalUrl);
   const [warmedUrls, setWarmedUrls] = useState<Record<string, string>>({});
   const warmingDevicesRef = useRef(new Set<string>());
@@ -573,6 +576,14 @@ export function DeckT3Panel({
 
   return (
     <div className="deck-t3-root">
+      {renameTarget ? (
+        <RenameDeviceDialog
+          key={renameTarget.deviceId}
+          target={renameTarget}
+          onClose={() => setRenameTarget(null)}
+          onRenamed={() => void reloadDevices()}
+        />
+      ) : null}
       <div className="deck-t3-bar">
         <div className="deck-t3-tabs" role="tablist" aria-label={t("dshDeckT3SwitchLabel")}>
           {allEndpoints.map((item) => {
@@ -593,7 +604,10 @@ export function DeckT3Panel({
                 ]
                   .filter(Boolean)
                   .join(" ")}
-                title={item.url}
+                title={item.deviceId !== undefined ? `${item.name} · ${t("deviceRenameHint")}` : item.url}
+                onDoubleClick={() => {
+                  if (item.deviceId !== undefined) setRenameTarget({ deviceId: item.deviceId, name: item.name });
+                }}
                 onMouseEnter={() => {
                   if (item.deviceId !== undefined && item.online !== false && item.canT3 && warmedUrls[item.deviceId] === undefined) {
                     warmDevice(item.deviceId);

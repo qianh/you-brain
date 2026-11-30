@@ -375,3 +375,46 @@ describe("createDispatchHttpPort policy resolution & executor checks", () => {
     }
   });
 });
+
+describe("POST /api/dispatch/devices/rename", () => {
+  it("经 hub 改统一名称后返回最新设备列表；空名放行、超长被拒", async () => {
+    const dir = tempDir();
+    const renames: Array<{ deviceId: string; name: string }> = [];
+    let devices = [
+      { id: "dev-a", name: "qianhongdeMacBook-Pro", online: true, self: true, enrolled: true },
+      { id: "dev-b", name: "我的 vivo", online: true, self: false, enrolled: true },
+    ];
+    const hub = {
+      devices: () => devices,
+      renameDevice: async (deviceId: string, name: string) => {
+        renames.push({ deviceId, name });
+        devices = devices.map((device) => (device.id === deviceId ? { ...device, name: name || "qianhongdeMacBook-Pro" } : device));
+      },
+    } as unknown as Parameters<typeof createDispatchHttpPort>[0]["hub"];
+    const port = createDispatchHttpPort({
+      hub,
+      executor: null,
+      deviceId: "dev-a",
+      selfName: () => devices.find((device) => device.self)!.name,
+      isConnected: () => true,
+      isEnrolled: () => true,
+      projects: async () => [],
+    });
+    const server = await startDaemonHttp({ dataDir: dir, deps: { dispatch: port } as HttpDeps });
+    const client = createDaemonClient({ port: server.port, token: server.token });
+    try {
+      const next = await client.dispatchRenameDevice!({ deviceId: "dev-a", name: " 公司 MacBook " });
+      expect(renames).toEqual([{ deviceId: "dev-a", name: "公司 MacBook" }]);
+      expect(next.self).toEqual({ deviceId: "dev-a", name: "公司 MacBook" });
+      expect(next.devices.find((device) => device.id === "dev-a")?.name).toBe("公司 MacBook");
+
+      await client.dispatchRenameDevice!({ deviceId: "dev-a", name: "" });
+      expect(renames.at(-1)).toEqual({ deviceId: "dev-a", name: "" });
+
+      const tooLong = await call(server, "POST", "/api/dispatch/devices/rename", { deviceId: "dev-a", name: "x".repeat(41) });
+      expect(tooLong.status).toBe(400);
+    } finally {
+      await server.stop();
+    }
+  });
+});

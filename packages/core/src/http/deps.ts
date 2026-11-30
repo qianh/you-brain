@@ -119,6 +119,7 @@ import type {
   DispatchStartThreadBody,
   DispatchStartThreadResponse,
   DispatchTrustDeviceBody,
+  DispatchRenameDeviceBody,
   DispatchTurnResponse,
   TopicReorganizeApplyBody,
   TopicReorganizeResult,
@@ -294,6 +295,7 @@ export interface DispatchHttpPort {
   policy(): Promise<DispatchPolicyResponse>;
   updatePolicy(body: DispatchPolicyPutBody): Promise<DispatchPolicyResponse>;
   trustDevice?(body: DispatchTrustDeviceBody): Promise<DispatchPolicyResponse>;
+  renameDevice?(body: DispatchRenameDeviceBody): Promise<DispatchDevicesResponse>;
   turn?(): Promise<DispatchTurnResponse>;
   subscribeRdEvents?(listener: (event: DispatchRdStreamEvent) => void): () => void;
 }

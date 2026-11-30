@@ -104,6 +104,7 @@ import type {
   DispatchStartThreadBody,
   DispatchStartThreadResponse,
   DispatchTrustDeviceBody,
+  DispatchRenameDeviceBody,
   DispatchTurnResponse,
   DeckTty7PasteImageResponse,
   DeckTty7ScreenResponse,
@@ -256,6 +257,7 @@ export interface BrowserDaemon
   deckTelegramAction(body: DeckTelegramActionBody): Promise<DeckTelegramStatusResponse>;
   deckTelegramEnrollInvite?(): Promise<DeckTelegramEnrollInviteResponse>;
   dispatchTrustDevice?(body: DispatchTrustDeviceBody): Promise<DispatchPolicyResponse>;
+  dispatchRenameDevice?(body: DispatchRenameDeviceBody): Promise<DispatchDevicesResponse>;
   dispatchTurn?(): Promise<DispatchTurnResponse>;
   /** 远程桌面下载分片写入本机「下载」文件夹。 */
   dispatchRdSave?(
@@ -517,6 +519,8 @@ export function createBrowserDaemon(options?: {
       request<DispatchPolicyResponse>("PUT", "/api/dispatch/policy", body),
     dispatchTrustDevice: (body: DispatchTrustDeviceBody) =>
       request<DispatchPolicyResponse>("POST", "/api/dispatch/trust-device", body),
+    dispatchRenameDevice: (body: DispatchRenameDeviceBody) =>
+      request<DispatchDevicesResponse>("POST", "/api/dispatch/devices/rename", body),
     dispatchTurn: () => request<DispatchTurnResponse>("GET", "/api/dispatch/turn"),
     dispatchRdSave: (params, chunk) =>
       request<{ path: string; name: string; size: number }>(

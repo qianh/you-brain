@@ -101,6 +101,7 @@ import {
   type DispatchStartThreadBody,
   type DispatchStartThreadResponse,
   type DispatchTrustDeviceBody,
+  type DispatchRenameDeviceBody,
   type DispatchTurnResponse,
 } from "./types.js";
 import type { Roles, SharedConfig } from "@you-brain/protocol";
@@ -227,6 +228,7 @@ export interface DaemonClient {
   dispatchPolicy?(): Promise<DispatchPolicyResponse>;
   updateDispatchPolicy?(body: DispatchPolicyPutBody): Promise<DispatchPolicyResponse>;
   dispatchTrustDevice?(body: DispatchTrustDeviceBody): Promise<DispatchPolicyResponse>;
+  dispatchRenameDevice?(body: DispatchRenameDeviceBody): Promise<DispatchDevicesResponse>;
   dispatchTurn?(): Promise<DispatchTurnResponse>;
   dispatchRdEvents?(
     listener: (event: DispatchRdStreamEvent) => void,
@@ -405,6 +407,7 @@ export function createDaemonClient(options: DaemonClientOptions): DaemonClient {
     dispatchPolicy: () => request("GET", "/api/dispatch/policy"),
     updateDispatchPolicy: (body) => request("PUT", "/api/dispatch/policy", body),
     dispatchTrustDevice: (body) => request("POST", "/api/dispatch/trust-device", body),
+    dispatchRenameDevice: (body) => request("POST", "/api/dispatch/devices/rename", body),
     dispatchTurn: () => request("GET", "/api/dispatch/turn"),
     dispatchRdEvents: (listener, rdOptions) =>
       readRdEvents(fetchImpl, baseUrl, options.token, listener, rdOptions?.signal),

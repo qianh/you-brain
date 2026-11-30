@@ -10,6 +10,7 @@
  *
  * 设备 ⇄ 中转的帧（JSON 文本）：
  * - 设备 → 中转 `{t:"req", id, op:"send", text, replyTo?, push?}` / `{t:"req", id, op:"pair"}` / `{t:"req", id, op:"unbind"}`
+ * - 已入网设备 → 中转 `{t:"req", id, op:"rename", deviceId, name}`：给任一设备起统一名称（空串恢复设备自报的名字），广播给所有设备
  * - 中转 → 设备 `{t:"res", id, ok:true, result}` / `{t:"res", id, ok:false, error}`
  * - 设备（仅路由设备）→ 中转 `{t:"req", id, op:"forward", message, target}`：把一条没引用的消息转给 `target` 那条推送的设备
  * - 中转 → 设备 `{t:"state", bot, bound, devices}` / `{t:"message", message}`
@@ -89,7 +90,14 @@ interface Bot {
   username: string;
   name: string;
 }
-type Devices = Record<string, { name: string; seenAt: number }>;
+/** name 是设备连上时自报的名字；alias 是任一设备改过的统一名称，优先显示，设备重连不覆盖。 */
+type Devices = Record<string, { name: string; alias?: string; seenAt: number }>;
+
+export const DEVICE_NAME_MAX = 40;
+
+function nameOf(device: { name: string; alias?: string } | undefined): string | undefined {
+  return device ? device.alias || device.name : undefined;
+}
 /** [Telegram 消息 id, 设备 id, 正文摘要, 推送时间]，新的在后；老数据只有前两项。 */
 type Routes = Array<[number, string, string?, number?]>;
 
@@ -188,6 +196,8 @@ interface RelayRequest {
   telegramText?: unknown;
   sinceSeq?: unknown;
   limit?: unknown;
+  deviceId?: unknown;
+  name?: unknown;
 }
 
 function previewOf(text: string): string {
@@ -233,7 +243,7 @@ export class RelayCore {
     const sorted = Object.entries(devices ?? {}).sort((a, b) => b[1].seenAt - a[1].seenAt);
     const list: RelayStateDevice[] = [];
     for (const [id, device] of sorted) {
-      const item: RelayStateDevice = { id, name: device.name, online: online.has(id) };
+      const item: RelayStateDevice = { id, name: nameOf(device) ?? id, online: online.has(id) };
       const meta = this.#ports.deviceMeta ? await this.#ports.deviceMeta(id) : undefined;
       if (meta) {
         item.enrolled = meta.enrolled;
@@ -265,7 +275,8 @@ export class RelayCore {
   /** 设备连上（运行时已校验密钥）：登记名字，如启用了 Bot 则让 Bot 信息就绪，再把状态发给所有设备。 */
   async connected(deviceId: string, name: string): Promise<void> {
     const devices = (await this.#get<Devices>("devices")) ?? {};
-    devices[deviceId] = { name, seenAt: this.#ports.now() };
+    const alias = devices[deviceId]?.alias;
+    devices[deviceId] = { name, ...(alias ? { alias } : {}), seenAt: this.#ports.now() };
     const kept = Object.entries(devices)
       .sort((a, b) => b[1].seenAt - a[1].seenAt)
       .slice(0, DEVICES_KEPT);
@@ -331,7 +342,8 @@ export class RelayCore {
         const replyTo = typeof request.replyTo === "number" ? request.replyTo : undefined;
         const devices = (await this.#get<Devices>("devices")) ?? {};
         // 多台设备时在推送开头标出是哪台，单台不加，免得啰嗦。
-        const prefix = push && Object.keys(devices).length > 1 ? `💻 ${socket.name}\n` : "";
+        const socketName = nameOf(devices[socket.deviceId]) ?? socket.name;
+        const prefix = push && Object.keys(devices).length > 1 ? `💻 ${socketName}\n` : "";
         const sent = await this.#send(chat.id, `${prefix}${request.text}`, replyTo);
         if (push) {
           await this.#route(sent, socket.deviceId, previewOf(request.text));
@@ -341,7 +353,7 @@ export class RelayCore {
             await this.#appendPush(socket, {
               kind: "notice",
               status: "info",
-              title: socket.name,
+              title: socketName,
               body: text.slice(0, PUSH_BODY_MAX),
             });
           }
@@ -360,6 +372,8 @@ export class RelayCore {
           expiresAt: new Date(pair.expiresAt).toISOString(),
         };
       }
+      case "rename":
+        return this.#rename(socket, request);
       case "unbind":
         await Promise.all(["chat", "pair", "routes", "recent"].map((key) => this.#ports.storage.delete(key)));
         await this.broadcast();
@@ -367,6 +381,22 @@ export class RelayCore {
       default:
         throw new Error("不支持的操作");
     }
+  }
+
+  /** 改任一设备的统一名称：只有已入网设备能改，改完广播，所有设备（含手机）立即看到同一个名字。 */
+  async #rename(socket: RelaySocket, request: RelayRequest): Promise<{ deviceId: string; name: string }> {
+    if (socket.auth !== "enrolled") throw new Error("请先入网");
+    const deviceId = typeof request.deviceId === "string" ? request.deviceId : "";
+    if (typeof request.name !== "string") throw new Error("名称不合法");
+    const alias = request.name.replace(/\s+/gu, " ").trim().slice(0, DEVICE_NAME_MAX);
+    const devices = (await this.#get<Devices>("devices")) ?? {};
+    const device = devices[deviceId];
+    if (!device) throw new Error("找不到这台设备");
+    if (alias && alias !== device.name) device.alias = alias;
+    else delete device.alias;
+    await this.#ports.storage.put("devices", devices);
+    await this.broadcast();
+    return { deviceId, name: nameOf(device) ?? deviceId };
   }
 
   async #notify(socket: RelaySocket, request: RelayRequest): Promise<{ seq: number; messageId: number | null }> {
@@ -421,7 +451,7 @@ export class RelayCore {
       const chat = await this.#get<Chat>("chat");
       if (chat) {
         const devices = (await this.#get<Devices>("devices")) ?? {};
-        const prefix = Object.keys(devices).length > 1 ? `💻 ${socket.name}\n` : "";
+        const prefix = Object.keys(devices).length > 1 ? `💻 ${nameOf(devices[socket.deviceId]) ?? socket.name}\n` : "";
         try {
           const sent = await this.#send(chat.id, `${prefix}${telegramText}`);
           await this.#route(sent, socket.deviceId, previewOf(telegramText));
@@ -467,11 +497,12 @@ export class RelayCore {
     },
   ): Promise<MobilePushItem> {
     const seq = ((await this.#get<number>("pushSeq")) ?? 0) + 1;
+    const devices = (await this.#get<Devices>("devices")) ?? {};
     const item: MobilePushItem = {
       seq,
       ts: this.#ports.now(),
       deviceId: socket.deviceId,
-      deviceName: socket.name,
+      deviceName: nameOf(devices[socket.deviceId]) ?? socket.name,
       kind: input.kind,
       ...(input.status !== undefined ? { status: input.status } : {}),
       title: input.title,
@@ -550,7 +581,7 @@ export class RelayCore {
     }
     const sockets = this.#ports.sockets().filter((socket) => socket.deviceId === deviceId);
     if (sockets.length === 0) {
-      const name = ((await this.#get<Devices>("devices")) ?? {})[deviceId]?.name ?? "那台设备";
+      const name = nameOf(((await this.#get<Devices>("devices")) ?? {})[deviceId]) ?? "那台设备";
       await this.#reply(message, `「${name}」现在不在线（U-Brain 没开或断网），这条没有发送。`);
       return;
     }
@@ -579,7 +610,7 @@ export class RelayCore {
     const result: RelayRouteCandidate[] = [];
     for (const [id, deviceId, preview, at] of [...((await this.#get<Routes>("routes")) ?? [])].reverse()) {
       if (typeof preview !== "string" || typeof at !== "number" || now - at > CANDIDATE_TTL_MS) continue;
-      result.push({ id, deviceId, deviceName: devices[deviceId]?.name ?? "未知设备", preview, at });
+      result.push({ id, deviceId, deviceName: nameOf(devices[deviceId]) ?? "未知设备", preview, at });
       if (result.length >= CANDIDATES_MAX) break;
     }
     return result;
@@ -597,7 +628,7 @@ export class RelayCore {
     const deviceId = route[1];
     const sockets = this.#ports.sockets().filter((item) => item.deviceId === deviceId);
     if (sockets.length === 0) {
-      const name = ((await this.#get<Devices>("devices")) ?? {})[deviceId]?.name ?? "那台设备";
+      const name = nameOf(((await this.#get<Devices>("devices")) ?? {})[deviceId]) ?? "那台设备";
       throw new Error(`「${name}」现在不在线（U-Brain 没开或断网），这条没有发送。`);
     }
     const frame = JSON.stringify({ t: "message", message: { ...message, reply_to_message: { message_id: request.target } } });

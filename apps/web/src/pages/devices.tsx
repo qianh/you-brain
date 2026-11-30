@@ -8,6 +8,7 @@ import { EmptyState } from "../components/empty.js";
 import { PageHeader } from "../components/page.js";
 import { Section } from "../components/card.js";
 import { ConfirmDialog } from "../components/dialog.js";
+import { RenameDeviceDialog, type RenameDeviceTarget } from "../components/rename-device-dialog.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
 import { deviceLabel } from "../lib/format.js";
@@ -36,6 +37,7 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [hiddenPeers, setHiddenPeers] = useState(() => readHiddenRelayPeers(prefs.getItem(HIDDEN_RELAY_PEERS_PREF)));
   const [peerToHide, setPeerToHide] = useState<DispatchDeviceView | null>(null);
   const [hidingPeer, setHidingPeer] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<RenameDeviceTarget | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,8 +98,11 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
         void handleTrustDevice(deviceId, name);
       },
       onHide: setPeerToHide,
+      ...(relayDevices.enrolled && typeof client.dispatchRenameDevice === "function"
+        ? { onRename: (deviceId: string, name: string) => setRenameTarget({ deviceId, name }) }
+        : {}),
     };
-  }, [client.dispatchTrustDevice, dispatchPolicy?.trustedDeviceIds, handleTrustDevice, hiddenPeers, ordered, relayDevices, trustingIds]);
+  }, [client.dispatchRenameDevice, client.dispatchTrustDevice, dispatchPolicy?.trustedDeviceIds, handleTrustDevice, hiddenPeers, ordered, relayDevices, trustingIds]);
 
   async function hidePeer() {
     if (!peerToHide || hidingPeer || !client.dispatchDevices) return;
@@ -236,6 +241,14 @@ export function DevicesPage({ embedded = false }: { embedded?: boolean } = {}) {
           confirmLabel={t("devicesHideRelayPeer")}
           cancelLabel={t("cancel")}
           loading={hidingPeer}
+        />
+      ) : null}
+      {renameTarget ? (
+        <RenameDeviceDialog
+          key={renameTarget.deviceId}
+          target={renameTarget}
+          onClose={() => setRenameTarget(null)}
+          onRenamed={setRelayDevices}
         />
       ) : null}
     </div>

@@ -4560,10 +4560,10 @@ export class YouBrainDaemon {
       executor: this.#dispatchExecutor,
       deviceId,
       selfName: () => {
-        const relayName = this.#deck?.telegram?.status().relay?.name;
-        if (relayName) return relayName;
+        // 中转广播的是统一名称（可能被其他设备改过），优先用它；没连上时退回本机配置的名字。
         const self = hub.devices().find((device) => device.self);
-        return self?.name || this.#local.displayName;
+        if (self?.name) return self.name;
+        return this.#deck?.telegram?.status().relay?.name || this.#local.displayName;
       },
       isConnected: () => {
         const status = this.#deck?.telegram?.status();

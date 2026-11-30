@@ -394,6 +394,18 @@ export class DispatchHub {
     return this.#tunnelClient.session(deviceId);
   }
 
+  /** 改某台设备的统一名称（存中转并广播，所有设备看到同一个名字）；name 为空恢复设备自报的名字。 */
+  async renameDevice(deviceId: string, name: string): Promise<void> {
+    const link = this.#link;
+    if (!link) throw new Error(NOT_CONNECTED_ERROR);
+    const result = await link.request<{ deviceId?: unknown; name?: unknown }>("rename", { deviceId, name });
+    // 中转随后会广播 state；先就地更新，免得界面在广播到达前闪回旧名。
+    if (isRecord(result) && typeof result.name === "string") {
+      const next = result.name;
+      this.#devices = this.#devices.map((device) => (device.id === deviceId ? { ...device, name: next } : device));
+    }
+  }
+
   /** 向中转申请 STUN / TURN 凭据；自动绕过本机 Fake-IP 代理劫持解析真实国内 STUN 节点。 */
   async turnCredentials(): Promise<DispatchTurnResponse> {
     const link = this.#link;

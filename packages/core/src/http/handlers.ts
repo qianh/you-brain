@@ -107,11 +107,13 @@ import {
   DispatchSendBodySchema,
   DispatchStartThreadBodySchema,
   DispatchTrustDeviceBodySchema,
+  DispatchRenameDeviceBodySchema,
   ReferenceKindSchema,
   ReferenceMaterializeBodySchema,
   type ActionResponse,
   type ApiErrorBody,
   type DaemonChangeKind,
+  type DispatchDevicesResponse,
   type DispatchPolicyResponse,
   type GoogleLoginResult,
   type GoogleLogoutResult,
@@ -792,6 +794,14 @@ export async function handleApi(
       if (!port.trustDevice) notSupported();
       const body = DispatchTrustDeviceBodySchema.parse(await readJson(request));
       return json(await port.trustDevice(body));
+    });
+  }
+  if (path === "/api/dispatch/devices/rename") {
+    return method(request, "POST", async () => {
+      const port = dispatchPort(context);
+      if (!port.renameDevice) notSupported();
+      const body = DispatchRenameDeviceBodySchema.parse(await readJson(request));
+      return json(await port.renameDevice(body));
     });
   }
   if (path === "/api/dispatch/rd/save") {
@@ -2131,7 +2141,7 @@ export interface DispatchHttpPortOptions {
     DispatchHub,
     "devices" | "startThread" | "followup" | "outbox" | "getOutbox" | "read" | "dispatch" | "refreshHello"
   > &
-    Partial<Pick<DispatchHub, "turnCredentials" | "subscribeRemoteDesktopEvents">>;
+    Partial<Pick<DispatchHub, "turnCredentials" | "subscribeRemoteDesktopEvents" | "renameDevice">>;
   executor: Pick<DispatchExecutor, "policy" | "updatePolicy"> | null;
   deviceId: string;
   selfName(): string;
@@ -2167,23 +2177,30 @@ export function createDispatchHttpPort(options: DispatchHttpPortOptions): Dispat
     };
   }
 
+  async function devicesView(): Promise<DispatchDevicesResponse> {
+    const all = options.hub.devices();
+    const enrolled = await options.isEnrolled();
+    return {
+      self: { deviceId: options.deviceId, name: options.selfName() },
+      connected: options.isConnected(),
+      enrolled,
+      devices: all.map((device) => ({
+        id: device.id,
+        name: device.name,
+        online: device.online,
+        self: device.self,
+        enrolled: device.enrolled,
+        ...(device.dispatch ? { dispatch: device.dispatch } : {}),
+      })),
+    };
+  }
+
   return {
-    async devices() {
-      const all = options.hub.devices();
-      const enrolled = await options.isEnrolled();
-      return {
-        self: { deviceId: options.deviceId, name: options.selfName() },
-        connected: options.isConnected(),
-        enrolled,
-        devices: all.map((device) => ({
-          id: device.id,
-          name: device.name,
-          online: device.online,
-          self: device.self,
-          enrolled: device.enrolled,
-          ...(device.dispatch ? { dispatch: device.dispatch } : {}),
-        })),
-      };
+    devices: devicesView,
+    async renameDevice(body) {
+      if (!options.hub.renameDevice) notSupported();
+      await options.hub.renameDevice(body.deviceId, body.name);
+      return devicesView();
     },
     startThread(body) {
       return options.hub.startThread(body.to, {

@@ -25,7 +25,9 @@ class DeviceDisplayNameTest {
         val blankPeer = RelayDevice(id = "blank-alias", name = "Johns-MacBook-Pro-2.local")
         val vps = RelayDevice(id = "vps-1", name = "racknerd-828dca9")
 
-        assertEquals("我的主力手机", state.displayName(selfDev))
+        // 本机也以中转下发的统一名称为准（可能被其他设备改过）；中转没给名字时才用本机配置。
+        assertEquals("OldPhoneModel", state.displayName(selfDev))
+        assertEquals("我的主力手机", state.displayName(RelayDevice(id = "android-self", name = "")))
         assertFalse(state.hasCustomAlias("android-self"))
 
         assertEquals("主力 Air", state.displayName(macAir))

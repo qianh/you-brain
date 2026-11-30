@@ -77,6 +77,41 @@ class World {
 }
 
 describe("RelayCore", () => {
+  it("改名：已入网设备可给任一设备起统一名称，广播给所有设备，重连不覆盖，推送也用新名字", async () => {
+    const world = new World();
+    const mac = await world.connect("device-mac-0001", "qianhongdeMacBook-Pro", "enrolled");
+    const phone = await world.connect("device-phone-001", "Android", "enrolled");
+    const legacy = await world.connect("device-old-0003", "Old", "legacy");
+    await world.bind(mac);
+
+    // 未入网设备不能改名。
+    expect((await world.request(legacy, { op: "rename", deviceId: "device-mac-0001", name: "x" })).ok).toBe(false);
+    expect((await world.request(phone, { op: "rename", deviceId: "nope", name: "x" })).ok).toBe(false);
+
+    const res = await world.request(phone, { op: "rename", deviceId: "device-mac-0001", name: "  公司   MacBook  " });
+    expect(res).toMatchObject({ ok: true, result: { deviceId: "device-mac-0001", name: "公司 MacBook" } });
+    for (const socket of [mac, phone, legacy]) {
+      const state = socket.frames.filter((frame) => frame.t === "state").at(-1) as { devices: Array<{ id: string; name: string }> };
+      expect(state.devices.find((device) => device.id === "device-mac-0001")?.name).toBe("公司 MacBook");
+    }
+
+    // 设备重连时仍自报主机名，统一名称保持不变。
+    world.drop("device-mac-0001");
+    const again = await world.connect("device-mac-0001", "qianhongdeMacBook-Pro", "enrolled");
+    expect((await world.core.state()).devices.find((device) => device.id === "device-mac-0001")?.name).toBe("公司 MacBook");
+
+    await world.request(again, { op: "send", text: "⏳ a", push: true });
+    expect(world.sent().at(-1)?.text).toBe("💻 公司 MacBook\n⏳ a");
+    const pushed = await world.request(again, { op: "notify", kind: "t3", title: "做完了" });
+    expect(pushed.ok).toBe(true);
+    const list = (await world.request(phone, { op: "pushes" })).result as { items: Array<{ deviceName: string }> };
+    expect(list.items.at(-1)?.deviceName).toBe("公司 MacBook");
+
+    // 空名恢复设备自报的名字。
+    await world.request(again, { op: "rename", deviceId: "device-mac-0001", name: "" });
+    expect((await world.core.state()).devices.find((device) => device.id === "device-mac-0001")?.name).toBe("qianhongdeMacBook-Pro");
+  });
+
   it("绑定：设备申请绑定码，手机 /start 后只认这个私聊，状态广播给所有设备", async () => {
     const world = new World();
     const mac = await world.connect("device-mac-0001", "MacBook");

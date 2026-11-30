@@ -157,7 +157,8 @@ data class AppUiState(
     val navTarget: NavigationTarget? = null,
 ) {
     fun displayName(id: String, rawName: String): String {
-        if (id == deviceId && deviceName.isNotBlank()) return deviceName
+        // 中转下发的是所有设备统一的名称（任一设备都能改）；本机别名只在中转改名失败时兜底。
+        if (id == deviceId) return rawName.ifBlank { deviceName }
         return deviceAliases[id]?.takeIf { it.isNotBlank() } ?: rawName
     }
 
@@ -204,6 +205,7 @@ class UBrainRepository(context: Context) {
                 scope.launch {
                     pullMissedPushes()
                     refreshAgentOnConnect()
+                    migrateLocalAliases()
                 }
             } else if (state == ConnectionState.ERROR || state == ConnectionState.OFF) {
                 loadedMasterKey = null
@@ -455,20 +457,47 @@ class UBrainRepository(context: Context) {
     fun resolveDisplayName(id: String, rawName: String): String =
         _uiState.value.displayName(id, rawName)
 
+    /** 改名写到中转（所有设备统一）；中转不可用或不支持时，其他设备的名字退回只存本机。 */
     fun renameDevice(targetDeviceId: String, newName: String) {
+        val clean = newName
+            .replace(Regex("[\\u0000-\\u001f]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
         if (targetDeviceId == _uiState.value.deviceId) {
-            val clean = newName
-                .replace(Regex("[\\u0000-\\u001f]"), "")
-                .trim()
-                .ifEmpty { identityStore.defaultDeviceName() }
-                .take(40)
-            val updated = identityStore.updateEnrolledDeviceName(clean)
-            _uiState.update { it.copy(deviceName = clean) }
+            val selfName = clean.ifEmpty { identityStore.defaultDeviceName() }.take(40)
+            val updated = identityStore.updateEnrolledDeviceName(selfName)
+            _uiState.update { it.copy(deviceName = selfName) }
             if (updated != null) {
                 startConnection(updated.first, updated.second)
             }
+            // 本机若被别的设备改过统一名称，自报名字会被盖住，所以同时改中转里的统一名称。
+            scope.launch { renameOnRelay(targetDeviceId, selfName) }
         } else {
-            val next = appStore.setDeviceAlias(targetDeviceId, newName)
+            scope.launch {
+                val ok = renameOnRelay(targetDeviceId, clean)
+                val next = appStore.setDeviceAlias(targetDeviceId, if (ok) null else clean)
+                _uiState.update { it.copy(deviceAliases = next) }
+            }
+        }
+    }
+
+    private suspend fun renameOnRelay(targetDeviceId: String, name: String): Boolean =
+        runCatching {
+            relayClient.request(
+                "rename",
+                mapOf("deviceId" to JsonPrimitive(targetDeviceId), "name" to JsonPrimitive(name)),
+                timeoutMs = 10_000L,
+            )
+        }.isSuccess
+
+    /** 旧版只存在本机的设备别名：连上中转后逐个写成统一名称，成功的从本机清掉。 */
+    private suspend fun migrateLocalAliases() {
+        val selfId = _uiState.value.deviceId
+        for ((id, alias) in appStore.getDeviceAliases()) {
+            if (id == selfId || alias.isBlank()) continue
+            if (!renameOnRelay(id, alias)) continue
+            val next = appStore.setDeviceAlias(id, null)
             _uiState.update { it.copy(deviceAliases = next) }
         }
     }

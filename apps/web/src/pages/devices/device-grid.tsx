@@ -1,7 +1,7 @@
 import type { DispatchDeviceView } from "@you-brain/core/http/types.js";
 import type { DeviceRecord } from "@you-brain/protocol";
 
-import { Button } from "../../components/button.js";
+import { Button, IconButton } from "../../components/button.js";
 import { Card } from "../../components/card.js";
 import { Chip } from "../../components/chip.js";
 import { Icon } from "../../components/icons.js";
@@ -21,6 +21,8 @@ export interface RelayPeerTrustInfo {
   trustingIds: Readonly<Record<string, boolean>>;
   onTrust: (deviceId: string, name: string) => void;
   onHide: (peer: DispatchDeviceView) => void;
+  /** 有值表示本机已入网，可改中转里任一设备的统一名称。 */
+  onRename?: (deviceId: string, name: string) => void;
 }
 
 export function DeviceGrid({
@@ -54,17 +56,22 @@ export function DeviceGrid({
             relayPeer?.enrolled === true &&
             relayTrust.trustedIds !== null &&
             !trusted;
+          // 中转里的名字是所有设备统一的名称（可被改过），优先于云盘里设备自报的名字。
+          const name = relayPeer?.name || device.displayName;
+          const onRename = relayPeer && relayTrust?.onRename ? relayTrust.onRename : undefined;
           return (
             <DeviceCard
               key={device.deviceId}
               device={device}
+              name={name}
+              onRename={onRename ? () => onRename(device.deviceId, name) : undefined}
               local={local}
               main={device.deviceId === mainId}
               relayOnline={relayPeer?.online ?? null}
               trusted={trusted}
               showTrustBtn={showTrustBtn}
               trusting={relayTrust?.trustingIds[device.deviceId] === true}
-              onTrust={() => relayTrust?.onTrust(device.deviceId, device.displayName)}
+              onTrust={() => relayTrust?.onTrust(device.deviceId, name)}
               language={language}
               timeZone={timeZone}
               t={t}
@@ -88,6 +95,7 @@ export function DeviceGrid({
               trusting={relayTrust.trustingIds[peer.id] === true}
               onTrust={() => relayTrust.onTrust(peer.id, peer.name)}
               onHide={canHideRelayPeer(peer) ? () => relayTrust.onHide(peer) : undefined}
+              onRename={relayTrust.onRename ? () => relayTrust.onRename?.(peer.id, peer.name) : undefined}
               t={t}
             />
           );
@@ -125,6 +133,8 @@ function SkeletonCard() {
 
 function DeviceCard({
   device,
+  name,
+  onRename,
   local,
   main,
   relayOnline,
@@ -137,6 +147,8 @@ function DeviceCard({
   t,
 }: {
   device: DeviceRecord;
+  name: string;
+  onRename: (() => void) | undefined;
   local: boolean;
   main: boolean;
   relayOnline: boolean | null;
@@ -160,9 +172,10 @@ function DeviceCard({
         <DeviceTile kind={device.kind} />
         <div className="devices-card-copy">
           <div className="devices-card-title">
-            <span className="devices-card-name" title={device.displayName}>
-              {device.displayName}
+            <span className="devices-card-name" title={name}>
+              {name}
             </span>
+            {onRename ? <RenameButton onClick={onRename} t={t} /> : null}
             {local ? <Chip tone="accent">{t("thisDevice")}</Chip> : null}
             {main ? <Chip tone="success">{t("mainBadge")}</Chip> : null}
             {trusted ? <Chip tone="success">{t("dispatchDeviceTrusted")}</Chip> : null}
@@ -224,6 +237,7 @@ function RelayPeerCard({
   trusting,
   onTrust,
   onHide,
+  onRename,
   t,
 }: {
   peer: DispatchDeviceView;
@@ -232,6 +246,7 @@ function RelayPeerCard({
   trusting: boolean;
   onTrust: () => void;
   onHide: (() => void) | undefined;
+  onRename: (() => void) | undefined;
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
 }) {
   return (
@@ -243,6 +258,7 @@ function RelayPeerCard({
             <span className="devices-card-name" title={peer.name}>
               {peer.name}
             </span>
+            {onRename ? <RenameButton onClick={onRename} t={t} /> : null}
             {peer.self ? <Chip tone="accent">{t("thisDevice")}</Chip> : null}
             {trusted ? <Chip tone="success">{t("dispatchDeviceTrusted")}</Chip> : null}
             <Chip tone={peer.enrolled ? "success" : "neutral"}>
@@ -270,6 +286,14 @@ function RelayPeerCard({
         ) : null}
       </div>
     </Card>
+  );
+}
+
+function RenameButton({ onClick, t }: { onClick: () => void; t: (key: MessageKey) => string }) {
+  return (
+    <IconButton className="devices-card-rename" label={t("deviceRename")} onClick={onClick}>
+      <Icon name="pencil" size={13} />
+    </IconButton>
   );
 }
 

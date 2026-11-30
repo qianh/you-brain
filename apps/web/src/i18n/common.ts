@@ -451,6 +451,15 @@ export const zh = {
   kbdSelect: "选择",
   kbdOpen: "打开",
   kbdClose: "关闭",
+  deviceRename: "重命名",
+  deviceRenameHint: "双击重命名",
+  deviceRenameTitle: "重命名「{name}」",
+  deviceRenameDescription: "名称保存在中转，所有设备（含手机和推送）都显示同一个名字。留空恢复设备自己上报的名字。",
+  deviceRenameLabel: "设备名称",
+  deviceRenameSave: "保存",
+  deviceRenameOk: "已改名为「{name}」，所有设备同步生效",
+  deviceRenameFailed: "改名失败：{reason}",
+  deviceRenameUnsupported: "本机还没连上中转，暂时不能改名",
 } as const;
 
 export const en: { [K in keyof typeof zh]: string } = {
@@ -906,6 +915,15 @@ export const en: { [K in keyof typeof zh]: string } = {
   kbdSelect: "Select",
   kbdOpen: "Open",
   kbdClose: "Close",
+  deviceRename: "Rename",
+  deviceRenameHint: "Double-click to rename",
+  deviceRenameTitle: "Rename {name}",
+  deviceRenameDescription: "The name is stored on the relay, so every device (including phones and alerts) shows the same name. Leave empty to use the name the device reports.",
+  deviceRenameLabel: "Device name",
+  deviceRenameSave: "Save",
+  deviceRenameOk: "Renamed to {name} on all devices",
+  deviceRenameFailed: "Rename failed: {reason}",
+  deviceRenameUnsupported: "Not connected to the relay yet, so renaming isn’t available",
 };
 
 export type CommonKey = keyof typeof zh;

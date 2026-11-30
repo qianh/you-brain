@@ -1517,6 +1517,16 @@ export const DispatchTrustDeviceBodySchema = z
 
 export type DispatchTrustDeviceBody = z.infer<typeof DispatchTrustDeviceBodySchema>;
 
+/** 改设备的统一名称（存中转，所有设备看到同一个名字）；name 为空恢复设备自报的名字。 */
+export const DispatchRenameDeviceBodySchema = z
+  .object({
+    deviceId: z.string().trim().min(1).max(128),
+    name: z.string().trim().max(40),
+  })
+  .strict();
+
+export type DispatchRenameDeviceBody = z.infer<typeof DispatchRenameDeviceBodySchema>;
+
 export const DispatchPolicyPutBodySchema = z
   .object({
     enabled: z.boolean().optional(),
