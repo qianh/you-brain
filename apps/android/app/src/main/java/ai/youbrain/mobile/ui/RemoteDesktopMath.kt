@@ -5,9 +5,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class RdInputMode {
-    TOUCHPAD,
-    DIRECT,
+/** 双指手势判定：滚动或捏合缩放，一次手势内锁定后不再切换。 */
+enum class RdTwoFingerGesture {
+    UNDECIDED,
+    SCROLL,
+    ZOOM,
 }
 
 data class VideoBox(
@@ -52,7 +54,7 @@ object RemoteDesktopMath {
     }
 
     /**
-     * 直触模式：将屏幕触点（考虑容器中心缩放 `scale` 与平移 `panX`/`panY`）逆变换回远端桌面 `[0, 1]` 归一化坐标。
+     * 将屏幕触点（考虑容器中心缩放 `scale` 与平移 `panX`/`panY`）逆变换回远端桌面 `[0, 1]` 归一化坐标。
      */
     fun screenToNormalizedDirect(
         touchX: Float,
@@ -100,7 +102,7 @@ object RemoteDesktopMath {
     }
 
     /**
-     * 触控板模式：基于手指位移（dp）计算带平滑速度增益曲线的光标新位置。
+     * 触控板：基于手指位移（dp）计算带平滑速度增益曲线的光标新位置。
      * 慢速微移保持 1:1 精细像素定位，快速滑指自动加速横跨宽屏。
      */
     fun applyTrackpadDelta(
@@ -133,6 +135,39 @@ object RemoteDesktopMath {
         val maxX = containerWidth * (scale - 1f) * 0.5f
         val maxY = containerHeight * (scale - 1f) * 0.5f
         return panX.coerceIn(-maxX, maxX) to panY.coerceIn(-maxY, maxY)
+    }
+
+    /**
+     * 放大后让视口跟随光标：光标进入边缘留白区时平移画面，保证光标始终可见。
+     */
+    fun followCursorPan(
+        cursor: NormPoint,
+        containerWidth: Float,
+        containerHeight: Float,
+        box: VideoBox,
+        scale: Float,
+        panX: Float,
+        panY: Float,
+        marginFraction: Float = 0.1f,
+    ): Pair<Float, Float> {
+        if (scale <= 1.001f) return 0f to 0f
+        val (sx, sy) = normalizedToScreen(cursor.x, cursor.y, containerWidth, containerHeight, box, scale, panX, panY)
+        val mx = containerWidth * marginFraction
+        val my = containerHeight * marginFraction
+        var nextX = panX
+        var nextY = panY
+        if (sx < mx) nextX += mx - sx else if (sx > containerWidth - mx) nextX -= sx - (containerWidth - mx)
+        if (sy < my) nextY += my - sy else if (sy > containerHeight - my) nextY -= sy - (containerHeight - my)
+        return clampPan(nextX, nextY, containerWidth, containerHeight, scale)
+    }
+
+    /**
+     * 双指手势分类：两指间距变化超过阈值且大于重心位移判为捏合缩放，重心位移先超过阈值判为滚动。
+     */
+    fun classifyTwoFinger(spanDeltaPx: Float, panDistancePx: Float, slopPx: Float): RdTwoFingerGesture = when {
+        spanDeltaPx > slopPx * 1.5f && spanDeltaPx > panDistancePx -> RdTwoFingerGesture.ZOOM
+        panDistancePx > slopPx -> RdTwoFingerGesture.SCROLL
+        else -> RdTwoFingerGesture.UNDECIDED
     }
 
     /**

@@ -633,7 +633,7 @@ fun T3DeckScreen(
                                 color = c.label,
                             )
                             Text(
-                                text = "该设备已开启 60fps 桌面画面协同（未开启 T3 网页查看）。点击下方按钮进入触控板 / 直触双模式全屏桌面。",
+                                text = "该设备已开启 60fps 桌面画面协同（未开启 T3 网页查看）。点击下方按钮进入全屏桌面，手势与 Mac 触控板一致。",
                                 fontSize = 13.5.sp,
                                 lineHeight = 19.sp,
                                 color = c.secondaryLabel,

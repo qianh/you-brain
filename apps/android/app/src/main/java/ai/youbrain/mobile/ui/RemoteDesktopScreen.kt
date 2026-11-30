@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
@@ -130,6 +131,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -262,7 +264,6 @@ fun RemoteDesktopScreen(
     val json = remember { Json { ignoreUnknownKeys = true; encodeDefaults = true } }
 
     var status by remember { mutableStateOf<MobileRdStatus>(MobileRdStatus.Connecting()) }
-    var inputMode by remember { mutableStateOf(RdInputMode.TOUCHPAD) }
     var quality by remember { mutableStateOf("hd") }
     var displays by remember { mutableStateOf<List<RdDisplayInfo>>(emptyList()) }
     var activeDisplayId by remember { mutableIntStateOf(0) }
@@ -1071,15 +1072,10 @@ fun RemoteDesktopScreen(
     }
 
     // 最新状态引用，供长生命周期 pointerInput 协程零重组读取
-    val latestMode by rememberUpdatedState(inputMode)
     val latestStatus by rememberUpdatedState(status)
     val latestVideoBox by rememberUpdatedState(videoBox)
     val latestStageW by rememberUpdatedState(stageWidthPx)
     val latestStageH by rememberUpdatedState(stageHeightPx)
-    val latestScale by rememberUpdatedState(scale)
-    val latestPanX by rememberUpdatedState(panX)
-    val latestPanY by rememberUpdatedState(panY)
-    val latestCursor by rememberUpdatedState(cursor)
     val latestDragLocked by rememberUpdatedState(dragLocked)
     val latestVideoRatio by rememberUpdatedState(
         if (videoHeight > 0) videoWidth.toFloat() / videoHeight.toFloat() else 16f / 9f,
@@ -1099,9 +1095,13 @@ fun RemoteDesktopScreen(
                     stageHeightPx = sz.height.toFloat().coerceAtLeast(1f)
                 }
                 .pointerInput(Unit) {
+                    // 统一的 Mac 触控板手势：
+                    // 单指滑动移光标、轻点左键、双击双击、长按=按下左键（接着移动即拖拽）、轻点后再按住滑动也是拖拽；
+                    // 双指滑动滚动、双指轻点右键、双指捏合缩放画面（缩放时同时跟随双指平移），放大后画面自动跟随光标。
+                    // scale/panX/panY/cursor 是 remember 的状态对象，这里直接读取以拿到同一手势内刚写入的最新值。
                     val touchSlopPx = viewConfiguration.touchSlop
+                    val longPressMs = 450L
                     var lastSingleTapUpTime = 0L
-                    var lastSingleTapNorm = NormPoint(0.5f, 0.5f)
                     var lastFastSendMs = 0L
 
                     fun throttledMove(pt: NormPoint, force: Boolean = false) {
@@ -1112,117 +1112,128 @@ fun RemoteDesktopScreen(
                         }
                     }
 
+                    fun followCursor(pt: NormPoint) {
+                        if (scale <= 1.001f) return
+                        val (fx, fy) = RemoteDesktopMath.followCursorPan(
+                            cursor = pt,
+                            containerWidth = latestStageW,
+                            containerHeight = latestStageH,
+                            box = latestVideoBox,
+                            scale = scale,
+                            panX = panX,
+                            panY = panY,
+                        )
+                        panX = fx
+                        panY = fy
+                    }
+
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         firstDown.consume()
                         if (latestStatus != MobileRdStatus.Ready) return@awaitEachGesture
 
                         val downTime = SystemClock.uptimeMillis()
-                        val modeAtStart = latestMode
                         val isDoubleTapCandidate = (downTime - lastSingleTapUpTime) <= 280L
 
                         var maxPointersSeen = 1
                         var movedPastSlop = false
                         var dragStarted = false
-                        var rightClickFiredOnHold = false
                         var totalMovePx = 0f
+                        var twoFinger = RdTwoFingerGesture.UNDECIDED
+                        var twoPanPx = 0f
+                        var startSpan = -1f
 
-                        // 触控板模式下：若开启了拖拽锁，或双击后不抬手继续滑，立即按住左键拖拽
-                        val touchpadHoldDrag = modeAtStart == RdInputMode.TOUCHPAD &&
-                            (latestDragLocked || isDoubleTapCandidate)
-                        if (modeAtStart == RdInputMode.TOUCHPAD && latestDragLocked) {
+                        fun pressLeft(feedback: HapticFeedbackType) {
                             dragStarted = true
                             pointerDownVisual = true
-                            sendMouseButton(true, latestCursor, 0, 1)
+                            haptic.performHapticFeedback(feedback)
+                            sendMouseButton(true, cursor, 0, 1)
                         }
 
-                        val startDirectNorm = RemoteDesktopMath.screenToNormalizedDirect(
-                            touchX = firstDown.position.x,
-                            touchY = firstDown.position.y,
-                            containerWidth = latestStageW,
-                            containerHeight = latestStageH,
-                            box = latestVideoBox,
-                            scale = latestScale,
-                            panX = latestPanX,
-                            panY = latestPanY,
-                        )
+                        // 拖拽锁开启时，每次按下都直接按住左键
+                        if (latestDragLocked) {
+                            dragStarted = true
+                            pointerDownVisual = true
+                            sendMouseButton(true, cursor, 0, 1)
+                        }
 
                         while (true) {
-                            val event = withTimeoutOrNull(420L) { awaitPointerEvent() }
+                            val holdPending = !movedPastSlop && maxPointersSeen == 1 && !dragStarted
+                            val event = if (holdPending) {
+                                val left = longPressMs - (SystemClock.uptimeMillis() - downTime)
+                                if (left > 0) withTimeoutOrNull(left) { awaitPointerEvent() } else null
+                            } else {
+                                awaitPointerEvent()
+                            }
                             if (event == null) {
-                                // 手指静止满 420ms 且未移动、单指：在直触模式下触发右键点击！
-                                if (!movedPastSlop && maxPointersSeen == 1 && !rightClickFiredOnHold &&
-                                    modeAtStart == RdInputMode.DIRECT
-                                ) {
-                                    rightClickFiredOnHold = true
-                                    cursor = startDirectNorm
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sendMouseButton(true, startDirectNorm, 2, 1)
-                                    sendMouseButton(false, startDirectNorm, 2, 1)
-                                }
+                                // 单指按住不动：相当于按下触控板，按住左键，之后移动即拖拽，抬手即松开
+                                pressLeft(HapticFeedbackType.LongPress)
                                 continue
                             }
 
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) {
-                                // 所有手指抬起
-                                break
-                            }
-
-                            if (pressed.size > maxPointersSeen) {
-                                maxPointersSeen = pressed.size
-                            }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size > maxPointersSeen) maxPointersSeen = pressed.size
 
                             if (pressed.size >= 2) {
-                                // 若刚从单指切双指且之前误开了拖拽，先释放左键
+                                // 单指转双指时，若之前已按住左键（非拖拽锁），先松开
                                 if (dragStarted && !latestDragLocked) {
                                     dragStarted = false
                                     pointerDownVisual = false
-                                    sendMouseButton(false, latestCursor, 0, 1)
+                                    sendMouseButton(false, cursor, 0, 1)
                                 }
 
                                 val pan = event.calculatePan()
                                 val zoomChange = event.calculateZoom()
+                                val span = event.calculateCentroidSize(useCurrent = true)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                if (startSpan < 0f) startSpan = span
+                                twoPanPx += hypot(pan.x, pan.y)
 
-                                if (pan != Offset.Zero) {
-                                    totalMovePx += hypot(pan.x, pan.y)
-                                    if (totalMovePx > touchSlopPx) movedPastSlop = true
+                                if (twoFinger == RdTwoFingerGesture.UNDECIDED) {
+                                    twoFinger = RemoteDesktopMath.classifyTwoFinger(
+                                        spanDeltaPx = abs(span - startSpan),
+                                        panDistancePx = twoPanPx,
+                                        slopPx = touchSlopPx,
+                                    )
+                                    if (twoFinger != RdTwoFingerGesture.UNDECIDED) movedPastSlop = true
                                 }
 
-                                if (modeAtStart == RdInputMode.TOUCHPAD) {
-                                    // 触控板双指滑动 → macOS 原生平滑滚轮
-                                    if (movedPastSlop) {
+                                when (twoFinger) {
+                                    RdTwoFingerGesture.SCROLL -> {
+                                        // 双指滑动 → macOS 原生平滑滚轮
                                         val dxDp = with(density) { pan.x.toDp().value }
                                         val dyDp = with(density) { pan.y.toDp().value }
                                         val (sx, sy) = RemoteDesktopMath.toMacScrollPixels(dxDp, dyDp)
-                                        sendFastWheel(latestCursor, sx, sy)
+                                        if (sx != 0 || sy != 0) sendFastWheel(cursor, sx, sy)
                                     }
-                                } else {
-                                    // 直触模式双指捏合缩放 + 双指平移视口
-                                    val nextScale = (latestScale * zoomChange).coerceIn(1f, 4f)
-                                    val centroid = event.calculateCentroid(useCurrent = true)
-                                    val cx = latestStageW * 0.5f
-                                    val cy = latestStageH * 0.5f
-                                    val ratio = if (latestScale > 0f) nextScale / latestScale else 1f
-                                    val rawPanX = (latestPanX - (centroid.x - cx)) * ratio + (centroid.x - cx) + pan.x
-                                    val rawPanY = (latestPanY - (centroid.y - cy)) * ratio + (centroid.y - cy) + pan.y
-                                    val (clampedX, clampedY) = RemoteDesktopMath.clampPan(
-                                        rawPanX,
-                                        rawPanY,
-                                        latestStageW,
-                                        latestStageH,
-                                        nextScale,
-                                    )
-                                    scale = nextScale
-                                    panX = clampedX
-                                    panY = clampedY
-                                    movedPastSlop = true
+                                    RdTwoFingerGesture.ZOOM -> {
+                                        // 双指捏合缩放画面，围绕双指重心缩放并跟随双指平移
+                                        val oldScale = scale
+                                        val nextScale = (oldScale * zoomChange).coerceIn(1f, 4f)
+                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        val cx = latestStageW * 0.5f
+                                        val cy = latestStageH * 0.5f
+                                        val ratio = if (oldScale > 0f) nextScale / oldScale else 1f
+                                        val rawPanX = (panX - (centroid.x - cx)) * ratio + (centroid.x - cx) + pan.x
+                                        val rawPanY = (panY - (centroid.y - cy)) * ratio + (centroid.y - cy) + pan.y
+                                        val (clampedX, clampedY) = RemoteDesktopMath.clampPan(
+                                            rawPanX,
+                                            rawPanY,
+                                            latestStageW,
+                                            latestStageH,
+                                            nextScale,
+                                        )
+                                        scale = nextScale
+                                        panX = clampedX
+                                        panY = clampedY
+                                    }
+                                    RdTwoFingerGesture.UNDECIDED -> Unit
                                 }
                                 continue
                             }
 
-                            // 单指移动（且整段手势未曾出现过多指）
+                            // 单指移动（且整段手势未曾出现过多指）：相对移动光标
                             if (maxPointersSeen == 1) {
                                 val change = pressed.first()
                                 val delta = change.position - change.previousPosition
@@ -1231,47 +1242,27 @@ fun RemoteDesktopScreen(
                                     totalMovePx += hypot(delta.x, delta.y)
                                     if (!movedPastSlop && totalMovePx > touchSlopPx) {
                                         movedPastSlop = true
-                                        if (modeAtStart == RdInputMode.TOUCHPAD && touchpadHoldDrag && !dragStarted) {
-                                            dragStarted = true
-                                            pointerDownVisual = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            sendMouseButton(true, latestCursor, 0, 1)
-                                        } else if (modeAtStart == RdInputMode.DIRECT && !rightClickFiredOnHold && !dragStarted) {
-                                            dragStarted = true
-                                            pointerDownVisual = true
-                                            cursor = startDirectNorm
-                                            sendMouseButton(true, startDirectNorm, 0, 1)
+                                        // 轻点后立即再按住滑动 → 拖拽
+                                        if (isDoubleTapCandidate && !dragStarted) {
+                                            pressLeft(HapticFeedbackType.TextHandleMove)
                                         }
                                     }
 
-                                    if (movedPastSlop && !rightClickFiredOnHold) {
-                                        if (modeAtStart == RdInputMode.TOUCHPAD) {
-                                            val dxDp = with(density) { delta.x.toDp().value }
-                                            val dyDp = with(density) { delta.y.toDp().value }
-                                            val refWidthDp = with(density) { latestStageW.toDp().value }
-                                            val next = RemoteDesktopMath.applyTrackpadDelta(
-                                                current = latestCursor,
-                                                deltaXDp = dxDp,
-                                                deltaYDp = dyDp,
-                                                referenceWidthDp = refWidthDp * 0.72f,
-                                                aspectRatio = latestVideoRatio,
-                                            )
-                                            cursor = next
-                                            throttledMove(next)
-                                        } else {
-                                            val pt = RemoteDesktopMath.screenToNormalizedDirect(
-                                                touchX = change.position.x,
-                                                touchY = change.position.y,
-                                                containerWidth = latestStageW,
-                                                containerHeight = latestStageH,
-                                                box = latestVideoBox,
-                                                scale = latestScale,
-                                                panX = latestPanX,
-                                                panY = latestPanY,
-                                            )
-                                            cursor = pt
-                                            throttledMove(pt)
-                                        }
+                                    if (movedPastSlop) {
+                                        val dxDp = with(density) { delta.x.toDp().value }
+                                        val dyDp = with(density) { delta.y.toDp().value }
+                                        val refWidthDp = with(density) { latestStageW.toDp().value }
+                                        // 放大后按可见区域换算，光标移动更精细
+                                        val next = RemoteDesktopMath.applyTrackpadDelta(
+                                            current = cursor,
+                                            deltaXDp = dxDp,
+                                            deltaYDp = dyDp,
+                                            referenceWidthDp = refWidthDp * 0.72f * scale,
+                                            aspectRatio = latestVideoRatio,
+                                        )
+                                        cursor = next
+                                        throttledMove(next)
+                                        followCursor(next)
                                     }
                                 }
                             }
@@ -1281,35 +1272,26 @@ fun RemoteDesktopScreen(
                         val upTime = SystemClock.uptimeMillis()
                         if (dragStarted) {
                             pointerDownVisual = false
-                            val endPt = latestCursor
+                            val endPt = cursor
                             throttledMove(endPt, force = true)
                             sendMouseButton(false, endPt, 0, 1)
                             lastSingleTapUpTime = 0L
-                        } else if (!movedPastSlop && !rightClickFiredOnHold && (upTime - downTime) < 420L) {
+                        } else if (!movedPastSlop && (upTime - downTime) < longPressMs) {
                             if (maxPointersSeen == 2) {
                                 // 双指轻点 → 右键单击
-                                val pt = latestCursor
+                                val pt = cursor
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 sendMouseButton(true, pt, 2, 1)
                                 sendMouseButton(false, pt, 2, 1)
                                 lastSingleTapUpTime = 0L
                             } else if (maxPointersSeen == 1) {
-                                val tapPt = if (modeAtStart == RdInputMode.TOUCHPAD) {
-                                    latestCursor
-                                } else {
-                                    cursor = startDirectNorm
-                                    startDirectNorm
-                                }
-                                val nearPrev = hypot(
-                                    tapPt.x - lastSingleTapNorm.x,
-                                    tapPt.y - lastSingleTapNorm.y,
-                                ) < 0.04f
-                                val clicks = if (isDoubleTapCandidate && nearPrev) 2 else 1
+                                // 单指轻点 → 在光标处左键；紧接着第二次轻点 → 双击
+                                val tapPt = cursor
+                                val clicks = if (isDoubleTapCandidate) 2 else 1
                                 sendFastMove(tapPt)
                                 sendMouseButton(true, tapPt, 0, clicks)
                                 sendMouseButton(false, tapPt, 0, clicks)
                                 lastSingleTapUpTime = if (clicks == 1) upTime else 0L
-                                lastSingleTapNorm = tapPt
                             }
                         }
                     }
@@ -1331,9 +1313,9 @@ fun RemoteDesktopScreen(
                 )
             }
 
-            // 远端光标：有形状时按远端真实形状绘制（两种模式都画），否则触控板模式画默认箭头
+            // 远端光标：有形状时按远端真实形状绘制，否则画默认箭头
             val shape = cursorShape
-            if (status == MobileRdStatus.Ready && (shape != null || inputMode == RdInputMode.TOUCHPAD)) {
+            if (status == MobileRdStatus.Ready) {
                 val (cx, cy) = RemoteDesktopMath.normalizedToScreen(
                     normX = cursor.x,
                     normY = cursor.y,
@@ -1511,26 +1493,6 @@ fun RemoteDesktopScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-
-                    // 双模式切换：触控板 / 直触
-                    HudChip(
-                        text = "触控板",
-                        active = inputMode == RdInputMode.TOUCHPAD,
-                        onClick = {
-                            inputMode = RdInputMode.TOUCHPAD
-                            scale = 1f
-                            panX = 0f
-                            panY = 0f
-                        },
-                    )
-                    HudChip(
-                        text = "直触",
-                        active = inputMode == RdInputMode.DIRECT,
-                        onClick = {
-                            inputMode = RdInputMode.DIRECT
-                            dragLocked = false
-                        },
                     )
 
                     if (scale > 1.02f) {
@@ -1794,20 +1756,18 @@ fun RemoteDesktopScreen(
                         }
                     }
 
-                    if (inputMode == RdInputMode.TOUCHPAD) {
-                        HudChip(
-                            text = "拖拽锁",
-                            active = dragLocked,
-                            onClick = {
-                                val next = !dragLocked
-                                dragLocked = next
-                                if (!next && pointerDownVisual) {
-                                    pointerDownVisual = false
-                                    sendMouseButton(false, cursor, 0, 1)
-                                }
-                            },
-                        )
-                    }
+                    HudChip(
+                        text = "拖拽锁",
+                        active = dragLocked,
+                        onClick = {
+                            val next = !dragLocked
+                            dragLocked = next
+                            if (!next && pointerDownVisual) {
+                                pointerDownVisual = false
+                                sendMouseButton(false, cursor, 0, 1)
+                            }
+                        },
+                    )
 
                     HudChip(
                         text = "右键",
