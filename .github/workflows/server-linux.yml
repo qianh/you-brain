@@ -35,8 +35,7 @@ jobs:
       - name: Build the web UI
         run: bun run --cwd apps/web build
 
-      # 官方 OAuth 凭据走仓库 Secret，与桌面端构建一致；缺省时产物不含内置凭据，
-      # 服务器上只能用 --oauth custom 自带凭据。
+      # 官方 OAuth 凭据优先取仓库 Secret；未配置时用仓库里的 config/official-oauth.env。
       - name: Build the server bundle
         env:
           YOU_BRAIN_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.YOU_BRAIN_GOOGLE_OAUTH_CLIENT_ID }}

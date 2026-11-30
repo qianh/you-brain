@@ -158,8 +158,14 @@ console.log(
   }),
 );
 
+/** 本机 `~/.config/you-brain/release.env` 优先，仓库里的 `config/official-oauth.env` 兜底，新克隆的仓库也能直接构建出可登录的包。 */
 async function readReleaseEnv(): Promise<Record<string, string>> {
-  const path = join(homedir(), ".config", "you-brain", "release.env");
+  const committed = await readEnvFile(join(root, "config", "official-oauth.env"));
+  const local = await readEnvFile(join(homedir(), ".config", "you-brain", "release.env"));
+  return { ...committed, ...local };
+}
+
+async function readEnvFile(path: string): Promise<Record<string, string>> {
   try {
     return parseReleaseEnv(await readFile(path, "utf8"));
   } catch (error) {
