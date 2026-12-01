@@ -3,7 +3,9 @@ import type { SharedConfig } from "@you-brain/protocol";
 import { Card } from "../../components/card.js";
 import { Icon } from "../../components/icons.js";
 import { Segmented } from "../../components/segmented.js";
+import { Toggle } from "../../components/toggle.js";
 import { useDaemon } from "../../daemon-context.js";
+import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js";
 import { useTheme, type ThemeChoice } from "../../theme-context.js";
 import { SettingRow } from "./setting-row.js";
 
@@ -23,6 +25,9 @@ export function AppearanceSection({
 }) {
   const { t, language } = useDaemon();
   const { choice, setChoice } = useTheme();
+  const enabledViews = useEnabledDeckViews();
+  const dshEnabled = enabledViews.some((item) => item.value === "dsh");
+  const museEnabled = enabledViews.some((item) => item.value === "muse");
 
   const moveTheme = (delta: number): void => {
     const index = THEMES.indexOf(choice);
@@ -85,6 +90,15 @@ export function AppearanceSection({
               if (next !== language) void onAppearance({ language: next });
             }}
           />
+        </SettingRow>
+      </Card>
+      <Card>
+        <div className="settings-block-label">{t("deckViewsLabel")}</div>
+        <SettingRow title={t("deckDshEnabled")} hint={t("deckDshEnabledHint")} control="toggle">
+          <Toggle checked={dshEnabled} label={t("deckDshEnabled")} onChange={(next) => setDeckViewEnabled("dsh", next)} />
+        </SettingRow>
+        <SettingRow title={t("deckMuseEnabled")} hint={t("deckMuseEnabledHint")} control="toggle">
+          <Toggle checked={museEnabled} label={t("deckMuseEnabled")} onChange={(next) => setDeckViewEnabled("muse", next)} />
         </SettingRow>
       </Card>
     </div>

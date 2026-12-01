@@ -20,7 +20,7 @@ import { devOverlayAllowed } from "./lib/dev-overlay.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
-import { MEMORY_NAV, MEMORY_TAB_KEY, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
+import { MEMORY_TAB_KEY, isMemoryPath, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
 import { modLabel, shortcutMod } from "./lib/shortcuts.js";
 import { isUnreachableError } from "./pages/status/logic.js";
 import { useRoute } from "./router.js";
@@ -29,7 +29,6 @@ import type { MessageKey } from "./i18n/messages.js";
 const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
   { key: "navDeck", href: "/deck", icon: "command" },
   { key: "navTasks", href: "/todos", icon: "check-circle" },
-  { key: "navMemory", href: MEMORY_NAV, icon: "book" },
   { key: "navKnowledge", href: "/knowledge", icon: "book-open" },
 ];
 
@@ -83,7 +82,8 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (palette) warmSearch(client);
   }, [palette, client]);
-  const settings = location.pathname === "/settings";
+  // 记忆放进了设置，在今日 / 话题册页面时设置按钮也算当前页。
+  const settings = location.pathname === "/settings" || isMemoryPath(location.pathname);
   const knowledge = location.pathname === "/knowledge";
   const deck = location.pathname === "/deck";
   const overlayTitlebar = typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);

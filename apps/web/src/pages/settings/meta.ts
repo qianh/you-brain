@@ -10,6 +10,7 @@ export interface SettingsNavItem {
 }
 
 export const SETTINGS_NAV: readonly SettingsNavItem[] = [
+  { id: "memory", label: "navMemory", hint: "memorySettingsHint", icon: "book" },
   { id: "account", label: "navAccountDevices", hint: "accountDevicesHint", icon: "user" },
   { id: "model", label: "groupModel", hint: "modelHint", icon: "cpu" },
   { id: "capture", label: "navCapture", hint: "captureMemoryHint", icon: "inbox" },

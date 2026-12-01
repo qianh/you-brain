@@ -7,7 +7,8 @@ import { Page, PageHeader } from "../components/page.js";
 import { SkeletonRow } from "../components/skeleton.js";
 import { useDelayed } from "../components/use-delayed.js";
 import { useDaemon } from "../daemon-context.js";
-import { settingsHref, type SettingsSection } from "../lib/route.js";
+import { prefs } from "../lib/prefs.js";
+import { MEMORY_TAB_KEY, settingsSectionTarget, type SettingsSection } from "../lib/route.js";
 import { useRoute } from "../router.js";
 import { PortraitPage } from "./portrait.js";
 import { AccountSection } from "./settings/account.js";
@@ -51,7 +52,9 @@ export function SettingsPage() {
   }, [dirty, save]);
 
   const openSection = (next: SettingsSection): void => {
-    navigate(settingsHref(next));
+    let stored: string | null = null;
+    try { stored = prefs.getItem(MEMORY_TAB_KEY); } catch { /* 读不到就按没记过。 */ }
+    navigate(settingsSectionTarget(next, stored));
   };
 
   const confirmLeave = (): void => {
