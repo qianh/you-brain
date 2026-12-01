@@ -87,7 +87,7 @@ describe("T3 TODO automation MCP adapter", () => {
     expect(t3.uploads).toHaveLength(0);
     t3.state.uploadUrl = "/signed-upload";
     t3.state.uploadStatus = 500;
-    await expect(client.start(input)).rejects.toThrow("TODO 图片未能上传到 T3");
+    await expect(client.start(input)).rejects.toThrow("TODO 附件未能上传到 T3");
     expect(launches()).toHaveLength(0);
   });
 
