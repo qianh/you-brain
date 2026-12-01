@@ -1,5 +1,5 @@
 import { LlmAbortError, isLlmAbortError, isLlmRequestError } from "../llm/errors.js";
-import type { LlmBackend } from "../llm/types.js";
+import type { LlmBackend, LlmCompleteRequest } from "../llm/types.js";
 import { extractJson } from "../refine/parse.js";
 
 export const DEFAULT_TRANSPORT_RETRY_DELAYS_MS = [2_000, 5_000] as const;
@@ -11,6 +11,8 @@ export interface CompleteJsonWithRetryOptions {
   retryDelaysMs?: readonly number[];
   /** Optional wrapper for the final error thrown when retries are exhausted. */
   wrapError?: (detail: string) => Error;
+  /** Passed through to every call: streaming, its timeouts and the reasoning effort. */
+  request?: Pick<LlmCompleteRequest, "stream" | "firstChunkTimeoutMs" | "idleTimeoutMs" | "reasoningEffort">;
 }
 
 function isTransportRetryable(error: unknown): boolean {
@@ -81,6 +83,7 @@ export async function completeJsonWithRetry<T>(
         system: prompt.system,
         user,
         jsonSchema,
+        ...options?.request,
         ...(signal === undefined ? {} : { signal }),
       });
       return parse(extractJson(raw));

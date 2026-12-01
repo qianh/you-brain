@@ -17,24 +17,31 @@ export function ConclusionList({
   conclusions,
   sessions,
   busy,
+  superseded,
   onAdd,
 }: {
   topicId: string;
   conclusions: readonly ConclusionView[];
   sessions: readonly TopicSessionLink[];
   busy: boolean;
+  /** Conclusion ids the topic page found replaced by later ones; hidden until asked for. */
+  superseded?: ReadonlySet<string>;
   onAdd: (text: string, sessionKey: string) => Promise<boolean>;
 }) {
   const { t, language, timeZone } = useDaemon();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [sessionKey, setSessionKey] = useState(sessions[0]?.sessionKey ?? "");
-  const sorted = sortConclusions(conclusions);
+  const [showSuperseded, setShowSuperseded] = useState(false);
+  const all = sortConclusions(conclusions);
+  const supersededCount = superseded ? all.filter((item) => superseded.has(item.conclusionId)).length : 0;
+  const sorted = showSuperseded || !superseded ? all : all.filter((item) => !superseded.has(item.conclusionId));
   const chord = modLabel(shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform));
 
   useEffect(() => {
     setOpen(false);
     setText("");
+    setShowSuperseded(false);
   }, [topicId]);
 
   useEffect(() => {
@@ -66,15 +73,23 @@ export function ConclusionList({
       {sorted.length > 0 ? (
         <ol className="topics-timeline">
           {sorted.map((item) => (
-            <li key={item.conclusionId} className="topics-conclusion">
+            <li key={item.conclusionId} className={`topics-conclusion${superseded?.has(item.conclusionId) ? " is-superseded" : ""}`}>
               <i className="topics-conclusion-dot" aria-hidden="true" />
-              <p>{item.text}</p>
+              <p>
+                {superseded?.has(item.conclusionId) ? <span className="topics-superseded-tag">{t("supersededTag")}</span> : null}
+                {item.text}
+              </p>
               <time dateTime={item.ts} title={formatDateTime(item.ts, language, timeZone)}>
                 {formatDateTime(item.ts, language, timeZone)}
               </time>
             </li>
           ))}
         </ol>
+      ) : null}
+      {supersededCount > 0 ? (
+        <Button size="sm" variant="ghost" aria-expanded={showSuperseded} onClick={() => setShowSuperseded((value) => !value)}>
+          {showSuperseded ? t("supersededHide") : t("supersededShow", { count: supersededCount })}
+        </Button>
       ) : null}
       {sessions.length === 0 ? <p className="topics-note">{t("conclusionNeedSession")}</p> : null}
       {open && sessions.length > 0 ? (

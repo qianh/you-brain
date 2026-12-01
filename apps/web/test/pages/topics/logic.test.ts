@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  topicPageBody,
   applyListPatch,
   findTopic,
   highlightId,
@@ -182,5 +183,29 @@ describe("joinMeta and toastQuote", () => {
     expect(toastQuote("短句")).toBe("短句");
     expect(toastQuote("  a   b  ")).toBe("a b");
     expect(toastQuote("x".repeat(40))).toBe(`${"x".repeat(36)}…`);
+  });
+});
+
+describe("topicPageBody", () => {
+  test("去掉程序加的标题、说明和开放待办，去掉依据编号", () => {
+    const page = [
+      "# 法务合同系统",
+      "",
+      "> 话题页 · 更新 2026-12-01 · 依据 2 条结论",
+      "",
+      "## 一句话",
+      "合同比对。",
+      "",
+      "## 当前口径",
+      "- 报告用左右对照 [c2][c5]",
+      "",
+      "## 开放待办",
+      "- 补测试（2026-12-01）",
+    ].join("\n");
+    expect(topicPageBody(page)).toBe("## 一句话\n合同比对。\n\n## 当前口径\n- 报告用左右对照");
+  });
+
+  test("没有小节时为空", () => {
+    expect(topicPageBody("# 标题\n\n只有说明")).toBe("");
   });
 });

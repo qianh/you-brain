@@ -19,6 +19,9 @@ const TOOLS = [
   "get_topics",
   "hub_status",
   "list_devices",
+  "memory_correct",
+  "memory_remember",
+  "memory_search",
   "search_notion",
   "search_references",
   "search_sessions",
@@ -316,6 +319,17 @@ describe("MCP tool handlers", () => {
       todosTotal: 36,
       sessionsTotal: 0,
     });
+
+    runtime.topicPage = async (id) =>
+      id === "t-1" ? { markdown: "# 大话题\n\n## 当前口径\n- 用左右对照 [c2]\n", day: "2026-12-01", superseded: ["c-24", "c-23"] } : null;
+    const paged = await handlers.get_topic({ topic_id: "t-1" });
+    expect(paged.structuredContent).toMatchObject({ page: expect.stringContaining("## 当前口径"), pageDay: "2026-12-01" });
+    const shown = (paged.structuredContent.conclusions as Array<{ conclusionId: string }>).map((item) => item.conclusionId);
+    expect(shown).not.toContain("c-24");
+    expect(shown[0]).toBe("c-22");
+    expect(paged.structuredContent.counts).toMatchObject({ conclusionsTotal: 25, supersededHidden: 2 });
+    const history = await handlers.get_topic({ topic_id: "t-1", include_superseded: true });
+    expect((history.structuredContent.conclusions as Array<{ conclusionId: string }>)[0]?.conclusionId).toBe("c-24");
   });
 });
 

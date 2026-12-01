@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "enum": [
+        "auto",
+        "user"
+      ],
+      "type": "string"
+    },
+    "memoryId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 300,
+      "type": "string"
+    }
+  },
+  "required": [
+    "memoryId",
+    "reason",
+    "actor"
+  ],
+  "type": "object"
+}

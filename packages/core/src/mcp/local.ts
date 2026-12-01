@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { conversationKey } from "@you-brain/protocol";
@@ -15,6 +15,11 @@ import {
   readNotionRecentPages,
 } from "../notion/service.js";
 import { NotionIndex } from "../notion/store.js";
+import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems, markSupersededFrom } from "../memory/index.js";
+import { readTopicPage, topicPagesSuperseded } from "../wiki/index.js";
+import { createMemorySearch } from "../search/memory-search.js";
+
+const MEMORY_STATUS_EVENT_TYPES = MEMORY_FOLD_EVENT_TYPES.filter((type) => type.startsWith("memory."));
 import { portraitCorrectionViews } from "../portrait/corrections.js";
 import { lookupProjectPortrait } from "../portrait/projects-split.js";
 import {
@@ -75,6 +80,8 @@ export interface LocalMcpOptions {
   zone: ZoneSettings;
   fetch?: typeof fetch;
   status?: () => StatusResponse | Promise<StatusResponse>;
+  /** Local topic pages (~/.you-brain/wiki/topics). */
+  wikiDir?: string;
 }
 
 type Call = <T>(
@@ -83,8 +90,33 @@ type Call = <T>(
   body?: unknown,
 ) => Promise<T>;
 
+function wikiStamp(dir: string | undefined): number {
+  if (!dir) return 0;
+  try {
+    return statSync(dir).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 export function createLocalMcpServices(options: LocalMcpOptions): McpServices {
   const readers = createStoreReaders(options.store, options.zone);
+  const memorySearch = createMemorySearch({
+    read: () => ({
+      topics: options.store.listTopics(),
+      conclusions: options.store.listConclusions(),
+      todos: options.store.listTodos(),
+      memory: (() => {
+        const items = foldMemoryItems(options.store.listEventsByType(MEMORY_FOLD_EVENT_TYPES));
+        if (options.wikiDir) markSupersededFrom(items, topicPagesSuperseded(options.wikiDir), "话题页判定已被取代");
+        return items;
+      })(),
+    }),
+    // memory.* events do not touch the derived tables, so the event count is part of the version;
+    // so is the wiki folder's mtime, which changes whenever a page is written.
+    version: () =>
+      `${options.store.derivedGeneration()}:${options.store.listEventsByType(MEMORY_STATUS_EVENT_TYPES).length}:${wikiStamp(options.wikiDir)}`,
+  });
   const call: Call = (method, path, body) =>
     callDaemon({
       dataDir: options.dataDir,
@@ -156,6 +188,21 @@ export function createLocalMcpServices(options: LocalMcpOptions): McpServices {
     getSession(input) {
       return readInboxSession(options.drive, input);
     },
+    rememberMemory(input) {
+      return call<{ memoryId: string }>("POST", "/api/memory", input);
+    },
+    correctMemory(input) {
+      return call<{ memoryId: string }>("POST", "/api/memory/action", input);
+    },
+    searchMemory(input) {
+      return Promise.resolve(
+        memorySearch(input.query, {
+          limit: input.limit ?? 10,
+          ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
+          ...(input.includeHistory !== undefined ? { includeHistory: input.includeHistory } : {}),
+        }),
+      );
+    },
     notionSearch(input: { query: string; limit?: number }) {
       const params = new URLSearchParams({ q: input.query });
       if (input.limit !== undefined) params.set("limit", String(input.limit));
@@ -214,6 +261,9 @@ export function createLocalMcpServices(options: LocalMcpOptions): McpServices {
     },
     getToday: () => readers.today(),
     getTopics: (query) => readers.topics(query),
+    async topicPage(topicId) {
+      return options.wikiDir ? readTopicPage(options.wikiDir, topicId) : null;
+    },
     async getTopic(topicId) {
       const topic = await readers.topic(topicId);
       if (!topic) throw new DaemonCallError("NOT_FOUND", "话题不存在");

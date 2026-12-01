@@ -6,6 +6,7 @@ export * from "./dispatch.js";
 export * from "./event-file.js";
 export * from "./events.js";
 export * from "./formats.js";
+export * from "./memory.js";
 export * from "./merge.js";
 export * from "./paths.js";
 export * from "./refine.js";

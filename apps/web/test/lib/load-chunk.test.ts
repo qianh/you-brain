@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { loadChunk, type ChunkReloadEnv } from "../../src/lib/load-chunk.js";
+import { CHUNK_TIMEOUT_MS, loadChunk, type ChunkReloadEnv } from "../../src/lib/load-chunk.js";
 
 function env(stored: string | null, now = 100_000): ChunkReloadEnv & { reloads: number; stored: string | null } {
   const state = {
@@ -42,5 +42,24 @@ describe("按需加载的页面块", () => {
     void loadChunk(missing, e);
     await Bun.sleep(0);
     expect(e.reloads).toBe(1);
+  });
+
+  it("请求一直不返回（重装 daemon 的间隙）：超时后按失败处理，刷新一次", async () => {
+    const e = Object.assign(env(null), { timeoutMs: 20 });
+    void loadChunk(() => new Promise<number>(() => undefined), e);
+    await Bun.sleep(5);
+    expect(e.reloads).toBe(0);
+    await Bun.sleep(40);
+    expect(e.reloads).toBe(1);
+  });
+
+  it("超时且 10 秒内已刷新过：抛出超时错误，不再刷新", async () => {
+    const e = Object.assign(env("95000"), { timeoutMs: 20 });
+    await expect(loadChunk(() => new Promise<number>(() => undefined), e)).rejects.toThrow("没有响应");
+    expect(e.reloads).toBe(0);
+  });
+
+  it("默认等 15 秒", () => {
+    expect(CHUNK_TIMEOUT_MS).toBe(15_000);
   });
 });

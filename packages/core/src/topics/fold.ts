@@ -406,6 +406,14 @@ function applyOne(memory: FoldMemory, event: Event): void {
     case "portrait.correction":
     case "portrait.correction_applied":
       break;
+    // Memory items fold on their own (memory/fold.ts); the topic book does not change.
+    case "memory.added":
+    case "memory.superseded":
+    case "memory.disputed":
+    case "memory.edited":
+    case "memory.retired":
+    case "memory.pinned":
+      break;
     default: {
       const unreachable: never = event;
       throw new Error(`Unsupported event ${String(unreachable)}`);

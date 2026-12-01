@@ -57,6 +57,7 @@ export function createOpenAiCompatibleBackend(
       ],
     };
     if (format) body.response_format = format;
+    if (request.reasoningEffort) body.reasoning_effort = request.reasoningEffort;
     const headers: Record<string, string> = {
       "content-type": "application/json",
     };

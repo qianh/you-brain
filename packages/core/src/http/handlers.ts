@@ -38,6 +38,7 @@ import type { QuotaView } from "../quota/types.js";
 import { acceptActivityAt } from "../reminders/activity.js";
 import { planReminderAction } from "../reminders/action.js";
 import { ChangeHub } from "./hub.js";
+import { memoryGate, memoryGateMessage, memorySensitiveKinds } from "../memory/index.js";
 import { assertPortraitVariant } from "./portrait-files.js";
 import { lookupProjectPortrait } from "../portrait/projects-split.js";
 import {
@@ -50,6 +51,8 @@ import {
   ActivityBodySchema,
   ConsolidateActionBodySchema,
   ConclusionActionBodySchema,
+  MemoryActionBodySchema,
+  MemoryRememberBodySchema,
   LlmKeyPutSchema,
   SearchActivePutSchema,
   SearchKeyPutSchema,
@@ -112,6 +115,8 @@ import {
   ReferenceKindSchema,
   ReferenceMaterializeBodySchema,
   type ActionResponse,
+  type MemoryGateView,
+  type MemoryWriteResponse,
   type ApiErrorBody,
   type DaemonChangeKind,
   type DispatchDevicesResponse,
@@ -1007,6 +1012,9 @@ export async function handleApi(
   if (path === "/api/actions/conclusion") {
     return method(request, "POST", () => conclusion(request, context));
   }
+  if (path === "/api/memory/gate") return method(request, "GET", () => memoryGateRoute(context));
+  if (path === "/api/memory") return method(request, "POST", () => memoryRemember(request, context));
+  if (path === "/api/memory/action") return method(request, "POST", () => memoryAction(request, context));
   const topicMatch = /^\/api\/topics\/([^/]+)$/u.exec(path);
   if (topicMatch) {
     const id = decodeURIComponent(topicMatch[1] ?? "");
@@ -1873,6 +1881,82 @@ async function conclusion(request: Request, context: ApiContext): Promise<Respon
   return json(response);
 }
 
+async function currentMemoryGate(context: ApiContext): Promise<MemoryGateView> {
+  const gate = memoryGate(await context.deps.devices(), context.deps.now().getTime());
+  return { ...gate, message: memoryGateMessage(gate) };
+}
+
+async function memoryGateRoute(context: ApiContext): Promise<Response> {
+  return json(await currentMemoryGate(context));
+}
+
+/** 旧设备会永久漏掉 memory.* 事件，所以闸门关着就不写（docs/记忆系统设计.md 第 13 节）。 */
+async function requireMemoryGate(context: ApiContext): Promise<void> {
+  const gate = await currentMemoryGate(context);
+  if (!gate.open) throw new HttpError(409, "MEMORY_GATE_CLOSED", gate.message);
+}
+
+function refuseSensitive(...texts: Array<string | undefined>): void {
+  const kinds = [...new Set(texts.flatMap((text) => (text ? memorySensitiveKinds(text) : [])))];
+  if (kinds.length > 0) {
+    throw new HttpError(400, "MEMORY_SENSITIVE", `记忆里不能有${kinds.join("、")}，去掉后再记`);
+  }
+}
+
+async function memoryRemember(request: Request, context: ApiContext): Promise<Response> {
+  const body = MemoryRememberBodySchema.parse(await readJson(request));
+  refuseSensitive(body.text, body.quote);
+  await requireMemoryGate(context);
+  const now = context.deps.now().toISOString();
+  const memoryId = context.createId();
+  const events: UserEvent[] = [
+    {
+      type: "memory.added",
+      data: {
+        memoryId,
+        kind: body.kind,
+        scope: body.scope,
+        text: body.text,
+        evidence:
+          body.sessionKey && body.quote ? [{ sessionKey: body.sessionKey, quote: body.quote, ts: now }] : [],
+        validFrom: now,
+        confidence: body.explicit ? "high" : "low",
+        origin: body.origin,
+      },
+    },
+  ];
+  await emitAll(context.deps.events, events);
+  publish(context.hub, ["topics"]);
+  const response: MemoryWriteResponse = { ok: true, events, memoryId };
+  return json(response);
+}
+
+async function memoryAction(request: Request, context: ApiContext): Promise<Response> {
+  const body = MemoryActionBodySchema.parse(await readJson(request));
+  if (body.action === "edit") refuseSensitive(body.text);
+  await requireMemoryGate(context);
+  const event: UserEvent =
+    body.action === "edit"
+      ? { type: "memory.edited", data: { memoryId: body.memoryId, text: body.text } }
+      : body.action === "retire"
+        ? { type: "memory.retired", data: { memoryId: body.memoryId, reason: body.reason, actor: "user" } }
+        : body.action === "supersede"
+          ? {
+              type: "memory.superseded",
+              data: {
+                memoryId: body.memoryId,
+                by: body.by,
+                actor: "user",
+                ...(body.reason ? { reason: body.reason } : {}),
+              },
+            }
+          : { type: "memory.pinned", data: { memoryId: body.memoryId, pinned: body.action === "pin" } };
+  await emitAll(context.deps.events, [event]);
+  publish(context.hub, ["topics"]);
+  const response: MemoryWriteResponse = { ok: true, events: [event], memoryId: body.memoryId };
+  return json(response);
+}
+
 async function requireTopic(context: ApiContext, id: string): Promise<TopicDetail> {
   const topic = await context.deps.topic(id);
   if (!topic) throw new HttpError(404, "NOT_FOUND", "话题不存在");
@@ -1921,6 +2005,21 @@ async function emitAll(
         await sink.emit(event.type, event.data);
         break;
       case "portrait.correction":
+        await sink.emit(event.type, event.data);
+        break;
+      case "memory.added":
+        await sink.emit(event.type, event.data);
+        break;
+      case "memory.superseded":
+        await sink.emit(event.type, event.data);
+        break;
+      case "memory.edited":
+        await sink.emit(event.type, event.data);
+        break;
+      case "memory.retired":
+        await sink.emit(event.type, event.data);
+        break;
+      case "memory.pinned":
         await sink.emit(event.type, event.data);
         break;
       default: {

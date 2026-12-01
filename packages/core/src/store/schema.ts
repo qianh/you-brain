@@ -144,12 +144,22 @@ CREATE TABLE IF NOT EXISTS capture_files (
 );
 `;
 
+/**
+ * Protocol features each device declares (DeviceRecord.features). Kept apart from
+ * `capabilities`, which older devices validate against a closed list. Null when the device
+ * declared none, so records from older devices read back unchanged.
+ */
+const MIGRATION_6 = `
+ALTER TABLE devices ADD COLUMN features TEXT;
+`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   { version: 1, sql: MIGRATION_1 },
   { version: 2, sql: MIGRATION_2 },
   { version: 3, sql: MIGRATION_3 },
   { version: 4, sql: MIGRATION_4 },
   { version: 5, sql: MIGRATION_5 },
+  { version: 6, sql: MIGRATION_6 },
 ];
 
 const latest = SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1];

@@ -21,6 +21,8 @@ export interface RecallLogEntry {
     | "duplicate"
     | "failed"
     | "gave-up";
+  /** How the topic of a session refining had not placed yet was found. */
+  via?: "words" | "similar" | "repo";
   grade?: RecallGrade;
   kind?: RecallKind;
   reason?: string;

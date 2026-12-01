@@ -110,6 +110,7 @@ interface DeviceRow {
   capabilities: string;
   last_seen_at: string;
   last_active_at: string;
+  features: string | null;
 }
 
 interface PortraitRow {
@@ -884,8 +885,8 @@ export class SqliteStore {
         `
         INSERT INTO devices (
           device_id, display_name, kind, platform, app_version, protocol_version,
-          capabilities, last_seen_at, last_active_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          capabilities, last_seen_at, last_active_at, features
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET
           display_name = excluded.display_name,
           kind = excluded.kind,
@@ -894,7 +895,8 @@ export class SqliteStore {
           protocol_version = excluded.protocol_version,
           capabilities = excluded.capabilities,
           last_seen_at = excluded.last_seen_at,
-          last_active_at = excluded.last_active_at
+          last_active_at = excluded.last_active_at,
+          features = excluded.features
       `,
       )
       .run(
@@ -907,6 +909,7 @@ export class SqliteStore {
         JSON.stringify(parsed.capabilities),
         parsed.lastSeenAt,
         parsed.lastActiveAt,
+        parsed.features === undefined ? null : JSON.stringify(parsed.features),
       );
     return parsed;
   }
@@ -926,6 +929,7 @@ export class SqliteStore {
       capabilities: parsePayload(row.capabilities),
       lastSeenAt: row.last_seen_at,
       lastActiveAt: row.last_active_at,
+      ...(row.features === null || row.features === undefined ? {} : { features: parsePayload(row.features) }),
     });
   }
 

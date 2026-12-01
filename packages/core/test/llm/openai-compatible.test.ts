@@ -73,6 +73,20 @@ describe("openai-compatible backend", () => {
     expect(seen[1]?.body.response_format).toEqual({ type: "json_object" });
   });
 
+  it("只在调用方指定时才发 reasoning_effort", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    await withServer(async (request) => {
+      bodies.push((await request.json()) as Record<string, unknown>);
+      return Response.json({ choices: [{ message: { content: "ok" } }] });
+    }, async (baseUrl) => {
+      const magpie = createOpenAiCompatibleBackend({ preset: LLM_PRESETS.magpie, model: "grok/grok-4.7-build-fast", baseUrl });
+      await magpie.complete({ system: "sys", user: "user" });
+      await magpie.complete({ system: "sys", user: "user", reasoningEffort: "low" });
+    });
+    expect("reasoning_effort" in (bodies[0] ?? {})).toBe(false);
+    expect(bodies[1]?.reasoning_effort).toBe("low");
+  });
+
   it("omits the authorization header when there is no key", async () => {
     let authorization: string | null = "unset";
     await withServer(async (request) => {

@@ -5,6 +5,8 @@ import {
   IsoTimestampSchema,
   LaunchModeSchema,
   LlmProviderSchema,
+  MemoryKindSchema,
+  MemoryScopeSchema,
   ReminderActionSchema,
   SessionKeySchema,
   TodoStatusSchema,
@@ -140,6 +142,11 @@ export interface TopicDetail {
   conclusions: ConclusionView[];
   todos: TodoView[];
   sessions: TopicSessionLink[];
+  /**
+   * The topic page, when one was built on this device (wiki/topics): the whole Markdown
+   * file, the day it was built and the conclusion ids it found replaced by later ones.
+   */
+  page?: { markdown: string; day: string; superseded: string[] };
 }
 
 export type UserEvent =
@@ -152,7 +159,12 @@ export type UserEvent =
   | { type: "todo.status_changed"; data: EventOf<"todo.status_changed">["data"] }
   | { type: "conclusion.added"; data: EventOf<"conclusion.added">["data"] }
   | { type: "reminder.action"; data: EventOf<"reminder.action">["data"] }
-  | { type: "portrait.correction"; data: EventOf<"portrait.correction">["data"] };
+  | { type: "portrait.correction"; data: EventOf<"portrait.correction">["data"] }
+  | { type: "memory.added"; data: EventOf<"memory.added">["data"] }
+  | { type: "memory.superseded"; data: EventOf<"memory.superseded">["data"] }
+  | { type: "memory.edited"; data: EventOf<"memory.edited">["data"] }
+  | { type: "memory.retired"; data: EventOf<"memory.retired">["data"] }
+  | { type: "memory.pinned"; data: EventOf<"memory.pinned">["data"] };
 
 export interface ActionResponse {
   ok: true;
@@ -271,6 +283,49 @@ export const ConclusionActionBodySchema = z.object({
 });
 
 export type ConclusionActionBody = z.infer<typeof ConclusionActionBodySchema>;
+
+/** 会话中写入一条记忆（docs/记忆系统设计.md 4.3）。 */
+export const MemoryRememberBodySchema = z.object({
+  text: z.string().trim().min(1).max(1_000),
+  kind: MemoryKindSchema.default("fact"),
+  scope: MemoryScopeSchema.default({ type: "global" }),
+  /** 出处会话与其中的原话；都给才记为证据。 */
+  sessionKey: SessionKeySchema.optional(),
+  quote: z.string().trim().min(1).max(500).optional(),
+  /** 本人明说「记住 / 以后都」时为 true，记为高置信；否则低置信，等做梦核实。 */
+  explicit: z.boolean().default(false),
+  origin: z.enum(["agent", "user"]).default("agent"),
+});
+
+export type MemoryRememberBody = z.infer<typeof MemoryRememberBodySchema>;
+
+const MemoryIdBodySchema = z.string().min(1);
+
+export const MemoryActionBodySchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("edit"), memoryId: MemoryIdBodySchema, text: z.string().trim().min(1).max(1_000) }),
+  z.object({ action: z.literal("retire"), memoryId: MemoryIdBodySchema, reason: z.string().trim().max(300).default("") }),
+  z.object({ action: z.literal("pin"), memoryId: MemoryIdBodySchema }),
+  z.object({ action: z.literal("unpin"), memoryId: MemoryIdBodySchema }),
+  z.object({
+    action: z.literal("supersede"),
+    memoryId: MemoryIdBodySchema,
+    by: MemoryIdBodySchema,
+    reason: z.string().trim().max(300).optional(),
+  }),
+]);
+
+export type MemoryActionBody = z.infer<typeof MemoryActionBodySchema>;
+
+export interface MemoryGateView {
+  open: boolean;
+  /** 还没升级的活跃设备。 */
+  waitingFor: string[];
+  message: string;
+}
+
+export interface MemoryWriteResponse extends ActionResponse {
+  memoryId: string;
+}
 
 export const ReminderActionBodySchema = z.object({
   reminderId: z.string().min(1),

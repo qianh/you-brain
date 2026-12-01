@@ -164,6 +164,8 @@ import {
   RECALL_FRESH_MS,
   RECALL_HISTORY_CHARS,
   RECALL_HISTORY_SESSIONS,
+  RECALL_QUERY_CHARS,
+  RECALL_VOTE_HITS,
   RecallService,
   createRecallLog,
   recallHistoryId,
@@ -245,6 +247,8 @@ import {
   type OutboxEntry,
 } from "../dispatch/index.js";
 import { writeFileAtomic } from "../domain/atomic.js";
+import { repoOfCwd } from "../domain/session.js";
+import { WIKI_TOPICS_DIR, readTopicPage } from "../wiki/index.js";
 import { RelayAutoJoin, type TelegramDispatchNotice } from "../deck/telegram/index.js";
 import { DEFAULT_T3_URL, normalizeT3Url } from "../deck/t3/index.js";
 import { T3Automation } from "../deck/t3/automation.js";
@@ -505,6 +509,9 @@ interface LiveSession {
   keepToolCalls: boolean;
   redact: boolean;
 }
+
+/** How much of a transcript is read to find its working directory. */
+const REPO_HEAD_BYTES = 64 * 1024;
 
 interface CaptureFileCursor {
   stamp: string;
@@ -1015,6 +1022,9 @@ export class YouBrainDaemon {
   #lockRelease: (() => Promise<void>) | null = null;
   #live = new Map<string, LiveSession>();
   #files = new Map<string, CaptureFileCursor>();
+  /** Working directory name per session key: read from file heads once, then kept up to date. */
+  readonly #repos = new Map<string, string>();
+  #reposRead: Promise<void> | null = null;
   /** Fingerprints changed or dropped since they were last written, so a scan writes only those. */
   #filesDirty = new Set<string>();
   #filesRemoved = new Set<string>();
@@ -2417,6 +2427,7 @@ export class YouBrainDaemon {
           if (!this.#recallEnabled()) return;
           const session = await this.#materialize(live);
           if (!session) return;
+          if (session.repo) this.#repos.set(key, session.repo);
           const dialogue: RecallDialogueTurn[] = [];
           const userTurns: string[] = [];
           for (const turn of session.turns) {
@@ -2480,6 +2491,24 @@ export class YouBrainDaemon {
           }
         }
         return items;
+      },
+      repoSessions: async (sessionKey) => {
+        await this.#readRepos();
+        const repo = this.#repos.get(sessionKey);
+        if (!repo) return [];
+        const out: string[] = [];
+        for (const [key, value] of this.#repos) if (value === repo) out.push(key);
+        return out;
+      },
+      similarSessions: async (text) => {
+        const search = this.#search;
+        if (!search) return [];
+        const found = await search.query({
+          query: text.slice(-RECALL_QUERY_CHARS),
+          limit: RECALL_VOTE_HITS + 1,
+          remote: false,
+        });
+        return found.results.map((hit) => conversationKey(hit.source, hit.conversationId));
       },
       replies: (topicId) => {
         const events = this.#store?.listEvents() ?? [];
@@ -2626,6 +2655,28 @@ export class YouBrainDaemon {
       };
     }
     return cursors;
+  }
+
+  /**
+   * Fills `#repos` for sessions captured before this run, once: the working directory is
+   * near the top of Claude Code and Codex transcripts. Other sources are learned as their
+   * sessions are read for recall.
+   */
+  #readRepos(): Promise<void> {
+    this.#reposRead ??= (async () => {
+      for (const [path, cursor] of [...this.#files]) {
+        if (!cursor.key || this.#repos.has(cursor.key)) continue;
+        try {
+          const head = await Bun.file(path).slice(0, REPO_HEAD_BYTES).text();
+          const cwd = /"cwd"\s*:\s*"((?:[^"\\]|\\.)+)"/u.exec(head)?.[1];
+          const repo = repoOfCwd(cwd ? (JSON.parse(`"${cwd}"`) as string) : undefined);
+          if (repo) this.#repos.set(cursor.key, repo);
+        } catch {
+          // A file that moved or cannot be read just has no directory.
+        }
+      }
+    })();
+    return this.#reposRead;
   }
 
   async #scanInWorker(request: CaptureScanRequest): Promise<CaptureHit[]> {
@@ -3919,7 +3970,13 @@ export class YouBrainDaemon {
         const response = await readers.topics(query);
         return { ...response, topics: withSessionCounts(response.topics, store.listSessions()) };
       },
-      topic: (id) => readers.topic(id),
+      topic: async (id) => {
+        const detail = await readers.topic(id);
+        if (!detail) return null;
+        // The page is built by `you-brain wiki-topics` on this machine; most topics have none.
+        const page = readTopicPage(join(this.#paths.outputDir, WIKI_TOPICS_DIR), detail.topicId);
+        return page ? { ...detail, page } : detail;
+      },
       todo: (todoId) => readers.todo(todoId),
       portrait: (variant) => readPortraitFile(this.#paths.portraitDir, variant),
       portraitSnapshots: () =>

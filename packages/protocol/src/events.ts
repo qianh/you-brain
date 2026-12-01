@@ -1,6 +1,14 @@
 import { z } from "zod";
 
 import { IsoTimestampSchema } from "./formats.js";
+import {
+  MemoryAddedDataSchema,
+  MemoryDisputedDataSchema,
+  MemoryEditedDataSchema,
+  MemoryPinnedDataSchema,
+  MemoryRetiredDataSchema,
+  MemorySupersededDataSchema,
+} from "./memory.js";
 import { SessionKeySchema } from "./session.js";
 import {
   EventActorSchema,
@@ -153,6 +161,12 @@ export const EventSchema = z.discriminatedUnion("type", [
   eventSchema("portrait.correction_applied", PortraitCorrectionAppliedDataSchema),
   eventSchema("reminder.issued", ReminderIssuedDataSchema),
   eventSchema("reminder.action", ReminderActionDataSchema),
+  eventSchema("memory.added", MemoryAddedDataSchema),
+  eventSchema("memory.superseded", MemorySupersededDataSchema),
+  eventSchema("memory.disputed", MemoryDisputedDataSchema),
+  eventSchema("memory.edited", MemoryEditedDataSchema),
+  eventSchema("memory.retired", MemoryRetiredDataSchema),
+  eventSchema("memory.pinned", MemoryPinnedDataSchema),
 ]);
 
 export type Event = z.infer<typeof EventSchema>;
@@ -175,6 +189,22 @@ export const EVENT_TYPES = [
   "portrait.correction_applied",
   "reminder.issued",
   "reminder.action",
+  "memory.added",
+  "memory.superseded",
+  "memory.disputed",
+  "memory.edited",
+  "memory.retired",
+  "memory.pinned",
+] as const satisfies readonly EventType[];
+
+/** Written only once every device declares MEMORY_EVENTS_FEATURE (see memory.ts). */
+export const MEMORY_EVENT_TYPES = [
+  "memory.added",
+  "memory.superseded",
+  "memory.disputed",
+  "memory.edited",
+  "memory.retired",
+  "memory.pinned",
 ] as const satisfies readonly EventType[];
 
 type ListedEvent = (typeof EVENT_TYPES)[number];
