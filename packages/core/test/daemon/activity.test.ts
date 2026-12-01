@@ -47,6 +47,16 @@ describe("device activity", () => {
     expect(kinds).toContain("devices");
   }, 30_000);
 
+  it("本机的设备记录声明支持记忆事件，只有本机时记忆闸门打开", async () => {
+    const dirs = await trackDirs();
+    const clock = testClock();
+    const drive = new MemoryDrive({ now: () => clock.now() });
+    const daemon = await startTracked(dirs, clock, drive);
+    await daemon.settled();
+    const response = await fetch(`${daemon.baseUrl}/api/memory/gate`, { headers: { authorization: `Bearer ${daemon.token}` } });
+    expect(await response.json()).toMatchObject({ open: true, waitingFor: [] });
+  }, 30_000);
+
   it("keeps lastActiveAt off the heartbeat clock until a real signal arrives", async () => {
     const dirs = await trackDirs();
     const clock = testClock();
