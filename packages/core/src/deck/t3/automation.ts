@@ -61,6 +61,11 @@ const STOPPED_STATUSES = new Set(["interrupted", "cancelled", "rolled_back"]);
 interface ModelSelection { instanceId: string; model: string; options?: unknown }
 interface T3Project { id: string; title: string; workspaceRoot: string; defaultModelSelection?: unknown; deletedAt?: string | null }
 interface T3ThreadSummary { threadId: string; title: string; providerInstanceId: string; model: string; runtimeMode: string }
+interface T3Capabilities {
+  runtimeModes: Map<string, string[]>;
+  driverKinds: Map<string, string>;
+  providers: Map<string, { available: boolean; models: string[] | null; hasOmittedModels: boolean }>;
+}
 interface T3ThreadState {
   threadId: string;
   status: string;
@@ -277,7 +282,7 @@ export class T3Automation implements TaskAutomationPort {
   #opening: Promise<string | null> | null = null;
   #environments = new Map<string, string>();
   #projectsCache: { expiresAt: number; projects: T3Project[] } | null = null;
-  #capabilitiesCache: { expiresAt: number; runtimeModes: Map<string, string[]>; driverKinds: Map<string, string> } | null = null;
+  #capabilitiesCache: (T3Capabilities & { expiresAt: number }) | null = null;
   #threadItemCounts = new Map<string, number>();
   #rpcId = 0;
 
@@ -322,34 +327,61 @@ export class T3Automation implements TaskAutomationPort {
     if (recovered) return { threadId: recovered, threadUrl: await this.#threadUrl(url, recovered) };
 
     const history = await this.#threads(project.id);
-    const latest = history.find((thread) => text(thread.providerInstanceId) && text(thread.model));
-    const selection = model(project.defaultModelSelection) ? project.defaultModelSelection
-      : latest ? { instanceId: latest.providerInstanceId, model: latest.model } : undefined;
-    if (!selection && !input.plan) throw new T3AutomationError("INVALID_INPUT", "请先在 T3 中为这个项目选择模型或创建一次会话，再启动 TODO。");
     const mode = runtimeMode(history.find((thread) => runtimeMode(thread.runtimeMode))?.runtimeMode) ?? (input.branch === null ? "approval-required" : "auto");
+    const capabilities = await this.#capabilities(true);
+    const candidates: ModelSelection[] = [
+      ...(model(project.defaultModelSelection) ? [project.defaultModelSelection] : []),
+      ...history.filter((thread) => text(thread.providerInstanceId) && text(thread.model))
+        .map((thread) => ({ instanceId: thread.providerInstanceId, model: thread.model })),
+    ];
+    for (const [instanceId, provider] of capabilities?.providers ?? []) {
+      const firstModel = provider.models?.[0];
+      if (firstModel) candidates.push({ instanceId, model: firstModel });
+    }
+    const choices = new Map<string, { selection: ModelSelection; mode: RuntimeMode }>();
+    for (const selection of candidates) {
+      if (choices.has(selection.instanceId)) continue;
+      const provider = capabilities?.providers.get(selection.instanceId);
+      if (capabilities && (!provider?.available ||
+        (provider.models && !provider.models.includes(selection.model) && !provider.hasOmittedModels))) continue;
+      const supported = capabilities?.runtimeModes.get(selection.instanceId);
+      const selectedMode = !supported || supported.includes(mode) ? mode
+        : supported.includes("approval-required") ? "approval-required" : null;
+      if (selectedMode) choices.set(selection.instanceId, { selection, mode: selectedMode });
+    }
+    const attempts: Array<{ selection?: ModelSelection; mode: RuntimeMode }> = [...choices.values()];
+    if (attempts.length === 0 && !capabilities) {
+      if (!input.plan) throw new T3AutomationError("INVALID_INPUT", "请先在 T3 中为这个项目选择模型或创建一次会话，再启动 TODO。");
+      attempts.push({ mode });
+    }
+    const noProvider = () => new T3AutomationError("INVALID_INPUT", "这个 T3 项目没有可用的模型，请检查 Provider 是否已启用且支持当前权限模式。");
+    if (attempts.length === 0) throw noProvider();
 
     const attachments = [];
     for (const image of input.images ?? []) attachments.push(await this.#uploadImage(url, image));
-    const driverKind =
-      input.plan && (input.requirementKind === "requirement" || input.requirementKind === "uncertain")
-        ? await this.#providerDriverKind(selection?.instanceId)
-        : null;
-    const message = formatTaskLaunchMessage({
-      prompt: input.prompt,
-      plan: input.plan,
-      requirementKind: input.requirementKind,
-      driverKind,
-      launchReference,
-    });
-    const launched = await this.#call("t3_thread_launch", {
-      projectId: project.id, title: input.title, message,
-      ...(attachments.length ? { attachments } : {}),
-      ...(selection ? { modelSelection: selection } : {}), runtimeMode: mode, interactionMode: input.plan ? "plan" : "default",
-      workspaceStrategy: input.branch === null ? { type: "root" } : { type: "existing_worktree", worktreePath: input.cwd, branch: input.branch },
-      clientRequestId: `u-brain-todo-start-${input.requestId}`,
-    }, 60_000);
-    if (!object(launched) || !text(launched.threadId)) invalidResponse();
-    return { threadId: launched.threadId, threadUrl: await this.#threadUrl(url, launched.threadId) };
+    for (const { selection, mode: selectedMode } of attempts) {
+      const driverKind = selection ? capabilities?.driverKinds.get(selection.instanceId) ?? normalizeProviderDriverKind(selection.instanceId) : null;
+      const message = formatTaskLaunchMessage({
+        prompt: input.prompt, plan: input.plan, requirementKind: input.requirementKind, driverKind, launchReference,
+      });
+      let launched: unknown;
+      try {
+        launched = await this.#call("t3_thread_launch", {
+          projectId: project.id, title: input.title, message,
+          ...(attachments.length ? { attachments } : {}),
+          ...(selection ? { modelSelection: selection } : {}), runtimeMode: selectedMode, interactionMode: input.plan ? "plan" : "default",
+          workspaceStrategy: input.branch === null ? { type: "root" } : { type: "existing_worktree", worktreePath: input.cwd, branch: input.branch },
+          clientRequestId: `u-brain-todo-start-${input.requestId}`,
+        }, 60_000);
+      } catch (error) {
+        if (selection && error instanceof T3AutomationError && error.code === "UNAVAILABLE" &&
+          error.message === `T3 拒绝了请求：Provider instance "${selection.instanceId}" is disabled for project ${project.id}.`) continue;
+        throw error;
+      }
+      if (!object(launched) || !text(launched.threadId)) invalidResponse();
+      return { threadId: launched.threadId, threadUrl: await this.#threadUrl(url, launched.threadId) };
+    }
+    throw noProvider();
   }
 
   /**
@@ -644,8 +676,8 @@ export class T3Automation implements TaskAutomationPort {
     return url;
   }
 
-  async #capabilities(): Promise<{ runtimeModes: Map<string, string[]>; driverKinds: Map<string, string> } | null> {
-    if (this.#capabilitiesCache && Date.now() < this.#capabilitiesCache.expiresAt) {
+  async #capabilities(forceRefresh = false): Promise<T3Capabilities | null> {
+    if (!forceRefresh && this.#capabilitiesCache && Date.now() < this.#capabilitiesCache.expiresAt) {
       return this.#capabilitiesCache;
     }
     try {
@@ -653,8 +685,14 @@ export class T3Automation implements TaskAutomationPort {
       if (!object(value) || !Array.isArray(value.providers)) return null;
       const runtimeModes = new Map<string, string[]>();
       const driverKinds = new Map<string, string>();
+      const providers: T3Capabilities["providers"] = new Map();
       for (const provider of value.providers) {
         if (!object(provider) || !text(provider.providerInstanceId)) continue;
+        providers.set(provider.providerInstanceId, {
+          available: provider.canRunChildTask !== false && !(Array.isArray(provider.constraints) && provider.constraints.includes("Provider instance is disabled.")),
+          models: Array.isArray(provider.models) ? provider.models.flatMap((item) => object(item) && text(item.id) ? [item.id] : []) : null,
+          hasOmittedModels: typeof provider.omittedModels === "number" && provider.omittedModels > 0,
+        });
         if (text(provider.driverKind)) {
           driverKinds.set(provider.providerInstanceId, provider.driverKind);
         }
@@ -663,7 +701,7 @@ export class T3Automation implements TaskAutomationPort {
           if (modes.length > 0) runtimeModes.set(provider.providerInstanceId, modes);
         }
       }
-      this.#capabilitiesCache = { expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS, runtimeModes, driverKinds };
+      this.#capabilitiesCache = { expiresAt: Date.now() + CAPABILITIES_CACHE_TTL_MS, runtimeModes, driverKinds, providers };
       return this.#capabilitiesCache;
     } catch {
       return null;
@@ -673,12 +711,6 @@ export class T3Automation implements TaskAutomationPort {
   async #providerRuntimeModes(instanceId: string): Promise<string[] | null> {
     const capabilities = await this.#capabilities();
     return capabilities?.runtimeModes.get(instanceId) ?? null;
-  }
-
-  async #providerDriverKind(instanceId: string | undefined): Promise<string | null> {
-    if (!instanceId) return null;
-    const capabilities = await this.#capabilities();
-    return capabilities?.driverKinds.get(instanceId) ?? normalizeProviderDriverKind(instanceId);
   }
 
   async #projects(forceRefresh = false): Promise<T3Project[]> {

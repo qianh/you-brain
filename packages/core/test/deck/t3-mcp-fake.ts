@@ -37,7 +37,10 @@ export interface FakeProviderCapability {
   driverKind?: string;
   displayName?: string | null;
   models?: Array<{ id: string; label?: string }>;
+  omittedModels?: number;
   runtimeModes?: string[];
+  canRunChildTask?: boolean;
+  constraints?: string[];
 }
 
 export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[]; providers?: FakeProviderCapability[]; token?: string; environmentId?: string }) {
@@ -46,7 +49,8 @@ export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[];
   const threads: FakeThread[] = [...(input.threads ?? [])];
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const uploads: Array<{ contentType: string | null; bytes: Uint8Array }> = [];
-  const state = { initializes: 0, expireSession: false, toolFailure: null as null | { code: string; message: string }, invalid: false, uploadUrl: "/signed-upload?ticket=fixture", uploadStatus: 200 };
+  const state = { initializes: 0, expireSession: false, toolFailure: null as null | { code: string; message: string }, loseLaunchResponse: false, invalid: false, uploadUrl: "/signed-upload?ticket=fixture", uploadStatus: 200 };
+  const blockedProviders = new Set<string>();
   let session = 0;
   let runs = 100;
 
@@ -109,6 +113,9 @@ export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[];
         const runId = `run-${++runs}`;
         const strategy = args.workspaceStrategy as { type: string; worktreePath?: string; branch?: string };
         const selection = args.modelSelection as { instanceId: string; model: string } | undefined;
+        if (selection && blockedProviders.has(selection.instanceId)) {
+          return failure("orchestration_error", `Provider instance "${selection.instanceId}" is disabled for project ${String(args.projectId)}.`);
+        }
         threads.unshift({
           threadId, projectId: String(args.projectId), title: String(args.title), status: "running", activeRunId: runId, latestRunId: runId,
           pendingRequestCount: 0, archived: false, worktreePath: strategy.worktreePath ?? null, branch: strategy.branch ?? null,
@@ -151,7 +158,11 @@ export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[];
       return new Response(null, { status: 404 });
     }
     if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (body.method === "tools/call") return Response.json({ jsonrpc: "2.0", id: body.id, result: tool(body.params!.name, body.params!.arguments) });
+    if (body.method === "tools/call") {
+      const reply = tool(body.params!.name, body.params!.arguments);
+      if (body.params!.name === "t3_thread_launch" && state.loseLaunchResponse) throw new Error("Lost launch response");
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: reply });
+    }
     return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "Method not found" } });
   }
 
@@ -163,5 +174,5 @@ export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[];
   }
 
   const fetchImpl = (async (value: string | URL | Request, init?: RequestInit) => handle(new Request(value instanceof URL ? value.toString() : value as string, init))) as typeof fetch;
-  return { threads, calls, uploads, state, handle, complete, fetch: fetchImpl, token };
+  return { threads, calls, uploads, state, blockedProviders, handle, complete, fetch: fetchImpl, token };
 }

@@ -87,7 +87,7 @@ describe("T3 TODO automation MCP adapter", () => {
     expect(t3.uploads).toHaveLength(0);
     t3.state.uploadUrl = "/signed-upload";
     t3.state.uploadStatus = 500;
-    await expect(client.start(input)).rejects.toThrow("TODO 图片未能上传到 T3");
+    await expect(client.start(input)).rejects.toThrow("TODO 附件未能上传到 T3");
     expect(launches()).toHaveLength(0);
   });
 
@@ -241,8 +241,76 @@ describe("T3 TODO automation MCP adapter", () => {
     expect(inherited.launches()[0]?.args).toMatchObject({ modelSelection: { instanceId: "claude", model: "opus" } });
   });
 
-  test("requires a configured project model rather than inventing a default", async () => {
+  test("skips disabled providers and removed models in project defaults and history", async () => {
+    const disabled = { instanceId: "antigravity", model: "gemini-4-neon" };
+    const { client, t3, launches } = harness({
+      projects: [{ ...project, defaultModelSelection: disabled }],
+      threads: [fakeThread({ providerInstanceId: disabled.instanceId, model: disabled.model }), fakeThread({ model: "removed-model" })],
+      providers: [
+        { providerInstanceId: disabled.instanceId, models: [{ id: disabled.model }], canRunChildTask: false, constraints: ["Provider instance is disabled."] },
+        { providerInstanceId: selection.instanceId, models: [{ id: selection.model }] },
+      ],
+    });
+    t3.blockedProviders.add(disabled.instanceId);
+    await client.start({ ...startInput, plan: true, requirementKind: "requirement" });
+    expect(launches().map(({ args }) => args.modelSelection)).toEqual([selection]);
+    expect(launches()[0]?.args.message).toBe("/skill:grill-me\n\nDo the task");
+  });
+
+  test("prefers an available history model even when the catalog shortlist omits it", async () => {
+    const { client, launches } = harness({
+      threads: [fakeThread({ providerInstanceId: "claude", model: "custom-opus" })],
+      providers: [
+        { providerInstanceId: selection.instanceId, models: [{ id: selection.model }] },
+        { providerInstanceId: "claude", models: [{ id: "opus" }], omittedModels: 2 },
+      ],
+    });
+    await client.start(startInput);
+    expect(launches()[0]?.args.modelSelection).toEqual({ instanceId: "claude", model: "custom-opus" });
+  });
+
+  test("falls back on an explicit project rejection using the same request, attachments and worktree", async () => {
+    const blocked = { instanceId: "antigravity", model: "gemini-4-neon" };
+    const { client, t3, launches } = harness({
+      projects: [{ ...project, defaultModelSelection: blocked }],
+      providers: [
+        { providerInstanceId: blocked.instanceId, models: [{ id: blocked.model }] },
+        { providerInstanceId: selection.instanceId, models: [{ id: selection.model }], runtimeModes: ["approval-required", "full-access"] },
+      ],
+    });
+    t3.blockedProviders.add(blocked.instanceId);
+    const input = { ...startInput, plan: true, requirementKind: "requirement", images: [
+      { id: "image", name: "Screenshot.png", mimeType: "image/png", sizeBytes: 1, bytes: new Uint8Array([1]) },
+    ] } satisfies Parameters<T3Automation["start"]>[0];
+    expect(await client.start(input)).toEqual(await client.start(input));
+    expect(launches().map(({ args }) => args.modelSelection)).toEqual([blocked, selection]);
+    expect(launches().map(({ args }) => args.clientRequestId)).toEqual(["u-brain-todo-start-req-1", "u-brain-todo-start-req-1"]);
+    expect(launches()[1]?.args).toMatchObject({ runtimeMode: "approval-required", message: "/skill:grill-me\n\nDo the task", workspaceStrategy: launches()[0]?.args.workspaceStrategy });
+    expect(launches()[1]?.args.attachments).toEqual(launches()[0]?.args.attachments);
+    expect(t3.uploads).toHaveLength(1);
+  });
+
+  test("reports when there is no usable catalog provider and does not launch", async () => {
+    const { client, launches } = harness({
+      providers: [{ providerInstanceId: "unavailable", models: [{ id: "model" }], canRunChildTask: false }],
+    });
+    await expect(client.start({ ...startInput, plan: true })).rejects.toThrow("没有可用的模型");
+    expect(launches()).toHaveLength(0);
     await expect(harness().client.start(startInput)).rejects.toThrow("选择模型");
+  });
+
+  test("does not switch providers when launch might already have succeeded", async () => {
+    const { client, t3, launches } = harness({
+      providers: [
+        { providerInstanceId: selection.instanceId, models: [{ id: selection.model }] },
+        { providerInstanceId: "cursor", models: [{ id: "default" }] },
+      ],
+    });
+    t3.state.loseLaunchResponse = true;
+    await expect(client.start(startInput)).rejects.toThrow("任务派发编号已保留");
+    expect(launches().map(({ args }) => args.modelSelection)).toEqual([selection]);
+    expect((await client.start(startInput)).threadId).toBe("thread-u-brain-todo-start-req-1");
+    expect(launches()).toHaveLength(1);
   });
 
   test("only a completed latest run with its own answer is ready", async () => {
