@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite";
 import {
   DRIVE_PATHS,
   DEFAULT_UPLOAD_ACTIVE_INTERVAL_MINUTES,
+  PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
   conversationKey,
   createDefaultRoles,
@@ -3449,6 +3450,8 @@ export class YouBrainDaemon {
       capabilities: this.#capabilities(),
       lastSeenAt: now,
       lastActiveAt: this.#activityForDevice(),
+      // Same as the Drive record: the memory gate reads this row for this device too.
+      features: [...PROTOCOL_FEATURES],
     });
   }
 
