@@ -58,6 +58,17 @@
   }
   .settings-page.is-portrait .settings-main { min-height: 0; }
   .settings-page.is-portrait .settings-nav { position: static; overflow-y: auto; }
+  /* 话题册在设置里：和画像一样占满一屏，话题列表和详情各自内滚。 */
+  .settings-page.is-topics { height: calc(100dvh - var(--h-topbar) - var(--sp-3) * 2); }
+  .settings-page.is-topics .settings-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .settings-page.is-topics .settings-main { min-height: 0; }
+  .settings-page.is-topics .settings-nav { position: static; overflow-y: auto; }
+  .settings-page.is-topics .topics-page { flex: 1; height: auto; min-height: 0; }
 }
 
 .settings-section-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

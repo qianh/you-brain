@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
-import { DECK_VIEW_KEY, DECK_VIEWS, deckViewHref, isDeckView, type DeckView } from "../lib/deck-view.js";
+import { DECK_VIEW_KEY, deckViewHref, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView, type DeckView } from "../lib/deck-view.js";
 import { prefs } from "../lib/prefs.js";
 
 /** 快捷栏中心点在窗口高度上的比例；窗口缩放后仍在相对位置。 */
@@ -10,7 +10,7 @@ const DEFAULT_TOP = 0.5;
 function lastDeckView(): DeckView {
   try {
     const stored = prefs.getItem(DECK_VIEW_KEY);
-    return isDeckView(stored) ? stored : "t3";
+    return isDeckView(stored) ? visibleDeckView(stored, isDeckViewEnabled) : "t3";
   } catch {
     return "t3";
   }
@@ -41,6 +41,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
   const [dragging, setDragging] = useState(false);
   const [, setViewport] = useState(0);
   const current = lastDeckView();
+  const views = useEnabledDeckViews();
 
   useEffect(() => {
     const onResize = (): void => setViewport(window.innerHeight);
@@ -82,7 +83,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
       <button type="button" className="deck-rail-grip" aria-label={moveLabel} title={moveLabel} tabIndex={-1} onPointerDown={startDrag}>
         <span /><span /><span />
       </button>
-      {DECK_VIEWS.map((item) => (
+      {views.map((item) => (
         <a
           key={item.value}
           href={deckViewHref(item.value)}

@@ -6,7 +6,9 @@ import { DaemonProvider, FrozenDaemon, useDaemon } from "./daemon-context.js";
 import { PageActiveContext } from "./page-active.js";
 import { useDelayed } from "./components/use-delayed.js";
 import { loadChunk } from "./lib/load-chunk.js";
-import { readQuery, settingsHref } from "./lib/route.js";
+import { prefs } from "./lib/prefs.js";
+import { MEMORY_TAB_KEY, memoryHref, readQuery, settingsHref } from "./lib/route.js";
+import { SettingsMemoryFrame } from "./pages/settings/memory-frame.js";
 import { FrozenRoute, Router, useRoute } from "./router.js";
 import { Shell } from "./shell.js";
 import { ThemeProvider } from "./theme-context.js";
@@ -88,6 +90,13 @@ function Frame() {
   useEffect(() => {
     if (location.pathname === "/settings" && readQuery(href, "section") === "status") {
       navigate("/status", "replace");
+      return;
+    }
+    // 记忆放进了设置：设置里的「记忆」分区就是今日 / 话题册页面本身。
+    if (location.pathname === "/settings" && readQuery(href, "section") === "memory") {
+      let stored: string | null = null;
+      try { stored = prefs.getItem(MEMORY_TAB_KEY); } catch { /* 读不到就按没记过。 */ }
+      navigate(memoryHref(stored), "replace");
       return;
     }
     const redirects: Record<string, string> = {
@@ -191,11 +200,11 @@ function renderKeepPage(pathname: string): ReactNode {
     case "/deck":
       return <DshDeckPage />;
     case "/today":
-      return <TodayPage />;
+      return <SettingsMemoryFrame><TodayPage /></SettingsMemoryFrame>;
     case "/topics":
-      return <TopicsPage zone="active" />;
+      return <SettingsMemoryFrame topics><TopicsPage zone="active" /></SettingsMemoryFrame>;
     case "/topics/history":
-      return <TopicsPage zone="history" />;
+      return <SettingsMemoryFrame topics><TopicsPage zone="history" /></SettingsMemoryFrame>;
     case "/knowledge":
       return <KnowledgePage />;
     case "/todos":

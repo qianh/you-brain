@@ -125,6 +125,12 @@ export const zh = {
   dispatchPolicyRemoteDesktopHint: "已互信设备可在指挥台或手机端实时查看并操控本机桌面画面（macOS 60fps 硬件编码，DTLS-SRTP 端到端加密，默认局域网 P2P 直连）。",
   dispatchPolicySaveFailed: "保存派活策略失败，已恢复原设置",
   dispatchLoadError: "跨设备派活信息加载失败",
+  deckViewsLabel: "指挥台页面",
+  deckDshEnabled: "启用 DSH",
+  deckDshEnabledHint: "关闭后指挥台和左侧快捷栏不再显示 DSH，界面也不会再去启动它。",
+  deckMuseEnabled: "启用 Muse",
+  deckMuseEnabledHint: "关闭后指挥台和左侧快捷栏不再显示 Muse，也不再连接。",
+  memorySettingsHint: "今日的会话和整理好的话题册。",
 } as const;
 
 export const en = {
@@ -254,4 +260,10 @@ export const en = {
   dispatchPolicyRemoteDesktopHint: "Trusted devices can view and control this desktop in real time from the command deck or mobile app (macOS 60fps hardware encoding, DTLS-SRTP end-to-end encrypted, LAN P2P direct by default).",
   dispatchPolicySaveFailed: "Failed to save dispatch policy; reverted",
   dispatchLoadError: "Failed to load cross-device dispatch state",
+  deckViewsLabel: "Command deck pages",
+  deckDshEnabled: "Enable DSH",
+  deckDshEnabledHint: "When off, DSH is hidden from the command deck and the side rail, and the app no longer starts it.",
+  deckMuseEnabled: "Enable Muse",
+  deckMuseEnabledHint: "When off, Muse is hidden from the command deck and the side rail and stops connecting.",
+  memorySettingsHint: "Today's sessions and the organized topics book.",
 } as const;

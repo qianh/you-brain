@@ -9,7 +9,7 @@ import { Spinner } from "../components/spinner.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
 import { parseDeckPane, readQuery } from "../lib/route.js";
-import { DECK_VIEW_KEY, DECK_VIEWS, isDeckView } from "../lib/deck-view.js";
+import { DECK_VIEW_KEY, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView } from "../lib/deck-view.js";
 import { isTextEntry, modLabel, shortcutMod } from "../lib/shortcuts.js";
 import { usePageActive } from "../page-active.js";
 import { useRoute } from "../router.js";
@@ -45,8 +45,14 @@ export function DshDeckPage() {
   const { push } = useToast();
   const pageActive = usePageActive();
   const [activePage, setActivePage] = useState<DeckViewId>(() => {
-    try { return initialDeckView(prefs.getItem(DECK_VIEW_KEY)); } catch { return initialDeckView(null); }
+    let stored: string | null = null;
+    try { stored = prefs.getItem(DECK_VIEW_KEY); } catch { /* 读不到就按没记过。 */ }
+    return visibleDeckView(initialDeckView(stored), isDeckViewEnabled);
   });
+  // 设置里可以关掉 DSH / Muse：关掉的页面不出现在切换里，也不加载；正停在上面就回到 T3。
+  const enabledViews = useEnabledDeckViews();
+  const dshEnabled = enabledViews.some((item) => item.value === "dsh");
+  const museEnabled = enabledViews.some((item) => item.value === "muse");
   const [activeT3Device, setActiveT3Device] = useState<ActiveT3Device | null>(null);
   const [knownDevices, setKnownDevices] = useState<ActiveT3Device[]>([]);
   const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
@@ -163,10 +169,11 @@ export function DshDeckPage() {
   useEffect(() => {
     if (requestedView === null || !pageActive) return;
     if (isDeckView(requestedView)) {
-      setActivePage(requestedView);
-      if (requestedView === "t3") setT3Visited(true);
-      if (requestedView === "muse") setMuseVisited(true);
-      try { prefs.setItem(DECK_VIEW_KEY, requestedView); } catch { /* 本次切换仍可用。 */ }
+      const next = visibleDeckView(requestedView, isDeckViewEnabled);
+      setActivePage(next);
+      if (next === "t3") setT3Visited(true);
+      if (next === "muse") setMuseVisited(true);
+      try { prefs.setItem(DECK_VIEW_KEY, next); } catch { /* 本次切换仍可用。 */ }
     }
     navigate("/deck", "replace");
   }, [requestedView, pageActive, navigate]);
@@ -207,6 +214,12 @@ export function DshDeckPage() {
   const [museVisited, setMuseVisited] = useState(activePage === "muse");
   const [museSettingsOpen, setMuseSettingsOpen] = useState(false);
   const [museReconnectVersion, setMuseReconnectVersion] = useState(0);
+  useEffect(() => {
+    if ((activePage === "dsh" && !dshEnabled) || (activePage === "muse" && !museEnabled)) {
+      setActivePage("t3");
+      setT3Visited(true);
+    }
+  }, [activePage, dshEnabled, museEnabled]);
   const [view, setView] = useState<DshWebView>({ state: "starting" });
   const [attempt, setAttempt] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -254,6 +267,10 @@ export function DshDeckPage() {
   }, [client, prepareCookies]);
 
   useEffect(() => {
+    if (!dshEnabled) {
+      setView({ state: "starting" });
+      return undefined;
+    }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 第一次请求带 retry（点了重试，或进入页面时清掉上次的错误）；之后的轮询不带。
@@ -269,7 +286,7 @@ export function DshDeckPage() {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [load, attempt]);
+  }, [load, attempt, dshEnabled]);
 
   // 就绪后每 3 秒确认一次：DSH 崩溃被自动拉起、或设置页里订阅登录成功后被 daemon 重启，
   // 都会换新的端口和令牌，旧地址的 iframe 会失效，要跟着换。
@@ -318,7 +335,7 @@ export function DshDeckPage() {
 
   // 切到别的菜单（常驻但隐藏）时不确认；切回时立即确认一次，地址变了就换。
   useEffect(() => {
-    if (readyUrl === null || !pageActive) return undefined;
+    if (readyUrl === null || !pageActive || !dshEnabled) return undefined;
     const check = (): void => {
       void load(false).then((next) => {
         if (next.state === "ready" && next.url === readyUrl) return;
@@ -329,7 +346,7 @@ export function DshDeckPage() {
     check();
     const timer = setInterval(check, 3_000);
     return () => clearInterval(timer);
-  }, [readyUrl, load, pageActive]);
+  }, [readyUrl, load, pageActive, dshEnabled]);
 
   useEffect(() => {
     if (!pageActive || activePage !== "t3" || tabs.active !== null) return undefined;
@@ -362,6 +379,7 @@ export function DshDeckPage() {
 
   const switchPage = (next: string): void => {
     if (next !== "dsh" && next !== "t3" && next !== "muse") return;
+    if (!isDeckViewEnabled(next)) return;
     setActivePage(next);
     if (next === "t3") setT3Visited(true);
     if (next === "muse") setMuseVisited(true);
@@ -404,7 +422,9 @@ export function DshDeckPage() {
       <div className="dsh-deck">
         <div className="dsh-deck-main">
           <div className="dsh-deck-toolbar">
-            <Segmented label={t("dshDeckPageSwitch")} value={activePage} options={[...DECK_VIEWS]} onChange={switchPage} labelledBy="radiogroup" />
+            {enabledViews.length > 1 ? (
+              <Segmented label={t("dshDeckPageSwitch")} value={activePage} options={[...enabledViews]} onChange={switchPage} labelledBy="radiogroup" />
+            ) : <span />}
             <div className="dsh-deck-actions">
               {activePage === "t3" ? (
                 <>
@@ -444,7 +464,7 @@ export function DshDeckPage() {
               </IconButton>
             </div>
           </div>
-          <div className="dsh-deck-view" role="region" aria-label={t("dshDeckFrameTitle")} hidden={activePage !== "dsh"}>{main}</div>
+          <div className="dsh-deck-view" role="region" aria-label={t("dshDeckFrameTitle")} hidden={activePage !== "dsh"}>{dshEnabled ? main : null}</div>
           <div className="dsh-deck-view" role="region" aria-label={t("dshDeckT3FrameTitle")} hidden={activePage !== "t3"}>
             {t3Visited ? (
               <DeckT3Panel
@@ -463,7 +483,7 @@ export function DshDeckPage() {
             ) : null}
           </div>
           <div className="dsh-deck-view" role="region" aria-label={t("deckMuseFrameTitle")} hidden={activePage !== "muse"}>
-            {museVisited ? (
+            {museVisited && museEnabled ? (
               <DeckMusePanel
                 active={activePage === "muse"}
                 reconnectVersion={museReconnectVersion}

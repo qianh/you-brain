@@ -14,6 +14,7 @@ import {
   readQuery,
   searchHref,
   settingsHref,
+  settingsSectionTarget,
   t3ThreadFrameUrl,
   topicHref,
 } from "../../src/lib/route.js";
@@ -156,6 +157,13 @@ describe("memory entry", () => {
     expect(memoryHref(null)).toBe("/today");
     expect(memoryHref("topics")).toBe("/topics");
     expect(memoryHref("x")).toBe("/today");
+  });
+
+  test("memory lives in settings: its section opens today / topics, other sections stay in settings", () => {
+    expect(parseAppLocation("/settings?section=memory").section).toBe("memory");
+    expect(settingsSectionTarget("memory", null)).toBe("/today");
+    expect(settingsSectionTarget("memory", "topics")).toBe("/topics");
+    expect(settingsSectionTarget("model", "topics")).toBe(settingsHref("model"));
   });
 
   test("isMemoryPath covers the three addresses only", () => {
