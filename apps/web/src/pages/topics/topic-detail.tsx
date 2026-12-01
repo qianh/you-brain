@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TodoStatus, TopicStatus } from "@you-brain/protocol";
 import type { TopicDetail, TopicListItem, TopicSessionLink } from "@you-brain/core/http/types.js";
 
@@ -19,6 +19,7 @@ import { SessionList } from "./session-list.js";
 import { StatusDot } from "./status-dot.js";
 import { SummaryText } from "./summary-text.js";
 import { TodoList } from "./todo-list.js";
+import { TopicPageSection } from "./topic-page.js";
 import { MergeDialog, SplitDialog } from "./topic-dialogs.js";
 import type { SplitTarget } from "./use-topic-actions.js";
 
@@ -65,6 +66,7 @@ export function TopicDetailPane({
   const others = topics.filter((topic) => topic.topicId !== detail.topicId);
   const relative = useRelativeTime(detail.lastActive, language, timeZone);
   const absolute = formatDateTime(detail.lastActive, language, timeZone);
+  const superseded = useMemo(() => (detail.page ? new Set(detail.page.superseded) : undefined), [detail.page]);
 
   useEffect(() => {
     editingRef.current = false;
@@ -188,12 +190,14 @@ export function TopicDetailPane({
           </div>
         </Section>
       ) : null}
+      {detail.page ? <TopicPageSection topicId={detail.topicId} page={detail.page} /> : null}
       <TodoList todos={detail.todos} busy={busy} onSet={onTodo} />
       <ConclusionList
         topicId={detail.topicId}
         conclusions={detail.conclusions}
         sessions={detail.sessions}
         busy={busy}
+        {...(superseded ? { superseded } : {})}
         onAdd={onConclusion}
       />
       <SessionList

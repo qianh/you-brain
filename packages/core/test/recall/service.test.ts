@@ -15,7 +15,9 @@ import {
 } from "../../src/recall/index.js";
 import type { CandidateTopic } from "../../src/refine/types.js";
 import type { ReminderRecord } from "../../src/store/types.js";
-import { OLD, recallBook } from "./fixture.js";
+import type { TopicBook } from "../../src/topics/types.js";
+import { sessionKey } from "../topics/helpers.js";
+import { CURRENT, OLD, event, recallBook } from "./fixture.js";
 
 const START = Date.parse("2026-11-16T08:00:00.000Z");
 const MIN = 60_000;
@@ -50,6 +52,9 @@ function setup(
     emitFails?: boolean;
     history?: RecallHistoryItem[] | Error;
     topicReplies?: RecallReplyItem[];
+    similar?: (text: string) => Promise<readonly string[]>;
+    repo?: (sessionKey: string) => Promise<readonly string[]>;
+    book?: () => TopicBook;
   } = {},
 ) {
   let now = START;
@@ -73,7 +78,7 @@ function setup(
   };
   const ports: RecallPorts = {
     llm: () => (options.llmMissing ? null : llm),
-    book: () => recallBook(),
+    book: options.book ?? (() => recallBook()),
     candidateTopics: () => topics,
     sessionUpdatedAt: () => ({}),
     reminders: () => reminders,
@@ -83,6 +88,8 @@ function setup(
       return options.history ?? [];
     },
     replies: () => options.topicReplies ?? [],
+    ...(options.similar ? { similarSessions: options.similar } : {}),
+    ...(options.repo ? { repoSessions: options.repo } : {}),
     async emit(data) {
       if (options.emitFails) throw new Error("写事件失败");
       emitted.push(data);
@@ -419,5 +426,151 @@ describe("RecallService", () => {
     expect(user).toContain("他回复过：重训的事这个月底再说");
     expect(user).toContain("2026-11-14");
     expect(t.logs.at(-1)?.outcome).toBe("silent");
+  });
+
+  describe("会话还没有话题", () => {
+    const OTHER = sessionKey(2);
+    const UNRELATED = "今天先看一下这个报错";
+    /** OLD 与 OTHER 都在话题 A；可选地把当前会话也归进某个话题。 */
+    function bookWith(current?: string) {
+      return recallBook([
+        event("session.refined", { sessionKey: OTHER, fileId: "f2", source: "codex", title: "运价回测", summary: "", refinedUpTo: 2 }, "2026-11-09T05:00:00.000Z"),
+        event("topic.assigned", { topicId: "topic-a", sessionKey: OTHER }, "2026-11-09T05:00:01.000Z"),
+        ...(current
+          ? [
+              event("session.refined", { sessionKey: CURRENT, fileId: "f9", source: "claude-code", title: "新会话", summary: "", refinedUpTo: 1 }, "2026-11-16T08:05:00.000Z"),
+              event("topic.assigned", { topicId: current, sessionKey: CURRENT }, "2026-11-16T08:05:01.000Z"),
+            ]
+          : []),
+      ]);
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("文本匹配不上时，用相似会话所在的话题", async () => {
+      const queries: string[] = [];
+      const t = setup([SAY_NORMAL], {
+        book: () => bookWith(),
+        similar: async (text) => {
+          queries.push(text);
+          return [CURRENT, OLD, OTHER];
+        },
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      expect(queries).toEqual([UNRELATED]);
+      expect(t.service.pending()).toBe(1);
+      await t.service.tick();
+      expect(t.emitted).toHaveLength(1);
+      expect(t.emitted[0]?.topicId).toBe(TOPIC);
+    });
+
+    it("同一会话猜到话题后，后续发言不再重复检索", async () => {
+      let searches = 0;
+      const t = setup([SILENT], {
+        book: () => bookWith(),
+        similar: async () => {
+          searches += 1;
+          return [OLD, OTHER];
+        },
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED, "再看一下"] });
+      await settle();
+      expect(searches).toBe(1);
+      expect(t.service.pending()).toBe(1);
+    });
+
+    it("相似会话投票不够时记 no-topic，之后提炼给出话题再判断一次", async () => {
+      let placed = false;
+      const t = setup([SAY_NORMAL], {
+        book: () => bookWith(placed ? "topic-a" : undefined),
+        similar: async () => [OLD],
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      expect(t.service.pending()).toBe(0);
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "no-topic" });
+      await t.service.tick();
+      expect(t.requests).toHaveLength(0);
+      placed = true;
+      t.advance(6 * MIN);
+      await t.service.tick();
+      expect(t.requests).toHaveLength(1);
+      expect(t.emitted[0]?.topicId).toBe(TOPIC);
+    });
+
+    /** OLD、OTHER 和另外三个会话都在话题 A，同一个工作目录。 */
+    const SAME_DIR = [OLD, OTHER, sessionKey(10), sessionKey(11), sessionKey(12)];
+    function bookWithDir() {
+      return recallBook([
+        ...SAME_DIR.slice(1).flatMap((key, index) => [
+          event("session.refined", { sessionKey: key, fileId: `d${index}`, source: "codex", title: "运价", summary: "", refinedUpTo: 2 }, "2026-11-09T05:00:00.000Z"),
+          event("topic.assigned", { topicId: "topic-a", sessionKey: key }, "2026-11-09T05:00:01.000Z"),
+        ]),
+      ]);
+    }
+
+    it("相似会话也认不出时，按同一工作目录里多数会话的话题，并记下是怎么认出的", async () => {
+      const asked: string[] = [];
+      const t = setup([SAY_NORMAL], {
+        book: bookWithDir,
+        similar: async () => [],
+        repo: async (key) => {
+          asked.push(key);
+          return [CURRENT, ...SAME_DIR];
+        },
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      expect(asked).toEqual([CURRENT]);
+      await t.service.tick();
+      expect(t.emitted[0]?.topicId).toBe(TOPIC);
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "issued", via: "repo" });
+    });
+
+    it("相似会话认出了就不看工作目录", async () => {
+      let asked = 0;
+      const t = setup([SILENT], {
+        book: bookWithDir,
+        similar: async () => [OLD, OTHER],
+        repo: async () => {
+          asked += 1;
+          return SAME_DIR;
+        },
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      await t.service.tick();
+      expect(asked).toBe(0);
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "silent", via: "similar" });
+    });
+
+    it("提炼给出的话题与猜的不同时，按提炼的话题再判断一次", async () => {
+      let placed = false;
+      const t = setup([SILENT, SILENT], {
+        book: () => bookWith(placed ? "topic-c" : undefined),
+        similar: async () => [OLD, OTHER],
+      });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      await settle();
+      await t.service.tick();
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "silent", topicId: TOPIC });
+      placed = true;
+      await t.service.tick();
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "no-memory", topicId: "topic-c" });
+    });
+
+    it("超过 30 分钟还没被提炼就不再等", async () => {
+      let placed = false;
+      const t = setup([SAY_NORMAL], { book: () => bookWith(placed ? "topic-a" : undefined) });
+      t.service.consider({ sessionKey: CURRENT, userTurns: [UNRELATED] });
+      expect(t.logs.at(-1)).toMatchObject({ outcome: "no-topic" });
+      t.advance(31 * MIN);
+      placed = true;
+      await t.service.tick();
+      expect(t.requests).toHaveLength(0);
+      expect(t.service.pending()).toBe(0);
+    });
   });
 });

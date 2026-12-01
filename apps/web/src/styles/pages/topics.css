@@ -493,3 +493,29 @@
 @media (max-width: 520px) {
   .topics-page .page-header { flex-direction: column; align-items: flex-start; }
 }
+
+/* Topic page (you-brain wiki-topics): folded to its first sections until opened. */
+.topics-page { position: relative; }
+.topics-page.is-folded { max-height: 22em; overflow: hidden; }
+.topics-page.is-folded::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 3em;
+  background: linear-gradient(transparent, var(--surface));
+  pointer-events: none;
+}
+
+/* Conclusions a topic page found replaced by later ones, shown only on request. */
+.topics-conclusion.is-superseded p { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.topics-superseded-tag {
+  display: inline-block;
+  margin-right: var(--sp-2);
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  text-decoration: none;
+  vertical-align: 1px;
+}

@@ -2,6 +2,7 @@ import {
   DRIVE_PATHS,
   DEFAULT_EVENT_FLUSH_SECONDS,
   DEFAULT_HEARTBEAT_MINUTES,
+  PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
   createDefaultRoles,
   createDefaultSharedConfig,
@@ -671,6 +672,7 @@ export class ProtocolSync {
         capabilities: [...this.#device.capabilities],
         lastSeenAt: now,
         lastActiveAt,
+        features: [...PROTOCOL_FEATURES],
       });
     });
     return this.#store.upsertDevice(result.value);

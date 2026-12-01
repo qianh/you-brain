@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,18 @@ import {
 import { openGoogleDrive } from "@you-brain/core/daemon";
 import { isProcessAlive } from "@you-brain/core/http";
 import { createLlmBackend } from "@you-brain/core/llm";
+import { memorySensitiveKinds } from "@you-brain/core/memory";
+import { SqliteStore } from "@you-brain/core/store";
+import {
+  WIKI_TOPICS_DIR,
+  publishedTopicPage,
+  buildTopicPage,
+  redactTopicPage,
+  collectTopicPageInput,
+  renderTopicPage,
+  renderTopicPageRefs,
+  topicPageStem,
+} from "@you-brain/core/wiki";
 import {
   applyClientIntegrations,
   planClientIntegrations,
@@ -57,7 +69,7 @@ import {
   type PortraitStore,
 } from "@you-brain/core/portrait";
 import type { SessionSource } from "@you-brain/core";
-import { SESSION_SOURCES, loadLocalConfig } from "@you-brain/core";
+import { SESSION_SOURCES, loadLocalConfig, writeFileAtomic } from "@you-brain/core";
 
 import { CliError, runtimePaths, supportedPlatform } from "./env.js";
 import { createRuntimeServiceManager } from "./service/manager.js";
@@ -567,5 +579,205 @@ async function confirm(question: string): Promise<boolean> {
     return answer === "y" || answer === "Y" || answer === "yes" || answer === "是";
   } finally {
     rl.close();
+  }
+}
+
+/**
+ * Builds topic pages (docs/记忆系统设计.md 第 5 节) for the named topics, or for the
+ * `top` topics with the most conclusions. Each page goes to `~/.you-brain/wiki/topics/`
+ * and, unless `dryRun`, to Drive `wiki/topics/`. A page that still fails its checks after
+ * the fix-up call is not written.
+ */
+/** The superseded refs saved next to a draft; null when there is no such file (older drafts). */
+function readDraftSuperseded(file: string): string[] | null {
+  if (!existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { superseded?: unknown };
+    return Array.isArray(parsed.superseded) ? parsed.superseded.filter((item): item is string => typeof item === "string") : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function buildWikiTopicPages(options: {
+  topics: readonly string[];
+  top: number;
+  dryRun: boolean;
+  timeoutSeconds: number;
+  /** Overrides the configured model name (same provider) for this run. */
+  model?: string;
+  /** Re-check the pages already on this machine (mask IPs and local paths) and publish them again, without the model. */
+  republish?: boolean;
+  /** Start from the draft a failed run left on this machine and only fix it, not re-read every batch. */
+  fromDraft?: boolean;
+}): Promise<void> {
+  const platform = supportedPlatform();
+  const homeDir = homedir();
+  const loaded = await loadLocalConfig({ homeDir, platform, env: process.env });
+  const dataDir = loaded.paths.dataDir;
+  const secretBackend = resolveSecretBackend({ env: process.env, dataDir, role: loaded.config.role });
+  const shared = readLocalShared(dataDir);
+  if (options.republish) {
+    await republishTopicPages({ loaded, platform, secretBackend, dryRun: options.dryRun });
+    return;
+  }
+  const store = new SqliteStore(loaded.paths.stateFile);
+  const all = {
+    topics: store.listTopics(),
+    conclusions: store.listConclusions(),
+    todos: store.listTodos(),
+  };
+  store.close();
+
+  const live = all.topics.filter((topic) => topic.mergedInto === null);
+  const wanted: string[] = [];
+  if (options.topics.length > 0) {
+    for (const name of options.topics) {
+      const key = name.trim().toLowerCase();
+      const hit = all.topics.find(
+        (topic) =>
+          topic.topicId === name ||
+          topic.name.toLowerCase() === key ||
+          topic.aliases.some((alias) => alias.toLowerCase() === key),
+      );
+      if (!hit) throw new CliError(`找不到话题「${name}」`);
+      wanted.push(hit.topicId);
+    }
+  } else {
+    const counts = new Map<string, number>();
+    for (const topic of live) {
+      const page = collectTopicPageInput({ topicId: topic.topicId, ...all });
+      if (page) counts.set(page.topic.topicId, page.conclusions.length);
+    }
+    wanted.push(
+      ...[...counts.entries()]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, options.top)
+        .map(([topicId]) => topicId),
+    );
+  }
+
+  const llm = await createLlmBackend({
+    config: options.model ? { ...shared.llm, model: options.model } : shared.llm,
+    getApiKey: (provider) => getLlmApiKey(provider, { platform, backend: secretBackend }),
+    dataDir,
+    env: process.env,
+    homeDir,
+    timeoutMs: options.timeoutSeconds * 1000,
+  });
+  const opened = options.dryRun
+    ? null
+    : await openGoogleDrive({
+        local: loaded.config,
+        configFile: loaded.configFile,
+        platform,
+        interactive: false,
+        secretBackend,
+      });
+  if (!options.dryRun && !opened) {
+    throw new CliError("打不开 Google Drive：未登录，或当前运行的不是内置官方 OAuth 凭据的构建；可加 --dry-run 只写本机");
+  }
+
+  const day = new Date().toISOString().slice(0, 10);
+  const localDir = join(loaded.paths.outputDir, WIKI_TOPICS_DIR);
+  let failed = 0;
+  for (const topicId of [...new Set(wanted)]) {
+    const page = collectTopicPageInput({ topicId, ...all });
+    if (!page || page.conclusions.length === 0) {
+      console.log(`跳过：${topicId} 没有结论`);
+      continue;
+    }
+    console.log(`「${page.topic.name}」：${page.conclusions.length} 条结论，${page.openTodos.length} 项开放待办`);
+    const stem = topicPageStem(page.topic.topicId);
+    const draft = join(localDir, `${stem}.draft.md`);
+    const draftState = join(localDir, `${stem}.draft.json`);
+    let resume: { body: string; superseded: string[] | null } | undefined;
+    if (options.fromDraft) {
+      const published = join(localDir, `${stem}.md`);
+      const publishedRefs = join(localDir, `${stem}.refs.json`);
+      if (existsSync(draft)) {
+        resume = { body: readFileSync(draft, "utf8"), superseded: readDraftSuperseded(draftState) };
+        console.log(`  从草稿继续${resume.superseded === null ? "（被取代编号没有保存，按「已推翻」重建）" : ""}`);
+      } else if (existsSync(published) && existsSync(publishedRefs)) {
+        // No draft: revise the published page against the current checks.
+        const page = publishedTopicPage(readFileSync(published, "utf8"), readFileSync(publishedRefs, "utf8"));
+        if (!page) {
+          console.log(`  跳过：读不出已发布的页面 ${published}`);
+          continue;
+        }
+        resume = page;
+        console.log(`  从已发布的页面继续（${page.superseded.length} 条已被取代）`);
+      } else {
+        console.log(`  跳过：没有草稿，也没有已发布的页面`);
+        continue;
+      }
+    }
+    const result = await buildTopicPage({ llm, page, ...(resume ? { resume } : {}), log: (line) => console.log(line) });
+    if (result.problems.length > 0) {
+      failed += 1;
+      // Kept on this machine only, so the calls are not wasted when the page is close:
+      // `--from-draft` picks it up with its superseded list.
+      await writeFileAtomic(draft, `${result.body}\n`);
+      await writeFileAtomic(draftState, `${JSON.stringify({ superseded: result.superseded })}\n`);
+      console.log(`  未发布：${result.problems.join("；")}。草稿留在 ${draft}，可用 --from-draft 接着修`);
+      continue;
+    }
+    const refsFile = `${stem}.refs.json`;
+    const markdown = renderTopicPage({ page, result, day, refsFile });
+    const refs = renderTopicPageRefs({ page, result, day });
+    await writeFileAtomic(join(localDir, `${stem}.md`), markdown);
+    await writeFileAtomic(join(localDir, refsFile), refs);
+    if (opened) {
+      await opened.drive.ensureFolder(WIKI_TOPICS_DIR);
+      await opened.drive.upsert({ path: `${WIKI_TOPICS_DIR}/${stem}.md`, bytes: Buffer.from(markdown, "utf8"), mimeType: "text/markdown" });
+      await opened.drive.upsert({ path: `${WIKI_TOPICS_DIR}/${refsFile}`, bytes: Buffer.from(refs, "utf8"), mimeType: "application/json" });
+    }
+    await rm(draft, { force: true });
+    await rm(draftState, { force: true });
+    console.log(
+      `  已写入 ${join(localDir, `${stem}.md`)}${opened ? " 与 Drive" : ""}：${Buffer.byteLength(markdown, "utf8")} 字节，${result.superseded.length} 条结论被取代，调用模型 ${result.calls} 次`,
+    );
+  }
+  if (failed > 0) throw new CliError(`${failed} 个话题页没有通过检查，未写入`);
+}
+
+async function republishTopicPages(input: {
+  loaded: Awaited<ReturnType<typeof loadLocalConfig>>;
+  platform: ReturnType<typeof supportedPlatform>;
+  secretBackend: ReturnType<typeof resolveSecretBackend>;
+  dryRun: boolean;
+}): Promise<void> {
+  const localDir = join(input.loaded.paths.outputDir, WIKI_TOPICS_DIR);
+  const names = existsSync(localDir)
+    ? readdirSync(localDir).filter((name) => name.endsWith(".md") && !name.endsWith(".draft.md"))
+    : [];
+  if (names.length === 0) {
+    console.log("本机还没有话题页");
+    return;
+  }
+  const opened = input.dryRun
+    ? null
+    : await openGoogleDrive({
+        local: input.loaded.config,
+        configFile: input.loaded.configFile,
+        platform: input.platform,
+        interactive: false,
+        secretBackend: input.secretBackend,
+      });
+  if (!input.dryRun && !opened) throw new CliError("打不开 Google Drive；可加 --dry-run 只改本机");
+  for (const name of names) {
+    const path = join(localDir, name);
+    const before = readFileSync(path, "utf8");
+    const after = redactTopicPage(before);
+    const left = memorySensitiveKinds(after);
+    if (left.length > 0) {
+      console.log(`跳过 ${name}：仍有${left.join("、")}，需要重新生成`);
+      continue;
+    }
+    if (after !== before) await writeFileAtomic(path, after);
+    if (opened) {
+      await opened.drive.upsert({ path: `${WIKI_TOPICS_DIR}/${name}`, bytes: Buffer.from(after, "utf8"), mimeType: "text/markdown" });
+    }
+    console.log(`${after === before ? "未变" : "已遮盖"}：${name}${opened ? "，已重新发布到 Drive" : ""}`);
   }
 }

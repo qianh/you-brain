@@ -2,7 +2,7 @@ export { decideRecallDelivery, recallHistoryId, recallReminderId } from "./deliv
 export type { RecallDeliveryInput, RecallDeliveryReason } from "./delivery.js";
 export { RECALL_LOG_MAX_LINES, createRecallLog } from "./log.js";
 export type { RecallLogEntry } from "./log.js";
-export { matchRecallTopic } from "./match.js";
+export { matchRecallTopic, voteRecallTopic, voteRepoTopic } from "./match.js";
 export { buildRecallMemory, historyCandidates, isRecallableSession } from "./memory.js";
 export {
   RECALL_JSON_SCHEMA,

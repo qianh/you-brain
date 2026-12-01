@@ -51,6 +51,24 @@ export async function appendCopied(sync: ProtocolSync, event: Event): Promise<vo
     case "reminder.action":
       await sync.append(event.type, event.data);
       return;
+    case "memory.added":
+      await sync.append(event.type, event.data);
+      return;
+    case "memory.superseded":
+      await sync.append(event.type, event.data);
+      return;
+    case "memory.disputed":
+      await sync.append(event.type, event.data);
+      return;
+    case "memory.edited":
+      await sync.append(event.type, event.data);
+      return;
+    case "memory.retired":
+      await sync.append(event.type, event.data);
+      return;
+    case "memory.pinned":
+      await sync.append(event.type, event.data);
+      return;
     default: {
       const unreachable: never = event;
       throw new Error(`未知事件 ${(unreachable as Event).type}`);
@@ -89,6 +107,18 @@ export function allocateCopied(log: EventLog, event: Event): Event {
     case "reminder.issued":
       return log.allocate(event.type, event.data);
     case "reminder.action":
+      return log.allocate(event.type, event.data);
+    case "memory.added":
+      return log.allocate(event.type, event.data);
+    case "memory.superseded":
+      return log.allocate(event.type, event.data);
+    case "memory.disputed":
+      return log.allocate(event.type, event.data);
+    case "memory.edited":
+      return log.allocate(event.type, event.data);
+    case "memory.retired":
+      return log.allocate(event.type, event.data);
+    case "memory.pinned":
       return log.allocate(event.type, event.data);
     default: {
       const unreachable: never = event;

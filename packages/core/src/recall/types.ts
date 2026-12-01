@@ -10,6 +10,25 @@ export const RECALL_USER_CHARS = 6_000;
 export const RECALL_TEXT_MAX = 60;
 /** Below this text-match score a session is not taken to belong to any topic. */
 export const RECALL_MIN_SCORE = 0.25;
+/** Similar sessions that vote for a topic when the session has none yet (see voteRecallTopic). */
+export const RECALL_VOTE_HITS = 10;
+export const RECALL_VOTE_MIN_HITS = 2;
+export const RECALL_VOTE_MIN_SHARE = 0.5;
+/** The tail of the user's words used as the search query for that vote. */
+export const RECALL_QUERY_CHARS = 1_500;
+/**
+ * Last resort when neither the words nor similar sessions name a topic: the topic most of
+ * the sessions in the same working directory went to. Measured on this Mac (2026-12-01) it
+ * was right for 79% of placed sessions against 90% for the similar-session vote, so it only
+ * applies to a directory with enough placed sessions that mostly agree.
+ */
+export const RECALL_REPO_MIN_SESSIONS = 5;
+export const RECALL_REPO_MIN_SHARE = 0.6;
+/**
+ * A session recall could not place, or placed by a guess, is watched this long for the
+ * topic refining gives it; refining waits for the session to go idle first.
+ */
+export const RECALL_LATE_MATCH_MS = 30 * 60_000;
 export const RECALL_CONCLUSIONS = 10;
 export const RECALL_RECENT_FACTS = 12;
 export const RECALL_TODOS = 20;

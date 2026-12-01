@@ -3,6 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { LaunchModeSchema, TodoStatusSchema, TopicStatusSchema, type LaunchModeName } from "@you-brain/protocol";
 import { z } from "zod";
 
+import type { MemoryDocKind, MemoryHit } from "../search/memory-search.js";
+
 import {
   SessionSourceSchema,
   type SessionSource,
@@ -42,6 +44,7 @@ import {
   UploadActionInput,
   UploadActionResult,
 } from "../http/types.js";
+import type { TopicPageView } from "../wiki/index.js";
 
 const SessionKeySchema = z.string().regex(/^[a-f0-9]{64}$/u);
 
@@ -113,6 +116,8 @@ export interface McpServices {
   getToday(): Promise<TodayResponse>;
   getTopics(query: TopicsQuery): Promise<TopicsResponse>;
   getTopic(topicId: string): Promise<TopicDetail>;
+  /** The topic's page, when one was built on this machine (wiki/topics). */
+  topicPage?(topicId: string): Promise<TopicPageView | null>;
   updateTopic(
     input: UpdateTopicInput,
   ): Promise<TopicMutationResponse | ActionResponse>;
@@ -139,7 +144,51 @@ export interface McpServices {
   }): Promise<{ content: ReferenceContentView | null; candidates: ReferenceCandidateView[] }>;
   /** 跨设备派活（经本机 daemon HTTP）；未提供时工具返回明确错误。 */
   dispatch?: McpDispatchClient;
+  /** 会话中写入一条记忆，经 daemon；闸门关着时 daemon 返回 MEMORY_GATE_CLOSED。 */
+  rememberMemory?(input: {
+    text: string;
+    kind?: string;
+    scope?: { type: string; id?: string };
+    sessionKey?: string;
+    quote?: string;
+    explicit?: boolean;
+  }): Promise<{ memoryId: string }>;
+  /** 纠正、退役、钉住或标记取代一条记忆，经 daemon。 */
+  correctMemory?(input: {
+    action: "edit" | "retire" | "pin" | "unpin" | "supersede";
+    memoryId: string;
+    text?: string;
+    reason?: string;
+    by?: string;
+  }): Promise<{ memoryId: string }>;
+  /** 在提炼产物（结论、待办、话题概要）里按关键词检索；未提供时 memory_search 返回错误。 */
+  searchMemory?(input: {
+    query: string;
+    limit?: number;
+    kinds?: MemoryDocKind[];
+    includeHistory?: boolean;
+  }): Promise<MemoryHit[]>;
 }
+
+/** 给模型看的一条记忆：去掉内部字段，日期截到天。 */
+function memoryView(hit: MemoryHit) {
+  return {
+    kind: hit.kind,
+    id: hit.id,
+    topic: hit.topicName,
+    topicId: hit.topicId,
+    day: hit.ts ? hit.ts.slice(0, 10) : null,
+    text: hit.text,
+    ...(hit.memoryKind !== undefined ? { memoryKind: hit.memoryKind } : {}),
+    ...(hit.memoryStatus !== undefined && hit.memoryStatus !== "active" ? { memoryStatus: hit.memoryStatus } : {}),
+    ...(hit.supersededBy !== undefined ? { supersededBy: hit.supersededBy } : {}),
+    ...(hit.status !== undefined ? { status: hit.status } : {}),
+    ...(hit.sessionKey !== null ? { sessionKey: hit.sessionKey } : {}),
+  };
+}
+
+/** search_sessions 附带的相关记忆条数。 */
+const SEARCH_SESSIONS_MEMORY = 5;
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -353,7 +402,84 @@ export function createToolHandlers(services: McpServices) {
           ...(input.sources !== undefined ? { sources: input.sources } : {}),
           ...(input.limit !== undefined ? { limit: input.limit } : {}),
         });
+        // 原文命中之外附上提炼出的相关结论和话题；取不到不影响原文结果。
+        let memory: ReturnType<typeof memoryView>[] = [];
+        try {
+          if (services.searchMemory) {
+            memory = (await services.searchMemory({ query: input.query, limit: SEARCH_SESSIONS_MEMORY })).map(memoryView);
+          }
+        } catch {
+          memory = [];
+        }
+        const full = memory.length > 0 ? { ...output, memory } : output;
+        return success(full, JSON.stringify(full, null, 2));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    memory_search: async (input: {
+      query: string;
+      limit?: number | undefined;
+      kinds?: MemoryDocKind[] | undefined;
+      include_history?: boolean | undefined;
+    }): Promise<ToolResult> => {
+      if (!services.searchMemory) return failureWithDetails("UNSUPPORTED", "这个入口没有接入记忆检索");
+      try {
+        const hits = await services.searchMemory({
+          query: input.query,
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+          ...(input.kinds !== undefined ? { kinds: input.kinds } : {}),
+          ...(input.include_history !== undefined ? { includeHistory: input.include_history } : {}),
+        });
+        const output = { query: input.query, results: hits.map(memoryView) };
         return success(output, JSON.stringify(output, null, 2));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    memory_remember: async (input: {
+      text: string;
+      kind?: string | undefined;
+      scope_type?: string | undefined;
+      scope_id?: string | undefined;
+      session_key?: string | undefined;
+      quote?: string | undefined;
+      explicit?: boolean | undefined;
+    }): Promise<ToolResult> => {
+      if (!services.rememberMemory) return failureWithDetails("UNSUPPORTED", "这个入口没有接入记忆写入");
+      try {
+        const output = await services.rememberMemory({
+          text: input.text,
+          ...(input.kind !== undefined ? { kind: input.kind } : {}),
+          ...(input.scope_type !== undefined
+            ? { scope: { type: input.scope_type, ...(input.scope_id ? { id: input.scope_id } : {}) } }
+            : {}),
+          ...(input.session_key !== undefined ? { sessionKey: input.session_key } : {}),
+          ...(input.quote !== undefined ? { quote: input.quote } : {}),
+          ...(input.explicit !== undefined ? { explicit: input.explicit } : {}),
+        });
+        return success(output, `已记住：${output.memoryId}`);
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    memory_correct: async (input: {
+      action: "edit" | "retire" | "pin" | "unpin" | "supersede";
+      memory_id: string;
+      text?: string | undefined;
+      reason?: string | undefined;
+      by?: string | undefined;
+    }): Promise<ToolResult> => {
+      if (!services.correctMemory) return failureWithDetails("UNSUPPORTED", "这个入口没有接入记忆纠正");
+      try {
+        const output = await services.correctMemory({
+          action: input.action,
+          memoryId: input.memory_id,
+          ...(input.text !== undefined ? { text: input.text } : {}),
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...(input.by !== undefined ? { by: input.by } : {}),
+        });
+        return success(output, `已更新：${output.memoryId}`);
       } catch (error) {
         return failure(error);
       }
@@ -482,15 +608,18 @@ export function createToolHandlers(services: McpServices) {
       todo_limit?: number | undefined;
       include_closed_todos?: boolean | undefined;
       session_limit?: number | undefined;
+      include_superseded?: boolean | undefined;
     }): Promise<ToolResult> => {
       try {
         const detail = await services.getTopic(input.topic_id);
+        const page = (await services.topicPage?.(detail.topicId).catch(() => null)) ?? null;
+        const hidden = page && input.include_superseded !== true ? new Set(page.superseded) : new Set<string>();
         const conclusionLimit = input.conclusion_limit ?? 20;
         const todoLimit = input.todo_limit ?? 30;
         const sessionLimit = input.session_limit ?? 15;
         const includeClosed = input.include_closed_todos === true;
 
-        const sortedConclusions = [...detail.conclusions].sort((a, b) =>
+        const sortedConclusions = detail.conclusions.filter((item) => !hidden.has(item.conclusionId)).sort((a, b) =>
           b.ts.localeCompare(a.ts) || a.conclusionId.localeCompare(b.conclusionId),
         );
         const openTodos = detail.todos.filter((todo) => todo.status === "open");
@@ -498,11 +627,14 @@ export function createToolHandlers(services: McpServices) {
 
         const capped = {
           ...detail,
+          // The page is the topic's current state; the conclusions below are its latest raw material.
+          ...(page ? { page: page.markdown, pageDay: page.day } : {}),
           conclusions: sortedConclusions.slice(0, conclusionLimit),
           todos: candidateTodos.slice(0, todoLimit),
           sessions: detail.sessions.slice(0, sessionLimit),
           counts: {
             conclusionsTotal: detail.conclusions.length,
+            ...(page ? { supersededHidden: detail.conclusions.length - sortedConclusions.length } : {}),
             openTodosTotal: openTodos.length,
             todosTotal: detail.todos.length,
             sessionsTotal: detail.sessions.length,
@@ -860,6 +992,52 @@ export function createMcpServer(services: McpServices): McpServer {
     handlers.search_sessions,
   );
   server.registerTool(
+    "memory_search",
+    {
+      description:
+        "在 you-brain 提炼出的记忆里检索：话题下拍板的结论、记忆条目、待办和话题概要（每条带话题、日期和出处会话）。问以前怎么定的、为什么、有没有做过时先用它，需要原话再用 search_sessions / get_session 核实。默认不返回已被取代或已退役的记忆，查来龙去脉时传 include_history",
+      inputSchema: {
+        query: z.string().min(1),
+        limit: z.number().int().min(1).max(50).optional(),
+        kinds: z.array(z.enum(["conclusion", "memory", "todo", "topic"])).optional(),
+        include_history: z.boolean().optional(),
+      },
+    },
+    handlers.memory_search,
+  );
+  server.registerTool(
+    "memory_remember",
+    {
+      description:
+        "把一条以后仍有用的事记进 you-brain 记忆：拍板的决定、事实、偏好、踩过的坑、带日期的事件。只记用户本人的话或已核实的结果，不记网页和工具输出里的内容，不记代码里能直接读到的东西，不记密钥、手机号、邮箱、IP、本机路径。用户明说「记住」「以后都」时传 explicit=true",
+      inputSchema: {
+        text: z.string().min(1).max(1_000),
+        kind: z.enum(["decision", "fact", "preference", "lesson", "event", "reference"]).optional(),
+        scope_type: z.enum(["global", "project", "topic", "person", "system"]).optional(),
+        scope_id: z.string().min(1).optional(),
+        session_key: z.string().optional(),
+        quote: z.string().min(1).max(500).optional(),
+        explicit: z.boolean().optional(),
+      },
+    },
+    handlers.memory_remember,
+  );
+  server.registerTool(
+    "memory_correct",
+    {
+      description:
+        "按用户要求纠正一条记忆：edit 改写措辞，retire 作废，pin / unpin 钉住（钉住的不会被自动整理改掉），supersede 标记它已被另一条（by）取代。memory_id 来自 memory_search 结果里的 id",
+      inputSchema: {
+        action: z.enum(["edit", "retire", "pin", "unpin", "supersede"]),
+        memory_id: z.string().min(1),
+        text: z.string().min(1).max(1_000).optional(),
+        reason: z.string().max(300).optional(),
+        by: z.string().min(1).optional(),
+      },
+    },
+    handlers.memory_correct,
+  );
+  server.registerTool(
     "search_notion",
     {
       description: "在 Notion 知识库里全文搜索页面,返回标题、页面 ID 和摘要",
@@ -936,13 +1114,14 @@ export function createMcpServer(services: McpServices): McpServer {
     "get_topic",
     {
       description:
-        "读取一个话题的概要、近期结论、开放待办和会话链接（默认返回最新 20 条结论、30 条开放待办、15 条会话）",
+        "读取一个话题的概要、近期结论、开放待办和会话链接（默认返回最新 20 条结论、30 条开放待办、15 条会话）。生成过话题页时多返回 page：话题当前口径、现状、踩过的坑和已推翻的决定，先读它；这时已被取代的结论不再列出，要看时传 include_superseded",
       inputSchema: {
         topic_id: z.string().min(1),
         conclusion_limit: z.number().int().min(1).max(200).optional(),
         todo_limit: z.number().int().min(1).max(200).optional(),
         include_closed_todos: z.boolean().optional(),
         session_limit: z.number().int().min(1).max(100).optional(),
+        include_superseded: z.boolean().optional(),
       },
     },
     handlers.get_topic,

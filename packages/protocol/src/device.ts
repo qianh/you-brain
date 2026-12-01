@@ -29,6 +29,12 @@ export const DeviceRecordSchema = z.object({
   appVersion: z.string().min(1),
   protocolVersion: z.literal(PROTOCOL_VERSION),
   capabilities: z.array(DeviceCapabilitySchema),
+  /**
+   * Protocol features this device understands, such as `memory-events-v1`. An open list on
+   * purpose: older devices drop the unknown field, while a new value in `capabilities` would
+   * make them reject the whole record.
+   */
+  features: z.array(z.string().min(1)).optional(),
   lastSeenAt: IsoTimestampSchema,
   lastActiveAt: IsoTimestampSchema,
 });

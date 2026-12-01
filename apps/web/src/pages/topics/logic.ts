@@ -215,3 +215,20 @@ export function toastQuote(text: string, max = 36): string {
   if (trimmed.length <= max) return trimmed;
   return `${trimmed.slice(0, max).trimEnd()}…`;
 }
+
+/**
+ * What the topic page shows: the sections the model wrote, without the program's title and
+ * header (the pane has its own) or its open-todo list (the to-do section already lists them).
+ * Citation numbers like [c12] point into a file people do not open, so they are dropped.
+ */
+export function topicPageBody(markdown: string): string {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((line) => /^##\s/u.test(line));
+  if (start < 0) return "";
+  const out: string[] = [];
+  for (const line of lines.slice(start)) {
+    if (/^##\s+(开放待办|Open to-dos)\s*$/u.test(line)) break;
+    out.push(line.replace(/\s*(\[c\d+\])+/gu, ""));
+  }
+  return out.join("\n").trim();
+}

@@ -11,6 +11,12 @@ export interface LlmCompleteRequest {
   timeoutMs?: number;
   /** Explicitly opt into SSE streaming (OpenAI-compatible backends). */
   stream?: boolean;
+  /**
+   * Sent as `reasoning_effort` by OpenAI-compatible backends; left out, the gateway's default
+   * applies. Grok through Magpie defaults high: one topic-page batch thought for 26k tokens
+   * (about 4 minutes) at the default and 9k (about 1.5 minutes) at low.
+   */
+  reasoningEffort?: "low" | "medium" | "high";
   /** Max time to wait for response headers and the first SSE event when streaming. */
   firstChunkTimeoutMs?: number;
   /** Max idle gap between SSE chunks once streaming has started. */

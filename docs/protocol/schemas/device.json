@@ -26,6 +26,13 @@
       "minLength": 1,
       "type": "string"
     },
+    "features": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
     "kind": {
       "enum": [
         "desktop",

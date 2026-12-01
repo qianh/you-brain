@@ -86,7 +86,7 @@ interface Harness {
 
 async function withServer(
   run: (harness: Harness) => Promise<void>,
-  options?: { staticDir?: string },
+  options?: { staticDir?: string; devices?: (device: DeviceRecord) => DeviceRecord[] },
 ): Promise<void> {
   const dataDir = directory();
   const events: Harness["events"] = [];
@@ -207,7 +207,7 @@ async function withServer(
         ],
       };
     },
-    devices: async () => [device],
+    devices: async () => (options?.devices ? options.devices(device) : [device]),
     readRoles: async () => roles.current,
     writeRoles: async (next) => {
       roles.current = next;
@@ -711,6 +711,78 @@ describe("local HTTP API", () => {
       });
       await pending;
       expect(seen.some((event) => event.kind === "topics")).toBe(true);
+    });
+  });
+});
+
+describe("记忆写入", () => {
+  const remember = (server: DaemonHttpServer, body: Record<string, unknown>) =>
+    api(server, "/api/memory", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("还有设备没升级时拒绝写入，说明在等哪台", async () => {
+    await withServer(async ({ server, events }) => {
+      const gate = await readJson(await api(server, "/api/memory/gate"));
+      expect(gate).toMatchObject({ open: false, waitingFor: ["Mac"] });
+      const before = events.length;
+      const response = await remember(server, { text: "共享听记要走全部可访问接口" });
+      expect(response.status).toBe(409);
+      expect(((await readJson(response)).error as { code: string }).code).toBe("MEMORY_GATE_CLOSED");
+      expect(events.length).toBe(before);
+    });
+  });
+
+  it("所有设备都支持后写入：明说记住为高置信，带出处原话", async () => {
+    await withServer(
+      async ({ server, events }) => {
+        const response = await readJson(
+          await remember(server, {
+            text: "共享听记要走全部可访问接口",
+            kind: "lesson",
+            scope: { type: "system", id: "钉钉开放平台" },
+            sessionKey: SESSION,
+            quote: "单独查询共享听记会失败",
+            explicit: true,
+          }),
+        );
+        expect(response.memoryId).toBe(FIXED_ID);
+        expect(events.at(-1)).toMatchObject({
+          type: "memory.added",
+          data: {
+            memoryId: FIXED_ID,
+            kind: "lesson",
+            confidence: "high",
+            origin: "agent",
+            evidence: [{ sessionKey: SESSION, quote: "单独查询共享听记会失败" }],
+          },
+        });
+        const retired = await readJson(
+          await api(server, "/api/memory/action", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action: "retire", memoryId: FIXED_ID, reason: "接口改了" }),
+          }),
+        );
+        expect(retired.ok).toBe(true);
+        expect(events.at(-1)).toMatchObject({
+          type: "memory.retired",
+          data: { memoryId: FIXED_ID, reason: "接口改了", actor: "user" },
+        });
+      },
+      { devices: (device) => [{ ...device, features: ["memory-events-v1"] }] },
+    );
+  });
+
+  it("含邮箱、IP 等敏感信息时拒绝，不看闸门", async () => {
+    await withServer(async ({ server, events }) => {
+      const before = events.length;
+      const response = await remember(server, { text: "服务器在 10.0.0.8，联系 a@b.com" });
+      expect(response.status).toBe(400);
+      expect(((await readJson(response)).error as { message: string }).message).toContain("邮箱");
+      expect(events.length).toBe(before);
     });
   });
 });

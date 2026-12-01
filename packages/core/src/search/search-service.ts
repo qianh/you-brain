@@ -299,6 +299,16 @@ function metadataMap(database: Database): Record<string, string> {
   return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
 }
 
+/** The usual constant for reciprocal rank fusion; it damps the gap between the first few ranks. */
+export const RRF_K = 60;
+
+/** Sum of 1/(RRF_K + rank) over the rankings that contain the chunk; ranks start at 0. */
+export function reciprocalRankFusion(...ranks: Array<number | undefined>): number {
+  let total = 0;
+  for (const rank of ranks) if (rank !== undefined) total += 1 / (RRF_K + rank + 1);
+  return total;
+}
+
 export class SearchService {
   readonly #drive: SearchDrive;
   readonly #scope: (() => readonly string[]) | null;
@@ -307,6 +317,7 @@ export class SearchService {
   readonly #revision: string;
   readonly #dimensions: number;
   readonly #semantic: boolean;
+  readonly #fusion: "rrf" | "linear";
   readonly #batchSize: number;
   readonly #maxChars: number;
   readonly #database: Database;
@@ -321,6 +332,11 @@ export class SearchService {
     database: Database;
     /** Default true. False skips the embedder and reports keyword mode without a fallback warning. */
     semantic?: boolean;
+    /**
+     * How the semantic and keyword rankings combine into the order. `rrf` (default) adds
+     * 1/(60+rank) from each list; `linear` orders by the displayed score, as before 2026-12.
+     */
+    fusion?: "rrf" | "linear";
     /** Drive path prefixes this device indexes. Unset indexes the whole inbox. Read on every pass. */
     scope?: () => readonly string[];
     embedBatchSize?: number;
@@ -346,6 +362,7 @@ export class SearchService {
     this.#revision = options.embedder?.revision ?? E5_SMALL.revision;
     this.#dimensions = options.embedder?.dimensions ?? E5_SMALL.dimensions;
     this.#semantic = options.semantic !== false;
+    this.#fusion = options.fusion ?? "rrf";
     this.#batchSize = options.embedBatchSize ?? EMBED_PASSAGE_BATCH;
     this.#maxChars = options.embedMaxChars ?? EMBED_MAX_CHARS;
     this.#database = options.database;
@@ -1430,47 +1447,59 @@ export class SearchService {
     const searchMode: SearchOutput["searchMode"] = queryVector
       ? "semantic"
       : "keyword";
-    const scored = rows
+    const keywordRank = new Map<string, number>();
+    keywordRows.forEach((hit, index) => {
+      const key = chunkKey(hit.drive_file_id, hit.chunk_id);
+      if (!keywordRank.has(key)) keywordRank.set(key, index);
+    });
+    const candidates = rows
       .filter(
         (row) =>
           (!input.sources?.length || input.sources.includes(row.source)) &&
           updatedAtInRange(row.updated_at, range),
       )
       .map((row) => {
-        const keyword = lexical.get(chunkKey(row.drive_file_id, row.chunk_id)) ?? 0;
-        const semantic = query !== null && row.vector !== null ? dot(query, row.vector) : 0;
-        const score = query !== null ? semantic * 0.85 + keyword * 0.15 : keyword;
-        return {
-          score: Number(score.toFixed(6)),
-          source: row.source,
-          conversationId: row.conversation_id,
-          startedAt: row.started_at,
-          updatedAt: row.updated_at,
-          excerpt: "",
-          fileId: row.drive_file_id,
-          chunkId: row.chunk_id,
-        };
+        const key = chunkKey(row.drive_file_id, row.chunk_id);
+        const keyword = lexical.get(key) ?? 0;
+        const semantic = query !== null && row.vector !== null ? dot(query, row.vector) : null;
+        return { row, key, keyword, semantic };
       })
-      .filter((result) => queryVector !== null || result.score > 0)
-      .sort(
-        (left, right) =>
-          right.score - left.score ||
-          right.updatedAt.localeCompare(left.updatedAt),
-      );
-    const deduplicated = new Map<string, RankedHit>();
+      .filter((item) => queryVector !== null || item.keyword > 0);
+    const semanticRank = new Map<string, number>();
+    candidates
+      .filter((item) => item.semantic !== null)
+      .sort((left, right) => (right.semantic as number) - (left.semantic as number))
+      .forEach((item, index) => semanticRank.set(item.key, index));
+    const scored = candidates.map(({ row, key, keyword, semantic }) => {
+      // Shown to the user as relevance; ordering uses `fused` below.
+      const score = query !== null ? (semantic ?? 0) * 0.85 + keyword * 0.15 : keyword;
+      return {
+        score: Number(score.toFixed(6)),
+        fused: this.#fusion === "rrf" ? reciprocalRankFusion(semanticRank.get(key), keywordRank.get(key)) : score,
+        source: row.source,
+        conversationId: row.conversation_id,
+        startedAt: row.started_at,
+        updatedAt: row.updated_at,
+        excerpt: "",
+        fileId: row.drive_file_id,
+        chunkId: row.chunk_id,
+      };
+    });
+    const deduplicated = new Map<string, RankedHit & { fused: number }>();
     for (const result of scored) {
       const key = `${result.source}:${result.conversationId}`;
       const previous = deduplicated.get(key);
-      if (!previous || result.score > previous.score) deduplicated.set(key, result);
+      if (!previous || result.fused > previous.fused) deduplicated.set(key, result);
     }
     const ranked = [...deduplicated.values()].sort(
       (left, right) =>
+        right.fused - left.fused ||
         right.score - left.score ||
         right.updatedAt.localeCompare(left.updatedAt),
     );
     // Only the page actually returned needs text; fetching it for every candidate is the
     // cost this split exists to avoid.
-    const page: RankedHit[] = ranked.slice(0, input.limit);
+    const page = ranked.slice(0, input.limit);
     const terms = queryTerms(input.query);
     for (const result of page) {
       if (result.fileId !== undefined && result.chunkId !== undefined) {
@@ -1481,7 +1510,7 @@ export class SearchService {
       query: input.query,
       indexStatus,
       searchMode,
-      results: page.map(({ fileId: _fileId, chunkId: _chunkId, ...rest }) => rest),
+      results: page.map(({ fileId: _fileId, chunkId: _chunkId, fused: _fused, ...rest }) => rest),
       warnings,
     };
   }

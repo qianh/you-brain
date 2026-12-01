@@ -3,9 +3,10 @@ import type { LlmBackend } from "../llm/types.js";
 import type { CandidateTopic } from "../refine/types.js";
 import type { ReminderRecord } from "../store/types.js";
 import type { TopicBook } from "../topics/types.js";
+import { resolveMergedTopic } from "../topics/zones.js";
 import { decideRecallDelivery, recallReminderId } from "./delivery.js";
 import type { RecallLogEntry } from "./log.js";
-import { matchRecallTopic } from "./match.js";
+import { matchRecallTopic, voteRecallTopic, voteRepoTopic } from "./match.js";
 import { historyCandidates, buildRecallMemory } from "./memory.js";
 import {
   RECALL_JSON_SCHEMA,
@@ -15,6 +16,7 @@ import {
 } from "./prompt.js";
 import {
   RECALL_KIND,
+  RECALL_LATE_MATCH_MS,
   RECALL_REPLY_KEEP_MS,
   RECALL_REPLIES,
   RECALL_RETRY_DELAYS_MS,
@@ -43,6 +45,16 @@ export interface RecallPorts {
   history(input: { sessionKeys: readonly string[] }): Promise<readonly RecallHistoryItem[]>;
   /** What the user replied to earlier reminders on this topic, newest first. */
   replies(topicId: string): readonly RecallReplyItem[];
+  /**
+   * Session keys of indexed sessions closest to the text, best first. Optional: without
+   * it a session with no topic waits for refining to place it.
+   */
+  similarSessions?(text: string): Promise<readonly string[]>;
+  /**
+   * Other sessions that ran in the same working directory as this one. Optional: the last
+   * thing tried when neither the words nor similar sessions name a topic.
+   */
+  repoSessions?(sessionKey: string): Promise<readonly string[]>;
   emit(data: { reminderId: string; kind: string; topicId: string; text: string; sessionKey?: string }): Promise<void>;
   /** A newer reminder for the topic takes the old one's place. */
   resolve(data: { reminderId: string; topicId: string | null }): Promise<void>;
@@ -61,6 +73,15 @@ interface RecallTask {
   failures: number;
 }
 
+/** A session whose topic is a guess or unknown, until refining places it. */
+interface Unplaced {
+  userTurns: readonly string[];
+  dialogue?: readonly RecallDialogueTurn[] | undefined;
+  /** The topic this session was last considered under; null when none was found. */
+  topicId: string | null;
+  since: number;
+}
+
 interface ConsideredEntry {
   sessionKey: string;
   topicId: string;
@@ -76,6 +97,10 @@ export class RecallService {
   readonly #ports: RecallPorts;
   readonly #queue: RecallTask[] = [];
   readonly #turnCounts = new Map<string, number>();
+  readonly #unplaced = new Map<string, Unplaced>();
+  readonly #guessing = new Set<string>();
+  /** How the topic of a session not placed yet was found, for the log. */
+  readonly #via = new Map<string, NonNullable<RecallLogEntry["via"]>>();
   #running = false;
 
   constructor(ports: RecallPorts) {
@@ -102,6 +127,7 @@ export class RecallService {
     if (this.#running) return;
     this.#running = true;
     try {
+      this.#placeLate();
       const now = this.#ports.nowMs();
       const task = this.#queue.find((item) => item.dueAt <= now);
       if (task) await this.#run(task);
@@ -125,17 +151,114 @@ export class RecallService {
     const now = this.#ports.nowMs();
 
     const book = this.#ports.book();
-    const assigned = book.sessions.find((session) => session.sessionKey === sessionKey)?.topicId ?? null;
-    const topicId = matchRecallTopic({
-      assignedTopicId: assigned,
-      userText: cleanedTurns.slice(-MATCH_TURNS).join("\n").slice(-RECALL_USER_CHARS),
-      topics: this.#ports.candidateTopics(),
-      book,
-    });
+    const assigned = book.memory.sessions.get(sessionKey)?.topicId ?? null;
+    const userText = cleanedTurns.slice(-MATCH_TURNS).join("\n").slice(-RECALL_USER_CHARS);
+    // A topic already guessed for this session is kept: one search per session is enough.
+    const guessed = assigned === null ? (this.#unplaced.get(sessionKey)?.topicId ?? null) : null;
+    const topicId =
+      guessed ??
+      matchRecallTopic({
+        assignedTopicId: assigned,
+        userText,
+        topics: this.#ports.candidateTopics(),
+        book,
+      });
+    if (assigned !== null) {
+      this.#unplaced.delete(sessionKey);
+      this.#via.delete(sessionKey);
+    } else {
+      if (guessed === null && topicId !== null) this.#via.set(sessionKey, "words");
+      const watched = this.#unplaced.get(sessionKey);
+      this.#unplaced.set(sessionKey, {
+        userTurns: cleanedTurns,
+        dialogue,
+        topicId: topicId ?? watched?.topicId ?? null,
+        since: watched?.since ?? now,
+      });
+    }
     if (topicId === null) {
+      if (this.#ports.similarSessions || this.#ports.repoSessions) {
+        this.#guess(sessionKey, userText);
+        return;
+      }
       this.#log({ sessionKey, topicId: null, outcome: "no-topic" });
       return;
     }
+    this.#queueFor({ sessionKey, topicId, userTurns: cleanedTurns, dialogue });
+  }
+
+  /**
+   * Looks for the topic among the sessions most similar to what was said. Runs detached;
+   * a session already being looked up is not looked up twice.
+   */
+  #guess(sessionKey: string, userText: string): void {
+    const similar = this.#ports.similarSessions;
+    const sameRepo = this.#ports.repoSessions;
+    if ((!similar && !sameRepo) || this.#guessing.has(sessionKey)) return;
+    this.#guessing.add(sessionKey);
+    void (async () => {
+      let topicId: string | null = null;
+      try {
+        if (similar) {
+          const hits = await similar.call(this.#ports, userText);
+          topicId = voteRecallTopic({ sessionKey, hits, book: this.#ports.book() });
+          if (topicId !== null) this.#via.set(sessionKey, "similar");
+        }
+        if (topicId === null && sameRepo) {
+          const sessions = await sameRepo.call(this.#ports, sessionKey);
+          topicId = voteRepoTopic({ sessionKey, sessions, book: this.#ports.book() });
+          if (topicId !== null) this.#via.set(sessionKey, "repo");
+        }
+      } catch {
+        topicId = null;
+      } finally {
+        this.#guessing.delete(sessionKey);
+      }
+      const watched = this.#unplaced.get(sessionKey);
+      if (topicId === null || !watched) {
+        this.#log({ sessionKey, topicId: null, outcome: "no-topic" });
+        return;
+      }
+      watched.topicId = topicId;
+      this.#queueFor({ sessionKey, topicId, userTurns: watched.userTurns, dialogue: watched.dialogue });
+    })().catch(() => {
+      // See consider().
+    });
+  }
+
+  /**
+   * Refining places a session only once it has gone idle. When that topic differs from the
+   * one recall used (or recall found none), the session is considered again under it.
+   */
+  #placeLate(): void {
+    if (this.#unplaced.size === 0) return;
+    const now = this.#ports.nowMs();
+    const book = this.#ports.book();
+    for (const [sessionKey, watched] of [...this.#unplaced]) {
+      if (now - watched.since > RECALL_LATE_MATCH_MS) {
+        this.#unplaced.delete(sessionKey);
+        this.#via.delete(sessionKey);
+        continue;
+      }
+      const assigned = book.memory.sessions.get(sessionKey)?.topicId ?? null;
+      if (assigned === null) continue;
+      this.#unplaced.delete(sessionKey);
+      this.#via.delete(sessionKey);
+      const topicId = resolveMergedTopic(book, assigned);
+      if (topicId === watched.topicId) continue;
+      this.#queueFor({ sessionKey, topicId, userTurns: watched.userTurns, dialogue: watched.dialogue });
+    }
+  }
+
+  #queueFor(input: {
+    sessionKey: string;
+    topicId: string;
+    userTurns: readonly string[];
+    dialogue?: readonly RecallDialogueTurn[] | undefined;
+  }): void {
+    const { sessionKey, topicId, userTurns: cleanedTurns, dialogue } = input;
+    const now = this.#ports.nowMs();
+    const book = this.#ports.book();
     if (this.#ports.topicMuted(topicId)) {
       this.#log({ sessionKey, topicId, outcome: "muted" });
       return;
@@ -359,7 +482,8 @@ export class RecallService {
 
   #log(entry: Omit<RecallLogEntry, "ts">): void {
     try {
-      this.#ports.log({ ts: new Date(this.#ports.nowMs()).toISOString(), ...entry });
+      const via = entry.via ?? (entry.topicId !== null ? this.#via.get(entry.sessionKey) : undefined);
+      this.#ports.log({ ts: new Date(this.#ports.nowMs()).toISOString(), ...entry, ...(via ? { via } : {}) });
     } catch {
       // The record is for tuning; losing a line must not change what the user sees.
     }

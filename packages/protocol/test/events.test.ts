@@ -96,6 +96,27 @@ function validData(type: EventType): Record<string, unknown> {
         action: "snooze",
         until: "2026-10-19T08:00:00.000Z",
       };
+    case "memory.added":
+      return {
+        memoryId: "memory-1",
+        kind: "decision",
+        scope: { type: "project", id: "you-brain" },
+        text: "知识页放 Drive",
+        evidence: [{ sessionKey: SESSION_KEY, quote: "放 Drive", ts: TS }],
+        validFrom: TS,
+        confidence: "high",
+        origin: "refine",
+      };
+    case "memory.superseded":
+      return { memoryId: "memory-1", by: "memory-2", reason: "改了", actor: "auto" };
+    case "memory.disputed":
+      return { memoryId: "memory-1", against: ["memory-2"], note: "说法相反" };
+    case "memory.edited":
+      return { memoryId: "memory-1", text: "改后的说法" };
+    case "memory.retired":
+      return { memoryId: "memory-1", reason: "已升格进分身", actor: "auto" };
+    case "memory.pinned":
+      return { memoryId: "memory-1", pinned: true };
     default: {
       const unreachable: never = type;
       return unreachable;
@@ -150,6 +171,24 @@ function invalidate(type: EventType, data: Record<string, unknown>): void {
     case "reminder.action":
       data.action = "dismiss";
       return;
+    case "memory.added":
+      data.kind = "rumor";
+      return;
+    case "memory.superseded":
+      data.by = "";
+      return;
+    case "memory.disputed":
+      data.against = [];
+      return;
+    case "memory.edited":
+      data.text = "";
+      return;
+    case "memory.retired":
+      data.actor = "robot";
+      return;
+    case "memory.pinned":
+      data.pinned = "yes";
+      return;
     default: {
       const unreachable: never = type;
       throw new Error(unreachable);
@@ -158,9 +197,9 @@ function invalidate(type: EventType, data: Record<string, unknown>): void {
 }
 
 describe("events", () => {
-  it("lists all 15 event types", () => {
-    expect(EVENT_TYPES).toHaveLength(15);
-    expect(new Set(EVENT_TYPES).size).toBe(15);
+  it("lists all 21 event types", () => {
+    expect(EVENT_TYPES).toHaveLength(21);
+    expect(new Set(EVENT_TYPES).size).toBe(21);
   });
 
   it("parses a valid and invalid payload for every event type", () => {

@@ -30,6 +30,7 @@ import { createLocalMcpServices, serveMcp } from "@you-brain/core/mcp";
 import { SearchService, inboxScopePrefixes, serveEmbedWorker, type Embedder } from "@you-brain/core/search";
 import { readDaemonEndpoint } from "@you-brain/core/http";
 import { SqliteStore } from "@you-brain/core/store";
+import { WIKI_TOPICS_DIR } from "@you-brain/core/wiki";
 
 import {
   CliError,
@@ -48,6 +49,7 @@ import {
   publishLocalPortrait,
   rebuildPortrait,
   tidyPortraitProjects,
+  buildWikiTopicPages,
   restoreBrainHub,
   reviewPortraitProbes,
   reviewPortraitProposals,
@@ -327,6 +329,35 @@ program
       const seconds = Number(opts.timeout);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new CliError("--timeout 必须是正数");
       await tidyPortraitProjects({ timeoutSeconds: seconds, apply: opts.apply === true });
+    } catch (error) {
+      fail(error);
+    }
+  });
+
+program
+  .command("wiki-topics [topics...]")
+  .description("为话题生成话题页：按时间顺序读完话题的全部结论，写出当前口径、现状、踩过的坑和已推翻的决定，每条标出依据；写到 ~/.you-brain/wiki/topics/ 和 Drive 的 wiki/topics/。不指定话题时取结论最多的几个")
+  .option("--top <count>", "不指定话题时，取结论最多的前几个", "3")
+  .option("--dry-run", "只写本机，不写 Drive")
+  .option("--republish", "不调模型：把本机已有的话题页重新检查（遮盖 IP 与本机路径）后再发布")
+  .option("--model <name>", "这次改用的模型名（供应商不变），例如 deepseek/deepseek-v4-flash；长输出慢的模型可能超过单次请求上限")
+  .option("--from-draft", "从上次没通过检查留下的草稿接着修；没有草稿时按现在的检查修改已发布的页面。都不重读全部结论")
+  .option("--timeout <seconds>", "单次模型调用的超时秒数", "900")
+  .action(async (topics: string[], opts: { top: string; dryRun?: boolean; republish?: boolean; fromDraft?: boolean; model?: string; timeout: string }) => {
+    try {
+      const seconds = Number(opts.timeout);
+      if (!Number.isFinite(seconds) || seconds <= 0) throw new CliError("--timeout 必须是正数");
+      const top = Number(opts.top);
+      if (!Number.isInteger(top) || top <= 0) throw new CliError("--top 必须是正整数");
+      await buildWikiTopicPages({
+        topics,
+        top,
+        dryRun: opts.dryRun === true,
+        timeoutSeconds: seconds,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.republish ? { republish: true } : {}),
+        ...(opts.fromDraft ? { fromDraft: true } : {}),
+      });
     } catch (error) {
       fail(error);
     }
@@ -686,6 +717,7 @@ async function serveLocalMcp(): Promise<void> {
       drive,
       portraitDir: paths.portraitDir,
       dataDir: paths.dataDir,
+      wikiDir: join(paths.outputDir, WIKI_TOPICS_DIR),
       zone: {
         timeZone: roles.timezone,
         activeLimit: shared.topics.activeLimit,

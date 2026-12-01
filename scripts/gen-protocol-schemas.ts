@@ -8,6 +8,12 @@ import {
   DeviceRecordSchema,
   EVENT_TYPES,
   EventSchema,
+  MemoryAddedDataSchema,
+  MemoryDisputedDataSchema,
+  MemoryEditedDataSchema,
+  MemoryPinnedDataSchema,
+  MemoryRetiredDataSchema,
+  MemorySupersededDataSchema,
   PortraitCorrectionAppliedDataSchema,
   PortraitCorrectionDataSchema,
   ProtocolFileSchema,
@@ -51,6 +57,12 @@ const DATA_SCHEMAS = {
   "portrait.correction_applied": PortraitCorrectionAppliedDataSchema,
   "reminder.issued": ReminderIssuedDataSchema,
   "reminder.action": ReminderActionDataSchema,
+  "memory.added": MemoryAddedDataSchema,
+  "memory.superseded": MemorySupersededDataSchema,
+  "memory.disputed": MemoryDisputedDataSchema,
+  "memory.edited": MemoryEditedDataSchema,
+  "memory.retired": MemoryRetiredDataSchema,
+  "memory.pinned": MemoryPinnedDataSchema,
 } as const;
 
 type JsonSchemaSource = { toJSONSchema: () => unknown };
