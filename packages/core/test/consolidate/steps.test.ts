@@ -13,6 +13,7 @@ import {
   registerConsolidationStep,
   resetConsolidationSteps,
   runConsolidation,
+  todoExpiryStep,
   todoReviewStep,
   topicSummariesStep,
   type ConsolidationStep,
@@ -467,6 +468,7 @@ describe("merge suggestions", () => {
     expect(result.ok).toBe(false);
     expect(result.steps.map((step) => step.id)).toEqual([
       "todo_review",
+      "todo_expiry",
       "topic_summaries",
       "merge_suggestions",
       "portrait",
@@ -475,11 +477,11 @@ describe("merge suggestions", () => {
       "topic_files",
     ]);
     expect(result.steps[0]?.ok).toBe(true);
-    expect(result.steps[2]?.ok).toBe(true);
-    expect(result.steps[3]).toEqual({ id: "portrait", ok: true });
-    expect(result.steps[4]).toEqual({ id: "portrait_eval", ok: true });
-    expect(result.steps[5]).toEqual({ id: "portrait_monthly", ok: true });
-    expect(result.steps[6]).toEqual({ id: "topic_files", ok: false, error: "依赖步骤失败" });
+    expect(result.steps[3]?.ok).toBe(true);
+    expect(result.steps[4]).toEqual({ id: "portrait", ok: true });
+    expect(result.steps[5]).toEqual({ id: "portrait_eval", ok: true });
+    expect(result.steps[6]).toEqual({ id: "portrait_monthly", ok: true });
+    expect(result.steps[7]).toEqual({ id: "topic_files", ok: false, error: "依赖步骤失败" });
     expect(rewritten(events, "a")).toEqual([]);
     expect(JSON.parse(cursors.get(MERGE_SUGGESTIONS_CURSOR) ?? "").pairs).toEqual([
       { fromTopicId: "a", intoTopicId: "b", reason: "同一件事" },
@@ -555,6 +557,7 @@ describe("step runner", () => {
     });
     expect(consolidationSteps().map((step) => step.id)).toEqual([
       "todo_review",
+      "todo_expiry",
       "topic_summaries",
       "merge_suggestions",
       "portrait",
@@ -573,6 +576,7 @@ describe("step runner", () => {
     resetConsolidationSteps();
     expect(consolidationSteps().map((step) => step.id)).toEqual([
       "todo_review",
+      "todo_expiry",
       "topic_summaries",
       "merge_suggestions",
       "portrait",
@@ -745,5 +749,85 @@ describe("weekly copy", () => {
     });
     expect(without).not.toContain("看起来是同一件事");
     expect(without).not.toContain("相似话题");
+  });
+});
+
+describe("todo expiry", () => {
+  const OLD = "2026-10-10T02:00:00.000Z";
+  const todo = (todoId: string, ts: string, occurredAt?: string): Event =>
+    ev(
+      "todo.added",
+      {
+        todoId,
+        topicId: "a",
+        text: `待办 ${todoId}`,
+        sessionKey: key(61),
+        confidence: 0.9,
+        ...(occurredAt === undefined ? {} : { occurredAt }),
+      },
+      ts,
+    );
+  const seed = (): Event[] => [
+    ...topic("a", "甲", key(61)),
+    todo("t-old", OLD),
+    todo("t-backfilled", DAY_OF, "2026-10-01T02:00:00.000Z"),
+    todo("t-fresh", DAY_BEFORE),
+    todo("t-locked", OLD),
+    ev("todo.status_changed", { todoId: "t-locked", status: "open", by: "user" }, OLD),
+    todo("t-done", OLD),
+    ev("todo.status_changed", { todoId: "t-done", status: "done", by: "auto" }, OLD),
+  ];
+
+  it("drops open todos whose source is older than seven days, and leaves fresh, user-set and closed ones", async () => {
+    const { result, events } = await settle({
+      events: seed(),
+      steps: [todoExpiryStep],
+      complete: () => {
+        throw new Error("expiry must not call the model");
+      },
+    });
+    expect(result.ok).toBe(true);
+    const book = fold(events);
+    const status = Object.fromEntries(book.todos.map((item) => [item.todoId, item.status]));
+    expect(status).toEqual({
+      "t-old": "dropped",
+      "t-backfilled": "dropped",
+      "t-fresh": "open",
+      "t-locked": "open",
+      "t-done": "done",
+    });
+    const changes = events.filter((event) => event.type === "todo.status_changed" && event.ts === RUN_AT);
+    expect(changes.map((event) => event.data)).toEqual(
+      expect.arrayContaining([
+        { todoId: "t-old", status: "dropped", by: "auto" },
+        { todoId: "t-backfilled", status: "dropped", by: "auto" },
+      ]),
+    );
+    expect(changes).toHaveLength(2);
+  });
+
+  it("writes all expired todos in one batch when the runtime offers it", async () => {
+    const events = seed();
+    const batches: unknown[][] = [];
+    await todoExpiryStep.run({
+      day: RUN_DAY,
+      timeZone: SHANGHAI,
+      now: () => new Date(RUN_AT),
+      load: () => ({ book: fold(events), sessionUpdatedAt: {} }),
+      zone: ZONE,
+      llm: fakeBackend(async () => {
+        throw new Error("unused");
+      }),
+      warnings: [],
+      emit: async () => {
+        throw new Error("must use the batch");
+      },
+      emitMany: async (items) => {
+        batches.push([...items]);
+      },
+      cursors: memCursor(),
+    });
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(2);
   });
 });

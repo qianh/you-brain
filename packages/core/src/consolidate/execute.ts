@@ -52,6 +52,7 @@ export interface ConsolidationRuntime {
   load: ConsolidationContext["load"];
   ready?: () => Promise<boolean>;
   emit: ConsolidationContext["emit"];
+  emitMany?: ConsolidationContext["emitMany"];
   cursors: ConsolidationContext["cursors"];
   portrait?: ConsolidationPortrait;
   topicFiles?: ConsolidationContext["topicFiles"];
@@ -171,6 +172,7 @@ export async function executeConsolidation(
       zone: { activeLimit: runtime.activeLimit, historyDays: runtime.historyDays },
       llm,
       emit: runtime.emit,
+      ...(runtime.emitMany ? { emitMany: runtime.emitMany } : {}),
       cursors: runtime.cursors,
       steps,
       isFinalDay: index === days.length - 1,

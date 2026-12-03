@@ -67,19 +67,23 @@ export function digestTodos(input: DigestDay) {
     .sort((left, right) => right.ms - left.ms || compareText(left.todo.todoId, right.todo.todoId));
 }
 
+/**
+ * 早报「今日接续」：从昨天新增、仍开着的待办里挑最多 `limit` 件具体事项。
+ * 先每个话题取最新的一件（按话题最近活动排序），不够再按时间补。
+ */
 export function digestFollowUps(input: DigestDay, limit: number) {
-  const todos = digestTodos(input);
-  const latestByTopic = new Map<string, number>();
-  for (const { todo, ms } of todos) {
-    latestByTopic.set(todo.topicId, Math.max(ms, latestByTopic.get(todo.topicId) ?? ms));
+  const todos = digestTodos(input).filter(({ todo }) => todo.text.trim() !== "");
+  const picked: typeof todos = [];
+  const topics = new Set<string>();
+  for (const entry of todos) {
+    if (picked.length >= limit) break;
+    if (topics.has(entry.todo.topicId)) continue;
+    topics.add(entry.todo.topicId);
+    picked.push(entry);
   }
-  const topics = new Map(input.book.topics.map((topic) => [topic.topicId, topic.name]));
-  const suggestions = [...latestByTopic]
-    .flatMap(([topicId, ms]) => {
-      const name = topics.get(topicId);
-      return name === undefined ? [] : [{ topicId, name, ms }];
-    })
-    .sort((left, right) => right.ms - left.ms || compareText(left.topicId, right.topicId))
-    .slice(0, limit);
-  return { todoIds: todos.map(({ todo }) => todo.todoId), suggestions };
+  for (const entry of todos) {
+    if (picked.length >= limit) break;
+    if (!picked.includes(entry)) picked.push(entry);
+  }
+  return picked.map(({ todo }) => ({ todoId: todo.todoId, topicId: todo.topicId, text: todo.text }));
 }

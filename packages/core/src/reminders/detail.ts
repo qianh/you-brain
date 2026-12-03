@@ -2,7 +2,7 @@ import type { ReminderDetailResponse } from "../http/types.js";
 import type { TopicBook } from "../topics/types.js";
 import { digestConclusions, digestTodos, MAX_DIGEST_CONCLUSIONS } from "./digest.js";
 import { REMINDER_KIND, type DigestSnapshot } from "./due.js";
-import { DIGEST_FOLLOW_PREFIX, DIGEST_INCOMPLETE, DIGEST_TODO_PREFIX, hasLegacyDigestWarning } from "./text.js";
+import { DIGEST_FOLLOW_HEADER, DIGEST_FOLLOW_PREFIX, DIGEST_INCOMPLETE, DIGEST_NO_FOLLOW, DIGEST_TODO_PREFIX, hasLegacyDigestWarning } from "./text.js";
 import { localDateKey, localParts } from "./time.js";
 
 /**
@@ -25,7 +25,10 @@ export function reminderDetail(input: {
   if (yesterday === null) return null;
 
   const names = new Map(input.book.topics.map((topic) => [topic.topicId, topic.name.trim() || "未命名话题"]));
-  const recent = input.reminder.text.split("\n").some((line) => line.startsWith(DIGEST_TODO_PREFIX));
+  // 按来源会话日期统计的早报：旧版带「昨日新增待办 N 件」，现在的版本列「今日接续」事项。
+  const recent = input.reminder.text
+    .split("\n")
+    .some((line) => line.startsWith(DIGEST_TODO_PREFIX) || line === DIGEST_FOLLOW_HEADER || line === DIGEST_NO_FOLLOW);
   const indexed = input.digestSnapshot ? new Map(input.book.conclusions.map((item) => [item.conclusionId, item])) : null;
   const conclusions = input.digestSnapshot && indexed ? input.digestSnapshot.ids.flatMap((id) => indexed.get(id) ?? []) : recent ? digestConclusions({
     book: input.book,

@@ -20,10 +20,14 @@ import type { TwinClaim } from "./normalize.js";
 import type { CodingRuleProposal } from "./coding-proposals.js";
 import { portraitEvalStep, portraitMonthlyStep, portraitStep } from "./portrait.js";
 import { sameText } from "./text.js";
+import { todoExpiryStep } from "./todo-expiry.js";
 import { todoReviewStep } from "./todo-review.js";
 import type { TwinLayer } from "./twin.js";
 
-export { portraitEvalStep, portraitMonthlyStep, portraitStep, todoReviewStep };
+export { portraitEvalStep, portraitMonthlyStep, portraitStep, todoExpiryStep, todoReviewStep };
+
+/** One event to emit, typed so `data` matches `type`. */
+export type ConsolidationEventInput = { [T in EventType]: { type: T; data: EventOf<T>["data"] } }[EventType];
 
 const TOPIC_CONCURRENCY = 2;
 
@@ -120,6 +124,8 @@ export interface ConsolidationContext {
   llm: LlmBackend;
   warnings: string[];
   emit: <T extends EventType>(type: T, data: EventOf<T>["data"]) => Promise<void>;
+  /** Many events as one write. Absent where only `emit` is wired; steps then emit one by one. */
+  emitMany?: (items: readonly ConsolidationEventInput[]) => Promise<void>;
   cursors: {
     get(key: string): string | null;
     set(key: string, value: string): void;
@@ -166,6 +172,7 @@ export function resetConsolidationSteps(): void {
 export function consolidationSteps(): ConsolidationStep[] {
   return [
     todoReviewStep,
+    todoExpiryStep,
     topicSummariesStep,
     mergeSuggestionsStep,
     portraitStep,

@@ -39,9 +39,16 @@ export function historyText(name: string, openTodos: number): string {
   ]);
 }
 
+/** 旧版早报的待办计数行，只用来识别以前发出的早报。 */
 export const DIGEST_TODO_PREFIX = "昨日新增待办 ";
+/** 旧版早报的接续话题行：「今日接续：A、B。」 */
 export const DIGEST_FOLLOW_PREFIX = "今日接续：";
+/** 现在的早报：这一行单独成行，下面每行一件具体待办「1. …」。 */
+export const DIGEST_FOLLOW_HEADER = "今日接续：";
+export const DIGEST_NO_FOLLOW = "没有需要接续的昨日待办。";
 export const DIGEST_INCOMPLETE = "数据不完整：部分会话尚未提炼或无法确认发生日期。";
+/** 每件接续事项在正文里最多保留的字数，保证三件加结论行不超过 200 字。 */
+const DIGEST_FOLLOW_CHARS = 44;
 
 export function hasLegacyDigestWarning(text: string): boolean {
   return text.endsWith(`\n${DIGEST_INCOMPLETE}`);
@@ -49,8 +56,7 @@ export function hasLegacyDigestWarning(text: string): boolean {
 
 export function digestText(input: {
   conclusions: readonly string[];
-  openTodoCount: number;
-  suggestions: readonly string[];
+  followUps: readonly string[];
 }): string {
   const first = input.conclusions[0];
   const conclusionLine =
@@ -59,12 +65,11 @@ export function digestText(input: {
       : input.conclusions.length === 1
         ? `昨日结论：${clipText(first, 36)}`
         : `昨日结论 ${input.conclusions.length} 条：${clipText(first, 28)}`;
-  const todoLine = `${DIGEST_TODO_PREFIX}${input.openTodoCount} 件未完成。`;
-  const suggestLine =
-    input.suggestions.length === 0
-      ? "没有需要接续的昨日待办。"
-      : `${DIGEST_FOLLOW_PREFIX}${input.suggestions.map((name) => clipText(name, 12)).join("、")}。`;
-  return boundReminder([conclusionLine, todoLine, suggestLine]);
+  const followLines =
+    input.followUps.length === 0
+      ? [DIGEST_NO_FOLLOW]
+      : [DIGEST_FOLLOW_HEADER, ...input.followUps.map((text, index) => `${index + 1}. ${clipText(text, DIGEST_FOLLOW_CHARS)}`)];
+  return boundReminder([conclusionLine, ...followLines]);
 }
 
 export function weeklyText(input: {

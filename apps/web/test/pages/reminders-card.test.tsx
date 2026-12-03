@@ -154,6 +154,37 @@ describe("ReminderCard", () => {
     }
   });
 
+  test("the current digest shows the conclusion count and up to three concrete todos, without a todo count", () => {
+    const current: ReminderView = {
+      ...digest,
+      text: "昨日结论 97 条：方案确认\n今日接续：\n1. 给海运运价预测补一周回测数据\n2. 确认订阅是否按年续费",
+      digestFollowUpTopicIds: ["topic-trip", "topic-gone"],
+    };
+    for (const layout of ["today", "panel"] as const) {
+      const html = renderToStaticMarkup(
+        <ReminderCard
+          reminder={current}
+          layout={layout}
+          topics={[{ topicId: "topic-trip", name: "海运运价预测" }]}
+          timeZone="Asia/Shanghai"
+          busy={null}
+          locked={false}
+          t={t}
+          onAction={() => undefined}
+          onOpenTopic={() => undefined}
+          loadDetail={async () => { throw new Error("must not fetch before clicking"); }}
+        />,
+      );
+      expect(html.match(/class="digest-stat"/gu)).toHaveLength(1);
+      expect(html).toContain(">97<");
+      expect(html).not.toContain("未完成待办");
+      expect(html).toContain("今日接续");
+      expect(html).toContain('<ol class="digest-follow-list digest-follow-items">');
+      expect(html).toContain('<button type="button" class="digest-follow-content"><span class="digest-follow-rank" aria-hidden="true">1</span><span class="digest-follow-name">给海运运价预测补一周回测数据</span>');
+      expect(html).toContain('<span class="digest-follow-content"><span class="digest-follow-rank" aria-hidden="true">2</span><span class="digest-follow-name">确认订阅是否按年续费</span>');
+    }
+  });
+
   test("a collapsed panel reminder keeps the compact single row (actions beside the text)", () => {
     expect(card(topic, "panel")).not.toContain("actions-below");
   });
