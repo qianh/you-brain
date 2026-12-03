@@ -129,7 +129,7 @@ import {
   ReorganizeJob,
   reviewCodingProposals,
   reviewProbes,
-  type ReorganizeEvent,
+  type ConsolidationEventInput,
   readConsolidateLease,
   writeConsolidateLease,
   MERGE_SUGGESTIONS_CURSOR,
@@ -2996,7 +2996,7 @@ export class YouBrainDaemon {
   }
 
   /** Same as `#emitUser` for many events, written and applied together. */
-  async #emitUserBatch(items: readonly ReorganizeEvent[]): Promise<void> {
+  async #emitUserBatch(items: readonly ConsolidationEventInput[]): Promise<void> {
     if (items.length === 0) return;
     if (this.#sync) {
       await this.#sync.appendMany(items);
@@ -5317,6 +5317,10 @@ export class YouBrainDaemon {
         emit: async (type, data) => {
           if (!isAlive()) return;
           await this.#emitUser(type, data);
+        },
+        emitMany: async (items) => {
+          if (!isAlive()) return;
+          await this.#emitUserBatch(items);
         },
         cursors: {
           get: (key) => (isAlive() ? (store?.getCursor(key) ?? null) : null),

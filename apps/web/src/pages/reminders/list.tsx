@@ -131,7 +131,7 @@ export function ReminderCard(props: CardProps) {
 type DigestSection = "conclusions" | "todos";
 
 /**
- * 晨间摘要:正文里被截短的第一条结论对阅读没有帮助,卡片只放两个数字和建议跟进的话题,
+ * 晨间摘要:正文里被截短的第一条结论对阅读没有帮助,卡片只放结论数和今日接续的具体待办(旧早报还有待办数和话题),
  * 结论全文按需从详情接口取来,逐条列出并标出所在话题。按钮统一放在底栏。
  */
 function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTopic, loadDetail, summary }: CardProps & { summary: DigestSummary }) {
@@ -142,7 +142,7 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
   const [detailFailed, setDetailFailed] = useState(false);
   const parsed = detail?.detail ? parseDigestDetail(detail.detail) : null;
   const canConclusions = loadDetail !== undefined && summary.conclusions > 0;
-  const canTodos = loadDetail !== undefined && summary.recent === true && summary.todos > 0;
+  const canTodos = loadDetail !== undefined && summary.recent === true && summary.todos !== undefined && summary.todos > 0;
   const fetchDetail = (): void => {
     if (!loadDetail || detailLoading) return;
     setDetailLoading(true);
@@ -160,7 +160,7 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
     setSection(next);
     if (detail === undefined) fetchDetail();
   };
-  const suggestions = digestTopicLinks(summary.suggestions, reminder.digestFollowUpTopicIds, topics);
+  const suggestions = digestTopicLinks(summary.suggestions, reminder.digestFollowUpTopicIds, topics, summary.items === true);
   const todoLabel = t(summary.recent ? "digestRecentTodos" : "digestTodos");
 
   const footer = (
@@ -195,19 +195,21 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
           expanded={section === "conclusions"}
           onToggle={canConclusions ? () => toggleDetail("conclusions") : undefined}
         />
-        <DigestStat
-          value={summary.todos}
-          label={todoLabel}
-          detailId={detailId}
-          expanded={section === "todos"}
-          onToggle={canTodos ? () => toggleDetail("todos") : undefined}
-        />
+        {summary.todos === undefined ? null : (
+          <DigestStat
+            value={summary.todos}
+            label={todoLabel}
+            detailId={detailId}
+            expanded={section === "todos"}
+            onToggle={canTodos ? () => toggleDetail("todos") : undefined}
+          />
+        )}
       </span>
       {summary.note ? <span className="digest-note">{summary.note}</span> : null}
       {suggestions.length > 0 ? (
         <span className="digest-follow">
           <span className="digest-label">{t(summary.recent ? "digestContinue" : "digestFollow")}</span>
-          <ol className="digest-follow-list">
+          <ol className={summary.items ? "digest-follow-list digest-follow-items" : "digest-follow-list"}>
             {suggestions.map(({ name, topicId }, index) => {
               const content = (
                 <>
@@ -255,7 +257,7 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
                 })}
               </ol>
             ) : null}
-            {detail?.todos === undefined || detail.todos.length < summary.todos ? (
+            {detail?.todos === undefined || detail.todos.length < (summary.todos ?? 0) ? (
               <span className="digest-note">{t("digestTodosUnavailable")}</span>
             ) : null}
           </div>

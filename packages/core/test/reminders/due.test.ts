@@ -301,7 +301,7 @@ describe("computeDueReminders", () => {
     expect(isoWeekKey(localParts(Date.parse("2026-01-08T00:00:00.000Z"), 0))).toBe("2026-W02");
   });
 
-  it("lists at most five follow-up topics from yesterday, newest first", () => {
+  it("lists at most three concrete todos from yesterday, one per topic first, newest first", () => {
     const names = ["一", "二", "三", "四", "五", "六"];
     const keys = names.map((_, index) => sessionKey(60 + index));
     const atHour = (index: number) => at(NOW_MS - DAY - index * 3_600_000);
@@ -315,9 +315,25 @@ describe("computeDueReminders", () => {
       weeklyReviewTime: "23:59",
     });
     const digest = items.find((item) => item.kind === "morning_digest");
-    expect(digest?.text).toContain("今日接续：一、二、三、四、五。");
-    expect(digest?.text).not.toContain("六");
-    expect(digest?.digestConclusions?.followUps?.topicIds).toEqual(["t0", "t1", "t2", "t3", "t4"]);
+    expect(digest?.text).toBe("昨日没有新结论。\n今日接续：\n1. 待办1\n2. 待办1\n3. 待办1");
+    expect(digest?.digestConclusions?.followUps).toEqual({
+      todoIds: ["t0-todo-0", "t1-todo-0", "t2-todo-0"],
+      topicIds: ["t0", "t1", "t2"],
+    });
+  });
+
+  it("fills the three follow-ups from the same topic when yesterday touched only one", () => {
+    const yesterday = at(NOW_MS - DAY);
+    const items = due(topicEvents({ topicId: "solo", name: "独", key: KEY_A, at: yesterday, todos: 4 }), {
+      sessionUpdatedAt: { [KEY_A]: yesterday },
+      morningDigestTime: "08:00",
+      weeklyReviewDay: 7,
+      weeklyReviewTime: "23:59",
+    });
+    const digest = items.find((item) => item.kind === "morning_digest");
+    expect(digest?.digestConclusions?.followUps?.todoIds).toHaveLength(3);
+    expect(digest?.digestConclusions?.followUps?.topicIds).toEqual(["solo", "solo", "solo"]);
+    expect(digest?.text).not.toContain("4.");
   });
 
   it("uses yesterday's actual progress and leaves old or completed todos out of the digest", () => {
@@ -382,8 +398,8 @@ describe("computeDueReminders", () => {
     const digest = items.find((item) => item.kind === "morning_digest");
     expect(digest?.topicId).toBeNull();
     expect(digest?.text).toContain("昨日结论：记下了");
-    expect(digest?.text).toContain("昨日新增待办 1 件未完成。");
-    expect(digest?.text).toContain("今日接续：恢复推进的老项目。");
+    expect(digest?.text).toContain("今日接续：\n1. 接着做");
+    expect(digest?.text).not.toContain("件未完成");
     expect(digest?.digestConclusions?.followUps).toEqual({ todoIds: ["new"], topicIds: ["resumed"] });
     expect(digest?.text).not.toContain("旧话题补提炼");
     for (const line of digest?.text.split("\n") ?? []) {
@@ -444,7 +460,7 @@ describe("computeDueReminders", () => {
       sourceSessionUpdatedAt: {},
     });
     expect(items.find((item) => item.kind === "morning_digest")).toMatchObject({
-      text: "昨日结论：recent\n昨日新增待办 1 件未完成。\n今日接续：昨日项目。",
+      text: "昨日结论：recent\n今日接续：\n1. recent",
       digestConclusions: { ids: ["recent"], total: 1, incomplete: true },
     });
   });
@@ -467,12 +483,12 @@ describe("computeDueReminders", () => {
     };
     const morning = (input: Parameters<typeof dueRemindersForDevice>[0]) =>
       dueRemindersForDevice(input).find((item) => item.kind === "morning_digest");
-    const text = "昨日没有新结论。\n昨日新增待办 1 件未完成。\n今日接续：方案。";
+    const text = "昨日没有新结论。\n今日接续：\n1. 待办1";
     const legacy = reminderIssued({
       reminderId: "morning:2026-10-21",
       kind: "morning_digest",
       topicId: null,
-      text: `${text}\n数据不完整：部分会话尚未提炼或无法确认发生日期。`,
+      text: "昨日没有新结论。\n昨日新增待办 1 件未完成。\n今日接续：方案。\n数据不完整：部分会话尚未提炼或无法确认发生日期。",
       digestConclusions: { ids: [], total: 0 },
     }, at(NOW_MS - 1_000));
     const repaired = morning({ ...base, events: [...base.events, legacy], pendingMorningRefine: true });
@@ -519,8 +535,7 @@ describe("computeDueReminders", () => {
     expect(dueRemindersForDevice(withDigest).some((item) => item.kind === "morning_digest")).toBe(false);
     const again = regenerateMorningDigestForDevice(withDigest);
     expect(again?.reminderId).toBe("morning:2026-10-21");
-    expect(again?.text).toContain("方案");
-    expect(again?.text).toContain("其他");
+    expect(again?.digestConclusions?.followUps?.topicIds).toEqual(expect.arrayContaining(["topic", "other"]));
     expect(again?.text).not.toBe(first?.text);
     expect(regenerateMorningDigestForDevice({ ...withDigest, mainDevice: "device-b" })).toBeNull();
     expect(regenerateMorningDigestForDevice({ ...withDigest, morningDigestTime: "23:59" })).toBeNull();

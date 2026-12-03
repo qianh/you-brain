@@ -34,13 +34,17 @@ export function reminderFirstLine(text: string): { line: string; more: boolean }
 
 /**
  * 晨间摘要正文是 core 按固定句式拼的(packages/core/src/reminders/text.ts digestText),
- * 第一条结论为了系统通知被截成二十几个字。卡片上只取数字和建议跟进的话题,结论原文走详情。
+ * 第一条结论为了系统通知被截成二十几个字。卡片上只取结论数和接续内容,结论原文走详情。
+ * 现在的早报在「今日接续：」下逐行列出具体待办(items);旧早报带待办数(todos)和话题名。
  * 句式认不出(旧格式或改过文案)时返回 null,卡片退回原文显示。
  */
 export interface DigestSummary {
   conclusions: number;
-  todos: number;
+  /** 旧早报的待办数;现在的早报不再给数字。 */
+  todos?: number;
+  /** 旧早报:话题名;items 为 true 时是具体待办,顺序与 digestFollowUpTopicIds 一致。 */
   suggestions: string[];
+  items?: true;
   recent?: true;
   note?: string;
 }
@@ -49,6 +53,7 @@ export function parseDigest(text: string): DigestSummary | null {
   let conclusions: number | undefined;
   let todos: number | undefined;
   let suggestions: string[] = [];
+  let items = false;
   let recent = false;
   let note: string | undefined;
   for (const raw of text.replaceAll("\r\n", "\n").split("\n")) {
@@ -57,7 +62,9 @@ export function parseDigest(text: string): DigestSummary | null {
     const many = /^昨日结论 (\d+) 条：/u.exec(line);
     const todo = /^未完成待办 (\d+) 件。$/u.exec(line);
     const recentTodo = /^昨日新增待办 (\d+) 件未完成。$/u.exec(line);
-    if (line === "昨日没有新结论。") conclusions = 0;
+    const item = items ? /^\d+\. (.+)$/u.exec(line) : null;
+    if (item) suggestions.push(item[1]!.trim());
+    else if (line === "昨日没有新结论。") conclusions = 0;
     else if (many) conclusions = Number(many[1]);
     else if (line.startsWith("昨日结论：")) conclusions = 1;
     else if (line === "没有未完成的待办。") todos = 0;
@@ -65,14 +72,30 @@ export function parseDigest(text: string): DigestSummary | null {
     else if (recentTodo) {
       todos = Number(recentTodo[1]);
       recent = true;
-    } else if (line === "今天没有特别建议跟进的话题。" || line === "没有需要接续的昨日待办。") suggestions = [];
+    } else if (line === "今日接续：" && todos === undefined) {
+      items = true;
+      recent = true;
+      suggestions = [];
+    } else if (line === "今天没有特别建议跟进的话题。" || line === "没有需要接续的昨日待办。") {
+      suggestions = [];
+      if (todos === undefined) recent = true;
+    }
     else if (line.startsWith("建议跟进：")) suggestions = splitNames(line.slice("建议跟进：".length));
     else if (line.startsWith("今日接续：")) suggestions = splitNames(line.slice("今日接续：".length));
     else if (line.startsWith("数据不完整：")) note = line;
     else return null;
   }
-  if (conclusions === undefined || todos === undefined) return null;
-  return { conclusions, todos, suggestions, ...(recent ? { recent: true } : {}), ...(note ? { note } : {}) };
+  if (conclusions === undefined) return null;
+  // 旧早报必有待办数;没有待办数的只能是现在的「今日接续」句式。
+  if (todos === undefined && !recent) return null;
+  return {
+    conclusions,
+    ...(todos === undefined ? {} : { todos }),
+    suggestions,
+    ...(items ? { items: true } : {}),
+    ...(recent ? { recent: true } : {}),
+    ...(note ? { note } : {}),
+  };
 }
 
 /** 详情接口返回的结论全文(packages/core/src/reminders/detail.ts),拆成列表项。 */
@@ -109,7 +132,16 @@ export function digestTopicLinks(
   suggestions: readonly string[],
   topicIds: readonly string[] | undefined,
   topics: readonly DigestTopic[],
+  items = false,
 ): Array<{ name: string; topicId: string | null }> {
+  if (items) {
+    // 具体待办:文字保留原样,按位置对上所在话题。
+    const known = new Set(topics.map((topic) => topic.topicId));
+    return suggestions.map((name, index) => {
+      const topicId = topicIds?.[index];
+      return { name, topicId: topicId !== undefined && known.has(topicId) ? topicId : null };
+    });
+  }
   if (topicIds !== undefined) {
     const byId = new Map(topics.map((topic) => [topic.topicId, topic]));
     const resolved = topicIds.map((id) => byId.get(id));

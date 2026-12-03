@@ -257,6 +257,20 @@ button.digest-follow-content > svg {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 今日接续列的是具体待办，整句换行显示。 */
+.digest-follow-items .digest-follow-content {
+  align-items: flex-start;
+}
+.digest-follow-items .digest-follow-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.digest-follow-items button.digest-follow-content > svg {
+  margin-block-start: 3px;
+}
+.digest-stats:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .digest-detail {
   display: flex;
   flex-direction: column;

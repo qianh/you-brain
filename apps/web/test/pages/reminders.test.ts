@@ -73,25 +73,44 @@ describe("recall reminders", () => {
 });
 
 describe("parseDigest / parseDigestDetail", () => {
-  test("reads counts and follow-up names from the text core writes, dropping the clipped first conclusion", () => {
+  test("reads the conclusion count and the concrete follow-up todos from the text core writes", () => {
     const text = digestText({
       conclusions: ["等待8分钟阻塞监测数据的后台命令已完成，退出码为0；本次没有异常", "第二条"],
-      openTodoCount: 727,
-      suggestions: ["ChatGPT订阅计费", "货代产品能力", "海运运价预测"],
+      followUps: ["给海运运价预测补一周回测数据", "确认 ChatGPT 订阅是否按年续费"],
     });
+    expect(text).not.toContain("待办");
     expect(parseDigest(text)).toEqual({
       conclusions: 2,
-      todos: 727,
-      suggestions: ["ChatGPT订阅计费", "货代产品能力", "海运运价预测"],
+      suggestions: ["给海运运价预测补一周回测数据", "确认 ChatGPT 订阅是否按年续费"],
+      items: true,
       recent: true,
     });
-    expect(parseDigest(digestText({ conclusions: ["一条"], openTodoCount: 0, suggestions: [] }))).toEqual({
+    expect(parseDigest(digestText({ conclusions: ["一条"], followUps: [] }))).toEqual({
+      conclusions: 1,
+      suggestions: [],
+      recent: true,
+    });
+    expect(parseDigest(digestText({ conclusions: [], followUps: ["一件事"] }))?.conclusions).toBe(0);
+  });
+
+  test("still reads digests issued in the old formats with a todo count and topic names", () => {
+    expect(parseDigest("昨日结论 2 条：等待8分钟阻塞监测数据的后台命令…\n昨日新增待办 727 件未完成。\n今日接续：ChatGPT订阅计费、货代产品能力。")).toEqual({
+      conclusions: 2,
+      todos: 727,
+      suggestions: ["ChatGPT订阅计费", "货代产品能力"],
+      recent: true,
+    });
+    expect(parseDigest("昨日结论：一条\n昨日新增待办 0 件未完成。\n没有需要接续的昨日待办。")).toEqual({
       conclusions: 1,
       todos: 0,
       suggestions: [],
       recent: true,
     });
-    expect(parseDigest(digestText({ conclusions: [], openTodoCount: 3, suggestions: [] }))?.conclusions).toBe(0);
+    expect(parseDigest("昨日没有新结论。\n未完成待办 3 件。\n建议跟进：甲、乙。")).toEqual({
+      conclusions: 0,
+      todos: 3,
+      suggestions: ["甲", "乙"],
+    });
   });
 
   test("returns null for text it does not recognise, so the card falls back to the raw text", () => {
@@ -132,6 +151,15 @@ describe("digestTopicLinks", () => {
     expect(digestTopicLinks(["平台集成方案二"], ["not-synced"], topics)).toEqual([
       { name: "平台集成方案二", topicId: null },
     ]);
+  });
+
+  test("keeps each follow-up todo's text and pairs it with the topic at the same position", () => {
+    expect(digestTopicLinks(["补回测数据", "确认续费", "看日志"], ["first", "first", "gone"], topics, true)).toEqual([
+      { name: "补回测数据", topicId: "first" },
+      { name: "确认续费", topicId: "first" },
+      { name: "看日志", topicId: null },
+    ]);
+    expect(digestTopicLinks(["补回测数据"], undefined, topics, true)).toEqual([{ name: "补回测数据", topicId: null }]);
   });
 
   test("only links a legacy name if its full name or prefix resolves uniquely", () => {

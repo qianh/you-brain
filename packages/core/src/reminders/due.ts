@@ -243,8 +243,8 @@ function markOrder(kind: "session" | "reset" | "mute" | "ignore"): number {
   }
 }
 
-/** 早报「建议跟进」只列优先级最高的几个话题。 */
-const DIGEST_SUGGESTION_LIMIT = 5;
+/** 早报「今日接续」最多列几件具体待办。 */
+const DIGEST_FOLLOW_UP_LIMIT = 3;
 
 function morningBody(
   input: ComputeDueInput,
@@ -259,18 +259,18 @@ function morningBody(
     asOf: nowMs,
   };
   const conclusions = digestConclusions(day);
-  const { todoIds, suggestions } = digestFollowUps(day, DIGEST_SUGGESTION_LIMIT);
+  const followUps = digestFollowUps(day, DIGEST_FOLLOW_UP_LIMIT);
   return {
     text: digestText({
       conclusions: conclusions.map((item) => item.text),
-      openTodoCount: todoIds.length,
-      suggestions: suggestions.map(({ name }) => name),
+      followUps: followUps.map(({ text }) => text),
     }),
     digestConclusions: {
       ids: conclusions.slice(0, MAX_DIGEST_CONCLUSIONS).map((item) => item.conclusionId),
       total: conclusions.length,
       ...(input.pendingMorningRefine || hasUndatedDigestItems(day) ? { incomplete: true } : {}),
-      followUps: { todoIds, topicIds: suggestions.map(({ topicId }) => topicId) },
+      // 与正文里的「1. 2. 3.」一一对应。
+      followUps: { todoIds: followUps.map(({ todoId }) => todoId), topicIds: followUps.map(({ topicId }) => topicId) },
     },
   };
 }

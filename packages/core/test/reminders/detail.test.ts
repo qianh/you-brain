@@ -61,6 +61,20 @@ describe("reminderDetail", () => {
     expect(detail).toContain("· 指挥台流式输出改造");
   });
 
+  test("列具体待办的早报与旧版按来源时间统计的早报取同样的结论，且不把待办行当成话题名", () => {
+    const input = { book, sourceSessionUpdatedAt: { s: "2026-11-02T10:00:00.000Z" }, timeZoneOffsetMinutes: 480 };
+    const head = "昨日结论 2 条：用户要求指挥台回答做到与当前对话一样逐字流出；助手决定…";
+    const current = reminderDetail({ ...input, reminder: { ...digest, text: `${head}\n今日接续：\n1. 给手环补配对说明` } });
+    const none = reminderDetail({ ...input, reminder: { ...digest, text: `${head}\n没有需要接续的昨日待办。` } });
+    const previous = reminderDetail({ ...input, reminder: { ...digest, text: `${head}\n昨日新增待办 1 件未完成。\n没有需要接续的昨日待办。` } });
+    const legacy = reminderDetail({ ...input, reminder: digest });
+    expect(previous).not.toBe(legacy?.split("\n\n")[0]);
+    expect(current).toBe(previous);
+    expect(none).toBe(previous);
+    expect(current).not.toContain("今日接续");
+    expect(current).not.toContain("·");
+  });
+
   test("昨日没有结论 / 非摘要 / id 不合法", () => {
     expect(
       reminderDetail({ reminder: { ...digest, reminderId: "morning:2026-12-20" }, book, timeZoneOffsetMinutes: 480 }),

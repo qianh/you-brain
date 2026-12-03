@@ -113,10 +113,12 @@ export {
   portraitStep,
   registerConsolidationStep,
   resetConsolidationSteps,
+  todoExpiryStep,
   todoReviewStep,
   topicFilesStep,
   topicSummariesStep,
   type ConsolidationContext,
+  type ConsolidationEventInput,
   type ConsolidationPortrait,
   type ConsolidationStep,
   type StoredTwinClaim,
@@ -124,6 +126,7 @@ export {
   type TwinProbe,
   type TwinSnapshotRef,
 } from "./steps.js";
+export { TODO_EXPIRY_DAYS } from "./todo-expiry.js";
 export {
   TODO_REVIEW_CURSOR,
   TODO_REVIEW_SYSTEM_PROMPT,

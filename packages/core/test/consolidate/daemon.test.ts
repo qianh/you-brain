@@ -73,6 +73,7 @@ describe("consolidation daemon", () => {
     expect(first.day).toBe("2026-10-18");
     expect(first.steps.map((step) => step.id)).toEqual([
       "todo_review",
+      "todo_expiry",
       "topic_summaries",
       "merge_suggestions",
       "portrait",
@@ -95,7 +96,7 @@ describe("consolidation daemon", () => {
     kinds.length = 0;
     const forced = await consolidate({ force: true });
     expect(forced.ok).toBe(true);
-    expect(forced.steps.map((step) => step.ok)).toEqual([true, true, true, true, true, true, true]);
+    expect(forced.steps.map((step) => step.ok)).toEqual([true, true, true, true, true, true, true, true]);
     expect(await leaseFinishedAt(drive)).not.toBe(finished);
     expect(kinds.slice(-2)).toEqual(["topics", "status"]);
     unsubscribe();
@@ -386,6 +387,7 @@ describe("consolidation daemon", () => {
     expect(body.day).toBe("2026-10-19");
     expect(body.steps).toEqual([
       { id: "todo_review", ok: true },
+      { id: "todo_expiry", ok: true },
       { id: "topic_summaries", ok: true },
       { id: "merge_suggestions", ok: true },
       { id: "portrait", ok: true },
