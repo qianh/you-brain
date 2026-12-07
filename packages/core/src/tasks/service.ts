@@ -44,6 +44,8 @@ export interface TaskServiceOptions {
   classifyTask?: TaskRequirementClassifier | undefined;
   /** 测试注入存储故障；生产使用原子文件写入。 */
   store?: Pick<TaskStore, "read" | "write">;
+  /** 待核对、失败的任务多久查一次是否已被手动合并；缺省 {@link RESUME_CHECK_MS}。 */
+  resumeCheckMs?: number;
 }
 
 /** 尚未结束、需要轮询推进的任务。 */
@@ -51,6 +53,11 @@ const ACTIVE = new Set<TaskStatus>(["preparing", "planning", "running", "review"
 const EXECUTING = new Set<TaskStatus>(["preparing", "planning", "running", "merging"]);
 /** 同一仓库同时执行的 TODO 上限；待核对、执行后受阻的任务不占名额。 */
 export const PROJECT_PARALLEL_LIMIT = 3;
+/**
+ * 待核对、失败的任务要看用户是否已在别处手动合并；这要跑几条 git，
+ * 不必跟着 5 秒一轮的轮询每轮都查。任务被保存（用户操作或状态变化）后下一轮立即再查。
+ */
+const RESUME_CHECK_MS = 60_000;
 /** 同步 develop 后快进失败（develop 又被其他任务推进）时，最多再同步几次。 */
 const SYNC_RETRIES = 2;
 const LEGACY_DIRTY_WORKTREE = "任务工作树有未提交或未跟踪的内容，请在 T3 中提交后重新检查";
@@ -79,6 +86,8 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
   #state: TaskState | null = null;
   #queue: Promise<unknown> = Promise.resolve();
   #timer: ReturnType<typeof setInterval> | null = null;
+  /** 待核对、失败的任务上次查「是否已手动合并」的时刻（毫秒）。 */
+  readonly #resumeCheckedAt = new Map<string, number>();
   #pollPending = false;
   #stopped = false;
   #connectionError: string | null = null;
@@ -758,6 +767,15 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     });
   }
 
+  /** 用户是否已在别处把任务分支合进去了；每个任务至多每 {@link RESUME_CHECK_MS} 查一次 Git。 */
+  async #mergedOutside(project: TaskProject, task: DevelopmentTask, run: TaskWorktreeRun): Promise<boolean> {
+    const now = Date.parse(this.#now());
+    const last = this.#resumeCheckedAt.get(task.id);
+    if (last !== undefined && now - last < (this.options.resumeCheckMs ?? RESUME_CHECK_MS)) return false;
+    this.#resumeCheckedAt.set(task.id, now);
+    return this.options.git.isMerged(project, run).catch(() => false);
+  }
+
   async #advance(project: TaskProject | null, task: DevelopmentTask): Promise<void> {
     if (task.status === "failed" || task.status === "review") await this.#resume(project, task);
     else if (task.status === "preparing") await this.#dispatch(project, task);
@@ -926,8 +944,7 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
       await this.#reviewReady(project, task, task.run, live.summary);
       return;
     }
-    if (live.state === "ready" && project && task.run.branch !== null &&
-      await this.options.git.isMerged(project, task.run).catch(() => false)) {
+    if (live.state === "ready" && project && task.run.branch !== null && await this.#mergedOutside(project, task, task.run)) {
       if (live.summary) task.run.summary = live.summary;
       await this.#finishMerged(project, task);
       return;
@@ -1323,6 +1340,7 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
 
   async #save(task?: DevelopmentTask): Promise<void> {
     if (task) {
+      this.#resumeCheckedAt.delete(task.id);
       if (task.status !== "failed") delete task.worktreeBlock;
       task.updatedAt = this.#now();
     }

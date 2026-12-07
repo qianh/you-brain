@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 
 import { startDaemon, type YouBrainDaemon } from "../../src/daemon/daemon.js";
+import { INTERVALS } from "../../src/daemon/schedule.js";
 import { MemoryDrive } from "../../src/drive/memory-drive.js";
 import { SearchService } from "../../src/search/index.js";
 import { makeDaemonDirs, testClock, type DaemonDirs } from "./helpers.js";
@@ -74,8 +75,13 @@ describe("search scheduling", () => {
     });
     const sync = spyOn(SearchService.prototype, "sync");
     try {
-      // The first text pass runs on the search interval, then hands over to the backfill.
-      await clock.advance(60_000);
+      // Text sync runs every minute; vectors wait for their own, slower clock, because each
+      // pass starts the embedding worker and a one-minute cadence never let it exit.
+      await clock.advance(INTERVALS.searchMs);
+      await daemon.settled();
+      expect(sync.mock.calls.length).toBeGreaterThan(0);
+      expect(backfills).toBe(0);
+      await clock.advance(INTERVALS.vectorMs - INTERVALS.searchMs);
       await daemon.settled();
       expect(backfills).toBeGreaterThan(0);
 

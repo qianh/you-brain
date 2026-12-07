@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { touchRecent } from "../lib/recent.js";
 
 import { IconButton } from "../components/button.js";
 import { Icon } from "../components/icons.js";
@@ -25,6 +26,12 @@ export function preloadTerminalChunk(): void {
 }
 
 const DeckTty7Terminal = lazy(() => loadTerminalChunk().then((m) => ({ default: m.DeckTty7Terminal })));
+
+/**
+ * 同时挂着的终端上限（不含当前标签）。每个挂着的终端都有 xterm 缓冲区、GPU 渲染上下文和实时输出流，
+ * 标签开多了全留着会越积越多；更早用过的只保留标签，切回时重连并回放屏幕。
+ */
+const TERMINAL_MOUNTED_MAX = 3;
 
 /**
  * 整屏终端：盖住整个窗口，顶部一行是返回、本次打开过的会话标签、全部会话下拉。
@@ -57,6 +64,12 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
   const refInsertedRef = useRef(false);
   const pasteSeqRef = useRef(0);
   const [pendingPaste, setPendingPaste] = useState<{ pane: number; seq: number; text: string; raw?: boolean } | null>(null);
+  const [recentPanes, setRecentPanes] = useState<readonly number[]>(() => (tabs.active === null ? [] : [tabs.active]));
+  useEffect(() => {
+    const active = tabs.active;
+    if (active === null) return;
+    setRecentPanes((current) => touchRecent(current, active, TERMINAL_MOUNTED_MAX));
+  }, [tabs.active]);
   const queueInput = (pane: number, text: string, raw: boolean): void => {
     pasteSeqRef.current += 1;
     setPendingPaste({ pane, seq: pasteSeqRef.current, text, ...(raw ? { raw: true } : {}) });
@@ -368,7 +381,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
       </div>
       <div className="deck-term-body">
         <Suspense fallback={null}>
-          {tabs.open.map((pane) => (
+          {tabs.open.filter((pane) => pane === tabs.active || recentPanes.includes(pane)).map((pane) => (
             <DeckTty7Terminal
               key={pane}
               pane={pane}

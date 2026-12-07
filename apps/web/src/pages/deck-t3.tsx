@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { touchRecent } from "../lib/recent.js";
 import { DEFAULT_T3_URL, normalizeT3Url, type T3WebState } from "@you-brain/core/deck/t3/index.js";
 
 import { useActiveDevice } from "../active-device-context.js";
@@ -59,6 +60,9 @@ function savedActive(endpoints: readonly T3Endpoint[], threadUrl: string | null)
 }
 
 import { DeckRemoteDesktopPane } from "./deck-remote-desktop.js";
+
+/** 同时挂着的 T3 页面上限（当前的 + 上一个），切回更早用过的设备时重新加载。 */
+const T3_MOUNTED_MAX = 2;
 
 const DEVICE_ID_PREFIX = "device:";
 const EMPTY_DEVICE_TABS: readonly DeviceTab[] = [];
@@ -592,6 +596,11 @@ export function DeckT3Panel({
     })),
   ];
   const shownActiveId = allEndpoints.some((item) => item.id === activeId) ? activeId : LOCAL_T3_ID;
+  // 只保留最近用过的几个 T3 页面：每个都是完整的 T3 应用，隐藏时也常驻内存，全留着会越积越多。
+  const [recentT3, setRecentT3] = useState<readonly string[]>(() => [shownActiveId]);
+  useEffect(() => {
+    setRecentT3((current) => touchRecent(current, shownActiveId, T3_MOUNTED_MAX));
+  }, [shownActiveId]);
   const activeEntry = allEndpoints.find((item) => item.id === shownActiveId);
   const activeDeviceId =
     activeEntry?.deviceId !== undefined && activeEntry.online !== false && activeEntry.canT3
@@ -746,7 +755,7 @@ export function DeckT3Panel({
                     <Button size="sm" variant="ghost" onClick={() => selectEndpoint(LOCAL_T3_ID)}>{t("tasksBackToLocal")}</Button>
                   </div>
                 </div>
-              ) : item.canT3 && visited.has(item.id) ? (
+              ) : item.canT3 && visited.has(item.id) && (isActiveItem || recentT3.includes(item.id)) ? (
                 <DeckT3EndpointPane
                   url={item.url}
                   {...(item.deviceId !== undefined ? { deviceId: item.deviceId } : {})}

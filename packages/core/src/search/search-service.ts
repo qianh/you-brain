@@ -317,6 +317,7 @@ export class SearchService {
   readonly #revision: string;
   readonly #dimensions: number;
   readonly #semantic: boolean;
+  readonly #embedsQueries: boolean;
   readonly #fusion: "rrf" | "linear";
   readonly #batchSize: number;
   readonly #maxChars: number;
@@ -332,6 +333,13 @@ export class SearchService {
     database: Database;
     /** Default true. False skips the embedder and reports keyword mode without a fallback warning. */
     semantic?: boolean;
+    /**
+     * Default true. False in a process that cannot embed a query (the MCP server; the daemon
+     * owns the model): ranking is by keywords only, so the stored vectors are never loaded.
+     * Each MCP server used to decode all of them (about 190 MB for 100 thousand chunks) on its
+     * first search and keep them for the life of the agent session, without ever using them.
+     */
+    queryVectors?: boolean;
     /**
      * How the semantic and keyword rankings combine into the order. `rrf` (default) adds
      * 1/(60+rank) from each list; `linear` orders by the displayed score, as before 2026-12.
@@ -362,6 +370,7 @@ export class SearchService {
     this.#revision = options.embedder?.revision ?? E5_SMALL.revision;
     this.#dimensions = options.embedder?.dimensions ?? E5_SMALL.dimensions;
     this.#semantic = options.semantic !== false;
+    this.#embedsQueries = options.queryVectors !== false;
     this.#fusion = options.fusion ?? "rrf";
     this.#batchSize = options.embedBatchSize ?? EMBED_PASSAGE_BATCH;
     this.#maxChars = options.embedMaxChars ?? EMBED_MAX_CHARS;
@@ -1058,7 +1067,7 @@ export class SearchService {
    * a later query retries the same work.
    */
   async warm(): Promise<void> {
-    if (!this.#semantic) return;
+    if (!this.#semantic || !this.#embedsQueries) return;
     ensureSearchSchema(this.#database);
     // Straight to the embedder, not the query cache: a cached answer would not start a
     // worker the idle timer has stopped. It loads while the cache builds, and is called
@@ -1406,7 +1415,7 @@ export class SearchService {
     //
     // Chunk text is never part of this: a full library carries far more text than the
     // page it returns, and stage 2 fetches it for the winners only.
-    const cached = this.#semantic ? this.#vectorRows() : null;
+    const cached = this.#semantic && this.#embedsQueries ? this.#vectorRows() : null;
     const withVector: RankRow[] = cached ? cached.rows : [];
     // One bm25 pass feeds both the scores and the shortlist of chunks still waiting for a
     // vector; running the same match twice cost about a second per query.
@@ -1434,7 +1443,9 @@ export class SearchService {
     }
 
     let queryVector: number[] | null = null;
-    if (this.#semantic && rows.some((row) => row.vector !== null)) {
+    if (this.#semantic && !this.#embedsQueries) {
+      addWarning(warnings, keywordFallback);
+    } else if (this.#semantic && rows.some((row) => row.vector !== null)) {
       try {
         queryVector = await this.#embedQuery(input.query);
       } catch {

@@ -310,6 +310,30 @@ describe("T3 TODO parallel queue", () => {
     expect(f.merges).toHaveLength(0);
   }));
 
+  test("a task waiting for review checks Git for an outside merge at most once a minute", () => fixture(async (f) => {
+    await f.service.create({ title: "first", projectId: "one" });
+    await enable(f.service);
+    const task = await f.ready();
+    expect(task.status).toBe("review");
+    let checks = 0;
+    let merged = false;
+    f.options.git.isMerged = async () => { checks += 1; return merged; };
+    let now = Date.parse("2026-11-16T00:00:00Z");
+    f.options.now = () => new Date(now);
+    await f.service.tick();
+    await f.service.tick();
+    await f.service.tick();
+    expect(checks).toBe(1);
+    merged = true;
+    now += 30_000;
+    await f.service.tick();
+    expect(checks).toBe(1);
+    now += 30_000;
+    await f.service.tick();
+    expect(checks).toBe(2);
+    expect((await f.board()).tasks.find((item) => item.id === task.id)).toMatchObject({ status: "done", run: { merged: true } });
+  }));
+
   test("recovers a saved false failure when the task is already merged outside the board", () => fixture(async (f) => {
     await f.service.create({ title: "first", projectId: "one" });
     await f.service.create({ title: "second", projectId: "one" });

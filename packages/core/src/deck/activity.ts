@@ -18,6 +18,14 @@ import type { Tty7AgentStatus, Tty7SessionsView } from "./tty7.js";
  * - 执行 DONE_MIN_MS 以上才在结束时给 done（短命令不提醒），done 保留 DONE_TTL_MS。
  */
 export const ACTIVITY_INTERVAL_MS = 3_000;
+/**
+ * 空闲的普通终端（没识别出 AI CLI、没在执行、没在等输入）隔这么久才采一次。多数会话大部分时间
+ * 停在 shell 提示符，每个会话采一次要起一个 tty7 进程；命令开始执行最多晚这么久被发现。
+ * AI CLI 会话靠相邻两次采样的 CPU 差判断开始，照常每轮采。
+ */
+const IDLE_SAMPLE_MS = 6_000;
+/** 同时采样的会话数上限，避免一轮里同时起十几个 tty7 进程。 */
+const SAMPLE_CONCURRENCY = 4;
 const WORKING_MIN_MS = 3_000;
 const DONE_MIN_MS = 10_000;
 const DONE_TTL_MS = 120_000;
@@ -27,7 +35,10 @@ const QUIET_MS = 8_000;
 const SCRIPT_QUIET_MS = 6_000;
 /** 静默持续期间隔多久复查一次屏幕末尾（避免每 3 秒都跑 capture，又能跟上多步交互提示）。 */
 const PROMPT_RECHECK_MS = 9_000;
-/** 一次采样间隔内进程树 CPU 增加超过这个值才算「有 CPU 动静」（空闲实测约 6ms / 2s）。 */
+/**
+ * 一次采样间隔（ACTIVITY_INTERVAL_MS）内进程树 CPU 增加超过这个值才算「有 CPU 动静」（空闲实测约 6ms / 2s）。
+ * 间隔更长（空闲会话降频采样）时按时长等比放大，免得空闲时零碎的 CPU 攒起来被当成开始执行。
+ */
 const CPU_ACTIVE_NS = 40_000_000;
 const PROMPT_TEXT_MAX = 120;
 
@@ -109,6 +120,7 @@ interface PaneState {
   agent: boolean;
   cpu: Map<number, number>;
   initialized: boolean;
+  observedAt: number;
   active: boolean;
   activeSince: number;
   lastRawAt: number;
@@ -129,6 +141,7 @@ export class ActivityTracker {
         agent: input.agent,
         cpu: new Map(),
         initialized: false,
+        observedAt: now,
         active: false,
         activeSince: 0,
         lastRawAt: 0,
@@ -149,7 +162,9 @@ export class ActivityTracker {
         delta += Math.max(0, proc.cpuNs - (state.cpu.get(proc.pid) ?? 0));
       }
     }
-    const cpuActive = delta >= CPU_ACTIVE_NS;
+    const elapsed = now - state.observedAt;
+    const cpuActive = delta >= CPU_ACTIVE_NS * Math.max(1, elapsed / ACTIVITY_INTERVAL_MS);
+    state.observedAt = now;
     const raw = input.agent ? cpuActive : !input.atPrompt && children.some((proc) => proc.foreground);
     state.cpu = new Map(children.map((proc) => [proc.pid, proc.cpuNs]));
     state.initialized = true;
@@ -196,12 +211,25 @@ export class ActivityTracker {
     const state = this.#panes.get(pane);
     if (!state) return false;
     if (state.agent) {
-      if (state.agentJustStopped) return true;
+      // 刚停下要读一次屏幕；读失败的话隔 PROMPT_RECHECK_MS 再试，不每轮都跑 capture。
+      if (state.agentJustStopped) return state.promptCheckedAt < state.lastRawAt || now - state.promptCheckedAt >= PROMPT_RECHECK_MS;
       return state.waitingPrompt !== null && now - state.promptCheckedAt >= PROMPT_RECHECK_MS;
     }
     if (!state.active || now - state.activeSince < WORKING_MIN_MS || state.quietSince === null) return false;
     if (now - state.quietSince < SCRIPT_QUIET_MS) return false;
     return state.promptCheckedAt < state.quietSince || now - state.promptCheckedAt >= PROMPT_RECHECK_MS;
+  }
+
+  /** 读屏幕失败：记下时间，下次按复查间隔再读，判断保持不变。 */
+  promptCheckFailed(pane: number, now: number): void {
+    const state = this.#panes.get(pane);
+    if (state) state.promptCheckedAt = now;
+  }
+
+  /** 空闲（普通终端、没在执行、没在等输入）的会话可以降频采样；没见过的会话和 AI CLI 会话不算。 */
+  idle(pane: number): boolean {
+    const state = this.#panes.get(pane);
+    return state !== undefined && !state.agent && !state.active && state.waitingPrompt === null;
   }
 
   /** 写入屏幕末尾提示检测结果。 */
@@ -260,6 +288,8 @@ export class ActivityMonitor {
   #timer: ReturnType<typeof setInterval> | null = null;
   #running = false;
   #last = new Map<number, string>();
+  /** 每个会话上次采样的时刻，空闲会话据此降频。 */
+  readonly #sampledAt = new Map<number, number>();
 
   constructor(options: ActivityMonitorOptions) {
     this.#options = options;
@@ -304,27 +334,38 @@ export class ActivityMonitor {
       if (!view.available) return;
       const live = new Set(view.sessions.map((session) => session.pane));
       this.#tracker.retain(live);
-      // hooks 上报了状态的会话以 hooks 为准；休眠的会话没有进程可采。
-      const targets = view.sessions.filter((session) => session.status === null && !session.hibernated);
-      await Promise.all(
-        targets.map(async (session) => {
+      for (const pane of [...this.#sampledAt.keys()]) if (!live.has(pane)) this.#sampledAt.delete(pane);
+      // hooks 上报了状态的会话以 hooks 为准；休眠的会话没有进程可采；空闲会话降频。
+      const tickAt = this.#now();
+      const targets = view.sessions.filter((session) => {
+        if (session.status !== null || session.hibernated) return false;
+        if (!this.#tracker.idle(session.pane)) return true;
+        return tickAt - (this.#sampledAt.get(session.pane) ?? -Infinity) >= IDLE_SAMPLE_MS;
+      });
+      await mapWithLimit(targets, SAMPLE_CONCURRENCY, async (session) => {
           try {
             const sample = await this.#options.procs(session.pane);
             const at = this.#now();
+            this.#sampledAt.set(session.pane, at);
             this.#tracker.observe(
               session.pane,
               { agent: session.agent !== null, atPrompt: sample.atPrompt, procs: sample.procs },
               at,
             );
             if (this.#options.screen && this.#tracker.needsPromptCheck(session.pane, at)) {
-              const text = await this.#options.screen(session.pane);
+              let text: string;
+              try {
+                text = await this.#options.screen(session.pane);
+              } catch {
+                this.#tracker.promptCheckFailed(session.pane, this.#now());
+                return;
+              }
               this.#tracker.setPrompt(session.pane, extractWaitingPrompt(text), this.#now());
             }
           } catch {
             // 这一轮采不到就跳过，保留上一次判断。
           }
-        }),
-      );
+      });
       const next = new Map<number, string>();
       for (const session of view.sessions) {
         const current = this.#tracker.detail(session.pane, this.#now());
@@ -344,4 +385,17 @@ export class ActivityMonitor {
       this.#running = false;
     }
   }
+}
+
+/** 按顺序处理，最多同时跑 limit 个。 */
+async function mapWithLimit<T>(items: readonly T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const item = items[next]!;
+      next += 1;
+      await run(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

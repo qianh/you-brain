@@ -66,6 +66,25 @@ describe("Tty7.sessions", () => {
     expect(view.harnesses.map((item) => item.id)).toContain("claude");
   });
 
+  it("reuses one snapshot for reads close together, and re-reads after it changes a session", async () => {
+    const { tty7, calls } = fake({
+      "ws ls": { workspaces: [{ id: "ws-a", name: "John", attached: null }] },
+      "pane ls": { panes: [{ pane: 7, workspace: "ws-a", tab: "t1", cwd: "/repo/a", live: true, hibernated: false }] },
+      agents: { agents: [] },
+      "tab ls ws-a": { tabs: [{ id: "t1", name: null, label: "a", agent: null, panes: [7] }] },
+      "tab rename": {},
+    });
+    const paneReads = () => calls.filter((call) => call.args.join(" ") === "pane ls --json").length;
+    await Promise.all([tty7.sessions(), tty7.sessions()]);
+    await tty7.sessions();
+    expect(paneReads()).toBe(1);
+    // 改名先用快照找 tab，改完作废快照，下次读取重新查。
+    await tty7.rename(7, "新名字");
+    expect(paneReads()).toBe(1);
+    await tty7.sessions();
+    expect(paneReads()).toBe(2);
+  });
+
   it("still lists sessions when agent status cannot be read", async () => {
     const { tty7 } = fake({
       "ws ls": { workspaces: [{ id: "ws-a", name: "John", attached: null }] },

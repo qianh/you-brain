@@ -4,6 +4,7 @@ import type { QuotaView } from "@you-brain/core/http/types.js";
 import { useDaemon } from "../../daemon-context.js";
 import { quotaCards, type QuotaCardView } from "./quota.js";
 import { useQuotaSelection } from "./use-quota-selection.js";
+import { pageHidden } from "../../lib/visibility.js";
 
 /**
  * Polls `/api/quota` and turns it into the cards to show. The daemon's first read takes
@@ -25,7 +26,9 @@ export function useQuota(): { quota: QuotaView | null; cards: QuotaCardView[]; n
   const loaded = quota?.readAt != null;
   useEffect(() => {
     void reload();
-    const timer = setInterval(() => void reload(), loaded ? 30_000 : 4_000);
+    const timer = setInterval(() => {
+      if (!pageHidden()) void reload();
+    }, loaded ? 30_000 : 4_000);
     return () => clearInterval(timer);
   }, [reload, loaded]);
   const cards = useMemo(

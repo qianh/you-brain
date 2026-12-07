@@ -97,6 +97,7 @@ function harness(
   options: {
     enabled?: () => boolean;
     pollMs?: number;
+    minReadGapMs?: number;
     summarize?: (draft: { pane: number; body: string }) => Promise<{ task: string | null; body: string } | null>;
     summarizeTimeoutMs?: number;
   } = {},
@@ -127,6 +128,7 @@ function harness(
     now: () => nowMs,
     pollMs: options.pollMs ?? 60_000,
     debounceMs: 10,
+    minReadGapMs: options.minReadGapMs ?? 0,
     ...(options.summarize === undefined ? {} : { summarize: options.summarize }),
     ...(options.summarizeTimeoutMs === undefined ? {} : { summarizeTimeoutMs: options.summarizeTimeoutMs }),
   });
@@ -188,6 +190,31 @@ describe("SessionNoticeWatcher", () => {
     expect(h.watcher.list().notices).toHaveLength(1);
     expect(h.watcher.list().notices[0]).toMatchObject({ pane: 1, kind: "done" });
     h.watcher.stop();
+  });
+
+  it("转圈动画持续发事件时，两次读取至少隔开最小间隔，不会一轮接一轮地读", async () => {
+    const h = harness({ minReadGapMs: 1_000 });
+    h.watcher.start();
+    await settle();
+    expect(h.reads()).toBe(1);
+    const spinner = setInterval(() => h.line(), 4);
+    try {
+      await settle(120);
+    } finally {
+      clearInterval(spinner);
+    }
+    // 时钟没走：距上次读取不到 1 秒，事件再多也不读。
+    expect(h.reads()).toBe(1);
+    h.watcher.stop();
+
+    const late = harness({ minReadGapMs: 1_000 });
+    late.watcher.start();
+    await settle();
+    late.advance(5_000);
+    late.line();
+    await settle();
+    expect(late.reads()).toBe(2);
+    late.watcher.stop();
   });
 
   it("waits for the summary and uses it as the body", async () => {

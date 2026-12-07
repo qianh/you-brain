@@ -140,9 +140,17 @@ export interface Tty7Options {
   spawnEvents?: (binary: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
   /** 事件流进程退出后隔多久重启；缺省 5 秒。 */
   eventsRestartMs?: number;
+  /** 会话列表快照复用多久；缺省 {@link SESSIONS_CACHE_MS}，测试可设 0 关闭。 */
+  sessionsCacheMs?: number;
 }
 
 const RUN_TIMEOUT_MS = 8_000;
+/**
+ * 会话列表快照在这么短的时间内直接复用。提醒监视、活动监视、网页和 Telegram 都会读会话列表，
+ * 每读一次要起 5～6 个 tty7 进程；共用一份快照，同一时刻的多次读取只跑一轮。
+ * 本进程改了会话（新开、关闭、改名）会立即作废快照。
+ */
+const SESSIONS_CACHE_MS = 1_500;
 /** `tty7 events` 进程退出后等这么久再拉起。 */
 const EVENTS_RESTART_MS = 5_000;
 /** 粘贴之后隔一下再回车：TUI（Claude Code 等）紧跟着粘贴的回车会被当成粘贴内容的一部分。 */
@@ -286,6 +294,7 @@ export class Tty7 {
   #runner: Tty7Runner | null;
   #runnerInit: Promise<Tty7Runner> | null = null;
   #inflightSessions: Promise<RawSessionsSnapshot> | null = null;
+  #sessionsCache: { at: number; snapshot: RawSessionsSnapshot } | null = null;
   /** 没有 hooks 状态的会话，状态改由终端活动判断（见 activity.ts）；daemon 启动监视时接上。 */
   #activity: ((pane: number) => Tty7ActivityValue) | null = null;
 
@@ -405,6 +414,9 @@ export class Tty7 {
 
   #querySessionsSnapshot(): Promise<RawSessionsSnapshot> {
     if (this.#inflightSessions) return this.#inflightSessions;
+    const cacheMs = this.#options.sessionsCacheMs ?? SESSIONS_CACHE_MS;
+    const cached = this.#sessionsCache;
+    if (cached !== null && Date.now() - cached.at < cacheMs) return Promise.resolve(cached.snapshot);
     const task = (async (): Promise<RawSessionsSnapshot> => {
       const [workspaces, panes, agentList] = await Promise.all([
         this.#workspaces(),
@@ -434,11 +446,20 @@ export class Tty7 {
     })();
     this.#inflightSessions = task;
     void task
+      .then((snapshot) => {
+        if (this.#inflightSessions === task) this.#sessionsCache = { at: Date.now(), snapshot };
+      })
       .catch(() => undefined)
       .finally(() => {
         if (this.#inflightSessions === task) this.#inflightSessions = null;
       });
     return task;
+  }
+
+  /** 本进程改了会话之后调用：下次读取不复用旧快照，也不复用正在进行、可能早于改动的那一轮。 */
+  #invalidateSessions(): void {
+    this.#sessionsCache = null;
+    this.#inflightSessions = null;
   }
 
   setActivity(provider: ((pane: number) => Tty7ActivityValue) | null): void {
@@ -536,6 +557,7 @@ export class Tty7 {
     const session = view.sessions.find((item) => item.pane === pane);
     if (!session) throw new Error(`找不到会话 %${pane}`);
     await this.#run(["tab", "rename", session.tabId, "--json", "--", name]);
+    this.#invalidateSessions();
   }
 
   /** 会话当前屏幕的纯文本（最后 lines 行）。capture 是 tty7 里最贵的命令（~300ms），只跑一次。 */
@@ -548,6 +570,7 @@ export class Tty7 {
   /** 只关闭指定 pane，挂断其中的 shell；同一 tab 的其他 pane 保留。 */
   async delete(pane: number): Promise<void> {
     await this.#run(["pane", "close", assertPane(pane), "--json"]);
+    this.#invalidateSessions();
   }
 
   async send(input: Tty7SendInput): Promise<void> {
@@ -584,6 +607,7 @@ export class Tty7 {
     const created = parse<{ tab: string; pane: number }>(
       await this.#run(["tab", "new", workspaceId, "--cwd", cwd, "--json"]),
     );
+    this.#invalidateSessions();
     if (harness.command !== "") {
       await this.#waitForPrompt(created.pane);
       await this.#run(["send", assertPane(created.pane), "--stdin", "--json"], { stdin: harness.command });
@@ -596,7 +620,9 @@ export class Tty7 {
     const workspaces = await this.#workspaces();
     const picked = workspaces.find((workspace) => workspace.attached) ?? workspaces[0];
     if (picked) return picked.id;
-    return parse<{ id: string }>(await this.#run(["ws", "new", "--json"])).id;
+    const id = parse<{ id: string }>(await this.#run(["ws", "new", "--json"])).id;
+    this.#invalidateSessions();
+    return id;
   }
 
   /**

@@ -703,6 +703,8 @@ async function serveLocalMcp(): Promise<void> {
       },
     },
     embedder: quietEmbedder,
+    // Keyword ranking only: this process has no model, so the stored vectors stay on disk.
+    queryVectors: false,
     database,
     scope: () =>
       inboxScopePrefixes({

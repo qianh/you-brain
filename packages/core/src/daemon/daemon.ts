@@ -1665,7 +1665,7 @@ export class YouBrainDaemon {
    * last pass made progress. It must not pull the change feed, which is what text sync does.
    */
   #vectorDue(now: number): boolean {
-    return this.#vectorDirty || intervalDue(this.#lastVector, now, INTERVALS.searchMs);
+    return this.#vectorDirty || intervalDue(this.#lastVector, now, INTERVALS.vectorMs);
   }
 
   async #runDue(): Promise<void> {
@@ -1787,9 +1787,8 @@ export class YouBrainDaemon {
         try {
           const result = await this.#traced("searchSync", () => this.#search!.sync({ budgetMs: 20_000, embed: false }));
           // Unfinished text sync stays dirty so the next tick continues it.
+          // Freshly indexed chunks wait for the vector clock (INTERVALS.vectorMs).
           this.#searchTextDirty = !result.done;
-          // Freshly indexed chunks have no vectors yet. Fill them before the next interval.
-          if (result.done) this.#vectorDirty = true;
         } catch {
           // Keyword search keeps the last successful index.
           this.#searchTextDirty = false;

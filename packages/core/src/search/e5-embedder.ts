@@ -8,15 +8,26 @@ import {
 import { markModelReady } from "./model-cache.js";
 import { ensureModelFiles, removeCorruptModelFiles } from "./model-files.js";
 
-/** CPU only. `auto` on macOS includes CoreML and shows up as a large IOAccelerator region. */
-const CPU_SESSION: {
+/**
+ * CPU only. `auto` on macOS includes CoreML and shows up as a large IOAccelerator region.
+ * The arena and memory pattern keep every buffer of the largest batch for reuse; passage
+ * lengths vary, so they only grow. Off, 12 batches of 8 long passages peaked at 1.0 GB
+ * instead of 1.2 GB with the same vectors (2026-12-03, multilingual-e5-small q8).
+ */
+type CpuSession = {
   executionProviders: string[];
   intraOpNumThreads: number;
   interOpNumThreads: number;
-} = {
+  enableCpuMemArena: boolean;
+  enableMemPattern: boolean;
+};
+
+const CPU_SESSION: CpuSession = {
   executionProviders: ["cpu"],
   intraOpNumThreads: 2,
   interOpNumThreads: 1,
+  enableCpuMemArena: false,
+  enableMemPattern: false,
 };
 
 interface TensorOutput {
@@ -35,11 +46,7 @@ type Pipeline = (
     dtype: "q8";
     device: "cpu";
     local_files_only: true;
-    session_options: {
-      executionProviders: string[];
-      intraOpNumThreads: number;
-      interOpNumThreads: number;
-    };
+    session_options: CpuSession;
   },
 ) => Promise<Extractor>;
 

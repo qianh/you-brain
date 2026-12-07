@@ -204,4 +204,35 @@ describe("resident vector cache", () => {
     const found = await search.query({ query: "kiwi", limit: 5, remote: false });
     expect(found.results.map((hit) => hit.conversationId)).not.toContain("b");
   });
+
+  it("is never loaded by a reader that cannot embed a query (the MCP server)", async () => {
+    const drive = new MemoryDrive();
+    await put(drive, "a", "plain notes");
+    await put(drive, "b", "kiwi orchard");
+    const { database, fullReads } = countingDatabase();
+    // The daemon writes text and vectors into the shared index.
+    await new SearchService({ drive, embedder, database }).sync();
+    const before = fullReads();
+
+    let queries = 0;
+    const reader = new SearchService({
+      drive,
+      embedder: {
+        ...embedder,
+        embedQuery: () => {
+          queries += 1;
+          return Promise.reject(new Error("the daemon owns the model"));
+        },
+      },
+      database,
+      queryVectors: false,
+    });
+    await reader.warm();
+    const found = await reader.query({ query: "kiwi", limit: 5, remote: false });
+    expect(found.searchMode).toBe("keyword");
+    expect(found.results.map((hit) => hit.conversationId)).toEqual(["b"]);
+    expect(found.warnings.length).toBeGreaterThan(0);
+    expect(fullReads()).toBe(before);
+    expect(queries).toBe(0);
+  });
 });

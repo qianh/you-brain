@@ -45,6 +45,11 @@ export const TERMINAL_NOTIFY_PREF_KEY = "you-brain.deck.terminal-notify";
 const NOTICES_KEPT = 50;
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_DEBOUNCE_MS = 300;
+/**
+ * 事件触发的两次读取至少间隔这么久。AI CLI 的转圈动画每秒改十来次终端标题，每次都是一条事件；
+ * 一次读取要起 5～6 个 tty7 进程，不限频就会一轮接一轮地读，daemon 和 tty7 一直忙。
+ */
+const DEFAULT_MIN_READ_GAP_MS = 2_000;
 const DEFAULT_SUMMARIZE_TIMEOUT_MS = 45_000;
 /** 网页每 5 秒报一次正在看的会话；超过这么久没更新就当没人在看。 */
 const VIEWING_TTL_MS = 15_000;
@@ -143,6 +148,8 @@ export interface SessionNoticeWatcherOptions {
   now?(): number;
   pollMs?: number;
   debounceMs?: number;
+  /** 事件触发的两次读取的最小间隔，默认 {@link DEFAULT_MIN_READ_GAP_MS}。 */
+  minReadGapMs?: number;
 }
 
 export class SessionNoticeWatcher {
@@ -158,6 +165,8 @@ export class SessionNoticeWatcher {
   #debounceTimer: ReturnType<typeof setTimeout> | null = null;
   #reading = false;
   #again = false;
+  /** 上一次开始读取的时刻；没读过为 null。 */
+  #lastReadAt: number | null = null;
   /** 正在分析、还没记下的会话；同一会话分析期间再次触发不重复分析。 */
   readonly #summarizing = new Set<number>();
   /** 用户点了「忽略」的会话；会话关闭后移除（pane 编号可能被新会话复用）。 */
@@ -248,10 +257,13 @@ export class SessionNoticeWatcher {
     // 已经排上的读取不再往后推：别的会话会不停发事件（转圈动画几十毫秒一条），
     // 每来一条都重新计时的话永远读不到，短的一轮就会漏掉提醒。
     if (this.#debounceTimer !== null) return;
+    const debounce = this.#options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+    const gap = this.#options.minReadGapMs ?? DEFAULT_MIN_READ_GAP_MS;
+    const sinceLast = this.#lastReadAt === null ? Infinity : this.#now() - this.#lastReadAt;
     this.#debounceTimer = setTimeout(() => {
       this.#debounceTimer = null;
       void this.#read();
-    }, this.#options.debounceMs ?? DEFAULT_DEBOUNCE_MS);
+    }, Math.max(debounce, gap - sinceLast));
     this.#debounceTimer.unref?.();
   }
 
@@ -319,6 +331,7 @@ export class SessionNoticeWatcher {
       return;
     }
     this.#reading = true;
+    this.#lastReadAt = this.#now();
     try {
       let view: Tty7SessionsView;
       try {
@@ -372,7 +385,8 @@ export class SessionNoticeWatcher {
       this.#reading = false;
       if (this.#again) {
         this.#again = false;
-        void this.#read();
+        // 读取期间又有变化：按限频排下一轮，不紧接着再读。
+        this.#schedule();
       }
     }
   }

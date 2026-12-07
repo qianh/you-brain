@@ -32,6 +32,12 @@ export const INTERVALS = {
   consolidationMs: 10 * 60_000,
   portraitMs: 24 * 60 * 60_000,
   searchMs: 60_000,
+  /**
+   * How often new chunks get vectors. Each pass starts the embedding worker (about
+   * 0.6–1 GB) and it stays up for two idle minutes; on the one-minute search clock a
+   * busy machine never let it exit. Keyword search covers fresh chunks in between.
+   */
+  vectorMs: 10 * 60_000,
   /** 知识库已经跟上时的轮询间隔。首次导入不走这个间隔,见 notionBackfillMs。 */
   notionMs: 5 * 60_000,
   /** 还有正文没拉完时,下一轮隔这么久再继续,把 tick 让给上传和同步。 */

@@ -246,6 +246,81 @@ describe("ActivityMonitor", () => {
   });
 });
 
+describe("ActivityMonitor · 降低采样开销", () => {
+  it("停在提示符的普通终端隔 6 秒才采一次，AI CLI 会话照常每轮采", async () => {
+    let now = 0;
+    const sampled: number[] = [];
+    const monitor = new ActivityMonitor({
+      sessions: async () => view([session(1, { agent: null }), session(2, { agent: "Gemini" })]),
+      procs: async (pane): Promise<Tty7ProcsView> => {
+        sampled.push(pane);
+        return pane === 1 ? { atPrompt: true, procs: [shell] } : { atPrompt: false, procs: [shell, agentProc(10)] };
+      },
+      onChange: () => undefined,
+      now: () => now,
+    });
+    await monitor.tick();
+    now = 3_000;
+    await monitor.tick();
+    now = 6_000;
+    await monitor.tick();
+    expect(sampled.filter((pane) => pane === 1)).toHaveLength(2); // t=0、t=6s
+    expect(sampled.filter((pane) => pane === 2)).toHaveLength(3);
+  });
+
+  it("同一轮最多同时采 4 个会话", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const monitor = new ActivityMonitor({
+      sessions: async () => view(Array.from({ length: 10 }, (_, index) => session(index + 1))),
+      procs: async (): Promise<Tty7ProcsView> => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return { atPrompt: true, procs: [shell] };
+      },
+      onChange: () => undefined,
+      now: () => 0,
+    });
+    await monitor.tick();
+    expect(peak).toBe(4);
+  });
+
+  it("AI CLI 停下后读屏幕失败，隔 9 秒再读，不每轮都读", async () => {
+    let now = 0;
+    let cpuMs = 100;
+    let screenReads = 0;
+    const monitor = new ActivityMonitor({
+      sessions: async () => view([session(1, { agent: "Gemini" })]),
+      procs: async () => ({ atPrompt: false, procs: [shell, agentProc(cpuMs)] }),
+      screen: async () => {
+        screenReads += 1;
+        throw new Error("capture timeout");
+      },
+      onChange: () => undefined,
+      now: () => now,
+    });
+    await monitor.tick();
+    for (const at of [3_000, 6_000]) {
+      now = at;
+      cpuMs += 300;
+      await monitor.tick();
+    }
+    now = 14_000; // 停涨满 8 秒，读一次屏幕（失败）
+    await monitor.tick();
+    expect(screenReads).toBe(1);
+    now = 17_000;
+    await monitor.tick();
+    now = 20_000;
+    await monitor.tick();
+    expect(screenReads).toBe(1);
+    now = 23_000;
+    await monitor.tick();
+    expect(screenReads).toBe(2);
+  });
+});
+
 describe("extractWaitingPrompt", () => {
   it("识别常见确认、密码、按键及菜单提问，忽略普通输出和省略号进度", () => {
     expect(extractWaitingPrompt("Downloading...\nContinue? [y/N] ")).toBe("Continue? [y/N]");

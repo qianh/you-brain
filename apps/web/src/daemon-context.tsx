@@ -21,6 +21,7 @@ import { ActiveDeviceProvider } from "./active-device-context.js";
 import { driveStillChecking } from "./lib/drive-state.js";
 import type { Language } from "./lib/format.js";
 import { translate, type MessageKey } from "./i18n/messages.js";
+import { pageHidden } from "./lib/visibility.js";
 
 export interface DaemonSnapshot {
   config: SharedConfig | null;
@@ -254,6 +255,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!driveChecking) return;
     const timer = setInterval(() => {
+      if (pageHidden()) return;
       void reload("status");
     }, DRIVE_CHECK_POLL_MS);
     return () => clearInterval(timer);
@@ -317,7 +319,9 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
       void reload("today");
     };
     pull();
-    const timer = setInterval(pull, 4_000);
+    const timer = setInterval(() => {
+      if (!pageHidden()) pull();
+    }, 4_000);
     return () => {
       clearInterval(timer);
       pull();

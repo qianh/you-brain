@@ -26,6 +26,7 @@ import { DeckTty7Panel } from "./deck-tty7.js";
 import { initialDeckView, useTty7Sessions, waitingCount, type DeckViewId } from "./deck-tty7-sessions.js";
 import { DeckT3Panel, type ActiveT3Device } from "./deck-t3.js";
 import { DeckMusePanel } from "./deck-muse.js";
+import { pageHidden } from "../lib/visibility.js";
 
 type DshWebView =
   | { state: "stopped" }
@@ -344,7 +345,9 @@ export function DshDeckPage() {
       });
     };
     check();
-    const timer = setInterval(check, 3_000);
+    const timer = setInterval(() => {
+      if (!pageHidden()) check();
+    }, 3_000);
     return () => clearInterval(timer);
   }, [readyUrl, load, pageActive, dshEnabled]);
 

@@ -52,6 +52,8 @@ describe("E5 model cache completion", () => {
         executionProviders: ["cpu"],
         intraOpNumThreads: 2,
         interOpNumThreads: 1,
+        enableCpuMemArena: false,
+        enableMemPattern: false,
       },
     });
     expect(env).toEqual({ allowRemoteModels: false, useFSCache: false });
