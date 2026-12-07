@@ -5447,6 +5447,16 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "you-brain-desktop-core",
+]
+
+[[package]]
+name = "you-brain-desktop-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

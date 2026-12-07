@@ -1,0 +1,11 @@
+//! 与具体桌面壳无关的逻辑：连接和拉起 daemon、读状态与提醒、解析 SSE、窗口几何、活动检测。
+//! Tauri 壳（`apps/desktop/src-tauri`）和原生 GPUI 壳（`apps/desktop-native`）共用。
+
+pub mod activity;
+pub mod client;
+pub mod daemon;
+pub mod geometry;
+pub mod notices;
+pub mod reminders;
+pub mod sse;
+pub mod status_view;

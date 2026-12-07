@@ -1,15 +1,9 @@
-mod activity;
-mod client;
 mod cookies;
-mod daemon;
-mod geometry;
-mod notices;
-mod reminders;
 mod shortcut;
-mod sse;
-mod status_view;
 #[cfg(target_os = "macos")]
 mod terminal_file_drop;
+
+use you_brain_desktop_core::{activity, client, daemon, geometry, notices, reminders, sse, status_view};
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;

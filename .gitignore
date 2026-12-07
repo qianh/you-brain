@@ -9,3 +9,4 @@ apps/desktop/src-tauri/target/
 .env.local
 .env.*.local
 .superpowers/
+apps/desktop-core/target/

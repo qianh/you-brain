@@ -1,0 +1,18 @@
+[package]
+name = "you-brain-desktop-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shell-independent desktop logic shared by the Tauri shell and the native GPUI shell"
+publish = false
+
+[lib]
+name = "you_brain_desktop_core"
+
+# Same versions and features as apps/desktop/src-tauri, which resolves them through its own Cargo.lock.
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "native-tls"] }
+
+[dev-dependencies]
+uuid = { version = "=1.26.1", features = ["v4"] }

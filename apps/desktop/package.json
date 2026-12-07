@@ -10,7 +10,7 @@
     "test:bundle": "sh scripts/test/bundle.test.sh",
     "test:bundle:linux": "sh scripts/test/bundle-linux.test.sh",
     "check": "cargo check --manifest-path src-tauri/Cargo.toml",
-    "test": "cargo test --lib --manifest-path src-tauri/Cargo.toml"
+    "test": "cargo test --lib --manifest-path ../desktop-core/Cargo.toml && cargo test --lib --manifest-path src-tauri/Cargo.toml"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
