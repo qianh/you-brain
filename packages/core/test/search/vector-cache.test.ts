@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { heapStats } from "bun:jsc";
 import { describe, expect, it } from "bun:test";
 
 import type { Embedder } from "../../src/search/embedder.js";
@@ -44,7 +45,34 @@ async function put(drive: MemoryDrive, name: string, body: string): Promise<void
   await drive.upsert({ path: `inbox/mac/${name}.md`, bytes: markdown(name, body), mimeType: "text/markdown" });
 }
 
+/** Live ArrayBuffers after a full collection. */
+function arrayBuffers(): number {
+  Bun.gc(true);
+  return heapStats().objectTypeCounts.ArrayBuffer ?? 0;
+}
+
 describe("resident vector cache", () => {
+  // Every GC sweeps each ArrayBuffer once; one buffer per vector (100 thousand on a real
+  // library) made garbage collection most of the daemon's idle CPU.
+  it("packs vectors into a few shared buffers instead of one per vector", async () => {
+    const drive = new MemoryDrive();
+    for (let index = 0; index < 1500; index += 1) await put(drive, `doc${index}`, index % 2 ? "kiwi orchard" : "plain notes");
+    const search = new SearchService({ drive, embedder, database: new Database(":memory:") });
+    await search.sync();
+    const before = arrayBuffers();
+    await search.warm();
+    expect(arrayBuffers() - before).toBeLessThan(20);
+
+    for (let index = 0; index < 100; index += 1) {
+      await put(drive, `late${index}`, "kiwi late");
+      await search.sync();
+    }
+    expect(arrayBuffers() - before).toBeLessThan(20);
+    const found = await search.query({ query: "kiwi", limit: 3, remote: false });
+    expect(found.searchMode).toBe("semantic");
+    expect(found.results.length).toBe(3);
+  });
+
   it("is patched, not reread, when the daemon commits new documents", async () => {
     const drive = new MemoryDrive();
     await put(drive, "a", "plain notes");

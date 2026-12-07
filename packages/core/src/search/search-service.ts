@@ -57,7 +57,7 @@ interface ChunkRow {
   vector: Uint8Array | null;
 }
 
-/** A ranked candidate: cached vectors come as Float32Array, keyword-only rows have none. */
+/** A ranked candidate: cached vectors come packed, keyword-only rows have none. */
 interface RankRow {
   drive_file_id: string;
   drive_path: string;
@@ -66,7 +66,7 @@ interface RankRow {
   started_at: string;
   updated_at: string;
   chunk_id: string;
-  vector: Float32Array | null;
+  vector: PackedVector | null;
 }
 
 /** A chunk waiting for its vector. */
@@ -92,15 +92,27 @@ interface ChunkMeta {
   updated_at: string;
 }
 
+/** A resident vector: `length` floats of a shared block, starting at `at`. */
+interface PackedVector {
+  data: Float32Array;
+  at: number;
+  length: number;
+}
+
 /** A stored vector decoded once and kept resident between queries. */
 interface VectorRow extends ChunkMeta {
   chunk_id: string;
-  vector: Float32Array;
+  vector: PackedVector;
 }
+
+/** A row to add to the cache, with its vector as computed (numbers) or as stored (bytes). */
+type NewVectorRow = Omit<VectorRow, "vector"> & { raw: ArrayLike<number> | Uint8Array };
 
 interface VectorCache {
   rows: VectorRow[];
   keys: Set<string>;
+  /** Blocks that patches packed; repacked into one once there are too many. */
+  patchBlocks: Set<Float32Array>;
 }
 
 /** A scored row still carrying where its text lives; text is fetched for the page only. */
@@ -208,6 +220,67 @@ const QUERY_VECTOR_CACHE = 64;
 const VECTOR_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
+ * Resident vectors share a few large blocks instead of one buffer each. Every garbage
+ * collection visits each ArrayBuffer; with one per vector (about 100 thousand on a real
+ * library) collection was most of the daemon's idle CPU. Blocks start small and double.
+ */
+const VECTOR_BLOCK_MIN_FLOATS = 1 << 16;
+const VECTOR_BLOCK_MAX_FLOATS = 1 << 20;
+/** Each patch packs its rows into a block of their own; past this many they are merged. */
+const VECTOR_PATCH_BLOCKS_MAX = 32;
+
+/** Copies vectors into shared blocks. */
+class VectorPacker {
+  readonly blocks: Float32Array[] = [];
+  #data: Float32Array | null = null;
+  #bytes: Uint8Array | null = null;
+  #used = 0;
+  #next: number;
+
+  /** `floats`: size of the first block, when the total is known up front. */
+  constructor(floats: number = VECTOR_BLOCK_MIN_FLOATS) {
+    this.#next = floats;
+  }
+
+  /** A vector as SQLite stores it: native-endian float32 bytes. */
+  addBytes(bytes: Uint8Array): PackedVector {
+    const length = bytes.byteLength >>> 2;
+    const { data, at } = this.#reserve(length);
+    this.#bytes ??= new Uint8Array(data.buffer);
+    this.#bytes.set(length * 4 === bytes.byteLength ? bytes : bytes.subarray(0, length * 4), at * 4);
+    return { data, at, length };
+  }
+
+  add(values: ArrayLike<number>): PackedVector {
+    const { data, at } = this.#reserve(values.length);
+    data.set(values, at);
+    return { data, at, length: values.length };
+  }
+
+  addRaw(raw: ArrayLike<number> | Uint8Array): PackedVector {
+    return raw instanceof Uint8Array ? this.addBytes(raw) : this.add(raw);
+  }
+
+  #reserve(length: number): { data: Float32Array; at: number } {
+    if (this.#data === null || this.#used + length > this.#data.length) {
+      const size = Math.max(this.#next, length);
+      this.#data = new Float32Array(size);
+      this.#bytes = null;
+      this.#used = 0;
+      this.blocks.push(this.#data);
+      this.#next = Math.min(size * 2, VECTOR_BLOCK_MAX_FLOATS);
+    }
+    const at = this.#used;
+    this.#used += length;
+    return { data: this.#data, at };
+  }
+}
+
+function rawFloats(raw: ArrayLike<number> | Uint8Array): number {
+  return raw instanceof Uint8Array ? raw.byteLength >>> 2 : raw.length;
+}
+
+/**
  * Documents in the index: files with at least one chunk. COUNT(DISTINCT drive_file_id) over
  * search_chunks walked the whole 130-thousand-entry key index, about 0.1 s on the daemon's
  * thread on every status poll; this probes the chunk index once per file. ensureSearchSchema
@@ -264,19 +337,14 @@ function stripImages(markdown: string): string {
     .replace(/<img\b[^>]*>/giu, "[image omitted]");
 }
 
-function dot(query: Float32Array, vector: Float32Array): number {
+function dot(query: Float32Array, vector: PackedVector): number {
   if (query.length !== vector.length || query.length === 0) return -1;
+  const { data, at } = vector;
   let sum = 0;
   for (let index = 0; index < query.length; index += 1) {
-    sum += query[index]! * vector[index]!;
+    sum += query[index]! * data[at + index]!;
   }
   return sum;
-}
-
-function decodeVector(bytes: Uint8Array): Float32Array {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Float32Array(copy.buffer);
 }
 
 function encodeVector(vector: number[]): Uint8Array {
@@ -436,7 +504,7 @@ export class SearchService {
     const vectors = this.#database
       .prepare("SELECT drive_file_id, chunk_id, vector FROM search_vectors")
       .all() as StoredVector[];
-    const toRow = this.#vectorRowBuilder(this.#fileMeta());
+    const toRow = this.#vectorRowBuilder(this.#fileMeta(), new VectorPacker(vectors.length * this.#dimensions));
     const rows: VectorRow[] = [];
     for (const entry of vectors) {
       const row = toRow(entry);
@@ -487,7 +555,10 @@ export class SearchService {
   }
 
   /** Turns stored vectors into cache rows, with metadata from `byFile` or, for a file it lacks, the chunk's own row. */
-  #vectorRowBuilder(byFile: ReadonlyMap<string, ChunkMeta>): (entry: StoredVector) => VectorRow | null {
+  #vectorRowBuilder(
+    byFile: ReadonlyMap<string, ChunkMeta>,
+    packer: VectorPacker,
+  ): (entry: StoredVector) => VectorRow | null {
     const selectOne = this.#database.prepare(
       `
       SELECT drive_file_id, drive_path, source, conversation_id, started_at, updated_at
@@ -504,8 +575,6 @@ export class SearchService {
         if (fetched === undefined) return null;
         meta = fetched;
       }
-      const blob = new Uint8Array(entry.vector.byteLength);
-      blob.set(entry.vector);
       return {
         drive_file_id: entry.drive_file_id,
         drive_path: meta.drive_path,
@@ -514,7 +583,7 @@ export class SearchService {
         started_at: meta.started_at,
         updated_at: meta.updated_at,
         chunk_id: entry.chunk_id,
-        vector: new Float32Array(blob.buffer),
+        vector: packer.addBytes(entry.vector),
       };
     };
   }
@@ -523,6 +592,7 @@ export class SearchService {
     const cache: VectorCache = {
       rows,
       keys: new Set(rows.map((row) => chunkKey(row.drive_file_id, row.chunk_id))),
+      patchBlocks: new Set(),
     };
     // An outgrown library must not pin unbounded memory; return the rows for this query
     // but leave the cache unset, so later queries rebuild (the pre-cache behavior).
@@ -547,7 +617,7 @@ export class SearchService {
       const epoch = this.#writeEpoch;
       const byFile = await this.#fileMetaPaged();
       if (this.#writeEpoch !== epoch) continue;
-      const toRow = this.#vectorRowBuilder(byFile);
+      const toRow = this.#vectorRowBuilder(byFile, new VectorPacker());
       const rows: VectorRow[] = [];
       let after = 0;
       while (true) {
@@ -985,12 +1055,8 @@ export class SearchService {
     this.#patchCache(
       touched,
       input.chunks.flatMap((chunk) => {
-        const vector = chunk.vector
-          ? Float32Array.from(chunk.vector)
-          : chunk.stored
-            ? decodeVector(chunk.stored)
-            : null;
-        if (vector === null) return [];
+        const raw = chunk.vector ?? chunk.stored ?? null;
+        if (raw === null) return [];
         return [{
           drive_file_id: chunk.driveFileId,
           drive_path: chunk.drivePath,
@@ -999,7 +1065,7 @@ export class SearchService {
           started_at: chunk.startedAt,
           updated_at: chunk.updatedAt,
           chunk_id: chunk.chunkId,
-          vector,
+          raw,
         }];
       }),
     );
@@ -1040,17 +1106,33 @@ export class SearchService {
   }
 
   /** Drops the cached rows of `touched` files and adds `added`. A no-op while nothing is cached. */
-  #patchCache(touched: ReadonlySet<string>, added: VectorRow[]): void {
+  #patchCache(touched: ReadonlySet<string>, fresh: NewVectorRow[]): void {
     const cache = this.#vectorCache;
     if (cache === null) return;
     const rows =
       touched.size === 0 ? cache.rows : cache.rows.filter((row) => !touched.has(row.drive_file_id));
+    const packer = new VectorPacker(fresh.reduce((sum, row) => sum + rawFloats(row.raw), 0));
+    const added: VectorRow[] = fresh.map(({ raw, ...row }) => ({ ...row, vector: packer.addRaw(raw) }));
     rows.push(...added);
     if (rows.length * this.#dimensions * 4 > VECTOR_CACHE_MAX_BYTES) {
       this.#vectorCache = null;
       return;
     }
+    let patchBlocks = new Set([...cache.patchBlocks, ...packer.blocks]);
+    if (patchBlocks.size > VECTOR_PATCH_BLOCKS_MAX) {
+      let floats = 0;
+      for (const row of rows) if (patchBlocks.has(row.vector.data)) floats += row.vector.length;
+      const merged = new VectorPacker(floats);
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]!;
+        if (!patchBlocks.has(row.vector.data)) continue;
+        const { data, at, length } = row.vector;
+        rows[index] = { ...row, vector: merged.add(data.subarray(at, at + length)) };
+      }
+      patchBlocks = new Set(merged.blocks);
+    }
     this.#vectorCache = {
+      patchBlocks,
       rows,
       keys: touched.size === 0
         ? (() => {
@@ -1239,14 +1321,14 @@ export class SearchService {
       `SELECT drive_path, source, conversation_id, started_at, updated_at
        FROM search_chunks WHERE drive_file_id = ? AND chunk_id = ?`,
     );
-    const added: VectorRow[] = [];
+    const added: NewVectorRow[] = [];
     batch.forEach((row, index) => {
       const vector = vectors[index];
       const found = vector
         ? (meta.get(row.drive_file_id, row.chunk_id) as Omit<ChunkMeta, "drive_file_id"> | null)
         : null;
       if (!vector || !found) return;
-      added.push({ ...found, drive_file_id: row.drive_file_id, chunk_id: row.chunk_id, vector: Float32Array.from(vector) });
+      added.push({ ...found, drive_file_id: row.drive_file_id, chunk_id: row.chunk_id, raw: vector });
     });
     this.#patchCache(new Set(), added);
   }
