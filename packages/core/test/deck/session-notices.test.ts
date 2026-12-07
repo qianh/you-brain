@@ -570,6 +570,42 @@ describe("Tty7.events", () => {
     stop();
   });
 
+  it("skips layout events whose pane facts changed only in the terminal title (spinner frames)", async () => {
+    const children: ReturnType<typeof fakeChild>[] = [];
+    const tty7 = new Tty7({
+      locate: async () => "/bin/tty7",
+      spawnEvents: () => {
+        const child = fakeChild();
+        children.push(child);
+        return child as never;
+      },
+    });
+    const facts = (id: number, oscTitle: string, extra: Record<string, unknown> = {}) =>
+      `${JSON.stringify({
+        layout: {
+          workspace: "ws",
+          delta: { pane_facts: { pane: { id, cwd: "/x", title: "", osc_title: oscTitle, live: true, ...extra } } },
+        },
+      })}\n`;
+    let lines = 0;
+    const stop = tty7.events(() => {
+      lines += 1;
+    });
+    await settle();
+    const out = children[0]?.stdout;
+    out?.emit("data", facts(88, "⠏ 任务"));
+    out?.emit("data", facts(88, "⠋ 任务"));
+    out?.emit("data", facts(88, "⠙ 任务"));
+    expect(lines).toBe(1);
+    // 别的会话、标题以外的字段变化、其他事件照常触发。
+    out?.emit("data", facts(89, "⠏ 任务"));
+    out?.emit("data", facts(88, "⠹ 任务", { cwd: "/y" }));
+    out?.emit("data", '{"agent_status":{"pane":88}}\n');
+    out?.emit("data", "not json\n");
+    expect(lines).toBe(5);
+    stop();
+  });
+
   it("restarts after the process exits, and stop() kills it and prevents restarts", async () => {
     const children: ReturnType<typeof fakeChild>[] = [];
     const tty7 = new Tty7({

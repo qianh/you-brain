@@ -153,6 +153,24 @@ const RUN_TIMEOUT_MS = 8_000;
 const SESSIONS_CACHE_MS = 1_500;
 /** `tty7 events` 进程退出后等这么久再拉起。 */
 const EVENTS_RESTART_MS = 5_000;
+
+/**
+ * 事件行去掉终端标题后的「会话事实」键；不是 `layout.delta.pane_facts.pane` 事件时为 null。
+ * AI CLI 把转圈动画写进终端标题，每秒十来条只有 `osc_title` 不同的事件，会话列表不用这个字段。
+ */
+function paneFactsKey(line: string): { pane: number; key: string } | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  const pane = (value as { layout?: { delta?: { pane_facts?: { pane?: unknown } } } } | null)?.layout?.delta?.pane_facts
+    ?.pane;
+  if (typeof pane !== "object" || pane === null) return null;
+  const { id, osc_title: _title, ...rest } = pane as { id?: unknown; osc_title?: unknown };
+  return typeof id === "number" ? { pane: id, key: JSON.stringify(rest) } : null;
+}
 /** 粘贴之后隔一下再回车：TUI（Claude Code 等）紧跟着粘贴的回车会被当成粘贴内容的一部分。 */
 const ENTER_AFTER_PASTE_MS = 200;
 /** 新开的 shell 要等到提示符出来再敲命令，最多等这么久。 */
@@ -313,8 +331,8 @@ export class Tty7 {
   }
 
   /**
-   * 订阅 tty7 的事件流（`tty7 events --json`）：每来一行调用一次 `onLine`，不解析内容，
-   * 只当作「有变化了，去重读一次会话」的触发。进程退出后隔几秒重启；找不到 tty7 就不启动、不重试。
+   * 订阅 tty7 的事件流（`tty7 events --json`）：每来一行调用一次 `onLine`，只当作「有变化了，
+   * 去重读一次会话」的触发；某个会话只改了终端标题的事件（转圈动画）不算变化，不调用。进程退出后隔几秒重启；找不到 tty7 就不启动、不重试。
    * 返回停止函数：不再重启，并杀掉进程。
    */
   events(onLine: () => void): () => void {
@@ -354,6 +372,8 @@ export class Tty7 {
       child = current;
       current.unref?.();
       let buffer = "";
+      /** 每个会话上一次的事实键（见 paneFactsKey）；进程重启后从头记。 */
+      const lastFacts = new Map<number, string>();
       current.stdout?.setEncoding?.("utf8");
       current.stdout?.on("data", (chunk: string | Buffer) => {
         buffer += chunk.toString();
@@ -361,7 +381,15 @@ export class Tty7 {
         while (newline !== -1) {
           const line = buffer.slice(0, newline).trim();
           buffer = buffer.slice(newline + 1);
-          if (line !== "") onLine();
+          if (line !== "") {
+            const facts = paneFactsKey(line);
+            if (facts === null) {
+              onLine();
+            } else if (lastFacts.get(facts.pane) !== facts.key) {
+              lastFacts.set(facts.pane, facts.key);
+              onLine();
+            }
+          }
           newline = buffer.indexOf("\n");
         }
       });
