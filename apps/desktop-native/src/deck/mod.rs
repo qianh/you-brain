@@ -38,6 +38,8 @@ const SESSIONS_POLL: Duration = Duration::from_secs(5);
 const DSH_POLL: Duration = Duration::from_secs(1);
 const DSH_CHECK: Duration = Duration::from_secs(3);
 const DEFAULT_T3_URL: &str = "http://127.0.0.1:3773/";
+/// DSH 外框圆角（同网页 `.dsh-frame` 的 `--radius-md`）。
+const DSH_RADIUS: f64 = 10.0;
 
 /// 和网页 `lib/prefs.ts`、`deck-view.ts`、`deck-tty7-*.ts` 里的键一致。
 mod keys {
@@ -880,6 +882,7 @@ impl Deck {
                 if let Err(error) = crate::app::prune_dsh_cookies(webview.read(cx).raw(), &url) {
                     eprintln!("u-brain-native: {error}");
                 }
+                crate::mac::round_webview(webview.read(cx).raw(), DSH_RADIUS - 1.0);
                 Pane::Ready { url, webview }
             }
             Err(error) => Pane::Failed(error),
@@ -1051,7 +1054,17 @@ impl Deck {
             Page::T3 => view.gap(px(8.0)).child(self.t3_bar(cx)).child(self.t3_body(cx)),
             Page::Dsh => {
                 let body: AnyElement = match &self.dsh {
-                    Pane::Ready { webview, .. } => div().flex_1().min_h_0().child(webview.clone()).into_any_element(),
+                    // DSH 页面和指挥台同色，加一圈边线把它和周围分开。
+                    Pane::Ready { webview, .. } => div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(DSH_RADIUS as f32))
+                        .border_1()
+                        .border_color(color(palette.border))
+                        .child(div().flex_1().min_h_0().child(webview.clone()))
+                        .into_any_element(),
                     Pane::Failed(error) => self
                         .state(vec![(format!("{}{error}", texts.dsh_error), palette.danger, 13.0)], cx)
                         .child(

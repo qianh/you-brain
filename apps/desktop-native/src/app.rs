@@ -174,9 +174,11 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, link: Receiver<LinkEvent>, initial: Option<String>) -> Self {
         let (message_sender, messages) = mpsc::channel();
         let focus = cx.focus_handle();
-        // 点红灯关窗口也先让网页写完编辑再退。
-        let this = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| this.update(cx, |shell, cx| shell.quit(cx)).is_err());
+        // 点红灯只是收起主窗口（同 Tauri 壳）：App 留在菜单栏，点托盘或 Dock 图标再打开。
+        window.on_window_should_close(cx, |window, _| {
+            crate::mac::hide(window);
+            false
+        });
         focus.focus(window, cx);
         let colors = theme::palette(theme::resolve(ThemeChoice::System, is_dark(window.appearance())));
         let resolved = theme::resolve(ThemeChoice::System, is_dark(window.appearance()));
@@ -315,6 +317,11 @@ impl Shell {
             LinkEvent::Problem(message) => self.link = Link::Problem(message),
         }
         cx.notify();
+    }
+
+    /// 当前连着的 daemon（托盘、提醒跟着它走）。
+    pub fn endpoint(&self) -> Option<DaemonEndpoint> {
+        self.endpoint.clone()
     }
 
     /// 开发用入口：读 tty7 的字体设置和用户调过的字号，再建终端；每 5 秒报一次正在看的会话。
@@ -619,6 +626,9 @@ impl Shell {
                 window.activate_window();
                 self.settle(id, Ok(Value::Null), cx);
             }
+            bridge::Command::HideReminderPopup
+            | bridge::Command::GetSilentNotifications
+            | bridge::Command::SetSilentNotifications(_) => self.settle(id, Err("只在托盘面板和提醒弹框里用".into()), cx),
             bridge::Command::PickPaths { directory, multiple } => {
                 let picked = cx.prompt_for_paths(PathPromptOptions { files: !directory, directories: directory, multiple, prompt: None });
                 cx.spawn(async move |this, cx| {
@@ -900,7 +910,7 @@ impl Shell {
 
 /// 开发时网页改从本机的 vite 开发服务加载（`YOU_BRAIN_NATIVE_WEB_ORIGIN=http://127.0.0.1:5199`），
 /// 不用重装 U-Brain 就能看到网页的改动。只接受本机回环地址。
-fn dev_web_origin() -> Option<String> {
+pub(crate) fn dev_web_origin() -> Option<String> {
     let origin = std::env::var("YOU_BRAIN_NATIVE_WEB_ORIGIN").ok()?;
     loopback_origin(origin.trim())
 }

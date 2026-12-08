@@ -19,6 +19,12 @@ pub enum Command {
     OpenMainWindow(Option<String>),
     /// 系统选文件夹（或文件）对话框（Tauri dialog 插件的 `open`）。
     PickPaths { directory: bool, multiple: bool },
+    /// 提醒弹框处理完队列（或按 Esc）后收起自己。
+    HideReminderPopup,
+    /// 托盘面板和提醒弹框读静默通知设置。
+    GetSilentNotifications,
+    /// 托盘面板改静默通知设置（只认托盘面板发来的）。
+    SetSilentNotifications(bool),
 }
 
 impl Command {
@@ -31,6 +37,9 @@ impl Command {
             Command::QuitNow => "quit_now",
             Command::OpenMainWindow(_) => "open_main_window",
             Command::PickPaths { .. } => "dialog.open",
+            Command::HideReminderPopup => "hide_reminder_popup",
+            Command::GetSilentNotifications => "get_silent_notifications",
+            Command::SetSilentNotifications(_) => "set_silent_notifications",
         }
     }
 }
@@ -67,6 +76,13 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             let flag = |key: &str| options.get(key).and_then(Value::as_bool).unwrap_or(false);
             Ok(Command::PickPaths { directory: flag("directory"), multiple: flag("multiple") })
         }
+        "hide_reminder_popup" => Ok(Command::HideReminderPopup),
+        "get_silent_notifications" => Ok(Command::GetSilentNotifications),
+        "set_silent_notifications" => args
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .map(Command::SetSilentNotifications)
+            .ok_or_else(|| "缺少 enabled".into()),
         other => Err(format!("原生外壳不支持命令 {other}")),
     }
 }
@@ -118,6 +134,10 @@ mod tests {
     fn parses_the_shell_commands() {
         assert_eq!(parsed(json!({ "id": 1, "command": "open_local_path", "args": { "path": "~/a.md" } })), Ok(Command::OpenLocalPath("~/a.md".into())));
         assert_eq!(parsed(json!({ "id": 2, "command": "quit" })), Ok(Command::Quit));
+        assert_eq!(parsed(json!({ "id": 3, "command": "hide_reminder_popup" })), Ok(Command::HideReminderPopup));
+        assert_eq!(parsed(json!({ "id": 4, "command": "get_silent_notifications" })), Ok(Command::GetSilentNotifications));
+        assert_eq!(parsed(json!({ "id": 5, "command": "set_silent_notifications", "args": { "enabled": true } })), Ok(Command::SetSilentNotifications(true)));
+        assert!(parsed(json!({ "id": 6, "command": "set_silent_notifications" })).is_err());
         assert_eq!(parsed(json!({ "id": 3, "command": "quit_now", "args": {} })), Ok(Command::QuitNow));
         assert_eq!(parsed(json!({ "id": 4, "command": "open_main_window", "args": { "path": "/todos" } })), Ok(Command::OpenMainWindow(Some("/todos".into()))));
         assert_eq!(parsed(json!({ "id": 5, "command": "open_main_window" })), Ok(Command::OpenMainWindow(None)));
@@ -131,7 +151,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_commands_and_bad_arguments() {
-        assert!(parsed(json!({ "id": 1, "command": "set_silent_notifications", "args": { "enabled": true } })).is_err());
+        assert!(parsed(json!({ "id": 1, "command": "plugin:shell|execute", "args": { "program": "sh" } })).is_err());
         assert!(parsed(json!({ "id": 1, "command": "prepare_dsh_cookies", "args": { "keepCookieName": "login" } })).is_err());
         assert!(parsed(json!({ "id": 1, "command": "open_local_path" })).is_err());
         assert!(parsed(json!({ "id": 1, "command": "open_main_window", "args": { "path": "https://evil.example/" } })).is_err());

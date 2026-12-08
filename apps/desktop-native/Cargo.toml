@@ -23,3 +23,12 @@ futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
 libc = "0.2"
 serde_json = "1"
+# 菜单栏图标、全局快捷键（方案依赖清单），系统通知（Tauri 壳已有）；版本和 Tauri 壳锁定的一致。
+tray-icon = { version = "0.24", default-features = false }
+global-hotkey = "0.8"
+notify-rust = "=4.17.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Tauri 壳已有的依赖：收起窗口（orderOut）、置顶不抢焦点（orderFrontRegardless）、托盘标题字号。
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSControl", "NSButton", "NSStatusItem", "NSStatusBarButton", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent"] }

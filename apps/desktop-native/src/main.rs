@@ -4,17 +4,27 @@
 
 mod app;
 mod assets;
+mod autostart;
 mod daemon_link;
 mod deck;
 mod drag;
+#[cfg(target_os = "macos")]
+mod mac;
 mod nav;
+mod notify;
 mod palette;
-mod web;
+mod popup;
+mod shortcut;
 mod single_instance;
+mod system;
 mod terminal;
 mod theme;
 mod topbar;
+mod tray;
+mod web;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
@@ -82,7 +92,16 @@ fn main() {
     let initial = args.iter().find_map(|arg| normalize_app_path(arg).ok());
     let link = daemon_link::spawn(data_dir);
 
-    gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
+    // Dock 图标、再次打开 App：主窗口收起了就重新摆出来（同 Tauri 壳的 Reopen）。
+    let system: Rc<RefCell<Option<Entity<system::System>>>> = Rc::default();
+    let application = gpui_kit::application().with_assets(assets::Assets);
+    let reopen = system.clone();
+    application.on_reopen(move |cx| {
+        if let Some(system) = reopen.borrow().clone() {
+            system.update(cx, |system, cx| system.show_main(None, cx));
+        }
+    });
+    application.run(move |cx| {
         gpui_kit::init(cx);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None)]);
@@ -90,8 +109,6 @@ fn main() {
         cx.bind_keys(palette::key_bindings());
         cx.bind_keys(terminal::key_bindings());
         install_menus(cx);
-        // 托盘在 Task 7 才做；在那之前关掉主窗口就退出。
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
 
         let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
         let options = WindowOptions {
@@ -126,8 +143,10 @@ fn main() {
         let quitting = shell.clone();
         cx.on_action(move |_: &Quit, cx| quitting.update(cx, |shell, cx| shell.quit(cx)));
         cx.activate(true);
+        *system.borrow_mut() = Some(system::System::start(handle, shell.clone(), cx));
 
         let Some(instance) = instance else { return };
+        let forwarded = system.clone();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(FORWARD_POLL).await;
@@ -136,11 +155,17 @@ fn main() {
                     Err(TryRecvError::Empty) => continue,
                     Err(TryRecvError::Disconnected) => return,
                 };
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = handle.update(cx, |_, window, cx| {
-                        shell.update(cx, |shell, cx| shell.on_forwarded(args, window, cx));
-                    });
+                // 带站内路径（深链）就在主窗口打开它；不带参数再启动一次是叫出托盘面板（同 Tauri 壳）。
+                let path = args.iter().find_map(|arg| normalize_app_path(arg).ok());
+                let system = forwarded.borrow().clone();
+                let _ = cx.update(|cx| match (path, system) {
+                    (None, Some(system)) => system.update(cx, |system, cx| system.open_panel(cx)),
+                    (path, _) => {
+                        cx.activate(true);
+                        let _ = handle.update(cx, |_, window, cx| {
+                            shell.update(cx, |shell, cx| shell.on_forwarded(path.into_iter().collect(), window, cx));
+                        });
+                    }
                 });
             }
         })
