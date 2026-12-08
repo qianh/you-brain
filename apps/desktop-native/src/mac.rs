@@ -105,6 +105,12 @@ pub fn shrink_status_title(item: &NSStatusItem) {
     }
 }
 
+/// 指针在窗口内容里的位置（左上角原点）。鼠标移到内嵌网页上时 GPUI 收不到事件，只能问 AppKit。
+pub fn pointer_in_window(window: &Window) -> Option<(f32, f32)> {
+    let point = ns_window(window)?.mouseLocationOutsideOfEventStream();
+    Some((point.x as f32, f32::from(window.viewport_size().height) - point.y as f32))
+}
+
 /// 给内嵌网页切圆角：网页是盖在 GPUI 上面的原生视图，GPUI 的圆角边框裁不到它，四个直角会压住边线。
 pub fn round_webview(webview: &wry::WebView, radius: f64) {
     use wry::WebViewExtMacOS;

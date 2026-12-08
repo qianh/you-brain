@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::Language;
+
 /// 设置里勾选要显示哪些模型的偏好键（网页 `use-quota-selection.ts` 的 `KEY`）。
 pub const DISPLAY_PREF: &str = "you-brain.quota-display";
 
@@ -45,6 +47,69 @@ pub struct Card {
     /// magpie 这次没读到，数字是旧的；显示时调淡。
     pub stale: bool,
     pub windows: Vec<(String, Tone)>,
+    // 以下只在悬停的明细里用。
+    pub plan: Option<String>,
+    pub read_at: Option<i64>,
+    pub details: Vec<Detail>,
+    /// 走网关的 Token 消耗：今天、近 3 天、近 7 天。
+    pub tokens: Option<[f64; 3]>,
+}
+
+/// 一个额度窗口。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub name: String,
+    pub used: f64,
+    pub tone: Tone,
+    pub resets_at: Option<i64>,
+}
+
+/// "5 hours" → "5 小时"（只在中文里换）；认不出的原样返回。
+pub fn window_label(name: &str, language: Language) -> String {
+    let digits = name.chars().take_while(char::is_ascii_digit).count();
+    if language != Language::Zh || digits == 0 {
+        return name.to_string();
+    }
+    let (number, after) = name.split_at(digits);
+    let after = after.trim_start();
+    let lower = after.to_ascii_lowercase();
+    let (unit, word) = if lower.starts_with("hour") {
+        ("小时", 4)
+    } else if lower.starts_with("day") {
+        ("天", 3)
+    } else {
+        return name.to_string();
+    };
+    let mut rest = &after[word..];
+    if rest.starts_with(['s', 'S']) {
+        rest = &rest[1..];
+    }
+    format!("{number} {unit}{rest}")
+}
+
+/// "4 小时后" / "in 4h"；没有时间或已经过了为 `None`。
+pub fn reset_in(resets_at: Option<i64>, now_ms: i64, language: Language) -> Option<String> {
+    let left = resets_at?.checked_sub(now_ms).filter(|left| *left > 0)?;
+    let minutes = ((left as f64 / 60_000.0).round() as i64).max(1);
+    let zh = language == Language::Zh;
+    Some(match (minutes, minutes / 60) {
+        (minutes, 0) => if zh { format!("{minutes} 分钟后") } else { format!("in {minutes}m") },
+        (_, hours) if hours < 24 => if zh { format!("{hours} 小时后") } else { format!("in {hours}h") },
+        (_, hours) => if zh { format!("{} 天后", hours / 24) } else { format!("in {}d", hours / 24) },
+    })
+}
+
+pub fn stale_label(read_at: i64, now_ms: i64, language: Language) -> String {
+    let minutes = (((now_ms - read_at) as f64 / 60_000.0).round() as i64).max(1);
+    if language == Language::Zh { format!("{minutes} 分钟前") } else { format!("{minutes} min ago") }
+}
+
+pub fn token_spans(language: Language) -> [&'static str; 3] {
+    if language == Language::Zh { ["今天", "近 3 天", "近 7 天"] } else { ["Today", "Last 3 days", "Last 7 days"] }
+}
+
+pub fn none_label(language: Language) -> &'static str {
+    if language == Language::Zh { "暂无额度数据" } else { "No usage data yet" }
 }
 
 pub fn tone(used: f64) -> Tone {
@@ -144,7 +209,27 @@ pub fn cards(quota: &Value, selected: &HashSet<String>) -> Vec<Card> {
             windows.push((format!("7d {}", token_count(total)), Tone::Ok));
         }
         let stale = account.and_then(|account| account.get("stale")).and_then(Value::as_bool).unwrap_or(false);
-        cards.push(Card { label, stale, windows });
+        let details = account
+            .and_then(|account| account.get("windows"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|window| {
+                let used = window.get("used").and_then(Value::as_f64).unwrap_or(0.0);
+                Detail {
+                    name: window.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                    used,
+                    tone: tone(used),
+                    resets_at: window.get("resetsAt").and_then(Value::as_str).and_then(parse_iso_ms),
+                }
+            })
+            .collect();
+        let total = |span: &str| agent_tokens.and_then(|tokens| tokens.pointer(&format!("/{span}/total"))).and_then(Value::as_f64).unwrap_or(0.0);
+        let tokens = agent_tokens.map(|_| [total("today"), total("threeDays"), total("sevenDays")]);
+        let text = |key: &str| account.and_then(|account| account.get(key)).and_then(Value::as_str);
+        let plan = text("plan").filter(|plan| !plan.is_empty()).map(str::to_string);
+        let read_at = text("readAt").and_then(parse_iso_ms);
+        cards.push(Card { label, stale, windows, plan, read_at, details, tokens });
     }
     cards
 }
@@ -307,6 +392,38 @@ mod tests {
         let default = selection(None, Some(&captures), now);
         assert_eq!(default, HashSet::from(["claude".to_string()]));
         assert_eq!(selection(Some("not json"), Some(&captures), now), default);
+    }
+
+    #[test]
+    fn words_the_details_like_the_web() {
+        assert_eq!(window_label("5 hours", Language::Zh), "5 小时");
+        assert_eq!(window_label("7 days · Fable", Language::Zh), "7 天 · Fable");
+        assert_eq!(window_label("5 hours", Language::En), "5 hours");
+        assert_eq!(window_label("Cursor Models", Language::Zh), "Cursor Models");
+        let now = 1_000_000_000;
+        assert_eq!(reset_in(Some(now + 20_000), now, Language::Zh).as_deref(), Some("1 分钟后"));
+        assert_eq!(reset_in(Some(now + 59 * 60_000), now, Language::En).as_deref(), Some("in 59m"));
+        assert_eq!(reset_in(Some(now + 5 * 3_600_000), now, Language::Zh).as_deref(), Some("5 小时后"));
+        assert_eq!(reset_in(Some(now + 49 * 3_600_000), now, Language::En).as_deref(), Some("in 2d"));
+        assert_eq!(reset_in(Some(now - 1), now, Language::Zh), None);
+        assert_eq!(reset_in(None, now, Language::Zh), None);
+        assert_eq!(stale_label(now - 180_000, now, Language::Zh), "3 分钟前");
+    }
+
+    #[test]
+    fn keeps_what_the_hover_details_need() {
+        let quota = json!({
+            "local": ["claude", "grok"],
+            "accounts": [{ "agent": "claude", "active": true, "stale": false, "plan": "Max", "readAt": "1970-01-01T00:00:01Z",
+                "windows": [{ "name": "5 hours", "used": 81, "resetsAt": "1970-01-01T00:00:02Z" }] }],
+            "tokens": { "grok": { "today": { "total": 5 }, "threeDays": { "total": 7 }, "sevenDays": { "total": 9 } } }
+        });
+        let cards = cards(&quota, &HashSet::from(["claude".to_string(), "grok".to_string()]));
+        assert_eq!(cards[0].plan.as_deref(), Some("Max"));
+        assert_eq!(cards[0].read_at, Some(1_000));
+        assert_eq!(cards[0].details, [Detail { name: "5 hours".to_string(), used: 81.0, tone: Tone::Warn, resets_at: Some(2_000) }]);
+        assert_eq!(cards[0].tokens, None);
+        assert_eq!(cards[1].tokens, Some([5.0, 7.0, 9.0]));
     }
 
     #[test]

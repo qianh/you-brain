@@ -3,8 +3,13 @@
 //! `components/{segmented,button,status-capsule,kbd}.css` 和 `tokens.css`。
 
 pub mod capsule;
+pub mod float;
+pub mod popups;
 pub mod quota;
+pub mod slide;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
@@ -14,6 +19,7 @@ use crate::app::Shell;
 use crate::assets;
 use crate::nav;
 use crate::theme::Palette;
+use float::{Float, Measured};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -54,6 +60,13 @@ pub struct View<'a> {
     pub capsule: capsule::Kind,
     pub capsule_label: String,
     pub refreshing: bool,
+    /// 网页内容滚下去了（超过 4px）时顶栏画下边线。
+    pub scrolled: bool,
+    /// 分段导航选中底块画在哪里。
+    pub thumb: Option<slide::Span>,
+    /// 画完把各分段的位置写进来，下一帧底块按它摆。
+    pub tab_spans: Rc<RefCell<Vec<slide::Span>>>,
+    pub measured: Rc<RefCell<Measured>>,
 }
 
 fn color(value: u32) -> Rgba {
@@ -62,6 +75,22 @@ fn color(value: u32) -> Rgba {
 
 fn icon(name: &str, size: f32, tint: u32) -> Svg {
     svg().path(assets::icon(name)).size(px(size)).flex_none().text_color(color(tint))
+}
+
+/// 记下控件画在哪里，浮层按它定位。
+fn measure(wrapper: Div, float: Float, measured: &Rc<RefCell<Measured>>, child: Stateful<Div>) -> Div {
+    let measured = measured.clone();
+    wrapper
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(bounds) = bounds.first() {
+                measured.borrow_mut().set_anchor(float, *bounds);
+            }
+        })
+        .child(child)
+}
+
+fn hoverable(element: Stateful<Div>, float: Float, cx: &mut Context<Shell>) -> Stateful<Div> {
+    element.on_hover(cx.listener(move |shell, hovered: &bool, window, cx| shell.hover_float(float, *hovered, window, cx)))
 }
 
 /// 顶栏里能点的控件：按下时告诉外壳这次不是在拖窗口。
@@ -83,6 +112,8 @@ pub fn render(view: View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
         .pl(px(PAD_LEFT))
         .pr(px(PAD_RIGHT))
         .bg(color(palette.bg))
+        .border_b_1()
+        .border_color(color(if view.scrolled { palette.border } else { 0x00000000 }))
         // 空白处拖动窗口、双击缩放，和网页顶栏的 `data-tauri-drag-region` 一样。
         .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, window, _| {
             shell.press_on_bar(event, window);
@@ -118,7 +149,8 @@ fn left(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     let mut row = side().gap(px(GAP)).child(control(brand, cx));
     if view.width >= HIDE_QUOTA_BELOW {
         if let Some(card) = view.quota {
-            row = row.child(quota_item(card, palette, cx));
+            let item = quota_item(card, palette, cx);
+            row = row.child(measure(div().min_w_0().flex(), Float::Quota, &view.measured, item));
         }
     }
     row
@@ -141,8 +173,12 @@ fn quota_item(card: &quota::Card, palette: Palette, cx: &mut Context<Shell>) -> 
         .whitespace_nowrap()
         .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
         .when(card.stale, |item| item.opacity(0.6))
-        // 指针停在上面时不轮播（网页 `held`）。
-        .on_hover(cx.listener(|shell, hovered: &bool, _, _| shell.hold_quota(*hovered)))
+        // 指针停在上面时不轮播（网页 `held`），停一下弹出明细。
+        .on_hover(cx.listener(|shell, hovered: &bool, window, cx| {
+            shell.hold_quota(*hovered);
+            shell.hover_float(Float::Quota, *hovered, window, cx);
+        }))
+        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_quota(window, cx)))
         .child(
             div()
                 .flex_none()
@@ -158,20 +194,36 @@ fn quota_item(card: &quota::Card, palette: Palette, cx: &mut Context<Shell>) -> 
         };
         item = item.child(div().flex_none().text_color(color(tint)).child(text.clone()));
     }
-    item
+    control(item, cx)
 }
 
 fn center(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     let palette = view.palette;
     let active = nav::active_tab(view.path);
+    let spans = view.tab_spans.clone();
     let mut tabs = div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(2.0))
         .p(px(2.0))
         .rounded(px(10.0))
-        .bg(color(palette.surface_2));
+        .bg(color(palette.surface_2))
+        // 第 0 个子元素是选中底块，后面才是各分段。
+        .on_children_prepainted(move |bounds, window, _| {
+            let Some(first) = bounds.get(1).map(|bounds| bounds.left()) else { return };
+            let next: Vec<slide::Span> =
+                bounds.iter().skip(1).map(|bounds| (f32::from(bounds.left() - first) + 2.0, f32::from(bounds.size.width))).collect();
+            if *spans.borrow() != next {
+                *spans.borrow_mut() = next;
+                window.request_animation_frame();
+            }
+        })
+        .child(match view.thumb {
+            Some((x, width)) => thumb(div().absolute().top(px(2.0)).left(px(x)).w(px(width)).h(px(28.0)).rounded(px(8.0)), palette),
+            None => div().absolute().size(px(0.0)),
+        });
     for (index, tab) in nav::TABS.iter().enumerate() {
         let selected = active == Some(index);
         let mut label = match view.language {
@@ -204,7 +256,6 @@ fn center(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             .whitespace_nowrap()
             .text_color(color(if selected { palette.text } else { palette.text_2 }))
             .hover(|button| button.text_color(color(palette.text)))
-            .when(selected, |button| thumb(button, palette))
             .child(
                 icon(tab.icon, 14.0, if selected { palette.text } else { palette.text_2 })
                     .group_hover(group, |icon| icon.text_color(color(palette.text))),
@@ -217,9 +268,9 @@ fn center(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
 }
 
 /// 分段控件选中项的底（`.segmented-thumb`）。
-fn thumb(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+fn thumb(thumb: Div, palette: Palette) -> Div {
     if palette.raised {
-        button.bg(color(palette.surface)).border_color(color(palette.border)).shadow(vec![BoxShadow {
+        thumb.bg(color(palette.surface)).border_1().border_color(color(palette.border)).shadow(vec![BoxShadow {
             color: hsla(0.0, 0.0, 0.0, 0.06),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
@@ -227,7 +278,7 @@ fn thumb(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
             inset: false,
         }])
     } else {
-        button.bg(color(palette.surface_3))
+        thumb.bg(color(palette.surface_3))
     }
 }
 
@@ -235,10 +286,10 @@ fn right(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     side()
         .justify_end()
         .gap(px(8.0))
-        .child(search(view, cx))
+        .child(measure(div().flex_none(), Float::Search, &view.measured, search(view, cx)))
         .child(status_capsule(view, cx))
-        .child(refresh_button(view, cx))
-        .child(settings_button(view, cx))
+        .child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx)))
+        .child(measure(div().flex_none(), Float::Settings, &view.measured, settings_button(view, cx)))
 }
 
 fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
@@ -287,7 +338,7 @@ fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
             .child(kbd("⌘K", palette))
     };
-    control(trigger, cx)
+    control(hoverable(trigger, Float::Search, cx), cx)
 }
 
 fn kbd(text: &'static str, palette: Palette) -> Div {
@@ -381,7 +432,7 @@ fn refresh_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let button = icon_button("refresh", palette, false)
         .child(glyph)
         .on_click(cx.listener(|shell, _, window, cx| shell.refresh(window, cx)));
-    control(button, cx)
+    control(hoverable(button, Float::Refresh, cx), cx)
 }
 
 fn settings_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
@@ -394,7 +445,7 @@ fn settings_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let button = icon_button("settings", palette, current)
         .child(glyph)
         .on_click(cx.listener(|shell, _, window, cx| shell.navigate(nav::SETTINGS_TARGET, window, cx)));
-    control(button, cx)
+    control(hoverable(button, Float::Settings, cx), cx)
 }
 
 /// 0xRRGGBBAA 换透明度。

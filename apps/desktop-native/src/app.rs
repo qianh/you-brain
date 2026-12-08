@@ -23,7 +23,7 @@ use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
-use crate::topbar::{self, capsule, quota, Language};
+use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide::Slide, Language};
 use crate::terminal::{self, TerminalView};
 use crate::web::{self, bridge};
 
@@ -69,6 +69,18 @@ const PAGE_REPORT_SCRIPT: &str = r#"
       return result;
     };
   }
+  // 顶栏下边线跟着网页滚动（网页顶栏 `window.scrollY > 4`）。
+  let scrolled;
+  const reportScroll = () => {
+    const next = window.scrollY > 4;
+    if (next === scrolled) return;
+    scrolled = next;
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "scrolled", value: next }));
+    } catch {}
+  };
+  addEventListener("scroll", reportScroll, { passive: true });
+  addEventListener("DOMContentLoaded", reportScroll);
   addEventListener("popstate", report);
   addEventListener("hashchange", report);
   if (document.readyState === "loading") addEventListener("DOMContentLoaded", report);
@@ -94,6 +106,8 @@ enum Link {
 #[derive(Debug, PartialEq)]
 enum PageMessage {
     Route(String),
+    /// 网页内容滚下去了没有。
+    Scrolled(bool),
     /// 网页的当前设备（id、显示名）；都为 None 是本机。
     Device { id: Option<String>, name: Option<String> },
     /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
@@ -148,6 +162,12 @@ pub struct Shell {
     quota_cards: Vec<quota::Card>,
     quota_index: usize,
     quota_held: bool,
+    /// 顶栏浮层（用量明细、按钮提示）。
+    pub(crate) floats: Floats,
+    /// 分段导航的选中底块和上一帧量到的各段位置。
+    tab_slide: Slide,
+    tab_spans: Rc<RefCell<Vec<(f32, f32)>>>,
+    page_scrolled: bool,
     device: Option<String>,
     /// 指挥台由网页画（设置里的兜底开关 `you-brain.deck.renderer`）。
     deck_web: bool,
@@ -260,6 +280,10 @@ impl Shell {
             quota_cards: Vec::new(),
             quota_index: 0,
             quota_held: false,
+            floats: Floats::default(),
+            tab_slide: Slide::default(),
+            tab_spans: Default::default(),
+            page_scrolled: false,
             device: None,
             web_device_synced: false,
             deck_web: false,
@@ -442,6 +466,10 @@ impl Shell {
                     }
                     self.last_by_tab.remember(&path);
                     self.path = path;
+                }
+                PageMessage::Scrolled(scrolled) => {
+                    changed |= self.page_scrolled != scrolled;
+                    self.page_scrolled = scrolled;
                 }
                 PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
                 PageMessage::Device { id, name } => {
@@ -690,6 +718,7 @@ impl Shell {
         if self.palette_open {
             return;
         }
+        self.floats.close();
         if let Some(webview) = &self.webview {
             let _ = webview.read(cx).raw().focus_parent();
         }
@@ -849,7 +878,7 @@ impl Shell {
     }
 
     fn rotate_quota(&mut self, cx: &mut Context<Self>) {
-        if self.quota_held || self.quota_cards.len() < 2 {
+        if self.quota_held || self.floats.open() == Some(Float::Quota) || self.quota_cards.len() < 2 {
             return;
         }
         self.quota_index = (self.quota_index + 1) % self.quota_cards.len();
@@ -862,6 +891,10 @@ impl Shell {
 
     pub fn press_on_control(&mut self) {
         self.drag.press_on_control();
+        // 点了按钮提示就收掉；用量明细由它自己的点击开关。
+        if self.floats.open() != Some(Float::Quota) {
+            self.floats.close();
+        }
     }
 
     /// 顶栏上按下：先经过的是控件（见 `topbar::control`）就不当拖动；双击按系统设置缩放或最小化。
@@ -981,6 +1014,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
     let value: Value = serde_json::from_str(body).ok()?;
     match value.get("type")?.as_str()? {
         "invoke" => bridge::parse(&value).map(PageMessage::Invoke),
+        "scrolled" => value.get("value")?.as_bool().map(PageMessage::Scrolled),
         "route" => normalize_app_path(value.get("path")?.as_str()?).ok().map(PageMessage::Route),
         "shortcut" => {
             let shortcut = match value.get("action")?.as_str()? {
@@ -1007,6 +1041,12 @@ impl Render for Shell {
         let palette = self.palette();
         let capsule_kind = capsule::kind(self.status.as_ref());
         let count = self.status.as_ref().map(capsule::warning_count).unwrap_or(0);
+        let deck_shown = self.native_deck().is_some() && nav::is_deck(&self.path);
+        let now = std::time::Instant::now();
+        let thumb = self.tab_slide.update(nav::active_tab(&self.path), &self.tab_spans.borrow(), now);
+        if self.tab_slide.animating(now) {
+            window.request_animation_frame();
+        }
         let view = topbar::View {
             palette,
             width: f32::from(window.viewport_size().width),
@@ -1017,8 +1057,23 @@ impl Render for Shell {
             capsule: capsule_kind,
             capsule_label: capsule::label(capsule_kind, count, self.language),
             refreshing: self.refreshing,
+            scrolled: self.page_scrolled && !deck_shown && self.dev_terminal.is_none(),
+            thumb,
+            tab_spans: self.tab_spans.clone(),
+            measured: self.floats.measured.clone(),
         };
         let bar = topbar::render(view, cx);
+        let float = self.floats.open().and_then(|float| {
+            popups::render(popups::Overlay {
+                float,
+                cards: &self.quota_cards,
+                measured: self.floats.measured.clone(),
+                palette,
+                language: self.language,
+                now_ms: now_ms(),
+                window_height: f32::from(window.viewport_size().height),
+            })
+        });
 
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
@@ -1042,6 +1097,12 @@ impl Render for Shell {
             .track_focus(&self.focus)
             // ⌘⇧2：焦点不在指挥台里（点了空白处）时也要能打开引用选择器；焦点在 T3 里时由它的注入脚本转来。
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.floats.open().is_some() {
+                    this.floats.close();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if !crate::deck::is_reference_shortcut(event) || !nav::is_deck(&this.path) {
                     return;
                 }
@@ -1063,7 +1124,7 @@ impl Render for Shell {
             .bg(rgba(palette.bg))
             .text_color(rgba(palette.text))
             .relative()
-            .when(!screen, |root| root.child(bar))
+            .when(!screen, |root| root.child(bar).children(float))
             .child(content)
             .when(self.palette_open, |root| {
                 // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。
