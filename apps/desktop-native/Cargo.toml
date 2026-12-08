@@ -15,5 +15,11 @@ you-brain-desktop-core = { path = "../desktop-core" }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 gpui-webview = { version = "=0.12.0", default-features = false, features = ["gpui-fast"] }
 wry = "0.57"
+alacritty_terminal = "=0.26.0"
+tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
+tokio-tungstenite = "0.27"
+futures = "0.3"
+# GPUI 已经依赖它（同一版本）；这里只用来把剪贴板里的 TIFF、BMP 转成 PNG 再上传。
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
 libc = "0.2"
 serde_json = "1"

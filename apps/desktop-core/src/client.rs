@@ -131,6 +131,29 @@ impl LoopbackClient {
         serde_json::from_str(&body).map_err(|_| ClientError::BadBody)
     }
 
+    /// 写操作（`POST`/`PUT` 一个 JSON）。失败时带上 daemon 给的错误说明，可直接给用户看。
+    pub fn send_json(&self, method: &str, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let response = self
+            .agent
+            .request(method, &format!("{}{path}", self.base))
+            .set("Authorization", &self.authorization())
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string());
+        written(response)
+    }
+
+    /// 上传一段原始字节（如粘贴的图片），按 `content_type` 区分类型。远程设备可能慢，等 30 秒。
+    pub fn post_bytes(&self, path: &str, content_type: &str, body: &[u8]) -> Result<serde_json::Value, String> {
+        let response = self
+            .agent
+            .post(&format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(30))
+            .set("Authorization", &self.authorization())
+            .set("Content-Type", content_type)
+            .send_bytes(body);
+        written(response)
+    }
+
     fn get_text(&self, path: &str) -> Result<String, ClientError> {
         let response = self
             .agent
@@ -157,6 +180,30 @@ fn classify_transport(error: ureq::Error) -> ClientError {
     }
 }
 
+/// 写操作的结果：2xx 返回 JSON（空响应当 null）；daemon 拒绝时取它的 `error.message`。
+fn written(response: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
+    match response {
+        Ok(response) => {
+            let text = response.into_string().map_err(|_| ClientError::BadBody.to_string())?;
+            if text.trim().is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_str(&text).map_err(|_| ClientError::BadBody.to_string())
+        }
+        Err(ureq::Error::Status(code, response)) => {
+            let body = response.into_string().unwrap_or_default();
+            Err(error_message(&body).unwrap_or_else(|| ClientError::Status(code).to_string()))
+        }
+        Err(ureq::Error::Transport(_)) => Err(ClientError::Unreachable.to_string()),
+    }
+}
+
+/// daemon 的错误响应 `{"error":{"code","message"}}` 里的说明。
+fn error_message(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value.get("error")?.get("message")?.as_str().map(str::to_string).filter(|message| !message.is_empty())
+}
+
 /// `{"prefs": {...}}` 里取一个字符串键。
 fn ui_pref_value(body: &serde_json::Value, key: &str) -> Option<String> {
     body.get("prefs")?.get(key)?.as_str().map(str::to_string)
@@ -164,7 +211,14 @@ fn ui_pref_value(body: &serde_json::Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ui_pref_value;
+    use super::{error_message, ui_pref_value};
+
+    #[test]
+    fn reads_daemon_error_messages() {
+        assert_eq!(error_message(r#"{"error":{"code":"INVALID_INPUT","message":"图片超过 10 MB"}}"#).as_deref(), Some("图片超过 10 MB"));
+        assert_eq!(error_message("<html>"), None);
+        assert_eq!(error_message(r#"{"error":{"message":""}}"#), None);
+    }
 
     #[test]
     fn reads_one_ui_pref() {

@@ -9,6 +9,7 @@ mod nav;
 mod palette;
 mod web;
 mod single_instance;
+mod terminal;
 mod theme;
 mod topbar;
 

@@ -22,6 +22,7 @@ use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, quota, Language};
+use crate::terminal::{self, TerminalView};
 use crate::web::{self, bridge};
 
 actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
@@ -156,6 +157,8 @@ pub struct Shell {
     /// 当前网页的源。只收这个源发来的消息，嵌在里面的 T3、dsh 等 iframe 发来的不算。
     page_origin: Rc<RefCell<Option<String>>>,
     quitting: bool,
+    /// 开发用：设了 `U_BRAIN_NATIVE_TERMINAL` 时内容区直接显示这个会话的原生终端（原生指挥台做好前验收用）。
+    dev_terminal: Option<Entity<TerminalView>>,
 }
 
 impl Shell {
@@ -256,6 +259,7 @@ impl Shell {
             palette_open: false,
             page_origin: Rc::new(RefCell::new(None)),
             quitting: false,
+            dev_terminal: None,
         }
     }
 
@@ -272,7 +276,10 @@ impl Shell {
                 self.endpoint = Some(endpoint);
                 self.link = Link::Connected;
                 if moved {
-                    self.load_page(window, cx);
+                    match dev_terminal_target() {
+                        Some((pane, device)) => self.open_dev_terminal(pane, device, window, cx),
+                        None => self.load_page(window, cx),
+                    }
                     self.reload(true, cx).detach();
                 }
             }
@@ -280,6 +287,49 @@ impl Shell {
             LinkEvent::Problem(message) => self.link = Link::Problem(message),
         }
         cx.notify();
+    }
+
+    /// 开发用入口：读 tty7 的字体设置和用户调过的字号，再建终端；每 5 秒报一次正在看的会话。
+    fn open_dev_terminal(&mut self, pane: u32, device: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = self.endpoint.clone() else { return };
+        if let Some(old) = self.dev_terminal.take() {
+            drop(old);
+        }
+        eprintln!("u-brain-native: 原生终端（开发入口）%{pane}{}", device.as_deref().map(|d| format!(" @{d}")).unwrap_or_default());
+        let client = LoopbackClient::new(endpoint.port, &endpoint.token);
+        let sessions_path = terminal::extras::with_device("/api/deck/tty7/sessions", device.as_deref());
+        let read = cx.background_executor().spawn(async move {
+            let appearance = client.get_json(&sessions_path).ok().and_then(|body| body.get("appearance").cloned());
+            let stored = client.ui_pref(terminal::appearance::FONT_SIZE_KEY).ok().flatten();
+            (appearance, stored)
+        });
+        let language = self.language;
+        cx.spawn_in(window, async move |this, cx| {
+            let (tty7, stored) = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let appearance = terminal::appearance::resolve(None, tty7.as_ref());
+                let font_override = terminal::appearance::resolve(stored.as_deref(), tty7.as_ref()).font_size;
+                let font_override = stored.is_some().then_some(font_override);
+                let target = terminal::link::Target { port: endpoint.port, token: endpoint.token.clone(), pane, device_id: device.clone() };
+                let view = cx.new(|cx| TerminalView::new(target, appearance, font_override, language, cx));
+                view.focus_handle(cx).focus(window, cx);
+                this.dev_terminal = Some(view);
+                cx.notify();
+            });
+            // 告诉 daemon 正在看这个会话（这个会话完成时不弹通知）。
+            loop {
+                let viewing = this.update_in(cx, |_, window, _| terminal::extras::viewing_target(Some(pane), window.is_window_active(), true));
+                let Ok(viewing) = viewing else { break };
+                let client = LoopbackClient::new(endpoint.port, &endpoint.token);
+                let device = device.clone();
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move { terminal::extras::report_viewing(&client, viewing, device.as_deref()) })
+                    .await;
+                cx.background_executor().timer(terminal::extras::VIEWING_REPORT).await;
+            }
+        })
+        .detach();
     }
 
     /// 第一次连上时建 webview；daemon 换了端口（重启过）时整页换到新地址。
@@ -632,6 +682,10 @@ impl Shell {
         }
         if let Some(config) = fetched.config {
             self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
+            if let Some(terminal) = &self.dev_terminal {
+                let language = self.language;
+                terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
+            }
         }
         let selected = match &self.quota {
             Some(_) => quota::selection(
@@ -702,6 +756,9 @@ impl Shell {
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
+        if let Some(terminal) = &self.dev_terminal {
+            terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
+        }
     }
 
     fn palette(&self) -> Palette {
@@ -745,6 +802,16 @@ fn apply_input_colors(colors: Palette, cx: &mut App) {
     theme.colors.foreground = rgba(colors.text).into();
     theme.colors.muted_foreground = rgba(colors.text_3).into();
     theme.colors.caret = rgba(colors.text).into();
+}
+
+/// `U_BRAIN_NATIVE_TERMINAL=181` 或 `181@设备编号`。
+fn dev_terminal_target() -> Option<(u32, Option<String>)> {
+    let raw = std::env::var("U_BRAIN_NATIVE_TERMINAL").ok()?;
+    let (pane, device) = match raw.split_once('@') {
+        Some((pane, device)) => (pane, Some(device.trim().to_string()).filter(|device| !device.is_empty())),
+        None => (raw.as_str(), None),
+    };
+    Some((pane.trim().trim_start_matches('%').parse().ok()?, device))
 }
 
 pub fn now_ms() -> i64 {
@@ -808,9 +875,10 @@ impl Render for Shell {
         let bar = topbar::render(view, cx);
 
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
-        content = match &self.webview {
-            Some(webview) => content.child(webview.clone()),
-            None => content,
+        content = match (&self.dev_terminal, &self.webview) {
+            (Some(terminal), _) => content.child(terminal.clone()),
+            (None, Some(webview)) => content.child(webview.clone()),
+            (None, None) => content,
         };
         let message = self.problem.clone().or_else(|| if self.webview.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
