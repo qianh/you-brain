@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alacritty_terminal::grid::{Dimensions as _, Scroll};
-use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use futures::StreamExt as _;
@@ -22,13 +23,17 @@ use gpui_kit::*;
 use you_brain_desktop_core::client::LoopbackClient;
 
 use super::appearance::{self, Appearance};
+use super::assist::{self, Find, Menu, MenuItem, MenuKind};
 use super::colors;
-use super::engine::Engine;
+use super::complete::{self, Request};
+use super::engine::{Engine, Finished, PromptInput};
 use super::extras;
+use super::history;
 use super::input::{self, KeyInput, MouseAction, MouseButton as ReportButton, MouseMods};
 use super::latency::{self, Probe};
 use super::link::{self, Link, LinkCmd, LinkEvent, Size, Target};
 use super::links;
+use super::tty7::{self, Notify, Prefs};
 use crate::topbar::Language;
 
 /// 回放期间这么久没有新数据，就当历史已放完。
@@ -74,6 +79,10 @@ struct Texts {
     drop_invalid: &'static str,
     remote_files: &'static str,
     backlog: &'static str,
+    history_search: &'static str,
+    history_empty: &'static str,
+    find: &'static str,
+    find_none: &'static str,
 }
 
 fn texts(language: Language) -> Texts {
@@ -88,6 +97,10 @@ fn texts(language: Language) -> Texts {
             drop_invalid: "文件路径含换行或其他控制字符，未粘贴。",
             remote_files: "这个会话在另一台设备上，本机文件只能粘贴图片。",
             backlog: "终端输入积压，连接已断开；未自动重发",
+            history_search: "搜索历史命令",
+            history_empty: "没有匹配的历史命令",
+            find: "查找",
+            find_none: "无结果",
         },
         Language::En => Texts {
             connecting: "Connecting to the terminal…",
@@ -99,6 +112,10 @@ fn texts(language: Language) -> Texts {
             drop_invalid: "A file path contains a line break or another control character. Nothing was pasted.",
             remote_files: "This session runs on another device; only image files can be pasted from here.",
             backlog: "Terminal input backed up, so the connection was closed. Nothing was resent.",
+            history_search: "Search command history",
+            history_empty: "No matching commands",
+            find: "Find",
+            find_none: "No results",
         },
     }
 }
@@ -169,6 +186,14 @@ pub struct TerminalView {
     blink_on: bool,
     blink_epoch: u64,
     probe: Option<Probe>,
+    /// tty7 的设置：提示、补全、历史搜索、Option 键、命令完成通知。
+    prefs: Prefs,
+    menu: Option<Menu>,
+    find: Option<Find>,
+    completion: Option<Task<()>>,
+    /// 灰字建议的缓存：（已输入、当前目录）→ 建议。
+    ghost: Option<(String, Option<String>, Option<String>)>,
+    window_active: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -223,6 +248,12 @@ impl TerminalView {
             blink_on: true,
             blink_epoch: 0,
             probe: latency::enabled().then(Probe::default),
+            prefs: tty7::load_prefs(),
+            menu: None,
+            find: None,
+            completion: None,
+            ghost: None,
+            window_active: true,
         };
         view.start_blink(cx);
         view
@@ -346,6 +377,12 @@ impl TerminalView {
         self.quiet = None;
         self.max_reveal = None;
         self.size_check = None;
+        self.menu = None;
+        self.completion = None;
+        self.ghost = None;
+        if let Some(find) = &mut self.find {
+            find.dirty = true;
+        }
         if self.grid != (0, 0) {
             let size = self.current_size();
             self.connect(size, cx);
@@ -427,6 +464,7 @@ impl TerminalView {
         for reply in self.engine.take_replies(self.live) {
             self.send(LinkCmd::Input(reply));
         }
+        self.after_output(bytes > 0, cx);
         if bytes > 0 && std::env::var_os("U_BRAIN_TERMINAL_DEBUG").is_some() {
             let cursor = self.engine.term.grid().cursor.point;
             eprintln!("u-brain-native: 终端 %{} 收到 {bytes} 字节，光标 {}:{}", self.target.pane, cursor.line.0, cursor.column.0);
@@ -571,6 +609,21 @@ impl TerminalView {
 
     /// 用户敲的字（输入法上屏、普通按键）：先看是不是 `%` 引用。
     fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        // 查找框、历史菜单开着时，打的字进它们的输入框。
+        if let Some(find) = &mut self.find {
+            find.query.push_str(text);
+            self.find_changed(cx);
+            return;
+        }
+        if let Some(Menu { kind: MenuKind::History { query }, .. }) = &mut self.menu {
+            query.push_str(text);
+            self.refresh_history_menu(cx);
+            return;
+        }
+        // 补全菜单开着时接着打字：关掉菜单，字照常给 shell。
+        if self.menu.take().is_some() && debug_enabled() {
+            eprintln!("u-brain-native: 打字 {text:?} 关掉了菜单");
+        }
         if input::is_reference_trigger(text, self.reference_enabled, self.passthrough, &self.last_input) {
             cx.emit(TerminalEvent::ReferenceKey);
             return;
@@ -584,6 +637,12 @@ impl TerminalView {
 
     /// 粘贴一段文字。`raw` 为 true 时当作用户亲手敲的字符发出（引用选择器取消后把 `%` 还给会话）。
     pub fn paste_text(&mut self, text: &str, raw: bool, cx: &mut Context<Self>) {
+        if self.find.is_some() || matches!(self.menu, Some(Menu { kind: MenuKind::History { .. }, .. })) {
+            let first = text.lines().next().unwrap_or_default().to_string();
+            self.type_text(&first, cx);
+            return;
+        }
+        self.menu = None;
         if raw {
             self.passthrough = true;
             self.type_text(text, cx);
@@ -884,6 +943,7 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        self.menu = None;
         self.reclaim_lease_on_interact(cx);
         let Some((col, row, side)) = self.cell_at(event.position) else { return };
         let button = match event.button {
@@ -1009,8 +1069,40 @@ impl TerminalView {
         }
         let keystroke = &event.keystroke;
         let m = &keystroke.modifiers;
+        let key = keystroke.key.as_str();
+        if self.find.is_some() && self.find_key(key, m, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.menu.is_some() && self.menu_key(key, m, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        let bare = !m.control && !m.alt && !m.platform && !m.shift;
+        if m.control && !m.alt && !m.platform && !m.shift && key == "r" && self.prefs.history_search && self.open_history(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if bare && key == "tab" && self.prefs.tab_completion && self.start_completion(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // 灰字建议：→ 或 End 接受整条，⌥→ 接受一个词。
+        if (key == "right" || key == "end") && !m.control && !m.platform && !m.shift {
+            if let Some(suffix) = self.ghost_suffix() {
+                let text = if m.alt && key == "right" { assist::next_word(&suffix).to_string() } else { suffix };
+                self.ghost = None;
+                self.send_input(text.into_bytes(), cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // Option 不当 Alt（tty7 的 `macos_option_as_alt` 关）：可打印键交给输入法组出特殊字符。
+        if m.alt && !m.control && !m.platform && !self.prefs.option_as_alt && (key == "space" || key.chars().count() == 1) {
+            return;
+        }
         if m.platform {
-            let handled = match keystroke.key.as_str() {
+            let handled = match key {
                 "c" => {
                     if let Some(text) = self.engine.term.selection_to_string().filter(|text| !text.is_empty()) {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1043,6 +1135,14 @@ impl TerminalView {
                     self.zoom(None, cx);
                     true
                 }
+                "f" => {
+                    self.open_find(cx);
+                    true
+                }
+                "g" if self.find.is_some() => {
+                    self.find_step(if m.shift { 1 } else { -1 }, cx);
+                    true
+                }
                 _ => false,
             };
             if handled {
@@ -1059,6 +1159,318 @@ impl TerminalView {
         }
     }
 
+    // ---- 命令行辅助：灰字建议、Ctrl+R、Tab 补全、⌘F、命令完成通知 ----
+
+    /// 每批输出之后：记历史、发通知、标记查找要重算；不在命令行上了就关掉菜单。
+    fn after_output(&mut self, had_bytes: bool, cx: &mut Context<Self>) {
+        let executed = std::mem::take(&mut self.engine.shell.executed);
+        let finished = std::mem::take(&mut self.engine.shell.finished);
+        // 回放里的是以前的命令，tty7 自己已经记过，也不该补发通知。
+        if self.live {
+            let cwd = self.engine.shell.cwd.clone();
+            if let Ok(mut history) = history::shared().lock() {
+                for command in &executed {
+                    history.record(command, cwd.as_deref());
+                }
+            }
+            for done in finished {
+                self.notify_finished(done, cx);
+            }
+        }
+        if had_bytes {
+            if let Some(find) = &mut self.find {
+                find.dirty = true;
+            }
+        }
+        if self.menu.is_some() && self.engine.prompt_input().is_none() {
+            if debug_enabled() {
+                eprintln!("u-brain-native: 不在命令行上了，关掉菜单");
+            }
+            self.menu = None;
+        }
+    }
+
+    fn notify_finished(&mut self, done: Finished, cx: &mut Context<Self>) {
+        let wanted = match self.prefs.notify {
+            Notify::Never => false,
+            Notify::Always => true,
+            Notify::Unfocused => !self.window_active,
+        };
+        if !wanted || done.elapsed < self.prefs.notify_after {
+            return;
+        }
+        let (title, body) = assist::finished_text(done.command.as_deref(), done.code, done.elapsed, self.language);
+        // 没打包成 App 时 GPUI 不发系统通知（要 bundle id），打包后才有。
+        cx.show_system_notification(SystemNotification {
+            tag: format!("u-brain-terminal-{}", self.target.pane).into(),
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// 光标停在命令行上（实时连接、有 shell 集成）时的输入内容。
+    fn at_prompt(&self) -> Option<PromptInput> {
+        if !self.connected || !self.live || !self.engine.shell.integrated {
+            return None;
+        }
+        self.engine.prompt_input()
+    }
+
+    /// 光标在视口里的行和列（菜单贴着它放）。
+    fn cursor_anchor(&self) -> (usize, usize) {
+        let grid = self.engine.term.grid();
+        let cursor = grid.cursor.point;
+        ((cursor.line.0 + grid.display_offset() as i32).max(0) as usize, cursor.column.0)
+    }
+
+    fn right_arrow(&self) -> Vec<u8> {
+        let app_cursor = self.engine.term.mode().contains(TermMode::APP_CURSOR);
+        input::encode_key(&KeyInput { key: "right", control: false, alt: false, shift: false }, app_cursor).unwrap_or_default()
+    }
+
+    /// 灰字建议还没敲出来的那段。光标要在输入的末尾。
+    fn ghost_suffix(&mut self) -> Option<String> {
+        if !self.prefs.hints || self.menu.is_some() || self.find.is_some() || self.marked.is_some() {
+            return None;
+        }
+        let input = self.at_prompt()?;
+        if !input.after.is_empty() || input.before.trim().is_empty() {
+            return None;
+        }
+        let cwd = self.engine.shell.cwd.clone();
+        let suggestion = match &self.ghost {
+            Some((before, at, suggestion)) if *before == input.before && *at == cwd => suggestion.clone(),
+            _ => {
+                let suggestion = history::shared().lock().ok()?.suggest(&input.before, cwd.as_deref());
+                self.ghost = Some((input.before.clone(), cwd, suggestion.clone()));
+                suggestion
+            }
+        };
+        let suffix = suggestion?.strip_prefix(input.before.as_str())?.to_string();
+        (!suffix.is_empty()).then_some(suffix)
+    }
+
+    // Ctrl+R
+
+    fn open_history(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(input) = self.at_prompt() else { return false };
+        // 命令行上已经有字：拿它当搜索词（同 fish、atuin）。
+        let query = format!("{}{}", input.before, input.after).trim().to_string();
+        self.menu = Some(Menu { kind: MenuKind::History { query }, items: Vec::new(), selected: 0, anchor: self.cursor_anchor() });
+        self.refresh_history_menu(cx);
+        true
+    }
+
+    fn refresh_history_menu(&mut self, cx: &mut Context<Self>) {
+        let cwd = self.engine.shell.cwd.clone();
+        let Some(Menu { kind: MenuKind::History { query }, items, selected, .. }) = &mut self.menu else { return };
+        let found = history::shared().lock().map(|mut h| h.search(query, cwd.as_deref(), assist::HISTORY_LIMIT)).unwrap_or_default();
+        *items = found.into_iter().map(|text| MenuItem { text, detail: None, candidate: None }).collect();
+        *selected = 0;
+        cx.notify();
+    }
+
+    // Tab
+
+    fn start_completion(&mut self, cx: &mut Context<Self>) -> bool {
+        let input = self.at_prompt();
+        if debug_enabled() {
+            eprintln!("u-brain-native: Tab 补全 命令行={:?} 有集成={} live={}", input.as_ref().map(|i| (&i.before, &i.after)), self.engine.shell.integrated, self.live);
+        }
+        let Some(input) = input else { return false };
+        let request = Request {
+            line: input.before.clone(),
+            cwd: self.engine.shell.cwd.clone().map(PathBuf::from),
+            local: self.target.device_id.is_none(),
+        };
+        let anchor = self.cursor_anchor();
+        let work = cx.background_executor().spawn(async move { complete::complete(&request) });
+        self.completion = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.completion = None;
+                this.finish_completion(&input.before, anchor, result, cx);
+            });
+        }));
+        true
+    }
+
+    fn finish_completion(&mut self, before: &str, anchor: (usize, usize), result: complete::Completion, cx: &mut Context<Self>) {
+        // 等结果期间用户又敲了字：这次的作废。
+        if self.at_prompt().is_none_or(|input| input.before != before) {
+            if debug_enabled() {
+                eprintln!("u-brain-native: Tab 补全 结果作废：命令行已变 {:?}", self.at_prompt().map(|i| i.before));
+            }
+            return;
+        }
+        let complete::Completion { typed, word, candidates } = result;
+        if debug_enabled() {
+            eprintln!("u-brain-native: Tab 补全 词={word:?} 候选 {} 个", candidates.len());
+        }
+        match candidates.len() {
+            // 没有候选：Tab 交给 shell（zsh 自己的补全）。
+            0 => self.send_input(b"\t".to_vec(), cx),
+            1 => self.send_input(complete::insertion(&typed, &candidates[0]), cx),
+            _ => {
+                let mut typed = typed;
+                // 候选的公共前缀比已敲的长：先补到这里（同 zsh）。
+                if let Some(prefix) = complete::common_prefix(&candidates).filter(|p| p.starts_with(&word) && p.len() > word.len()) {
+                    let (bytes, now) = complete::extension(&typed, &prefix);
+                    self.send_input(bytes, cx);
+                    typed = now;
+                }
+                let items = candidates
+                    .into_iter()
+                    .map(|candidate| MenuItem { text: candidate.text.clone(), detail: candidate.description.clone(), candidate: Some(candidate) })
+                    .collect();
+                self.menu = Some(Menu { kind: MenuKind::Complete { typed }, items, selected: 0, anchor });
+            }
+        }
+        cx.notify();
+    }
+
+    // 菜单的键
+
+    fn menu_key(&mut self, key: &str, m: &Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &mut self.menu else { return false };
+        let history = matches!(menu.kind, MenuKind::History { .. });
+        match key {
+            "escape" => self.menu = None,
+            "up" => menu.step(-1),
+            "down" => menu.step(1),
+            "tab" => menu.step(if m.shift { -1 } else { 1 }),
+            "r" if history && m.control => menu.step(1),
+            "enter" => self.accept_menu(cx),
+            "right" if !history => self.accept_menu(cx),
+            "backspace" if history => {
+                if let MenuKind::History { query } = &mut menu.kind {
+                    query.pop();
+                }
+                self.refresh_history_menu(cx);
+            }
+            _ if m.platform => return false,
+            // 历史菜单：可打印的字交给输入法，再进搜索框（type_text）；别的键吞掉。
+            _ if history => return m.control || m.alt || !(key == "space" || key.chars().count() == 1),
+            // 补全菜单：别的键关掉菜单，照常处理。
+            _ => {
+                self.menu = None;
+                return false;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn accept_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        let Some(item) = menu.items.into_iter().nth(menu.selected) else { return };
+        match menu.kind {
+            MenuKind::Complete { typed } => {
+                if let Some(candidate) = item.candidate {
+                    self.send_input(complete::insertion(&typed, &candidate), cx);
+                }
+            }
+            MenuKind::History { .. } => {
+                let Some(input) = self.at_prompt() else { return };
+                let right = self.right_arrow();
+                // 多行命令按粘贴发，免得中间的换行直接执行。
+                let bytes = if item.text.contains('\n') {
+                    let mut bytes = assist::replace_line(&input.before, &input.after, "", &right);
+                    bytes.extend(input::paste(&item.text, self.engine.term.mode().contains(TermMode::BRACKETED_PASTE)));
+                    bytes
+                } else {
+                    assist::replace_line(&input.before, &input.after, &item.text, &right)
+                };
+                self.send_input(bytes, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // ⌘F
+
+    fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.find.is_none() {
+            self.find = Some(Find::default());
+        }
+        cx.notify();
+    }
+
+    fn find_key(&mut self, key: &str, m: &Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(find) = &mut self.find else { return false };
+        match key {
+            "escape" => self.find = None,
+            "enter" => self.find_step(if m.shift { 1 } else { -1 }, cx),
+            "up" => self.find_step(-1, cx),
+            "down" => self.find_step(1, cx),
+            "backspace" => {
+                find.query.pop();
+                self.find_changed(cx);
+            }
+            // ⌘ 组合：⌘G、⌘F 在 on_key_down 里处理，⌘V 粘贴进查找框，⌘C 照常复制。
+            _ if m.platform => return false,
+            // 可打印的字交给输入法，再进查找框（type_text）；别的键吞掉。
+            _ => return m.control || m.alt || !(key == "space" || key.chars().count() == 1),
+        }
+        cx.notify();
+        true
+    }
+
+    fn find_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.current = None;
+            find.dirty = true;
+        }
+        self.refresh_find();
+        self.reveal_match();
+        cx.notify();
+    }
+
+    /// 往上（更早）是 -1，往下是 +1；到头了绕回去。
+    fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.refresh_find();
+        let Some(find) = &mut self.find else { return };
+        let len = find.matches.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let current = find.current.map_or(len - 1, |c| c as isize);
+        find.current = Some((current + delta).rem_euclid(len) as usize);
+        self.reveal_match();
+        cx.notify();
+    }
+
+    fn refresh_find(&mut self) {
+        let term = &self.engine.term;
+        let Some(find) = &mut self.find else { return };
+        if !find.dirty {
+            return;
+        }
+        find.dirty = false;
+        find.matches.clear();
+        let regex = (!find.query.is_empty()).then(|| RegexSearch::new(&assist::regex_literal(&find.query)).ok()).flatten();
+        if let Some(mut regex) = regex {
+            let start = GridPoint::new(term.topmost_line(), Column(0));
+            let end = GridPoint::new(term.bottommost_line(), term.last_column());
+            find.matches = RegexIter::new(start, end, Direction::Right, term, &mut regex).take(assist::FIND_LIMIT).collect();
+        }
+        let len = find.matches.len();
+        // 新查询从最下面（最新）的那个开始。
+        find.current = match find.current {
+            Some(current) if current < len => Some(current),
+            _ => len.checked_sub(1),
+        };
+    }
+
+    fn reveal_match(&mut self) {
+        let point = self.find.as_ref().and_then(|find| find.matches.get(find.current?)).map(|m| *m.start());
+        if let Some(point) = point {
+            self.engine.term.scroll_to_point(point);
+        }
+    }
+
     // ---- 绘制 ----
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1071,13 +1483,24 @@ impl TerminalView {
                 eprintln!("[终端延迟] %{} 最近 {n} 次 中位数 {median:.1}ms 95分位 {p95:.1}ms", self.target.pane);
             }
         }
-        self.paint_grid(window, cx);
+        self.window_active = window.is_window_active();
+        let focused = self.focus.is_focused(window);
+        let ghost = if focused { self.ghost_suffix() } else { None };
+        self.refresh_find();
+        self.paint_grid(ghost, window, cx);
     }
 
-    fn paint_grid(&mut self, window: &mut Window, cx: &mut App) {
+    fn paint_grid(&mut self, ghost: Option<String>, window: &mut Window, cx: &mut App) {
         let Some(cell) = self.cell else { return };
         let (cw, lh) = (cell.width, cell.height);
         let focused = self.focus.is_focused(window);
+        let columns = self.engine.term.columns();
+        // ⌘F 的匹配（视口内），当前那个另画。
+        let found: Vec<(GridPoint, GridPoint, bool)> = self
+            .find
+            .as_ref()
+            .map(|find| find.matches.iter().enumerate().map(|(i, m)| (*m.start(), *m.end(), find.current == Some(i))).collect())
+            .unwrap_or_default();
         let font_size = px(self.appearance.font_size);
         let base_font = self.font();
         let hover = self.hover_link.clone();
@@ -1187,6 +1610,20 @@ impl TerminalView {
         for rect in selected {
             window.paint_quad(fill(rect, hsla(selection_rgb).opacity(selection_alpha)));
         }
+        for (start, end, current) in found {
+            let color = if current { rgba(0xf59e0bb3) } else { rgba(0xfacc154d) };
+            let mut line = start.line;
+            while line <= end.line {
+                let row = line.0 + offset;
+                if (0..rows).contains(&row) {
+                    let first = if line == start.line { start.column.0 } else { 0 };
+                    let last = if line == end.line { end.column.0 } else { columns.saturating_sub(1) };
+                    let at = cell_origin(row, first);
+                    window.paint_quad(fill(Bounds::new(at, size(cw * (last + 1 - first.min(last + 1)) as f32, lh)), color));
+                }
+                line += 1;
+            }
+        }
 
         if cursor_shown {
             let cursor_color = hsla(colors::named_rgb(NamedColor::Cursor, overrides));
@@ -1211,6 +1648,21 @@ impl TerminalView {
             let force = if batch.wide { None } else { Some(cw) };
             let line = window.text_system().shape_line(batch.text.into(), font_size, &batch.runs, force);
             let _ = line.paint(cell_origin(batch.row, batch.start), lh, TextAlign::Left, None, window, cx);
+        }
+
+        // 灰字历史建议，从光标处开始，放不下就接到下一行。
+        if let Some(suffix) = ghost.filter(|_| offset == 0 && (0..rows).contains(&cursor_row)) {
+            let color = hsla(colors::FOREGROUND).opacity(0.38);
+            for (down, col, text) in assist::ghost_rows(&suffix, cursor_col, columns) {
+                let row = cursor_row + down as i32;
+                if row >= rows {
+                    break;
+                }
+                let run = TextRun { len: text.len(), font: base_font.clone(), color, background_color: None, underline: None, strikethrough: None };
+                let force = text.is_ascii().then_some(cw);
+                let line = window.text_system().shape_line(text.into(), font_size, &[run], force);
+                let _ = line.paint(cell_origin(row, col), lh, TextAlign::Left, None, window, cx);
+            }
         }
 
         // 输入法组字中的文字画在光标处，带下划线。
@@ -1330,6 +1782,221 @@ impl TerminalView {
     }
 }
 
+/// 菜单行高、宽度范围。
+const MENU_ITEM_H: f32 = 24.0;
+const MENU_MIN_W: f32 = 260.0;
+const MENU_MAX_W: f32 = 560.0;
+
+impl TerminalView {
+    /// Ctrl+R、Tab 的菜单：贴着光标所在行，下面放不下就放上面。
+    fn menu_view(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let menu = self.menu.as_ref()?;
+        if matches!(menu.kind, MenuKind::Complete { .. }) {
+            return self.completion_list(menu, cx);
+        }
+        let cell = self.cell?;
+        let t = texts(self.language);
+        let mono = self.family.clone().unwrap_or_else(|| "Menlo".into());
+        let window = menu.window();
+        let header = match &menu.kind {
+            MenuKind::History { query } => Some(query.clone()),
+            MenuKind::Complete { .. } => None,
+        };
+        let empty = menu.items.is_empty();
+        let rows = window.len().max(empty as usize) + header.is_some() as usize;
+        let height = px(MENU_ITEM_H * rows as f32 + 10.0);
+        let (row, col) = menu.anchor;
+        let total = self.bounds.size.height + px(PAD_Y * 2.0);
+        let width = self.bounds.size.width + px(PAD_X * 2.0);
+        let left = (px(PAD_X) + cell.width * col as f32).min((width - px(MENU_MIN_W) - px(8.0)).max(px(0.0)));
+        let below = px(PAD_Y) + cell.height * (row + 1) as f32;
+        let mut panel = div()
+            .id("terminal-menu")
+            .absolute()
+            .left(left)
+            .min_w(px(MENU_MIN_W))
+            .max_w(px(MENU_MAX_W).min((width - left - px(8.0)).max(px(MENU_MIN_W))))
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .bg(rgb(0x1c1c22))
+            .border_1()
+            .border_color(hsla(colors::BORDER))
+            .rounded(px(8.0))
+            .shadow_lg()
+            .text_size(px(13.0))
+            .font_family(mono)
+            .text_color(hsla(colors::FOREGROUND))
+            // 点菜单不要冒泡到终端（终端按下会关菜单、开始选区）。
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        panel = if below + height <= total { panel.top(below) } else { panel.bottom(total - (px(PAD_Y) + cell.height * row as f32)) };
+        if let Some(query) = header {
+            let shown = if query.is_empty() { t.history_search.to_string() } else { query };
+            panel = panel.child(
+                div()
+                    .h(px(MENU_ITEM_H))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_color(if menu_query_empty(menu) { hsla(colors::FOREGROUND).opacity(0.45) } else { hsla(colors::FOREGROUND) })
+                    .child(div().text_color(hsla(colors::FOREGROUND).opacity(0.45)).child("⌃R"))
+                    .child(shown),
+            );
+        }
+        if empty {
+            panel = panel.child(div().h(px(MENU_ITEM_H)).px(px(8.0)).flex().items_center().text_color(hsla(colors::FOREGROUND).opacity(0.45)).child(t.history_empty));
+        }
+        for index in window {
+            let item = &menu.items[index];
+            let selected = index == menu.selected;
+            let mut row = div()
+                .id(("terminal-menu-item", index))
+                .h(px(MENU_ITEM_H))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .when(selected, |row| row.bg(rgba(0xffffff17)))
+                .hover(|row| row.bg(rgba(0xffffff0d)))
+                .child(div().flex_none().whitespace_nowrap().overflow_hidden().text_ellipsis().max_w(px(MENU_MAX_W - 40.0)).child(item.text.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(menu) = &mut this.menu {
+                        menu.selected = index;
+                    }
+                    this.accept_menu(cx);
+                }));
+            if let Some(detail) = &item.detail {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .text_color(hsla(colors::FOREGROUND).opacity(0.45))
+                        .child(detail.clone()),
+                );
+            }
+            panel = panel.child(row);
+        }
+        Some(panel)
+    }
+
+    /// Tab 候选照 tty7（zsh 的列表样式）：直接列在提示符下一行，用终端字体，
+    /// 左边名字对齐，右边 `-- 说明`；选中的那行高亮。下面放不下就列在提示符上面。
+    fn completion_list(&self, menu: &Menu, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let cell = self.cell?;
+        let (cw, lh) = (cell.width, cell.height);
+        let mono = self.family.clone().unwrap_or_else(|| "Menlo".into());
+        let window = menu.window();
+        let name_cells = menu.items[window.clone()].iter().map(|item| item.text.chars().map(assist::char_width).sum::<usize>()).max().unwrap_or(0).min(40);
+        let (row, _) = menu.anchor;
+        let screen_rows = self.engine.term.screen_lines();
+        let height = lh * window.len() as f32;
+        let below = px(PAD_Y) + lh * (row + 1) as f32;
+        let fits_below = row + 1 + window.len() <= screen_rows;
+        let total = self.bounds.size.height + px(PAD_Y * 2.0);
+        let (selection_rgb, selection_alpha) = colors::SELECTION;
+        let mut list = div()
+            .id("terminal-completions")
+            .absolute()
+            .left(px(PAD_X))
+            .right(px(PAD_X))
+            .h(height)
+            .flex()
+            .flex_col()
+            .bg(hsla(colors::BACKGROUND))
+            .font_family(mono)
+            .text_size(px(self.appearance.font_size))
+            .text_color(hsla(colors::FOREGROUND))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        list = if fits_below { list.top(below) } else { list.bottom(total - (px(PAD_Y) + lh * row as f32)) };
+        for index in window {
+            let item = &menu.items[index];
+            let selected = index == menu.selected;
+            let mut line = div()
+                .id(("terminal-completion", index))
+                .h(lh)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .when(selected, |line| line.bg(hsla(selection_rgb).opacity(selection_alpha)))
+                .child(div().flex_none().w(cw * name_cells as f32).whitespace_nowrap().overflow_hidden().child(item.text.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(menu) = &mut this.menu {
+                        menu.selected = index;
+                    }
+                    this.accept_menu(cx);
+                }));
+            if let Some(detail) = &item.detail {
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .pl(cw * 2.0)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(format!("-- {detail}")),
+                );
+            }
+            list = list.child(line);
+        }
+        Some(list)
+    }
+
+    /// ⌘F 查找框：右上角，显示查询、第几个 / 共几个。
+    fn find_view(&self) -> Option<Div> {
+        let find = self.find.as_ref()?;
+        let t = texts(self.language);
+        let dim = hsla(colors::FOREGROUND).opacity(0.45);
+        let count = if find.query.is_empty() {
+            String::new()
+        } else if find.matches.is_empty() {
+            t.find_none.to_string()
+        } else {
+            format!("{}/{}", find.current.map_or(0, |c| c + 1), find.matches.len())
+        };
+        let query = if find.query.is_empty() { div().text_color(dim).child(t.find) } else { div().child(find.query.clone()) };
+        Some(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .right(px(12.0))
+                .min_w(px(220.0))
+                .max_w(px(420.0))
+                .h(px(30.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .bg(rgb(0x1c1c22))
+                .border_1()
+                .border_color(hsla(colors::BORDER))
+                .rounded(px(8.0))
+                .shadow_lg()
+                .text_size(px(13.0))
+                .text_color(hsla(colors::FOREGROUND))
+                .child(div().text_color(dim).child("⌘F"))
+                .child(query.flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden())
+                .child(div().text_size(px(12.0)).text_color(dim).child(count))
+                .child(div().text_size(px(11.0)).text_color(dim).child("⏎ ⇧⏎ esc")),
+        )
+    }
+}
+
+fn menu_query_empty(menu: &Menu) -> bool {
+    matches!(&menu.kind, MenuKind::History { query } if query.is_empty())
+}
+
+fn debug_enabled() -> bool {
+    std::env::var_os("U_BRAIN_TERMINAL_DEBUG").is_some()
+}
+
 /// [0, 1) 的随机数，给重连抖动用（不值得为此加依赖）。
 fn random_unit() -> f64 {
     use std::hash::{BuildHasher as _, Hasher as _};
@@ -1390,6 +2057,8 @@ impl Render for TerminalView {
         let paint_entity = cx.entity();
         let focus = self.focus.clone();
         let floats = self.floats(cx);
+        let menu = self.menu_view(cx);
+        let find = self.find_view();
         let pointer = self.hover_link.is_some();
         div()
             .id(("terminal", self.target.pane as usize))
@@ -1430,5 +2099,7 @@ impl Render for TerminalView {
                 .size_full(),
             )
             .children(floats)
+            .children(menu)
+            .children(find)
     }
 }

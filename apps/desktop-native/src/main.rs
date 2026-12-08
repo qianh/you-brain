@@ -86,6 +86,7 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None)]);
         cx.bind_keys(app::key_bindings());
         cx.bind_keys(palette::key_bindings());
+        cx.bind_keys(terminal::key_bindings());
         install_menus(cx);
         // 托盘在 Task 7 才做；在那之前关掉主窗口就退出。
         cx.on_window_closed(|cx, _| cx.quit()).detach();

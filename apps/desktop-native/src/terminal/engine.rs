@@ -6,13 +6,17 @@
 //! （网页 `deck-terminal-replies.ts`）。alacritty 把所有应答都发成事件，所以统一在这里扣下。
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::{Config, Osc52, Term};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler, Timeout as _};
 
 use super::colors;
+use super::shell::{Mark, Scanner};
 
 #[derive(Clone, Default)]
 pub struct Listener(Arc<Mutex<Vec<Event>>>);
@@ -45,10 +49,41 @@ impl Dimensions for GridSize {
 /// 滚动缓冲行数（同网页 xterm 的 `scrollback`）。
 pub const SCROLLBACK: usize = 10_000;
 
+/// 从 shell 集成标记推出来的命令行状态。
+#[derive(Default)]
+pub struct ShellState {
+    /// 收到过 OSC 133。没有就不给提示和菜单（tty7 也是这样）。
+    pub integrated: bool,
+    /// 输入从哪一格开始：`B` 之后、`C` 之前才有。行号算上滚动历史，输出往上滚时不变。
+    input_start: Option<(i64, usize)>,
+    pub cwd: Option<String>,
+    pub vi_mode: bool,
+    running: Option<(Option<String>, Instant)>,
+    /// 新执行的命令（记进历史）和结束的命令（发通知），由界面取走。
+    pub executed: Vec<String>,
+    pub finished: Vec<Finished>,
+}
+
+pub struct Finished {
+    pub command: Option<String>,
+    pub code: Option<i32>,
+    pub elapsed: Duration,
+}
+
+/// 命令行上已经输入的内容，按光标切成前后两段；`cursor` 是光标所在格（屏幕坐标）。
+#[derive(Debug, PartialEq)]
+pub struct PromptInput {
+    pub before: String,
+    pub after: String,
+    pub cursor: Point,
+}
+
 pub struct Engine {
     pub term: Term<Listener>,
     events: Listener,
     parser: Processor<StdSyncHandler>,
+    scanner: Scanner,
+    pub shell: ShellState,
 }
 
 impl Engine {
@@ -61,11 +96,97 @@ impl Engine {
             ..Config::default()
         };
         let term = Term::new(config, &GridSize { cols: cols.max(2), rows: rows.max(1) }, events.clone());
-        Self { term, events, parser: Processor::new() }
+        Self { term, events, parser: Processor::new(), scanner: Scanner::default(), shell: ShellState::default() }
     }
 
+    /// 在每个 shell 标记处切开喂给 alacritty，这样记下的是标记那一刻的光标位置。
     pub fn advance(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        let mut start = 0;
+        for (end, mark) in self.scanner.scan(bytes) {
+            self.parser.advance(&mut self.term, &bytes[start..end]);
+            start = end;
+            self.apply(mark);
+        }
+        self.parser.advance(&mut self.term, &bytes[start..]);
+    }
+
+    fn apply(&mut self, mark: Mark) {
+        let shell = &mut self.shell;
+        match mark {
+            Mark::PromptStart => {
+                shell.integrated = true;
+                shell.input_start = None;
+            }
+            Mark::InputStart => {
+                shell.integrated = true;
+                let cursor = self.term.grid().cursor.point;
+                let history = self.term.grid().history_size() as i64;
+                shell.input_start = Some((cursor.line.0 as i64 + history, cursor.column.0));
+            }
+            Mark::Command(command) => {
+                shell.integrated = true;
+                shell.input_start = None;
+                if let Some(command) = command.as_ref().filter(|command| !command.trim().is_empty()) {
+                    shell.executed.push(command.clone());
+                }
+                shell.running = Some((command, Instant::now()));
+            }
+            Mark::Finished(code) => {
+                shell.input_start = None;
+                if let Some((command, started)) = shell.running.take() {
+                    shell.finished.push(Finished { command, code, elapsed: started.elapsed() });
+                }
+            }
+            Mark::ViMode(vi) => shell.vi_mode = vi,
+            Mark::Cwd(path) => shell.cwd = Some(path),
+        }
+    }
+
+    /// 光标停在命令行上时，读出已经输入的内容。备用屏幕（全屏程序）、输入起点已经滚出历史、
+    /// 光标不在输入范围里（如多行续行）时返回 `None`。
+    pub fn prompt_input(&self) -> Option<PromptInput> {
+        let (absolute, start_column) = self.shell.input_start?;
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = self.term.grid();
+        let line = absolute - grid.history_size() as i64;
+        if line < grid.topmost_line().0 as i64 || line > grid.bottommost_line().0 as i64 {
+            return None;
+        }
+        let cursor = grid.cursor.point;
+        let columns = grid.columns();
+        let mut text = String::new();
+        let mut split = None;
+        let mut row = Line(line as i32);
+        let mut column = start_column.min(columns);
+        loop {
+            for index in column..columns {
+                let point = Point::new(row, Column(index));
+                if point == cursor {
+                    split = Some(text.len());
+                }
+                let cell = &grid[point];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                text.push(cell.c);
+                if let Some(extra) = cell.zerowidth() {
+                    text.extend(extra);
+                }
+            }
+            let wrapped = grid[row][Column(columns - 1)].flags.contains(Flags::WRAPLINE);
+            if !wrapped || row >= grid.bottommost_line() {
+                break;
+            }
+            row += 1;
+            column = 0;
+        }
+        // 光标在最后一行的末尾之后（停在行尾时可能出现）算在结尾；在别处说明不是这条输入。
+        let split = split.or_else(|| (cursor.line == row && cursor.column.0 >= columns).then_some(text.len()))?;
+        let before = text[..split].to_string();
+        let after = text[split..].trim_end().to_string();
+        Some(PromptInput { before, after, cursor })
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -122,6 +243,44 @@ mod tests {
         engine.advance(b"\x1b]11;?\x07");
         let color = String::from_utf8(engine.take_replies(true).remove(0)).unwrap();
         assert!(color.starts_with("\x1b]11;rgb:1010/1010/1414"), "{color:?}");
+    }
+
+    #[test]
+    fn tracks_prompt_input_and_commands() {
+        let mut engine = Engine::new(20, 5);
+        assert!(engine.prompt_input().is_none());
+        engine.advance(b"\x1b]133;A\x07~ % \x1b]133;B\x07git st");
+        assert!(engine.shell.integrated);
+        let input = engine.prompt_input().unwrap();
+        assert_eq!((input.before.as_str(), input.after.as_str()), ("git st", ""));
+        assert_eq!(input.cursor, Point::new(Line(0), Column(10)));
+        // 光标往左移两格。
+        engine.advance(b"\x08\x08");
+        let input = engine.prompt_input().unwrap();
+        assert_eq!((input.before.as_str(), input.after.as_str()), ("git ", "st"));
+        // 回车执行：不再是命令行；命令记下来，结束时带退出码和耗时。
+        engine.advance(b"\r\n\x1b]133;C;git st\x07out\r\n\x1b]133;D;1\x07");
+        assert!(engine.prompt_input().is_none());
+        assert_eq!(engine.shell.executed, vec!["git st".to_string()]);
+        let finished = engine.shell.finished.pop().unwrap();
+        assert_eq!((finished.command.as_deref(), finished.code), (Some("git st"), Some(1)));
+    }
+
+    #[test]
+    fn prompt_input_follows_wrapping_and_scrolling() {
+        let mut engine = Engine::new(10, 3);
+        engine.advance(b"\x1b]133;A\x07$ \x1b]133;B\x07echo 0123456789");
+        let input = engine.prompt_input().unwrap();
+        assert_eq!(input.before, "echo 0123456789");
+        // 多出几行输出把提示符顶上去（进了滚动历史）也还能读到。
+        engine.advance(b"\x1b]133;C;x\x07\r\n1\r\n2\r\n3\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07ls");
+        assert_eq!(engine.prompt_input().unwrap().before, "ls");
+        // 宽字符只算一个字。
+        engine.advance("\x1b]133;C;x\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07中文".as_bytes());
+        assert_eq!(engine.prompt_input().unwrap().before, "中文");
+        // 全屏程序里没有命令行。
+        engine.advance(b"\x1b[?1049h");
+        assert!(engine.prompt_input().is_none());
     }
 
     #[test]
