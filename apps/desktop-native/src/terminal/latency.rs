@@ -7,6 +7,17 @@ pub fn enabled() -> bool {
     std::env::var_os("U_BRAIN_TERMINAL_LATENCY").is_some()
 }
 
+/// 测延迟时自动打字的次数（`U_BRAIN_TERMINAL_LATENCY_TYPE=90`）：系统自动化按键会整串一次送进来或丢字，
+/// 所以和基线一样在应用里每 80ms 走一次按键的发送路径，打完用 Ctrl+U 清掉这一行。
+pub fn autotype_count() -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    std::env::var("U_BRAIN_TERMINAL_LATENCY_TYPE").ok()?.parse().ok().filter(|count| *count > 0)
+}
+
+pub const AUTOTYPE_GAP: std::time::Duration = std::time::Duration::from_millis(80);
+
 /// (中位数, 95 分位)，输入不能为空。
 pub fn summarize(samples: &mut [f32]) -> (f32, f32) {
     samples.sort_by(f32::total_cmp);

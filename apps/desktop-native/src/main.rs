@@ -75,7 +75,35 @@ fn install_menus(cx: &mut App) {
     ]);
 }
 
+/// 打包好的新壳不和 U-Brain.app 同时运行：两个托盘、两份提醒，还会抢着拉起 daemon（方案 Task 8）。
+/// 开发运行（不在 .app 里）不查，平时就是和 U-Brain.app 一起开着调试的。
+fn refuse_beside_old_shell() -> bool {
+    if notify::bundle_name().is_none() {
+        return false;
+    }
+    let running = std::process::Command::new("pgrep")
+        .args(["-x", "you-brain-desktop"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if running {
+        eprintln!("u-brain-native: U-Brain 正在运行，不同时启动");
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "display alert \"U-Brain 正在运行\" message \"U-Brain Native 不能和 U-Brain 同时运行。请先退出 U-Brain（菜单栏图标 → 退出），再打开 U-Brain Native。\" as warning",
+            ])
+            .status();
+    }
+    running
+}
+
 fn main() {
+    // 冷启动耗时（性能指标表第一项）：进程进到 main 到主窗口画出第一帧。
+    let started = std::time::Instant::now();
+    if refuse_beside_old_shell() {
+        return;
+    }
     let data_dir = current_data_dir();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let instance = match single_instance::acquire(&data_dir, &args) {
@@ -122,6 +150,9 @@ fn main() {
             ..Default::default()
         };
         let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+            window.on_next_frame(move |_, _| {
+                eprintln!("u-brain-native: 主窗口首帧 {} ms", started.elapsed().as_millis());
+            });
             cx.new(|cx| Shell::new(window, cx, link, initial))
         })
         .expect("打开主窗口失败");

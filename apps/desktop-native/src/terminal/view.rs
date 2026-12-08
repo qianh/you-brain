@@ -190,6 +190,8 @@ pub struct TerminalView {
     blink_on: bool,
     blink_epoch: u64,
     probe: Option<Probe>,
+    /// 测延迟的自动打字只在第一次进入实时输出时跑一次。
+    autotyped: bool,
     /// tty7 的设置：提示、补全、历史搜索、Option 键、命令完成通知。
     prefs: Prefs,
     menu: Option<Menu>,
@@ -254,6 +256,7 @@ impl TerminalView {
             blink_on: true,
             blink_epoch: 0,
             probe: latency::enabled().then(Probe::default),
+            autotyped: false,
             prefs: tty7::load_prefs(),
             menu: None,
             find: None,
@@ -439,6 +442,9 @@ impl TerminalView {
                 LinkEvent::Live => {
                     eprintln!("u-brain-native: 终端 %{} 回放结束，实时输出", self.target.pane);
                     self.live = true;
+                    if let Some(count) = latency::autotype_count().filter(|_| !std::mem::replace(&mut self.autotyped, true)) {
+                        self.autotype(count, cx);
+                    }
                     if self.revealed {
                         if self.has_lease {
                             self.relayout(false, cx);
@@ -604,6 +610,23 @@ impl TerminalView {
         if let Some(link) = &self.link {
             link.send(command);
         }
+    }
+
+    /// 测延迟用的自动打字（见 `latency::autotype_count`）。
+    fn autotype(&mut self, count: usize, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            for index in 0..count {
+                cx.background_executor().timer(latency::AUTOTYPE_GAP).await;
+                let key = b'a' + (index % 26) as u8;
+                if this.update(cx, |view, cx| view.send_input(vec![key], cx)).is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = this.update(cx, |view, cx| view.send_input(vec![0x15], cx));
+        })
+        .detach();
     }
 
     /// 发给会话的输入（按键、粘贴、鼠标）。没连上时丢掉；积压太多就断开。
