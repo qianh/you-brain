@@ -1,0 +1,640 @@
+//! 主窗口：原生顶栏（照网页顶栏原样画），下面一个 webview 承载还没迁成原生的页面。
+//! 切换页面只在已加载的网页里切路由，不新建 webview、不整页重载。
+
+use std::collections::HashSet;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use gpui_webview::WebView;
+use serde_json::Value;
+use you_brain_desktop_core::client::LoopbackClient;
+use you_brain_desktop_core::daemon::DaemonEndpoint;
+use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
+
+use crate::daemon_link::LinkEvent;
+use crate::nav::{self, LastByTab};
+use crate::theme::{self, Palette, ThemeChoice};
+use crate::topbar::{self, capsule, quota, Language};
+
+actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
+
+/// 顶栏快捷键，和网页一样（`lib/shortcuts.ts`）；焦点在网页里时由网页转过来（见 `Shortcut`）。
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-k", OpenPalette, None),
+        KeyBinding::new("cmd-r", Refresh, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-1", OpenTab1, None),
+        KeyBinding::new("cmd-2", OpenTab2, None),
+        KeyBinding::new("cmd-3", OpenTab3, None),
+    ]
+}
+
+/// 界面轮询后台通道的间隔：daemon 状态、网页发来的消息。
+const POLL: Duration = Duration::from_millis(100);
+/// 状态胶囊多久重读一次 `/api/status`。
+const STATUS_POLL: Duration = Duration::from_secs(5);
+/// 用量、界面偏好（主题、用量勾选）、语言多久重读一次；用量还没读到时 4 秒一次（同网页 `useQuota`）。
+const FULL_POLL: Duration = Duration::from_secs(30);
+const FULL_POLL_UNTIL_QUOTA: Duration = Duration::from_secs(4);
+/// 用量条每个模型停留多久（网页 `QUOTA_ROTATE_MS`）。
+const QUOTA_ROTATE: Duration = Duration::from_secs(5);
+/// 按下后移动超过这么多才算拖窗口，免得手抖把点击吞掉。
+const DRAG_THRESHOLD: f32 = 3.0;
+
+/// 网页发给外壳的消息：路由变化（导航高亮跟着走）、指挥台选中的设备（TODO 分段显示设备名）。
+const PAGE_REPORT_SCRIPT: &str = r#"
+(() => {
+  if (window.top !== window) return;
+  const report = () => {
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "route", path: location.pathname + location.search + location.hash }));
+    } catch {}
+  };
+  for (const name of ["pushState", "replaceState"]) {
+    const original = history[name];
+    history[name] = function (...args) {
+      const result = original.apply(this, args);
+      report();
+      return result;
+    };
+  }
+  addEventListener("popstate", report);
+  addEventListener("hashchange", report);
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", report);
+  else report();
+})();
+"#;
+
+/// 让网页打开它的 ⌘K 命令面板（原生命令面板做好之前先用网页的）。
+const OPEN_PALETTE_SCRIPT: &str = r#"window.dispatchEvent(new Event("you-brain:open-palette"));"#;
+/// 让网页重读它的数据（网页顶栏刷新按钮做的事）。
+const REFRESH_SCRIPT: &str = r#"window.dispatchEvent(new Event("you-brain-refresh"));"#;
+
+enum Link {
+    Connecting,
+    Starting,
+    Connected,
+    Problem(String),
+}
+
+#[derive(Debug, PartialEq)]
+enum PageMessage {
+    Route(String),
+    Device(Option<String>),
+    /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
+    Shortcut(Shortcut),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditCommand {
+    Undo,
+    Redo,
+    Minimize,
+}
+
+/// 顶栏快捷键（网页 `lib/shortcuts.ts` 的 ⌘K、⌘1–3、⌘,、⌘R）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Palette,
+    Tab(usize),
+    Settings,
+    Refresh,
+}
+
+/// 一次后台读取的结果；`None` 表示这次没读或没读到，保留原值。
+#[derive(Default)]
+struct Fetched {
+    status: Option<Value>,
+    quota: Option<Value>,
+    prefs: Option<Value>,
+    config: Option<Value>,
+}
+
+pub struct Shell {
+    endpoint: Option<DaemonEndpoint>,
+    link: Link,
+    /// 当前页面（站内路径）；网页里跳转后由路由上报更新。
+    path: String,
+    last_by_tab: LastByTab,
+    webview: Option<Entity<WebView>>,
+    messages: Receiver<PageMessage>,
+    message_sender: mpsc::Sender<PageMessage>,
+    theme_choice: ThemeChoice,
+    system_dark: bool,
+    language: Language,
+    /// 最后一次读到的 `/api/status`；读到过以后就不再算"未连接"（同网页）。
+    status: Option<Value>,
+    quota: Option<Value>,
+    quota_pref: Option<String>,
+    quota_cards: Vec<quota::Card>,
+    quota_index: usize,
+    quota_held: bool,
+    device: Option<String>,
+    refreshing: bool,
+    /// 在顶栏空白处按下的位置，移动够远就开始拖窗口。
+    drag_from: Option<Point<Pixels>>,
+    control_pressed: bool,
+    problem: Option<String>,
+    /// 网页还没建好、或焦点不在网页里时，快捷键落在这里。
+    focus: FocusHandle,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, link: Receiver<LinkEvent>, initial: Option<String>) -> Self {
+        let (message_sender, messages) = mpsc::channel();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_dark = is_dark(window.appearance());
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reload(true, cx).detach();
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut since_status, mut since_full, mut since_rotate) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            loop {
+                cx.background_executor().timer(POLL).await;
+                since_status += POLL;
+                since_full += POLL;
+                since_rotate += POLL;
+                let mut events = Vec::new();
+                loop {
+                    match link.try_recv() {
+                        Ok(event) => events.push(event),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                }
+                let alive = this.update_in(cx, |this, window, cx| {
+                    for event in events {
+                        this.on_link(event, window, cx);
+                    }
+                    this.drain_messages(window, cx);
+                    let full_every = if this.quota_loaded() { FULL_POLL } else { FULL_POLL_UNTIL_QUOTA };
+                    if since_full >= full_every {
+                        since_full = Duration::ZERO;
+                        since_status = Duration::ZERO;
+                        this.reload(true, cx).detach();
+                    } else if since_status >= STATUS_POLL {
+                        since_status = Duration::ZERO;
+                        this.reload(false, cx).detach();
+                    }
+                    if since_rotate >= QUOTA_ROTATE {
+                        since_rotate = Duration::ZERO;
+                        this.rotate_quota(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Self {
+            endpoint: None,
+            link: Link::Connecting,
+            path: initial.unwrap_or_else(|| nav::HOME.to_string()),
+            last_by_tab: LastByTab::default(),
+            webview: None,
+            messages,
+            message_sender,
+            theme_choice: ThemeChoice::System,
+            system_dark: is_dark(window.appearance()),
+            language: Language::Zh,
+            status: None,
+            quota: None,
+            quota_pref: None,
+            quota_cards: Vec::new(),
+            quota_index: 0,
+            quota_held: false,
+            device: None,
+            refreshing: false,
+            drag_from: None,
+            control_pressed: false,
+            problem: None,
+            focus,
+        }
+    }
+
+    fn on_link(&mut self, event: LinkEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 状态变化很少，打到 stderr 方便排查（不含令牌）。
+        match &event {
+            LinkEvent::Connected(endpoint) => eprintln!("u-brain-native: 已连接 daemon，端口 {}", endpoint.port),
+            LinkEvent::Starting => eprintln!("u-brain-native: 正在启动 daemon"),
+            LinkEvent::Problem(message) => eprintln!("u-brain-native: {message}"),
+        }
+        match event {
+            LinkEvent::Connected(endpoint) => {
+                let moved = self.endpoint.as_ref().is_none_or(|old| old.port != endpoint.port);
+                self.endpoint = Some(endpoint);
+                self.link = Link::Connected;
+                if moved {
+                    self.load_page(window, cx);
+                    self.reload(true, cx).detach();
+                }
+            }
+            LinkEvent::Starting => self.link = Link::Starting,
+            LinkEvent::Problem(message) => self.link = Link::Problem(message),
+        }
+        cx.notify();
+    }
+
+    /// 第一次连上时建 webview；daemon 换了端口（重启过）时整页换到新地址。
+    fn load_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        let origin = dev_web_origin().unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
+        let url = nav::page_url(&origin, &self.path);
+        if let Some(webview) = &self.webview {
+            webview.update(cx, |webview, _| webview.load_url(&url));
+            return;
+        }
+        let sender = self.message_sender.clone();
+        let builder = wry::WebViewBuilder::new()
+            .with_url(url)
+            .with_devtools(cfg!(debug_assertions))
+            .with_initialization_script(PAGE_REPORT_SCRIPT)
+            .with_ipc_handler(move |request| {
+                // 只认 daemon 页面（本机回环）发来的消息。
+                if !request.uri().to_string().starts_with("http://127.0.0.1:") {
+                    return;
+                }
+                if let Some(message) = page_message(request.body()) {
+                    let _ = sender.send(message);
+                }
+            });
+        match WebView::build(builder, window, cx) {
+            Ok(webview) => {
+                let webview = cx.new(|_| webview);
+                webview.focus_handle(cx).focus(window, cx);
+                self.webview = Some(webview);
+            }
+            Err(error) => self.problem = Some(format!("网页视图创建失败：{error}")),
+        }
+    }
+
+    fn drain_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        while let Ok(message) = self.messages.try_recv() {
+            match message {
+                PageMessage::Route(path) => {
+                    self.last_by_tab.remember(&path);
+                    if path != self.path {
+                        eprintln!("u-brain-native: 网页路由 {path}");
+                        changed = true;
+                    }
+                    self.path = path;
+                }
+                PageMessage::Device(device) => {
+                    if device != self.device {
+                        eprintln!("u-brain-native: 指挥台设备 {}", device.as_deref().unwrap_or("本机"));
+                        changed = true;
+                    }
+                    self.device = device;
+                }
+                PageMessage::Shortcut(shortcut) => {
+                    eprintln!("u-brain-native: 快捷键 {shortcut:?}（网页转来）");
+                    self.shortcut(shortcut, window, cx);
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn run_script(&self, script: &str, cx: &mut Context<Self>) {
+        if let Some(webview) = &self.webview {
+            webview.update(cx, |webview, _| {
+                let _ = webview.raw().evaluate_script(script);
+            });
+        }
+    }
+
+    /// 在已加载的网页里切路由；还没连上 daemon 时先记下，连上后直接打开它。
+    pub fn navigate(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = path.to_string();
+        self.last_by_tab.remember(path);
+        self.run_script(&spa_route_script(path), cx);
+        if let Some(webview) = &self.webview {
+            webview.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 快捷键：不管焦点在网页还是原生部分，都和点顶栏按钮一样。
+    pub fn shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        match shortcut {
+            Shortcut::Palette => self.open_palette(window, cx),
+            Shortcut::Tab(index) if index < nav::TABS.len() => self.open_tab(index, window, cx),
+            Shortcut::Tab(_) => {}
+            Shortcut::Settings => self.navigate(nav::SETTINGS_TARGET, window, cx),
+            Shortcut::Refresh => self.refresh(window, cx),
+        }
+    }
+
+    fn native_shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("u-brain-native: 快捷键 {shortcut:?}（原生）");
+        self.shortcut(shortcut, window, cx);
+    }
+
+    /// 菜单里的撤销、重做：WebKit 不经菜单接这两个，直接让网页执行。
+    pub fn edit(&mut self, command: EditCommand, cx: &mut Context<Self>) {
+        let script = match command {
+            EditCommand::Undo => r#"document.execCommand("undo")"#,
+            EditCommand::Redo => r#"document.execCommand("redo")"#,
+            EditCommand::Minimize => return,
+        };
+        self.run_script(script, cx);
+    }
+
+    pub fn open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.last_by_tab.target(index);
+        self.navigate(&target, window, cx);
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_script(OPEN_PALETTE_SCRIPT, cx);
+        if let Some(webview) = &self.webview {
+            webview.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// 顶栏刷新：网页重读它的数据，外壳重读顶栏的数据；读完之前图标一直转。
+    pub fn refresh(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        self.run_script(REFRESH_SCRIPT, cx);
+        let reload = self.reload(true, cx);
+        cx.spawn(async move |this, cx| {
+            reload.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 后来的启动转过来的参数：叫到前台，第一个站内路径就打开它。
+    pub fn on_forwarded(&mut self, args: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        if let Some(path) = args.iter().find_map(|arg| normalize_app_path(arg).ok()) {
+            self.navigate(&path, window, cx);
+        }
+    }
+
+    /// 后台读顶栏要的数据：`full` 时连同用量、界面偏好、语言一起读。
+    fn reload(&mut self, full: bool, cx: &mut Context<Self>) -> Task<()> {
+        let Some(endpoint) = self.endpoint.clone() else { return Task::ready(()) };
+        let read = cx.background_executor().spawn(async move {
+            let client = LoopbackClient::new(endpoint.port, &endpoint.token);
+            let mut fetched = Fetched { status: client.get_json("/api/status").ok(), ..Fetched::default() };
+            if full {
+                fetched.quota = client.get_json("/api/quota").ok();
+                fetched.prefs = client.get_json("/api/ui-prefs").ok();
+                fetched.config = client.get_json("/api/config").ok();
+            }
+            fetched
+        });
+        cx.spawn(async move |this, cx| {
+            let fetched = read.await;
+            let _ = this.update(cx, |this, cx| this.apply(fetched, cx));
+        })
+    }
+
+    fn apply(&mut self, fetched: Fetched, cx: &mut Context<Self>) {
+        if fetched.status.is_some() {
+            self.status = fetched.status;
+        }
+        if fetched.quota.is_some() {
+            self.quota = fetched.quota;
+        }
+        if let Some(prefs) = fetched.prefs {
+            let pref = |key: &str| prefs.pointer("/prefs").and_then(|prefs| prefs.get(key)).and_then(Value::as_str);
+            let choice = theme::parse_choice(pref(theme::THEME_PREF_KEY));
+            if choice != self.theme_choice {
+                eprintln!("u-brain-native: 主题 {choice:?}");
+                self.theme_choice = choice;
+            }
+            self.quota_pref = pref(quota::DISPLAY_PREF).map(str::to_string);
+        }
+        if let Some(config) = fetched.config {
+            self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
+        }
+        let selected = match &self.quota {
+            Some(_) => quota::selection(
+                self.quota_pref.as_deref(),
+                self.status.as_ref().and_then(|status| status.get("captures")),
+                now_ms(),
+            ),
+            None => HashSet::new(),
+        };
+        self.quota_cards = self.quota.as_ref().map(|quota| quota::cards(quota, &selected)).unwrap_or_default();
+        cx.notify();
+    }
+
+    fn quota_loaded(&self) -> bool {
+        self.quota.as_ref().and_then(|quota| quota.get("readAt")).is_some_and(|read_at| !read_at.is_null())
+    }
+
+    fn rotate_quota(&mut self, cx: &mut Context<Self>) {
+        if self.quota_held || self.quota_cards.len() < 2 {
+            return;
+        }
+        self.quota_index = (self.quota_index + 1) % self.quota_cards.len();
+        cx.notify();
+    }
+
+    pub fn hold_quota(&mut self, held: bool) {
+        self.quota_held = held;
+    }
+
+    pub fn press_on_control(&mut self) {
+        self.control_pressed = true;
+    }
+
+    /// 顶栏上按下：先经过的是控件（见 `topbar::control`）就不当拖动；双击按系统设置缩放或最小化。
+    pub fn press_on_bar(&mut self, event: &MouseDownEvent, window: &mut Window) {
+        if std::mem::take(&mut self.control_pressed) {
+            return;
+        }
+        if event.click_count >= 2 {
+            self.drag_from = None;
+            window.titlebar_double_click();
+            return;
+        }
+        self.drag_from = Some(event.position);
+    }
+
+    pub fn release_bar(&mut self) {
+        self.drag_from = None;
+        self.control_pressed = false;
+    }
+
+    pub fn drag_bar(&mut self, event: &MouseMoveEvent, window: &mut Window) {
+        let Some(from) = self.drag_from else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag_from = None;
+            return;
+        }
+        let moved = event.position - from;
+        if moved.x.abs() + moved.y.abs() < px(DRAG_THRESHOLD) {
+            return;
+        }
+        self.drag_from = None;
+        window.start_window_move();
+    }
+
+    fn palette(&self) -> Palette {
+        theme::palette(theme::resolve(self.theme_choice, self.system_dark))
+    }
+
+    fn link_text(&self) -> Option<String> {
+        match &self.link {
+            Link::Connected => None,
+            Link::Connecting => Some("正在连接 daemon…".to_string()),
+            Link::Starting => Some("正在启动 daemon…".to_string()),
+            Link::Problem(message) => Some(message.clone()),
+        }
+    }
+}
+
+/// 开发时网页改从本机的 vite 开发服务加载（`YOU_BRAIN_NATIVE_WEB_ORIGIN=http://127.0.0.1:5199`），
+/// 不用重装 U-Brain 就能看到网页的改动。只接受本机回环地址。
+fn dev_web_origin() -> Option<String> {
+    let origin = std::env::var("YOU_BRAIN_NATIVE_WEB_ORIGIN").ok()?;
+    loopback_origin(origin.trim())
+}
+
+fn loopback_origin(origin: &str) -> Option<String> {
+    let port = origin.strip_prefix("http://127.0.0.1:")?.trim_end_matches('/');
+    port.parse::<u16>().ok().map(|port| format!("http://127.0.0.1:{port}"))
+}
+
+fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or(0)
+}
+
+/// 网页发来的消息。路由必须是站内路径；设备名是空串或 null 都算本机。
+fn page_message(body: &str) -> Option<PageMessage> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    match value.get("type")?.as_str()? {
+        "route" => normalize_app_path(value.get("path")?.as_str()?).ok().map(PageMessage::Route),
+        "shortcut" => {
+            let shortcut = match value.get("action")?.as_str()? {
+                "palette" => Shortcut::Palette,
+                "settings" => Shortcut::Settings,
+                "refresh" => Shortcut::Refresh,
+                // 网页的 index 从 1 开始。
+                "nav" => Shortcut::Tab((value.get("index")?.as_u64()? as usize).checked_sub(1)?),
+                _ => return None,
+            };
+            Some(PageMessage::Shortcut(shortcut))
+        }
+        "device" => {
+            let name = value.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+            Some(PageMessage::Device(name.map(str::to_string)))
+        }
+        _ => None,
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette();
+        let capsule_kind = capsule::kind(self.status.as_ref());
+        let count = self.status.as_ref().map(capsule::warning_count).unwrap_or(0);
+        let view = topbar::View {
+            palette,
+            width: f32::from(window.viewport_size().width),
+            path: &self.path,
+            language: self.language,
+            device: self.device.as_deref(),
+            quota: self.quota_cards.get(self.quota_index % self.quota_cards.len().max(1)),
+            capsule: capsule_kind,
+            capsule_label: capsule::label(capsule_kind, count, self.language),
+            refreshing: self.refreshing,
+        };
+        let bar = topbar::render(view, cx);
+
+        let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
+        content = match &self.webview {
+            Some(webview) => content.child(webview.clone()),
+            None => content,
+        };
+        let message = self.problem.clone().or_else(|| if self.webview.is_none() { self.link_text() } else { None });
+        if let Some(message) = message {
+            let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
+            content = content.child(
+                div().size_full().flex().items_center().justify_center().text_size(px(13.0)).text_color(rgba(tint)).child(message),
+            );
+        }
+
+        div()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.native_shortcut(Shortcut::Palette, window, cx)))
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| this.native_shortcut(Shortcut::Refresh, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.native_shortcut(Shortcut::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab1, window, cx| this.native_shortcut(Shortcut::Tab(0), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab2, window, cx| this.native_shortcut(Shortcut::Tab(1), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab3, window, cx| this.native_shortcut(Shortcut::Tab(2), window, cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(".SystemUIFont")
+            .bg(rgba(palette.bg))
+            .text_color(rgba(palette.text))
+            .child(bar)
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{loopback_origin, page_message, PageMessage, Shortcut};
+
+    #[test]
+    fn reads_shortcuts_forwarded_by_the_page() {
+        let shortcut = |body: &str| page_message(body);
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"palette"}"#), Some(PageMessage::Shortcut(Shortcut::Palette)));
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"nav","index":1}"#), Some(PageMessage::Shortcut(Shortcut::Tab(0))));
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"nav","index":0}"#), None);
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"refresh"}"#), Some(PageMessage::Shortcut(Shortcut::Refresh)));
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"quit"}"#), None);
+    }
+
+    #[test]
+    fn dev_web_origin_must_be_loopback() {
+        assert_eq!(loopback_origin("http://127.0.0.1:5199/").as_deref(), Some("http://127.0.0.1:5199"));
+        assert_eq!(loopback_origin("http://127.0.0.1:5199/x"), None);
+        assert_eq!(loopback_origin("http://evil.com:5199"), None);
+        assert_eq!(loopback_origin("https://127.0.0.1:5199"), None);
+    }
+
+    #[test]
+    fn accepts_only_same_origin_routes_and_device_names() {
+        assert_eq!(page_message(r#"{"type":"route","path":"/todos?x=1#a"}"#), Some(PageMessage::Route("/todos?x=1#a".into())));
+        assert_eq!(page_message(r#"{"type":"route","path":"//evil.com"}"#), None);
+        assert_eq!(page_message(r#"{"type":"route","path":"https://x"}"#), None);
+        assert_eq!(page_message(r#"{"type":"device","name":"我的 Mac"}"#), Some(PageMessage::Device(Some("我的 Mac".into()))));
+        assert_eq!(page_message(r#"{"type":"device","name":null}"#), Some(PageMessage::Device(None)));
+        assert_eq!(page_message(r#"{"type":"device","name":"  "}"#), Some(PageMessage::Device(None)));
+        assert_eq!(page_message(r#"{"type":"other","path":"/todos"}"#), None);
+        assert_eq!(page_message("not json"), None);
+    }
+}

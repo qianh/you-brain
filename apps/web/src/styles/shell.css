@@ -178,6 +178,8 @@
 html.shell-overlay { --h-topbar: 56px; }
 /* 红绿灯组(x=16 起,宽 ~52)与品牌行之间留足间距,不再贴着灯。 */
 .shell-overlay .topbar { padding-left: 100px; }
+/* 原生壳内嵌：顶栏在外壳里，网页里按顶栏高度算的位置和高度都归零。 */
+html.shell-embedded { --h-topbar: 0px; }
 .quota-strip-pop {
   width: 360px;
   max-height: calc(100dvh - 80px);

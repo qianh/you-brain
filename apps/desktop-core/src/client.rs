@@ -89,6 +89,11 @@ impl LoopbackClient {
         Ok(shared_shortcut(&self.get_json("/api/config")?))
     }
 
+    /// 界面偏好的一个键（`GET /api/ui-prefs`）；没设过为 `None`。
+    pub fn ui_pref(&self, key: &str) -> Result<Option<String>, ClientError> {
+        Ok(ui_pref_value(&self.get_json("/api/ui-prefs")?, key))
+    }
+
     pub fn sync(&self) -> Result<(), ClientError> {
         let response = self
             .agent
@@ -120,7 +125,8 @@ impl LoopbackClient {
         Ok(Box::new(response.into_reader()))
     }
 
-    fn get_json(&self, path: &str) -> Result<serde_json::Value, ClientError> {
+    /// 任一 loopback GET 接口的 JSON（原生顶栏读状态、用量、偏好、配置用）。
+    pub fn get_json(&self, path: &str) -> Result<serde_json::Value, ClientError> {
         let body = self.get_text(path)?;
         serde_json::from_str(&body).map_err(|_| ClientError::BadBody)
     }
@@ -148,5 +154,24 @@ fn classify_transport(error: ureq::Error) -> ClientError {
     match error {
         ureq::Error::Status(code, _) => ClientError::Status(code),
         ureq::Error::Transport(_) => ClientError::Unreachable,
+    }
+}
+
+/// `{"prefs": {...}}` 里取一个字符串键。
+fn ui_pref_value(body: &serde_json::Value, key: &str) -> Option<String> {
+    body.get("prefs")?.get(key)?.as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ui_pref_value;
+
+    #[test]
+    fn reads_one_ui_pref() {
+        let body = serde_json::json!({ "prefs": { "you-brain-theme": "dark", "n": 3 } });
+        assert_eq!(ui_pref_value(&body, "you-brain-theme").as_deref(), Some("dark"));
+        assert_eq!(ui_pref_value(&body, "missing"), None);
+        assert_eq!(ui_pref_value(&body, "n"), None);
+        assert_eq!(ui_pref_value(&serde_json::json!({}), "you-brain-theme"), None);
     }
 }

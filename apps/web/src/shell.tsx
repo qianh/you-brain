@@ -17,6 +17,7 @@ import { useQuota } from "./pages/panel/use-quota.js";
 import { useDaemon } from "./daemon-context.js";
 import { useActiveDevice } from "./active-device-context.js";
 import { devOverlayAllowed } from "./lib/dev-overlay.js";
+import { EMBEDDED, postToShell } from "./lib/embedded.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
@@ -117,6 +118,22 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => document.documentElement.classList.remove("shell-overlay");
   }, [overlayTitlebar]);
 
+  // 原生壳内嵌：顶栏由外壳画，网页只告诉外壳 TODO 分段要显示的设备名，并接外壳顶栏的搜索按钮。
+  useEffect(() => {
+    if (!EMBEDDED) return;
+    document.documentElement.classList.add("shell-embedded");
+    const onOpenPalette = (): void => setPalette(true);
+    window.addEventListener("you-brain:open-palette", onOpenPalette);
+    return () => {
+      document.documentElement.classList.remove("shell-embedded");
+      window.removeEventListener("you-brain:open-palette", onOpenPalette);
+    };
+  }, []);
+  const activeDeviceName = activeDevice?.name ?? null;
+  useEffect(() => {
+    postToShell({ type: "device", name: activeDeviceName });
+  }, [activeDeviceName]);
+
   // 常驻页面各自记住滚动位置：切回时回到原来的位置，第一次到某页才回顶部。
   const scrollMemory = useRef(new Map<string, number>());
   const previousPathname = useRef(location.pathname);
@@ -160,6 +177,15 @@ export function Shell({ children }: { children: ReactNode }) {
         document.querySelector<HTMLElement>("[data-page-search]")?.focus();
       },
       onEscape: () => setPalette(false),
+      // 原生壳内嵌时顶栏在外壳里：这几个交给外壳，和点顶栏按钮走同一条路。
+      ...(EMBEDDED
+        ? {
+            onPalette: () => postToShell({ type: "shortcut", action: "palette" }),
+            onNav: (index: number) => postToShell({ type: "shortcut", action: "nav", index }),
+            onSettings: () => postToShell({ type: "shortcut", action: "settings" }),
+            onRefresh: () => postToShell({ type: "shortcut", action: "refresh" }),
+          }
+        : {}),
     }),
     [navigate, refresh, tabTarget],
   );
@@ -175,7 +201,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <a className="skip" href="#content">
         {t("skip")}
       </a>
-      <header className={scrolled ? "topbar is-scrolled" : "topbar"} {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
+      {EMBEDDED ? null : <header className={scrolled ? "topbar is-scrolled" : "topbar"} {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <div className="top-left" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <a
           className="brand"
@@ -248,7 +274,7 @@ export function Shell({ children }: { children: ReactNode }) {
             </a>
           </Tooltip>
         </div>
-      </header>
+      </header>}
       <main
         id="content"
         className={

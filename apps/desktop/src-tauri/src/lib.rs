@@ -3,6 +3,8 @@ mod shortcut;
 #[cfg(target_os = "macos")]
 mod terminal_file_drop;
 
+use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
+use you_brain_desktop_core::health::{current_data_dir, inspect_daemon, wait_healthy};
 use you_brain_desktop_core::{activity, client, daemon, geometry, notices, reminders, sse, status_view};
 
 use std::io::{BufRead, BufReader};
@@ -20,7 +22,7 @@ use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::client::LoopbackClient;
-use crate::daemon::{DaemonEndpoint, EndpointState, LaunchSequence};
+use crate::daemon::{DaemonEndpoint, LaunchSequence};
 use crate::notices::NotificationKind;
 use crate::status_view::TrayPresentation;
 
@@ -377,54 +379,6 @@ fn locate_sidecar(app: &tauri::AppHandle) -> Option<daemon::SidecarCandidate> {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let triple = env!("YOU_BRAIN_TARGET_TRIPLE");
     daemon::resolve_sidecar(resource.as_deref(), &exe, manifest, triple)
-}
-
-fn read_healthy(data_dir: &std::path::Path) -> Option<DaemonEndpoint> {
-    let (state, endpoint) = inspect_daemon(data_dir);
-    if daemon::should_launch(state) {
-        None
-    } else {
-        endpoint
-    }
-}
-
-fn inspect_daemon(data_dir: &std::path::Path) -> (EndpointState, Option<DaemonEndpoint>) {
-    let (parsed, endpoint) = match std::fs::read_to_string(daemon::daemon_file(data_dir)) {
-        Ok(text) => match daemon::parse_daemon_json(&text) {
-            Ok(endpoint) => (Some(Ok(())), Some(endpoint)),
-            Err(error) => (Some(Err(error)), None),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-        Err(_) => (Some(Err(daemon::DaemonJsonError::InvalidJson)), None),
-    };
-    let (alive, status_ok) = match &endpoint {
-        Some(endpoint) => {
-            let alive = daemon::process_is_alive(endpoint.pid);
-            let status_ok = alive
-                && daemon::status_is_healthy(
-                    LoopbackClient::new(endpoint.port, &endpoint.token).http_status("/api/status"),
-                );
-            (alive, status_ok)
-        }
-        None => (false, false),
-    };
-    (
-        daemon::classify_endpoint(parsed, alive, status_ok),
-        endpoint,
-    )
-}
-
-fn wait_healthy(data_dir: &std::path::Path, timeout: Duration) -> Option<DaemonEndpoint> {
-    let started = std::time::Instant::now();
-    loop {
-        if let Some(endpoint) = read_healthy(data_dir) {
-            return Some(endpoint);
-        }
-        if started.elapsed() >= timeout {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
 }
 
 fn watch_events(app: tauri::AppHandle, ping: std::sync::mpsc::Sender<()>) {
@@ -797,47 +751,6 @@ fn watch_panel_focus(panel: WebviewWindow) {
             }
         }
     });
-}
-
-const MAX_APP_PATH: usize = 512;
-
-/// Same-origin path only: starts with `/`, not `//`, no scheme, at most 512 bytes.
-/// Query and hash are kept. Anything else is an error so the caller can open `/`.
-fn normalize_app_path(raw: &str) -> Result<String, String> {
-    if raw.len() > MAX_APP_PATH {
-        return Err("路径过长".to_string());
-    }
-    if !raw.starts_with('/') || raw.starts_with("//") {
-        return Err("路径必须是站内路径".to_string());
-    }
-    if raw.contains("://") || raw.contains('\\') || raw.chars().any(char::is_control) {
-        return Err("路径必须是站内路径".to_string());
-    }
-    let base =
-        url::Url::parse("http://127.0.0.1/").map_err(|_| "路径必须是站内路径".to_string())?;
-    let joined = base
-        .join(raw)
-        .map_err(|_| "路径必须是站内路径".to_string())?;
-    if joined.scheme() != "http"
-        || joined.host_str() != Some("127.0.0.1")
-        || joined.port().is_some()
-    {
-        return Err("路径必须是站内路径".to_string());
-    }
-    let path = joined.path();
-    if !path.starts_with('/') || path.starts_with("//") {
-        return Err("路径必须是站内路径".to_string());
-    }
-    Ok(raw.to_string())
-}
-
-/// The SPA router reads `popstate`. `location.assign` and webview `navigate`
-/// both load a new document, so an already-open daemon page stays in place.
-fn spa_route_script(path: &str) -> String {
-    let literal = serde_json::to_string(path).unwrap_or_else(|_| "\"/\"".to_string());
-    format!(
-        "history.pushState(null,\"\",{literal});dispatchEvent(new PopStateEvent(\"popstate\"));"
-    )
 }
 
 /// 退出时先让主窗口把还在路上的保存写完(知识库的编辑是后台写回 Notion 的),
@@ -1419,27 +1332,6 @@ fn read_shell(data_dir: &std::path::Path) -> daemon::ShellFile {
     }
 }
 
-fn current_data_dir() -> PathBuf {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/"));
-    let override_value = std::env::var("YOU_BRAIN_DATA_DIR").ok();
-    let xdg = std::env::var("XDG_STATE_HOME").ok();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let platform = if cfg!(target_os = "macos") {
-        daemon::DesktopPlatform::MacOs
-    } else {
-        daemon::DesktopPlatform::Linux
-    };
-    daemon::resolve_data_dir(
-        platform,
-        &home,
-        override_value.as_deref(),
-        xdg.as_deref(),
-        &cwd,
-    )
-}
-
 fn arm_blur_guard() {
     BLUR_GUARD_UNTIL.store(
         now_millis() + BLUR_GUARD.as_millis() as u64,
@@ -1460,7 +1352,7 @@ fn now_millis() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_origin, is_browser_link, normalize_app_path, spa_route_script, MAX_APP_PATH};
+    use super::{daemon_origin, is_browser_link};
 
     #[test]
     fn only_web_links_go_to_browser() {
@@ -1473,48 +1365,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_same_origin_paths() {
-        assert_eq!(normalize_app_path("/").as_deref(), Ok("/"));
-        assert_eq!(normalize_app_path("/today").as_deref(), Ok("/today"));
-        assert_eq!(
-            normalize_app_path("/topics/history").as_deref(),
-            Ok("/topics/history")
-        );
-        assert_eq!(
-            normalize_app_path("/settings?section=account#model").as_deref(),
-            Ok("/settings?section=account#model")
-        );
-        assert_eq!(
-            normalize_app_path("/search?q=hello#top").as_deref(),
-            Ok("/search?q=hello#top")
-        );
-        let max = format!("/{}", "a".repeat(MAX_APP_PATH - 1));
-        assert_eq!(max.len(), MAX_APP_PATH);
-        assert!(normalize_app_path(&max).is_ok());
-    }
-
-    #[test]
-    fn rejects_open_redirects_and_overlong_paths() {
-        assert!(normalize_app_path("//evil.com").is_err());
-        assert!(normalize_app_path("///evil.com").is_err());
-        assert!(normalize_app_path("https://x").is_err());
-        assert!(normalize_app_path("http://127.0.0.1/today").is_err());
-        assert!(normalize_app_path("today").is_err());
-        assert!(normalize_app_path("").is_err());
-        assert!(normalize_app_path("/\\\\evil.com").is_err());
-        assert!(normalize_app_path("/foo\n/bar").is_err());
-        let long = format!("/{}", "a".repeat(MAX_APP_PATH));
-        assert!(long.len() > MAX_APP_PATH);
-        assert!(normalize_app_path(&long).is_err());
-    }
-
-    #[test]
-    fn routes_inside_the_loaded_document() {
-        let script = spa_route_script("/settings?section=account#model");
-        assert!(script.contains("history.pushState"));
-        assert!(script.contains("PopStateEvent"));
-        assert!(!script.contains("location.assign"));
-        assert!(script.contains("/settings?section=account#model"));
+    fn reads_the_daemon_origin_of_a_page() {
         assert_eq!(
             daemon_origin("http://127.0.0.1:4802/settings?section=account"),
             Some("http://127.0.0.1:4802".to_string())

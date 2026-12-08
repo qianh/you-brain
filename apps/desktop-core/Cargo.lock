@@ -915,6 +915,7 @@ dependencies = [
  "libc",
  "serde_json",
  "ureq",
+ "url",
  "uuid",
 ]
 

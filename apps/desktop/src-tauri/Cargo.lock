@@ -5457,6 +5457,7 @@ dependencies = [
  "libc",
  "serde_json",
  "ureq",
+ "url",
 ]
 
 [[package]]

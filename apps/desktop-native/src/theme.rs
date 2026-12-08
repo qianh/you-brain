@@ -1,0 +1,155 @@
+//! 主题：读网页存在 ui-prefs 里的 `you-brain-theme`，原生部分用和网页一样的颜色
+//! （取自 `apps/web/src/styles/tokens.css`）。
+
+/// 网页保存主题选择的偏好键（`apps/web/src/lib/theme.ts` 的 `THEME_STORAGE_KEY`）。
+pub const THEME_PREF_KEY: &str = "you-brain-theme";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+    Dopamine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    Light,
+    Dark,
+    Dopamine,
+}
+
+/// 没设过或认不出的值按「跟随系统」，和网页的 `parseThemeChoice` 一致。
+pub fn parse_choice(value: Option<&str>) -> ThemeChoice {
+    match value {
+        Some("light") => ThemeChoice::Light,
+        Some("dark") => ThemeChoice::Dark,
+        Some("dopamine") => ThemeChoice::Dopamine,
+        _ => ThemeChoice::System,
+    }
+}
+
+pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
+    match choice {
+        ThemeChoice::Light => Resolved::Light,
+        ThemeChoice::Dark => Resolved::Dark,
+        ThemeChoice::Dopamine => Resolved::Dopamine,
+        ThemeChoice::System if system_dark => Resolved::Dark,
+        ThemeChoice::System => Resolved::Light,
+    }
+}
+
+/// 颜色都是 0xRRGGBBAA，名字对应 `tokens.css` 里的变量。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub bg: u32,
+    pub surface: u32,
+    pub surface_2: u32,
+    pub surface_3: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub border: u32,
+    pub border_strong: u32,
+    pub text: u32,
+    pub text_2: u32,
+    pub text_3: u32,
+    pub accent: u32,
+    pub accent_soft: u32,
+    pub success: u32,
+    pub warn: u32,
+    pub danger: u32,
+    /// 分段控件选中项的底：浅色和多巴胺是白底加描边和浅阴影，深色是 `surface-3`（`segmented.css`）。
+    pub raised: bool,
+}
+
+pub fn palette(theme: Resolved) -> Palette {
+    match theme {
+        Resolved::Light => Palette {
+            bg: 0xf4f4f6ff,
+            surface: 0xffffffff,
+            surface_2: 0xefeff2ff,
+            surface_3: 0xe6e6eaff,
+            hover: 0x00000009,
+            pressed: 0x00000011,
+            border: 0x00000014,
+            border_strong: 0x00000029,
+            text: 0x17171bff,
+            text_2: 0x555560ff,
+            text_3: 0x8a8a94ff,
+            accent: 0x5046e5ff,
+            accent_soft: 0x5046e51a,
+            success: 0x16a34aff,
+            warn: 0xd97706ff,
+            danger: 0xdc2626ff,
+            raised: true,
+        },
+        Resolved::Dopamine => Palette {
+            bg: 0xfcefe4ff,
+            surface: 0xfff9f4ff,
+            surface_2: 0xfbe7ecff,
+            surface_3: 0xf6d7e1ff,
+            hover: 0xcc2f690f,
+            pressed: 0xcc2f691c,
+            border: 0x6e28501c,
+            border_strong: 0x6e285038,
+            text: 0x2b1a33ff,
+            text_2: 0x5f4a68ff,
+            text_3: 0x8e7b95ff,
+            accent: 0xcc2f69ff,
+            accent_soft: 0xcc2f691c,
+            success: 0x1fb57aff,
+            warn: 0xff9a1fff,
+            danger: 0xf0505aff,
+            raised: true,
+        },
+        Resolved::Dark => Palette {
+            bg: 0x16161aff,
+            surface: 0x1e1e23ff,
+            surface_2: 0x26262cff,
+            surface_3: 0x303037ff,
+            hover: 0xffffff0a,
+            pressed: 0xffffff12,
+            border: 0xffffff14,
+            border_strong: 0xffffff26,
+            text: 0xececf0ff,
+            text_2: 0xa4a4aeff,
+            text_3: 0x76767fff,
+            accent: 0x8b84f5ff,
+            accent_soft: 0x8b84f529,
+            success: 0x4ade80ff,
+            warn: 0xfbbf24ff,
+            danger: 0xf87171ff,
+            raised: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_or_missing_choice_follows_the_system() {
+        assert_eq!(parse_choice(None), ThemeChoice::System);
+        assert_eq!(parse_choice(Some("system")), ThemeChoice::System);
+        assert_eq!(parse_choice(Some("purple")), ThemeChoice::System);
+        assert_eq!(parse_choice(Some("dopamine")), ThemeChoice::Dopamine);
+    }
+
+    #[test]
+    fn system_choice_follows_the_window_appearance() {
+        assert_eq!(resolve(ThemeChoice::System, true), Resolved::Dark);
+        assert_eq!(resolve(ThemeChoice::System, false), Resolved::Light);
+        assert_eq!(resolve(ThemeChoice::Light, true), Resolved::Light);
+        assert_eq!(resolve(ThemeChoice::Dopamine, true), Resolved::Dopamine);
+    }
+
+    #[test]
+    fn palettes_match_the_web_tokens() {
+        assert_eq!(palette(Resolved::Dark).bg, 0x16161aff);
+        assert_eq!(palette(Resolved::Light).accent, 0x5046e5ff);
+        assert_eq!(palette(Resolved::Dopamine).surface, 0xfff9f4ff);
+        assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
+        assert!(!palette(Resolved::Dark).raised);
+    }
+}
