@@ -3,6 +3,7 @@ import { posix } from "node:path";
 
 import type { drive_v3 } from "googleapis";
 
+import { fetchViaSystemProxy } from "../auth/system-proxy.js";
 import { YouBrainError } from "../domain/errors.js";
 import { ConflictError, isConflict } from "./errors.js";
 import { safeName, safePath } from "./path.js";
@@ -800,7 +801,7 @@ export class GoogleDrive implements DrivePort {
     if (input.ifMatch !== undefined) headers["If-Match"] = input.ifMatch;
     let response: Response;
     try {
-      response = await fetch(`https://www.googleapis.com${path}?${query}`, {
+      response = await fetchViaSystemProxy(`https://www.googleapis.com${path}?${query}`, {
         method: input.method,
         headers,
         body: Buffer.concat([head, input.bytes, tail]),

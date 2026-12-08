@@ -19,6 +19,7 @@ import {
   type OAuthLoopbackSession,
 } from "./oauth-loopback.js";
 import type { SecretStore } from "./secret-store.js";
+import { fetchViaSystemProxy, systemProxy } from "./system-proxy.js";
 
 export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 
@@ -199,7 +200,7 @@ export async function resolveOAuthClientConfig(
 
 export async function revokeGoogleCredential(
   serialized: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: (url: string, init: RequestInit) => Promise<Response> = fetchViaSystemProxy,
 ): Promise<boolean> {
   let credentials: { refresh_token?: unknown; access_token?: unknown };
   try {
@@ -240,6 +241,25 @@ function stampCredentials(
   return { ...tokens, obtained_at: obtained };
 }
 
+/** 换 token、刷新和 Drive 接口都经这个客户端的 transporter 发出。 */
+export function createGoogleOAuthClient(
+  clientId: string,
+  clientSecret: string,
+  redirectUri?: string,
+  proxy: () => Promise<string | undefined> = systemProxy,
+): GoogleOAuthClient {
+  const client = new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+  client.transporter.interceptors.request.add({
+    resolved: async (config) => {
+      const address = await proxy();
+      // gaxios 在拦截器之后原样交给 fetch，Bun 认这个字段。
+      if (address) (config as { proxy?: string }).proxy = address;
+      return config;
+    },
+  });
+  return client;
+}
+
 export class GoogleOAuth {
   readonly #source: GoogleOAuthOptions;
   readonly #createClient: NonNullable<GoogleOAuthDependencies["createClient"]>;
@@ -252,10 +272,7 @@ export class GoogleOAuth {
     dependencies: GoogleOAuthDependencies = {},
   ) {
     this.#source = typeof source === "string" ? { mode: "official", clientFile: source } : source;
-    this.#createClient =
-      dependencies.createClient ??
-      ((clientId, clientSecret, redirectUri) =>
-        new google.auth.OAuth2(clientId, clientSecret, redirectUri));
+    this.#createClient = dependencies.createClient ?? createGoogleOAuthClient;
     this.#startLoopback = dependencies.startLoopback ?? startOAuthLoopback;
     this.#now = dependencies.now ?? Date.now;
   }
