@@ -100,6 +100,8 @@ enum PageMessage {
     Shortcut(Shortcut),
     /// 网页调用桌面壳命令（`window.__TAURI__.core.invoke`）。
     Invoke(bridge::Invoke),
+    /// 指挥台改由网页画（true）或原生画（false）：设置里切换，或启动时读到的偏好。
+    DeckRenderer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +149,8 @@ pub struct Shell {
     quota_index: usize,
     quota_held: bool,
     device: Option<String>,
+    /// 指挥台由网页画（设置里的兜底开关 `you-brain.deck.renderer`）。
+    deck_web: bool,
     /// 主网页建好后第一次报设备时，以原生指挥台的为准推给它（网页按自己的本地存储起步）。
     web_device_synced: bool,
     refreshing: bool,
@@ -256,6 +260,7 @@ impl Shell {
             quota_held: false,
             device: None,
             web_device_synced: false,
+            deck_web: false,
             refreshing: false,
             drag: WindowDrag::default(),
             problem: None,
@@ -286,7 +291,7 @@ impl Shell {
                         Some((pane, Some(device))) => self.open_dev_terminal(pane, Some(device), window, cx),
                         target => {
                             self.build_deck(window, cx);
-                            if nav::is_deck(&self.path) || self.webview.is_some() {
+                            if (nav::is_deck(&self.path) && !self.deck_web) || self.webview.is_some() {
                                 // 主网页已建过（daemon 换了端口）时要换到新地址。
                                 if self.webview.is_some() {
                                     self.load_page(window, cx);
@@ -410,18 +415,28 @@ impl Shell {
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 PageMessage::Route(path) => {
-                    self.last_by_tab.remember(&path);
                     if path != self.path {
                         eprintln!("u-brain-native: 网页路由 {path}");
                         changed = true;
                     }
-                    // 网页里点到指挥台（快捷栏、提醒深链）：换成原生指挥台。
-                    let to_deck = nav::is_deck(&path) && !nav::is_deck(&self.path);
-                    self.path = path;
-                    if to_deck {
-                        self.show_route(window, cx);
+                    // 网页里点到指挥台（快捷栏、提醒深链、TODO「在 T3 中打开」）：换成原生指挥台，
+                    // 地址里的 pane、t3Thread、view 交给它，记下的地址去掉参数（免得下次切回来又执行一遍）。
+                    if let Some(deck) = self.native_deck().filter(|_| nav::is_deck(&path)).cloned() {
+                        let to_deck = !nav::is_deck(&self.path);
+                        self.path = nav::HOME.to_string();
+                        self.last_by_tab.remember(nav::HOME);
+                        if to_deck {
+                            self.show_route(window, cx);
+                        }
+                        if path.contains('?') {
+                            deck.update(cx, |deck, cx| deck.open_link(&path, window, cx));
+                        }
+                        continue;
                     }
+                    self.last_by_tab.remember(&path);
+                    self.path = path;
                 }
+                PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
                 PageMessage::Device { id, name } => {
                     let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
                     if !self.web_device_synced && deck_device.is_some() {
@@ -463,13 +478,44 @@ impl Shell {
 
     /// 在已加载的网页里切路由；还没连上 daemon 时先记下，连上后直接打开它。
     pub fn navigate(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(deck) = self.native_deck().filter(|_| nav::is_deck(path)).cloned() {
+            self.path = nav::HOME.to_string();
+            self.last_by_tab.remember(nav::HOME);
+            self.show_route(window, cx);
+            if path.contains('?') {
+                deck.update(cx, |deck, cx| deck.open_link(path, window, cx));
+            }
+            cx.notify();
+            return;
+        }
         self.path = path.to_string();
         self.last_by_tab.remember(path);
-        if !nav::is_deck(path) || self.deck.is_none() {
-            if self.webview.is_none() && self.endpoint.is_some() && self.dev_terminal.is_none() {
+        if self.webview.is_none() && self.endpoint.is_some() && self.dev_terminal.is_none() {
+            self.load_page(window, cx);
+        } else {
+            self.run_script(&spa_route_script(path), cx);
+        }
+        self.show_route(window, cx);
+        cx.notify();
+    }
+
+    /// 原生指挥台（设置里选了网页时为 None，指挥台交给网页）。
+    fn native_deck(&self) -> Option<&Entity<Deck>> {
+        self.deck.as_ref().filter(|_| !self.deck_web)
+    }
+
+    /// 兜底开关：换成网页画的指挥台（现有网页终端）或换回原生的。
+    fn set_deck_web(&mut self, web: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.deck_web == web {
+            return;
+        }
+        eprintln!("u-brain-native: 指挥台改由{}画", if web { "网页" } else { "原生" });
+        self.deck_web = web;
+        if web && nav::is_deck(&self.path) {
+            if self.webview.is_none() {
                 self.load_page(window, cx);
             } else {
-                self.run_script(&spa_route_script(path), cx);
+                self.run_script(&spa_route_script(&self.path), cx);
             }
         }
         self.show_route(window, cx);
@@ -498,7 +544,7 @@ impl Shell {
 
     /// 路由在指挥台：显示原生指挥台、藏起主网页；否则反过来。
     fn show_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on_deck = nav::is_deck(&self.path) && self.deck.is_some();
+        let on_deck = nav::is_deck(&self.path) && self.native_deck().is_some();
         if let Some(deck) = &self.deck {
             deck.update(cx, |deck, cx| deck.set_visible(on_deck, window, cx));
         }
@@ -760,6 +806,10 @@ impl Shell {
                 self.sync_palette_colors(cx);
             }
             self.quota_pref = pref(quota::DISPLAY_PREF).map(str::to_string);
+            let web = pref(DECK_RENDERER_PREF) == Some("web");
+            if web != self.deck_web {
+                let _ = self.message_sender.send(PageMessage::DeckRenderer(web));
+            }
         }
         if let Some(config) = fetched.config {
             self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
@@ -865,6 +915,9 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 }
 
 /// 给网页发一个带数据的事件（网页在 embedded 模式下监听）。
+/// 指挥台由谁画（网页 `lib/deck-renderer.ts`）。
+const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
+
 fn theme_value(choice: ThemeChoice) -> &'static str {
     match choice {
         ThemeChoice::System => "system",
@@ -930,6 +983,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
             };
             Some(PageMessage::Shortcut(shortcut))
         }
+        "deck-renderer" => Some(PageMessage::DeckRenderer(value.get("value")?.as_str()? == "web")),
         "device" => {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
             Some(PageMessage::Device { id: text("id"), name: text("name") })
@@ -957,7 +1011,7 @@ impl Render for Shell {
         let bar = topbar::render(view, cx);
 
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
-        let deck = self.deck.as_ref().filter(|_| nav::is_deck(&self.path));
+        let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
         content = match (&self.dev_terminal, deck, &self.webview) {
             (Some(terminal), _, _) => content.child(terminal.clone()),
             (None, Some(deck), _) => content.child(deck.clone()),
@@ -976,6 +1030,16 @@ impl Render for Shell {
 
         div()
             .track_focus(&self.focus)
+            // ⌘⇧2：焦点不在指挥台里（点了空白处）时也要能打开引用选择器；焦点在 T3 里时由它的注入脚本转来。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !crate::deck::is_reference_shortcut(event) || !nav::is_deck(&this.path) {
+                    return;
+                }
+                if let Some(deck) = this.native_deck().cloned() {
+                    deck.update(cx, |deck, cx| deck.open_reference_here(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.native_shortcut(Shortcut::Palette, window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.native_shortcut(Shortcut::Refresh, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.native_shortcut(Shortcut::Settings, window, cx)))
@@ -1031,6 +1095,8 @@ mod tests {
         );
         assert_eq!(page_message(r#"{"type":"device","id":null,"name":null}"#), Some(PageMessage::Device { id: None, name: None }));
         assert_eq!(page_message(r#"{"type":"device","name":"  "}"#), Some(PageMessage::Device { id: None, name: None }));
+        assert_eq!(page_message(r#"{"type":"deck-renderer","value":"web"}"#), Some(PageMessage::DeckRenderer(true)));
+        assert_eq!(page_message(r#"{"type":"deck-renderer","value":"native"}"#), Some(PageMessage::DeckRenderer(false)));
         assert_eq!(page_message(r#"{"type":"other","path":"/todos"}"#), None);
         assert_eq!(page_message("not json"), None);
     }

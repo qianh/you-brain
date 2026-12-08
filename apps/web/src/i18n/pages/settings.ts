@@ -130,6 +130,10 @@ export const zh = {
   deckDshEnabledHint: "关闭后指挥台和左侧快捷栏不再显示 DSH，界面也不会再去启动它。",
   deckMuseEnabled: "启用 Muse",
   deckMuseEnabledHint: "关闭后指挥台和左侧快捷栏不再显示 Muse，也不再连接。",
+  deckRenderer: "指挥台渲染",
+  deckRendererHint: "原生终端有问题时可切回网页版指挥台（含网页终端），随时可以切回来。",
+  deckRendererNative: "原生",
+  deckRendererWeb: "网页",
   memorySettingsHint: "今日的会话和整理好的话题册。",
 } as const;
 
@@ -265,5 +269,9 @@ export const en = {
   deckDshEnabledHint: "When off, DSH is hidden from the command deck and the side rail, and the app no longer starts it.",
   deckMuseEnabled: "Enable Muse",
   deckMuseEnabledHint: "When off, Muse is hidden from the command deck and the side rail and stops connecting.",
+  deckRenderer: "Command deck rendering",
+  deckRendererHint: "If the native terminal misbehaves, switch back to the web command deck (with the web terminal). You can switch again anytime.",
+  deckRendererNative: "Native",
+  deckRendererWeb: "Web",
   memorySettingsHint: "Today's sessions and the organized topics book.",
 } as const;

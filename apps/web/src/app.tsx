@@ -5,6 +5,8 @@ import { ToastProvider } from "./components/toast.js";
 import { DaemonProvider, FrozenDaemon, useDaemon } from "./daemon-context.js";
 import { PageActiveContext } from "./page-active.js";
 import { useDelayed } from "./components/use-delayed.js";
+import { useDeckRenderer, webDrawsDeck } from "./lib/deck-renderer.js";
+import { EMBEDDED } from "./lib/embedded.js";
 import { loadChunk } from "./lib/load-chunk.js";
 import { prefs } from "./lib/prefs.js";
 import { MEMORY_TAB_KEY, memoryHref, readQuery, settingsHref } from "./lib/route.js";
@@ -202,7 +204,7 @@ function renderKeepPage(pathname: string): ReactNode {
   switch (pathname) {
     case "/":
     case "/deck":
-      return <DshDeckPage />;
+      return <DeckRoute />;
     case "/today":
       return <SettingsMemoryFrame><TodayPage /></SettingsMemoryFrame>;
     case "/topics":
@@ -231,4 +233,10 @@ function Missing() {
       </button>
     </div>
   );
+}
+
+/** 原生桌面壳选了原生指挥台时，网页这里留空（外壳自己画）；选网页或不在原生壳里时照常显示。 */
+function DeckRoute() {
+  const renderer = useDeckRenderer();
+  return webDrawsDeck(EMBEDDED, renderer) ? <DshDeckPage /> : null;
 }

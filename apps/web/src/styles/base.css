@@ -21,6 +21,8 @@ html[data-theme="dopamine"] body { background: transparent; }
 html:has(.panel-page), html:has(.panel-page) body { background: transparent; }
 /* The reminder popup is also a transparent window; the card's radius shows through. */
 html:has(.popup-page), html:has(.popup-page) body { background: transparent; }
+/* 原生指挥台的引用选择器：透明网页盖在窗口上，只画弹框和遮罩。 */
+html:has(.deck-part-overlay), html:has(.deck-part-overlay) body { background: transparent; }
 
 body {
   margin: 0;

@@ -6,13 +6,14 @@
 mod actions;
 mod endpoints;
 mod panel;
+mod reference;
 mod screen;
 pub mod sessions;
 mod t3;
 pub mod tabs;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures::channel::mpsc::UnboundedSender;
 use std::time::Duration;
@@ -94,6 +95,15 @@ impl Page {
     }
 
     /// 首次使用默认 T3；明确记着 dsh 或 muse 时回到上次停留页（网页 `initialDeckView`）。
+    fn from_id(value: &str) -> Option<Self> {
+        match value {
+            "t3" => Some(Self::T3),
+            "dsh" => Some(Self::Dsh),
+            "muse" => Some(Self::Muse),
+            _ => None,
+        }
+    }
+
     fn parse(value: Option<&str>) -> Self {
         match value {
             Some("dsh") => Self::Dsh,
@@ -132,6 +142,7 @@ pub struct Texts {
     pub unavailable: &'static str,
     pub back: &'static str,
     pub reference: &'static str,
+    pub reference_title: &'static str,
     pub t3_settings: &'static str,
     pub retry: &'static str,
     pub dsh_starting: &'static str,
@@ -152,6 +163,7 @@ pub fn texts(language: Language) -> &'static Texts {
         unavailable: "tty7 不可用：",
         back: "返回",
         reference: "@ 引用",
+        reference_title: "引用 U-Brain 会话、话题、知识库或终端快照（⌘⇧2）",
         t3_settings: "连接设置",
         retry: "重试",
         dsh_starting: "正在启动 DSH…",
@@ -170,6 +182,7 @@ pub fn texts(language: Language) -> &'static Texts {
         unavailable: "tty7 is unavailable: ",
         back: "Back",
         reference: "@ Reference",
+        reference_title: "Reference U-Brain sessions, topics, knowledge base, or terminal snapshots (⌘⇧2)",
         t3_settings: "Connection settings",
         retry: "Retry",
         dsh_starting: "Starting DSH…",
@@ -239,6 +252,14 @@ pub struct Deck {
     t3_active: String,
     t3_panes: HashMap<String, Pane>,
     t3_recent: Vec<String>,
+    /// 注入脚本已就绪的 T3 标签：引用直接填进输入框。
+    t3_ready: HashSet<String>,
+    /// 深链要打开的 T3 会话（标签 id、会话地址），T3 加载好后换过去。
+    pending_thread: Option<(String, String)>,
+    /// 外壳当前主题（`system` / `light` / `dark` / `dopamine`），推给 T3 和嵌入的网页。
+    theme_choice: String,
+    /// `%` 引用选择器。
+    picker: Option<reference::Picker>,
     /// 打开了远程桌面的设备。
     rd_open: Vec<String>,
     /// 嵌入的网页：`muse`、`rd:<设备>`。
@@ -320,6 +341,10 @@ impl Deck {
             t3_active: endpoints::LOCAL_ID.to_string(),
             t3_panes: HashMap::new(),
             t3_recent: Vec::new(),
+            t3_ready: HashSet::new(),
+            pending_thread: None,
+            theme_choice: "system".to_string(),
+            picker: None,
             rd_open: Vec::new(),
             parts: HashMap::new(),
             part_sender,
@@ -579,6 +604,7 @@ impl Deck {
             }
         }
         self.view = Some(view);
+        self.sync_reference_keys(cx);
     }
 
     /// 会话相关接口带上当前设备（`?deviceId=`）。
@@ -630,11 +656,14 @@ impl Deck {
         let keep: Vec<u32> = self.recent.iter().copied().filter(|pane| self.tabs.open.contains(pane)).collect();
         self.terminals.retain(|pane, _| keep.contains(pane));
         let shown = self.screen_shown();
-        for pane in keep {
+        for &pane in &keep {
             if !self.terminals.contains_key(&pane) {
-                let terminal = self.build_terminal(pane, cx);
+                let terminal = self.build_terminal(pane, window, cx);
                 self.terminals.insert(pane, terminal);
             }
+        }
+        self.sync_reference_keys(cx);
+        for pane in keep {
             let active = shown && self.tabs.active == Some(pane);
             if let Some((terminal, _)) = self.terminals.get(&pane) {
                 terminal.update(cx, |terminal, cx| terminal.set_active(active, window, cx));
@@ -647,7 +676,7 @@ impl Deck {
         }
     }
 
-    fn build_terminal(&mut self, pane: u32, cx: &mut Context<Self>) -> (Entity<TerminalView>, Subscription) {
+    fn build_terminal(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TerminalView>, Subscription) {
         let tty7 = self.view.as_ref().and_then(|view| view.appearance.clone());
         let appearance = terminal::appearance::resolve(None, tty7.as_ref());
         let target = terminal::link::Target {
@@ -662,17 +691,17 @@ impl Deck {
             view.set_danger(danger, cx);
             view
         });
-        let subscription = cx.subscribe(&terminal, |this, source, event: &TerminalEvent, cx| match event {
+        let subscription = cx.subscribe_in(&terminal, window, move |this, source, event: &TerminalEvent, window, cx| match event {
             TerminalEvent::FontChanged(size) => {
                 this.font_override = *size;
                 for (terminal, _) in this.terminals.values() {
-                    if terminal != &source {
+                    if terminal != source {
                         terminal.update(cx, |terminal, cx| terminal.set_font_override(*size, cx));
                     }
                 }
                 cx.notify();
             }
-            TerminalEvent::ReferenceKey => {}
+            TerminalEvent::ReferenceKey => this.open_reference(reference::RefTarget::Terminal(pane), true, window, cx),
         });
         (terminal, subscription)
     }
@@ -936,7 +965,13 @@ impl Deck {
         let texts = self.texts();
         let mut actions = div().flex().flex_row().items_center().gap(px(8.0));
         if self.page == Page::T3 {
+            let shortcut = texts.reference_title;
             actions = actions
+                .child(
+                    ui::button("deck-t3-ref", texts.reference, Variant::Secondary, true, palette)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcut).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_reference_here(window, cx))),
+                )
                 .child(
                     ui::button_with_icon("deck-t3-settings", "settings", texts.t3_settings, Variant::Ghost, true, palette)
                         .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
@@ -1053,6 +1088,7 @@ impl Render for Deck {
             self.settings_dialog(window, cx).map(IntoElement::into_any_element),
             self.device_rename_dialog(window, cx).map(IntoElement::into_any_element),
             self.toast_view(window, cx).map(IntoElement::into_any_element),
+            self.picker_view(window).map(IntoElement::into_any_element),
         ]
         .into_iter()
         .flatten()
@@ -1084,6 +1120,13 @@ impl Render for Deck {
             .children(overlays)
             .into_any_element()
     }
+}
+
+/// ⌘⇧2（网页 `isReferenceShortcut`）。macOS 上 gpui 把 Shift 并进键里，报成 `@`、shift 为 false。
+pub(crate) fn is_reference_shortcut(event: &KeyDownEvent) -> bool {
+    let m = &event.keystroke.modifiers;
+    let key = event.keystroke.key.as_str();
+    m.platform && !m.control && !m.alt && (key == "@" || (key == "2" && m.shift))
 }
 
 /// 建一个装外部页面的 webview：新窗口链接交给系统浏览器。

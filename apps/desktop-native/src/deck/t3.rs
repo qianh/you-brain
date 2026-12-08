@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::endpoints::{self, AddError, DEVICE_PREFIX, Device, LOCAL_ID};
 use super::ui::{self, Variant, color};
-use super::{Deck, DeckEvent, Page, Pane, build_webview, encode_query, keys, t3_frame_url};
+use super::{Deck, DeckEvent, Page, Pane, encode_query, keys, t3_frame_url};
 use crate::topbar::Language;
 
 const DEVICE_POLL: Duration = Duration::from_secs(20);
@@ -53,6 +53,14 @@ impl Tab {
 pub(super) enum PartMessage {
     /// 远程桌面里点「回到 T3」。
     RdBack(String),
+    /// 引用选择器选中了一条（`@/path/...md `）。
+    RefInsert(String),
+    /// 引用选择器关掉了。
+    RefClose,
+    /// 引用选择器预览里点「打开终端」。
+    RefOpenTerminal(u32),
+    /// T3 注入脚本的消息（哪个标签的）。
+    T3 { tab: String, message: super::reference::T3Message },
 }
 
 pub(super) struct Settings {
@@ -124,6 +132,7 @@ pub(super) struct T3Texts {
     pub rename_hint: &'static str,
     pub muse_settings: &'static str,
     pub muse_reconnect: &'static str,
+    pub reference_missing: &'static str,
 }
 
 pub(super) fn texts(language: Language) -> &'static T3Texts {
@@ -173,6 +182,7 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_hint: "双击重命名",
         muse_settings: "配对设置",
         muse_reconnect: "重新连接 Muse",
+        reference_missing: "引用的原终端会话已关闭或已更换，请重新选择会话。",
     };
     const EN: T3Texts = T3Texts {
         local: "This Mac",
@@ -220,6 +230,7 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_hint: "Double-click to rename",
         muse_settings: "Pairing & settings",
         muse_reconnect: "Reconnect Muse",
+        reference_missing: "The referenced terminal session has closed or changed. Select the session again.",
     };
     match language {
         Language::Zh => &ZH,
@@ -428,7 +439,7 @@ impl Deck {
     }
 
     /// 点标签（`selectEndpoint`）。
-    fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         match &tab.kind {
             Kind::Device(device) => {
                 self.t3_active = tab.id.clone();
@@ -475,6 +486,7 @@ impl Deck {
                 self.close_rd(&device);
                 self.after_t3_change(window, cx);
             }
+            other => self.handle_ref_message(other, window, cx),
         }
     }
 
@@ -511,6 +523,7 @@ impl Deck {
         super::tabs::touch_recent_str(&mut self.t3_recent, &tab.id, T3_MOUNTED_MAX);
         let recent = self.t3_recent.clone();
         self.t3_panes.retain(|id, _| recent.contains(id));
+        self.t3_ready.retain(|id| recent.contains(id));
         if !self.t3_panes.contains_key(&tab.id) {
             self.load_t3(&tab, window, cx);
         }
@@ -520,6 +533,7 @@ impl Deck {
     pub(super) fn load_t3(&mut self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         let id = tab.id.clone();
         self.t3_panes.insert(id.clone(), Pane::Checking);
+        self.t3_ready.remove(&id);
         let device = tab.device().map(|device| device.id.clone());
         let path = match &device {
             Some(device) => format!("/api/deck/t3/device?id={}", encode_query(device)),
@@ -544,10 +558,14 @@ impl Deck {
                     _ => None,
                 };
                 let pane = match src {
-                    Some(src) => match build_webview(&src, window, cx) {
+                    Some(src) => {
+                        // 深链要打开某个会话时直接加载它。
+                        let load = if this.thread_pending_for(&id) { this.take_thread_src(&src).unwrap_or_else(|| src.clone()) } else { src.clone() };
+                        match super::reference::build_t3_webview(&load, id.clone(), this.part_sender.clone(), window, cx) {
                         Ok(webview) => Pane::Ready { url: src, webview },
                         Err(error) => Pane::Failed(error),
-                    },
+                        }
+                    }
                     None => Pane::Failed(failure_text(texts, body.as_ref(), device.is_some())),
                 };
                 this.t3_panes.insert(id, pane);
@@ -583,7 +601,7 @@ impl Deck {
 
     // ---- 嵌入的网页（Muse、远程桌面） ----
 
-    fn part_url(&self, query: &str) -> String {
+    pub(super) fn part_url(&self, query: &str) -> String {
         format!("{}/deck-part?{query}&embedded=1", self.web_origin)
     }
 
@@ -592,7 +610,7 @@ impl Deck {
             return;
         }
         let url = self.part_url(query);
-        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), window, cx) {
+        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), false, window, cx) {
             Ok(webview) => {
                 self.parts.insert(key.to_string(), webview);
             }
@@ -612,11 +630,16 @@ impl Deck {
 
     /// 主题跟着外壳换（嵌入的网页自己读不到外壳的主题切换）。
     pub fn set_theme(&mut self, value: &str, cx: &mut Context<Self>) {
+        let changed = self.theme_choice != value;
+        self.theme_choice = value.to_string();
         let script = crate::app::page_event("you-brain:set-theme", &json!(value));
-        for webview in self.parts.values() {
+        for webview in self.parts.values().chain(self.picker_webview()) {
             webview.update(cx, |webview, _| {
                 let _ = webview.raw().evaluate_script(&script);
             });
+        }
+        if changed {
+            self.push_t3_theme(None, cx);
         }
     }
 
@@ -1280,16 +1303,18 @@ impl<E: StatefulInteractiveElement> TooltipLabel for E {
 }
 
 /// 装 `/deck-part` 的网页视图：只认同源页面发来的消息；新窗口链接交给系统浏览器。
-fn build_part_webview(
+pub(super) fn build_part_webview(
     url: &str,
     origin: &str,
     sender: UnboundedSender<PartMessage>,
+    transparent: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<WebView>, String> {
     let origin = origin.to_string();
     let builder = wry::WebViewBuilder::new()
         .with_url(url)
+        .with_transparent(transparent)
         .with_devtools(cfg!(debug_assertions))
         .with_ipc_handler(move |request| {
             let uri = request.uri().to_string();
@@ -1301,6 +1326,8 @@ fn build_part_webview(
                 if let Some(device) = value.get("deviceId").and_then(Value::as_str) {
                     let _ = sender.unbounded_send(PartMessage::RdBack(device.to_string()));
                 }
+            } else if let Some(message) = super::reference::parse_ref_message(&value) {
+                let _ = sender.unbounded_send(message);
             }
         })
         .with_new_window_req_handler(|url, _| {

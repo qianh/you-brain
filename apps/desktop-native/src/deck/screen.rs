@@ -49,6 +49,10 @@ impl Deck {
                 } else if key == "d" && m.platform && m.shift && !m.control {
                     this.hide_screen(window, cx);
                     cx.stop_propagation();
+                } else if super::is_reference_shortcut(event) {
+                    // ⌘⇧2：引用写进当前终端（远端设备的会话不支持，和网页一样）。
+                    this.open_reference_here(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .bg(color(TERM_BG))
@@ -140,6 +144,29 @@ impl Deck {
             })))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()));
 
+        // 「@ 引用」只对本机会话（`.deck-term-ref-btn`）。
+        let reference = self.session_device().is_none().then(|| {
+            let title = texts.reference_title;
+            div()
+                .id("term-ref")
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(color(fg(18)))
+                .bg(color(fg(6)))
+                .text_size(px(12.0))
+                .cursor_pointer()
+                .hover(|button| button.bg(color(fg(14))))
+                .child(texts.reference)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()))
+                .on_click(cx.listener(|this, _, window, cx| this.open_reference_here(window, cx)))
+        });
+
         div()
             .id("term-bar")
             .flex_none()
@@ -160,6 +187,7 @@ impl Deck {
             .child(tabs)
             .child(trigger)
             .child(div().flex_1())
+            .children(reference)
             .child(fonts)
     }
 

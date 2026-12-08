@@ -54,6 +54,7 @@ const PREF_KEYS: ReadonlySet<string> = new Set([
   "you-brain.deck.t3-endpoints",
   "you-brain.deck.t3-active",
   "you-brain.deck.tty7-harness",
+  "you-brain.deck.renderer",
   "you-brain.deck.tty7-active-only",
   "you-brain.deck.tty7-expanded",
   "you-brain.deck.tty7-group-colors",

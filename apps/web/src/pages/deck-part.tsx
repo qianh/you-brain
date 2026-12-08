@@ -6,6 +6,7 @@ import { parseThemeChoice } from "../lib/theme.js";
 import { useRoute } from "../router.js";
 import { useTheme } from "../theme-context.js";
 import { DeckMusePanel } from "./deck-muse.js";
+import { DeckReferencePicker } from "./deck-reference-picker.js";
 import { DeckRemoteDesktopPane } from "./deck-remote-desktop.js";
 
 /** 外壳发来的指令（`you-brain:deck-part` 事件的 detail）。 */
@@ -15,10 +16,17 @@ export function parseDeckPartCommand(detail: unknown): DeckPartCommand | null {
   return detail === "muse-settings" || detail === "muse-reconnect" || detail === "reload" ? detail : null;
 }
 
+export type DeckPartReferenceMode = "terminal" | "t3" | "t3-insert";
+
+export function parseReferenceMode(raw: string | null): DeckPartReferenceMode {
+  return raw === "t3" || raw === "t3-insert" ? raw : "terminal";
+}
+
 /**
- * 原生指挥台暂时嵌入的单块网页（`/deck-part?part=muse` 或 `?part=rd&device=…&name=…&t3=1`）：
- * 工具栏、设备标签由外壳原生画，这里只放 Muse 或某台设备的远程桌面。外壳的按钮通过
- * `you-brain:deck-part` 事件传进来；远程桌面「回到 T3」经 postToShell 交给外壳。
+ * 原生指挥台暂时嵌入的单块网页（`/deck-part?part=muse`、`?part=rd&device=…&name=…&t3=1`
+ * 或 `?part=ref&mode=…&from=1`）：工具栏、设备标签由外壳原生画，这里只放 Muse、某台设备的远程桌面，
+ * 或盖在窗口上的引用选择器。外壳的按钮通过 `you-brain:deck-part` 事件传进来；远程桌面「回到 T3」、
+ * 选择器的结果经 postToShell 交给外壳。
  */
 export function DeckPartPage() {
   const { href } = useRoute();
@@ -47,6 +55,10 @@ export function DeckPartPage() {
     };
   }, [setChoice]);
 
+  if (part === "ref") {
+    return <DeckPartReference mode={parseReferenceMode(readQuery(href, "mode"))} fromAt={readQuery(href, "from") === "1"} />;
+  }
+
   let body = null;
   if (part === "muse") {
     body = (
@@ -73,6 +85,30 @@ export function DeckPartPage() {
   return (
     <div className="deck-part">
       <div className="dsh-deck-view">{body}</div>
+    </div>
+  );
+}
+
+/**
+ * 引用选择器：网页透明，只画弹框和遮罩。选中的引用（`ref-insert`）由外壳写进终端或 T3；
+ * 关掉（`ref-close`）后外壳收起这个网页，敲 `%` 打开却没选时由外壳把 `%` 还回去。
+ */
+function DeckPartReference({ mode, fromAt }: { mode: DeckPartReferenceMode; fromAt: boolean }) {
+  const [open, setOpen] = useState(true);
+  const close = (): void => {
+    setOpen(false);
+    postToShell({ type: "ref-close" });
+  };
+  return (
+    <div className="deck-part-overlay">
+      <DeckReferencePicker
+        open={open}
+        mode={mode}
+        onClose={close}
+        onInsert={(text) => postToShell({ type: "ref-insert", text })}
+        onOpenTerminal={(pane) => postToShell({ type: "ref-open-terminal", pane })}
+        {...(fromAt ? { onPassthrough: close } : {})}
+      />
     </div>
   );
 }
