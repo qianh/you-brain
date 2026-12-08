@@ -16,6 +16,8 @@ use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 use crate::daemon_link::LinkEvent;
 use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
+use crate::palette::items::Run;
+use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, quota, Language};
 
 actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
@@ -68,8 +70,6 @@ const PAGE_REPORT_SCRIPT: &str = r#"
 })();
 "#;
 
-/// 让网页打开它的 ⌘K 命令面板（原生命令面板做好之前先用网页的）。
-const OPEN_PALETTE_SCRIPT: &str = r#"window.dispatchEvent(new Event("you-brain:open-palette"));"#;
 /// 让网页重读它的数据（网页顶栏刷新按钮做的事）。
 const REFRESH_SCRIPT: &str = r#"window.dispatchEvent(new Event("you-brain-refresh"));"#;
 
@@ -140,6 +140,8 @@ pub struct Shell {
     problem: Option<String>,
     /// 网页还没建好、或焦点不在网页里时，快捷键落在这里。
     focus: FocusHandle,
+    command_palette: Entity<CommandPalette>,
+    palette_open: bool,
 }
 
 impl Shell {
@@ -147,8 +149,20 @@ impl Shell {
         let (message_sender, messages) = mpsc::channel();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let colors = theme::palette(theme::resolve(ThemeChoice::System, is_dark(window.appearance())));
+        let resolved = theme::resolve(ThemeChoice::System, is_dark(window.appearance()));
+        let command_palette = cx.new(|cx| CommandPalette::new(colors, resolved, window, cx));
+        cx.subscribe_in(&command_palette, window, |this, _, event: &PaletteEvent, window, cx| match event {
+            PaletteEvent::Dismiss => this.close_palette(window, cx),
+            PaletteEvent::Run(run) => {
+                this.close_palette(window, cx);
+                this.run_palette(run.clone(), window, cx);
+            }
+        })
+        .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             this.system_dark = is_dark(window.appearance());
+            this.sync_palette_colors(cx);
             cx.notify();
         })
         .detach();
@@ -221,6 +235,8 @@ impl Shell {
             control_pressed: false,
             problem: None,
             focus,
+            command_palette,
+            palette_open: false,
         }
     }
 
@@ -360,11 +376,76 @@ impl Shell {
         self.navigate(&target, window, cx);
     }
 
+    /// 打开原生命令面板。键盘要从网页交回原生层：gpui-webview 在 macOS 上只在点击网页外时
+    /// 交还，代码里移焦点不会，所以这里主动交。
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_script(OPEN_PALETTE_SCRIPT, cx);
-        if let Some(webview) = &self.webview {
-            webview.focus_handle(cx).focus(window, cx);
+        if self.palette_open {
+            return;
         }
+        if let Some(webview) = &self.webview {
+            let _ = webview.read(cx).raw().focus_parent();
+        }
+        self.palette_open = true;
+        let resolved = theme::resolve(self.theme_choice, self.system_dark);
+        let colors = self.palette();
+        apply_input_colors(colors, cx);
+        let (endpoint, language) = (self.endpoint.clone(), self.language);
+        self.command_palette.update(cx, |palette, cx| palette.open(endpoint, language, colors, resolved, window, cx));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        match &self.webview {
+            Some(webview) => {
+                webview.focus_handle(cx).focus(window, cx);
+                let _ = webview.read(cx).focus();
+            }
+            None => self.focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn run_palette(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        match run {
+            Run::Go(href) => self.navigate(&href, window, cx),
+            Run::Refresh => self.refresh(window, cx),
+            Run::Theme(choice) => {
+                // 网页保存偏好（写回 daemon）并换自己的主题，外壳这边立刻跟上。
+                self.theme_choice = choice;
+                let value = match choice {
+                    ThemeChoice::System => "system",
+                    ThemeChoice::Light => "light",
+                    ThemeChoice::Dark => "dark",
+                    ThemeChoice::Dopamine => "dopamine",
+                };
+                self.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
+                cx.notify();
+            }
+            Run::Sync => self.sync(cx),
+        }
+    }
+
+    /// 立即同步，结果用网页的提示条告诉用户（同网页命令面板）。
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let Some(endpoint) = self.endpoint.clone() else { return };
+        let texts = crate::palette::items::texts(self.language);
+        let request = cx
+            .background_executor()
+            .spawn(async move { LoopbackClient::new(endpoint.port, &endpoint.token).sync().is_ok() });
+        cx.spawn(async move |this, cx| {
+            let ok = request.await;
+            let toast = if ok {
+                serde_json::json!({ "message": texts.sync_started, "tone": "success" })
+            } else {
+                serde_json::json!({ "message": texts.sync_failed, "tone": "danger" })
+            };
+            let _ = this.update(cx, |this, cx| this.run_script(&page_event("you-brain:toast", &toast), cx));
+        })
+        .detach();
     }
 
     /// 顶栏刷新：网页重读它的数据，外壳重读顶栏的数据；读完之前图标一直转。
@@ -426,6 +507,7 @@ impl Shell {
             if choice != self.theme_choice {
                 eprintln!("u-brain-native: 主题 {choice:?}");
                 self.theme_choice = choice;
+                self.sync_palette_colors(cx);
             }
             self.quota_pref = pref(quota::DISPLAY_PREF).map(str::to_string);
         }
@@ -496,6 +578,13 @@ impl Shell {
         window.start_window_move();
     }
 
+    fn sync_palette_colors(&mut self, cx: &mut Context<Self>) {
+        let colors = self.palette();
+        let resolved = theme::resolve(self.theme_choice, self.system_dark);
+        apply_input_colors(colors, cx);
+        self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
+    }
+
     fn palette(&self) -> Palette {
         theme::palette(theme::resolve(self.theme_choice, self.system_dark))
     }
@@ -526,7 +615,20 @@ fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
-fn now_ms() -> i64 {
+/// 给网页发一个带数据的事件（网页在 embedded 模式下监听）。
+fn page_event(name: &str, detail: &Value) -> String {
+    format!("window.dispatchEvent(new CustomEvent({}, {{ detail: {} }}));", Value::from(name), detail)
+}
+
+/// gpui-component 输入框的文字、占位、光标颜色跟主题走。
+fn apply_input_colors(colors: Palette, cx: &mut App) {
+    let theme = gpui_kit::component::Theme::global_mut(cx);
+    theme.colors.foreground = rgba(colors.text).into();
+    theme.colors.muted_foreground = rgba(colors.text_3).into();
+    theme.colors.caret = rgba(colors.text).into();
+}
+
+pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or(0)
 }
 
@@ -599,8 +701,13 @@ impl Render for Shell {
             .font_family(".SystemUIFont")
             .bg(rgba(palette.bg))
             .text_color(rgba(palette.text))
+            .relative()
             .child(bar)
             .child(content)
+            .when(self.palette_open, |root| {
+                // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。
+                root.child(deferred(self.command_palette.clone()).with_priority(1))
+            })
     }
 }
 

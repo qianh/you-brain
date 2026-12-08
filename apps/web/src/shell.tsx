@@ -18,6 +18,8 @@ import { useDaemon } from "./daemon-context.js";
 import { useActiveDevice } from "./active-device-context.js";
 import { devOverlayAllowed } from "./lib/dev-overlay.js";
 import { EMBEDDED, postToShell } from "./lib/embedded.js";
+import { parseThemeChoice } from "./lib/theme.js";
+import { useTheme } from "./theme-context.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
@@ -70,6 +72,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { activeDevice } = useActiveDevice();
   const { cards: quotaCards, nowMs: quotaNow, reload: reloadQuota } = useQuota();
   const { push } = useToast();
+  const { setChoice } = useTheme();
   const { href, location, navigate } = useRoute();
   const [refreshing, setRefreshing] = useState(false);
   const overlay = devOverlayAllowed(location.pathname, import.meta.env.DEV);
@@ -118,17 +121,28 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => document.documentElement.classList.remove("shell-overlay");
   }, [overlayTitlebar]);
 
-  // 原生壳内嵌：顶栏由外壳画，网页只告诉外壳 TODO 分段要显示的设备名，并接外壳顶栏的搜索按钮。
+  // 原生壳内嵌：顶栏和命令面板由外壳画。网页告诉外壳 TODO 分段要显示的设备名；
+  // 外壳命令面板里换主题、同步的结果交给网页（主题偏好由网页保存，提示条用网页的）。
   useEffect(() => {
     if (!EMBEDDED) return;
     document.documentElement.classList.add("shell-embedded");
-    const onOpenPalette = (): void => setPalette(true);
-    window.addEventListener("you-brain:open-palette", onOpenPalette);
+    const onSetTheme = (event: Event): void => {
+      const choice = parseThemeChoice(String((event as CustomEvent<unknown>).detail));
+      if (choice) setChoice(choice);
+    };
+    const onToast = (event: Event): void => {
+      const detail = (event as CustomEvent<{ message?: unknown; tone?: unknown }>).detail;
+      if (typeof detail?.message !== "string") return;
+      push({ message: detail.message, tone: detail.tone === "danger" ? "danger" : "success" });
+    };
+    window.addEventListener("you-brain:set-theme", onSetTheme);
+    window.addEventListener("you-brain:toast", onToast);
     return () => {
       document.documentElement.classList.remove("shell-embedded");
-      window.removeEventListener("you-brain:open-palette", onOpenPalette);
+      window.removeEventListener("you-brain:set-theme", onSetTheme);
+      window.removeEventListener("you-brain:toast", onToast);
     };
-  }, []);
+  }, [push, setChoice]);
   const activeDeviceName = activeDevice?.name ?? null;
   useEffect(() => {
     postToShell({ type: "device", name: activeDeviceName });
