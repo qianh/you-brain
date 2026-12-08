@@ -8,7 +8,6 @@ use you_brain_desktop_core::health::{current_data_dir, inspect_daemon, wait_heal
 use you_brain_desktop_core::{activity, client, daemon, geometry, notices, reminders, sse, status_view};
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
@@ -790,72 +789,10 @@ fn quit_now(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-/// 直接用系统默认程序打开的文件类型;其余(可执行文件、脚本、安装包、.app 等)只在 Finder 里定位,
-/// 免得页面里的一段路径文字就能启动程序。
-const OPENABLE_EXTENSIONS: &[&str] = &[
-    "html", "htm", "md", "markdown", "txt", "log", "pdf", "json", "csv", "tsv", "xml", "yaml", "yml",
-    "png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "mp3", "m4a", "wav", "mp4", "mov",
-    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers",
-];
-
-/// 知识库里点行内代码形式的本地路径:文件按默认程序打开,目录在 Finder 里打开,
-/// 不在白名单里的类型只定位不打开。路径不存在时返回错误,由页面提示。
+/// 知识库里点行内代码形式的本地路径，规则见 `desktop_core::local_path`。
 #[tauri::command]
 fn open_local_path(path: String) -> Result<(), String> {
-    let raw = path.trim();
-    let expanded = match raw.strip_prefix("~/") {
-        Some(rest) => match std::env::var_os("HOME") {
-            Some(home) => PathBuf::from(home).join(rest),
-            None => return Err("无法解析 ~".to_string()),
-        },
-        None => PathBuf::from(raw),
-    };
-    if !expanded.is_absolute() {
-        return Err("只支持绝对路径".to_string());
-    }
-    let resolved = expanded
-        .canonicalize()
-        .map_err(|_| "路径不存在".to_string())?;
-    let openable = resolved.is_dir()
-        || resolved
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| OPENABLE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-            .unwrap_or(false);
-    // 带 .app 之类后缀的目录是应用包:只定位,不启动。
-    let is_bundle = resolved.is_dir()
-        && resolved
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| !ext.is_empty())
-            .unwrap_or(false);
-    let reveal = !openable || is_bundle;
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = std::process::Command::new("open");
-        if reveal {
-            command.arg("-R");
-        }
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = std::process::Command::new("explorer");
-        if reveal {
-            command.arg("/select,");
-        }
-        command
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut command = {
-        let _ = reveal;
-        std::process::Command::new("xdg-open")
-    };
-    command
-        .arg(&resolved)
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| format!("打开失败: {err}"))
+    you_brain_desktop_core::local_path::open(&path)
 }
 
 /// 只把 http/https 链接交给系统浏览器,其他 scheme 一律忽略。

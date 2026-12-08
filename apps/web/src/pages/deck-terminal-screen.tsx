@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { touchRecent } from "../lib/recent.js";
+import { EMBEDDED } from "../lib/embedded.js";
 
 import { IconButton } from "../components/button.js";
 import { Icon } from "../components/icons.js";
@@ -92,7 +93,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
   // 用户调过的字号；null 表示没调过，跟随 tty7。偏好只在改动时写，不在这里反复读。
   const [storedSize, setStoredSize] = useState<string | null>(() => prefs.getItem(FONT_SIZE_KEY));
   // 与 shell.tsx 的 overlayTitlebar 同一个判断：macOS 桌面壳里窗口灯压在左上角。
-  const overlayTitlebar = typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
+  const overlayTitlebar = !EMBEDDED && typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
 
   const sessions = view?.sessions ?? [];

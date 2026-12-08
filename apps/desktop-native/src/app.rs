@@ -1,7 +1,9 @@
 //! 主窗口：原生顶栏（照网页顶栏原样画），下面一个 webview 承载还没迁成原生的页面。
 //! 切换页面只在已加载的网页里切路由，不新建 webview、不整页重载。
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +13,7 @@ use gpui_webview::WebView;
 use serde_json::Value;
 use you_brain_desktop_core::client::LoopbackClient;
 use you_brain_desktop_core::daemon::DaemonEndpoint;
+use you_brain_desktop_core::{dsh_cookie, local_path};
 use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 
 use crate::daemon_link::LinkEvent;
@@ -19,6 +22,7 @@ use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, quota, Language};
+use crate::web::{self, bridge};
 
 actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
 
@@ -70,6 +74,11 @@ const PAGE_REPORT_SCRIPT: &str = r#"
 })();
 "#;
 
+/// 退出前让网页把没写回的编辑写完，写完调 `quit_now`（同 Tauri 壳）。
+const FLUSH_SCRIPT: &str = "(async()=>{try{if(window.__youBrainBeforeQuit)await window.__youBrainBeforeQuit();}catch(e){}finally{window.__TAURI__?.core?.invoke('quit_now');}})()";
+/// 网页迟迟写不完也最多等这么久（同 Tauri 壳）。
+const QUIT_FLUSH_LIMIT: Duration = Duration::from_secs(20);
+
 /// 让网页重读它的数据（网页顶栏刷新按钮做的事）。
 const REFRESH_SCRIPT: &str = r#"window.dispatchEvent(new Event("you-brain-refresh"));"#;
 
@@ -86,6 +95,8 @@ enum PageMessage {
     Device(Option<String>),
     /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
     Shortcut(Shortcut),
+    /// 网页调用桌面壳命令（`window.__TAURI__.core.invoke`）。
+    Invoke(bridge::Invoke),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,12 +153,18 @@ pub struct Shell {
     focus: FocusHandle,
     command_palette: Entity<CommandPalette>,
     palette_open: bool,
+    /// 当前网页的源。只收这个源发来的消息，嵌在里面的 T3、dsh 等 iframe 发来的不算。
+    page_origin: Rc<RefCell<Option<String>>>,
+    quitting: bool,
 }
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, link: Receiver<LinkEvent>, initial: Option<String>) -> Self {
         let (message_sender, messages) = mpsc::channel();
         let focus = cx.focus_handle();
+        // 点红灯关窗口也先让网页写完编辑再退。
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| this.update(cx, |shell, cx| shell.quit(cx)).is_err());
         focus.focus(window, cx);
         let colors = theme::palette(theme::resolve(ThemeChoice::System, is_dark(window.appearance())));
         let resolved = theme::resolve(ThemeChoice::System, is_dark(window.appearance()));
@@ -237,6 +254,8 @@ impl Shell {
             focus,
             command_palette,
             palette_open: false,
+            page_origin: Rc::new(RefCell::new(None)),
+            quitting: false,
         }
     }
 
@@ -268,23 +287,39 @@ impl Shell {
         let Some(endpoint) = &self.endpoint else { return };
         let origin = dev_web_origin().unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
         let url = nav::page_url(&origin, &self.path);
+        *self.page_origin.borrow_mut() = bridge::origin(&url).map(str::to_string);
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| webview.load_url(&url));
             return;
         }
         let sender = self.message_sender.clone();
+        let page_origin = self.page_origin.clone();
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
             .with_devtools(cfg!(debug_assertions))
-            .with_initialization_script(PAGE_REPORT_SCRIPT)
+            .with_initialization_script_for_main_only(PAGE_REPORT_SCRIPT, true)
+            .with_initialization_script_for_main_only(web::SHIM, true)
             .with_ipc_handler(move |request| {
-                // 只认 daemon 页面（本机回环）发来的消息。
-                if !request.uri().to_string().starts_with("http://127.0.0.1:") {
+                // 只认当前网页本身发来的消息：同一个源，且是本机回环。
+                let uri = request.uri().to_string();
+                let from_page = bridge::origin(&uri).is_some_and(|origin| {
+                    origin.starts_with("http://127.0.0.1:") && page_origin.borrow().as_deref() == Some(origin)
+                });
+                if !from_page {
                     return;
                 }
                 if let Some(message) = page_message(request.body()) {
                     let _ = sender.send(message);
                 }
+            })
+            // target=_blank、window.open（含嵌入的 T3）：http/https 交给系统浏览器，App 里不开新窗口。
+            .with_new_window_req_handler(|url, _| {
+                if bridge::is_browser_link(&url) {
+                    if let Err(error) = std::process::Command::new("open").arg(&url).spawn() {
+                        eprintln!("u-brain-native: 用浏览器打开链接失败：{error}");
+                    }
+                }
+                wry::NewWindowResponse::Deny
             });
         match WebView::build(builder, window, cx) {
             Ok(webview) => {
@@ -319,6 +354,7 @@ impl Shell {
                     eprintln!("u-brain-native: 快捷键 {shortcut:?}（网页转来）");
                     self.shortcut(shortcut, window, cx);
                 }
+                PageMessage::Invoke(invoke) => self.invoke(invoke, window, cx),
             }
         }
         if changed {
@@ -362,6 +398,89 @@ impl Shell {
     }
 
     /// 菜单里的撤销、重做：WebKit 不经菜单接这两个，直接让网页执行。
+    /// 执行网页调用的桌面壳命令，结果交回网页兑现 Promise。
+    fn invoke(&mut self, invoke: bridge::Invoke, window: &mut Window, cx: &mut Context<Self>) {
+        let id = invoke.id;
+        let command = match invoke.command {
+            Ok(command) => command,
+            Err(error) => return self.settle(id, Err(error), cx),
+        };
+        eprintln!("u-brain-native: 网页命令 {}", command.name());
+        match command {
+            bridge::Command::OpenLocalPath(path) => {
+                let result = local_path::open(&path).map(|_| Value::Null);
+                self.settle(id, result, cx);
+            }
+            bridge::Command::PrepareDshCookies(keep) => {
+                let Some(webview) = &self.webview else { return self.settle(id, Err("网页还没加载".into()), cx) };
+                let handle = webview.read(cx).handle();
+                // wry 读 Cookie 时会转一会儿主线程的 run loop 等结果，期间别的 GPUI 任务可能要借 App；
+                // 所以放到前台任务里、不持有 App 时再读。
+                cx.spawn(async move |this, cx| {
+                    let result = prune_dsh_cookies(handle.raw(), &keep).map(|removed| {
+                        if removed > 0 {
+                            eprintln!("u-brain-native: 清掉 {removed} 个旧的 dsh 登录 Cookie");
+                        }
+                        Value::Null
+                    });
+                    drop(handle);
+                    let _ = this.update(cx, |this, cx| this.settle(id, result, cx));
+                })
+                .detach();
+            }
+            bridge::Command::Quit => {
+                self.settle(id, Ok(Value::Null), cx);
+                self.quit(cx);
+            }
+            bridge::Command::QuitNow => cx.quit(),
+            bridge::Command::OpenMainWindow(path) => {
+                if let Some(path) = path {
+                    self.navigate(&path, window, cx);
+                }
+                window.activate_window();
+                self.settle(id, Ok(Value::Null), cx);
+            }
+            bridge::Command::PickPaths { directory, multiple } => {
+                let picked = cx.prompt_for_paths(PathPromptOptions { files: !directory, directories: directory, multiple, prompt: None });
+                cx.spawn(async move |this, cx| {
+                    let result = match picked.await {
+                        Ok(Ok(paths)) => Ok(bridge::picked(paths, multiple)),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Ok(Value::Null),
+                    };
+                    let _ = this.update(cx, |this, cx| this.settle(id, result, cx));
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn settle(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
+        if let Err(error) = &result {
+            eprintln!("u-brain-native: 网页命令没成功：{error}");
+        }
+        self.run_script(&bridge::settle_script(id, &result), cx);
+    }
+
+    /// 退出：先让网页把没写回的编辑写完（网页写完会调 `quit_now`），最多等 20 秒。
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        if self.webview.is_none() {
+            cx.quit();
+            return;
+        }
+        self.run_script(FLUSH_SCRIPT, cx);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(QUIT_FLUSH_LIMIT).await;
+            eprintln!("u-brain-native: 网页 {} 秒内没写完，直接退出", QUIT_FLUSH_LIMIT.as_secs());
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
     pub fn edit(&mut self, command: EditCommand, cx: &mut Context<Self>) {
         let script = match command {
             EditCommand::Undo => r#"document.execCommand("undo")"#,
@@ -632,10 +751,24 @@ pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or(0)
 }
 
+/// 打开 dsh 页面前清掉旧端口的登录 Cookie（规则在 `desktop_core::dsh_cookie`）。
+fn prune_dsh_cookies(webview: &wry::WebView, keep: &str) -> Result<usize, String> {
+    let cookies = webview.cookies().map_err(|error| format!("读取 dsh 登录状态失败：{error}"))?;
+    let mut removed = 0;
+    for cookie in cookies {
+        if dsh_cookie::is_stale(cookie.domain(), cookie.path(), cookie.name(), Some(keep)) {
+            webview.delete_cookie(&cookie).map_err(|error| format!("清理旧 dsh 登录状态失败：{error}"))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// 网页发来的消息。路由必须是站内路径；设备名是空串或 null 都算本机。
 fn page_message(body: &str) -> Option<PageMessage> {
     let value: Value = serde_json::from_str(body).ok()?;
     match value.get("type")?.as_str()? {
+        "invoke" => bridge::parse(&value).map(PageMessage::Invoke),
         "route" => normalize_app_path(value.get("path")?.as_str()?).ok().map(PageMessage::Route),
         "shortcut" => {
             let shortcut = match value.get("action")?.as_str()? {

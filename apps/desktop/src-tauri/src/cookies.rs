@@ -1,22 +1,10 @@
 use tauri::webview::Cookie;
 use tauri::WebviewWindow;
 
-const DSH_PREFIX: &str = "dsh-auth-";
-
-fn is_dsh_cookie_name(name: &str) -> bool {
-    name.strip_prefix(DSH_PREFIX).is_some_and(|hash| {
-        hash.len() == 43
-            && hash
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    })
-}
+use you_brain_desktop_core::dsh_cookie;
 
 fn is_stale_dsh_cookie(cookie: &Cookie<'_>, keep: Option<&str>) -> bool {
-    cookie.domain() == Some("127.0.0.1")
-        && cookie.path() == Some("/")
-        && is_dsh_cookie_name(cookie.name())
-        && keep != Some(cookie.name())
+    dsh_cookie::is_stale(cookie.domain(), cookie.path(), cookie.name(), keep)
 }
 
 /// dsh hashes its random port into 30-day cookie names, but cookies ignore ports.
@@ -43,7 +31,7 @@ pub async fn prepare_dsh_cookies(
     window: WebviewWindow,
     keep_cookie_name: String,
 ) -> Result<(), String> {
-    if !is_dsh_cookie_name(&keep_cookie_name) {
+    if !dsh_cookie::is_name(&keep_cookie_name) {
         return Err("无效的 dsh 登录状态名称".to_string());
     }
     tauri::async_runtime::spawn_blocking(move || prune(&window, Some(&keep_cookie_name)))
@@ -58,7 +46,7 @@ mod tests {
 
     fn cookie(hash: char) -> Cookie<'static> {
         Cookie::build((
-            format!("{DSH_PREFIX}{}", hash.to_string().repeat(43)),
+            format!("{}{}", dsh_cookie::PREFIX, hash.to_string().repeat(43)),
             "synthetic",
         ))
         .domain("127.0.0.1")
@@ -90,22 +78,6 @@ mod tests {
                 .path("/")
                 .build();
             assert!(!is_stale_dsh_cookie(&unrelated, None));
-        }
-    }
-
-    #[test]
-    fn accepts_only_sha256_base64url_cookie_names() {
-        assert!(is_dsh_cookie_name(&format!(
-            "{DSH_PREFIX}{}",
-            "a-_0".repeat(10) + "ABC"
-        )));
-        for hash in [
-            "a".repeat(42),
-            "a".repeat(44),
-            "+".repeat(43),
-            "=".repeat(43),
-        ] {
-            assert!(!is_dsh_cookie_name(&format!("{DSH_PREFIX}{hash}")));
         }
     }
 }

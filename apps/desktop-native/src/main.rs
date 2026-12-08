@@ -7,6 +7,7 @@ mod assets;
 mod daemon_link;
 mod nav;
 mod palette;
+mod web;
 mod single_instance;
 mod theme;
 mod topbar;
@@ -80,7 +81,6 @@ fn main() {
 
     gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None)]);
         cx.bind_keys(app::key_bindings());
@@ -118,6 +118,9 @@ fn main() {
         cx.on_action(move |_: &Undo, cx| undo(EditCommand::Undo, cx));
         cx.on_action(move |_: &Redo, cx| redo(EditCommand::Redo, cx));
         cx.on_action(move |_: &Minimize, cx| minimize(EditCommand::Minimize, cx));
+        // 退出先让网页把没写完的编辑写完（同 Tauri 壳）。
+        let quitting = shell.clone();
+        cx.on_action(move |_: &Quit, cx| quitting.update(cx, |shell, cx| shell.quit(cx)));
         cx.activate(true);
 
         let Some(instance) = instance else { return };

@@ -90,7 +90,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const settings = location.pathname === "/settings" || isMemoryPath(location.pathname);
   const knowledge = location.pathname === "/knowledge";
   const deck = location.pathname === "/deck";
-  const overlayTitlebar = typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
+  const overlayTitlebar = !EMBEDDED && typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
   const chord = (key: string): string => `${modLabel(mod)}${mod === "meta" ? "" : "+"}${key}`;
 
