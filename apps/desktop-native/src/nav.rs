@@ -32,6 +32,11 @@ pub fn active_tab(path: &str) -> Option<usize> {
     TABS.iter().position(|tab| bare == tab.path)
 }
 
+/// 指挥台（原生绘制，不经过网页）。
+pub fn is_deck(path: &str) -> bool {
+    pathname(path) == "/deck"
+}
+
 /// 设置按钮高亮：设置页，以及移进设置的记忆（今日、话题册、历史）。
 pub fn settings_active(path: &str) -> bool {
     matches!(pathname(path), "/settings" | "/today" | "/topics" | "/topics/history")

@@ -67,6 +67,8 @@ enum ImageSource {
 pub enum TerminalEvent {
     /// 单独敲下的 `%`：打开 U-Brain 引用选择器（只在 `reference_enabled` 时）。
     ReferenceKey,
+    /// 用户调了字号（⌘= ⌘- ⌘0）；`None` 是恢复默认。指挥台据此同步其他标签和栏上的字号。
+    FontChanged(Option<f32>),
 }
 
 struct Texts {
@@ -143,6 +145,8 @@ pub struct TerminalView {
     appearance: Appearance,
     /// 用户调过字号（写回 ui-prefs）；None 表示跟随 tty7。
     font_override: Option<f32>,
+    /// tty7 设置的字号；用户没调过（`font_override` 为空）时用它。
+    base_font_size: f32,
     family: Option<String>,
     language: Language,
     danger: Rgb,
@@ -200,6 +204,7 @@ impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl TerminalView {
     pub fn new(target: Target, appearance: Appearance, font_override: Option<f32>, language: Language, cx: &mut Context<Self>) -> Self {
+        let base_font_size = appearance.font_size;
         let mut appearance = appearance;
         if let Some(size) = font_override {
             appearance.font_size = size;
@@ -208,6 +213,7 @@ impl TerminalView {
             target,
             appearance,
             font_override,
+            base_font_size,
             family: None,
             language,
             danger: Rgb { r: 0xf8, g: 0x71, b: 0x71 },
@@ -294,9 +300,26 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// 别的标签调了字号：跟着变，不再保存（调的那个已经存了）。`None` 回到 tty7 的字号。
+    pub fn set_font_override(&mut self, size: Option<f32>, cx: &mut Context<Self>) {
+        let target = size.unwrap_or(self.base_font_size);
+        if self.font_override == size && self.appearance.font_size == target {
+            return;
+        }
+        self.font_override = size;
+        self.appearance.font_size = target;
+        self.cell = None;
+        cx.notify();
+    }
+
+    pub fn font_size(&self) -> f32 {
+        self.appearance.font_size
+    }
+
     /// tty7 配置变了（会话列表接口的 appearance）：只重新排版，不重建连接。
     #[allow(dead_code)] // 原生指挥台（Task 6）切标签、换字体时用。
     pub fn set_appearance(&mut self, mut appearance: Appearance, cx: &mut Context<Self>) {
+        self.base_font_size = appearance.font_size;
         if let Some(size) = self.font_override {
             appearance.font_size = size;
         }
@@ -774,13 +797,10 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+    pub fn zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
         let size = delta.map(|delta| appearance::step_font_size(self.appearance.font_size, delta));
-        self.font_override = size;
-        if let Some(size) = size {
-            self.appearance.font_size = size;
-        }
-        self.cell = None;
+        self.set_font_override(size, cx);
+        cx.emit(TerminalEvent::FontChanged(size));
         let client = LoopbackClient::new(self.target.port, &self.target.token);
         cx.background_executor()
             .spawn(async move {

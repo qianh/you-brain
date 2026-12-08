@@ -17,6 +17,8 @@ use you_brain_desktop_core::{dsh_cookie, local_path};
 use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 
 use crate::daemon_link::LinkEvent;
+use crate::deck::Deck;
+use crate::drag::WindowDrag;
 use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
@@ -49,7 +51,6 @@ const FULL_POLL_UNTIL_QUOTA: Duration = Duration::from_secs(4);
 /// 用量条每个模型停留多久（网页 `QUOTA_ROTATE_MS`）。
 const QUOTA_ROTATE: Duration = Duration::from_secs(5);
 /// 按下后移动超过这么多才算拖窗口，免得手抖把点击吞掉。
-const DRAG_THRESHOLD: f32 = 3.0;
 
 /// 网页发给外壳的消息：路由变化（导航高亮跟着走）、指挥台选中的设备（TODO 分段显示设备名）。
 const PAGE_REPORT_SCRIPT: &str = r#"
@@ -147,8 +148,7 @@ pub struct Shell {
     device: Option<String>,
     refreshing: bool,
     /// 在顶栏空白处按下的位置，移动够远就开始拖窗口。
-    drag_from: Option<Point<Pixels>>,
-    control_pressed: bool,
+    drag: WindowDrag,
     problem: Option<String>,
     /// 网页还没建好、或焦点不在网页里时，快捷键落在这里。
     focus: FocusHandle,
@@ -159,6 +159,8 @@ pub struct Shell {
     quitting: bool,
     /// 开发用：设了 `U_BRAIN_NATIVE_TERMINAL` 时内容区直接显示这个会话的原生终端（原生指挥台做好前验收用）。
     dev_terminal: Option<Entity<TerminalView>>,
+    /// 原生指挥台：连上 daemon 后建好，路由在 `/deck` 时显示；主网页只承载别的页面，用到时才建。
+    deck: Option<Entity<Deck>>,
 }
 
 impl Shell {
@@ -251,8 +253,7 @@ impl Shell {
             quota_held: false,
             device: None,
             refreshing: false,
-            drag_from: None,
-            control_pressed: false,
+            drag: WindowDrag::default(),
             problem: None,
             focus,
             command_palette,
@@ -260,6 +261,7 @@ impl Shell {
             page_origin: Rc::new(RefCell::new(None)),
             quitting: false,
             dev_terminal: None,
+            deck: None,
         }
     }
 
@@ -277,8 +279,25 @@ impl Shell {
                 self.link = Link::Connected;
                 if moved {
                     match dev_terminal_target() {
-                        Some((pane, device)) => self.open_dev_terminal(pane, device, window, cx),
-                        None => self.load_page(window, cx),
+                        Some((pane, Some(device))) => self.open_dev_terminal(pane, Some(device), window, cx),
+                        target => {
+                            self.build_deck(window, cx);
+                            if nav::is_deck(&self.path) || self.webview.is_some() {
+                                // 主网页已建过（daemon 换了端口）时要换到新地址。
+                                if self.webview.is_some() {
+                                    self.load_page(window, cx);
+                                }
+                            } else {
+                                self.load_page(window, cx);
+                            }
+                            self.show_route(window, cx);
+                            // 开发入口：本机会话直接在原生指挥台的整屏终端里打开。
+                            if let (Some((pane, None)), Some(deck)) = (target, self.deck.clone()) {
+                                self.path = nav::HOME.to_string();
+                                self.show_route(window, cx);
+                                deck.update(cx, |deck, cx| deck.open_pane(pane, window, cx));
+                            }
+                        }
                     }
                     self.reload(true, cx).detach();
                 }
@@ -391,7 +410,12 @@ impl Shell {
                         eprintln!("u-brain-native: 网页路由 {path}");
                         changed = true;
                     }
+                    // 网页里点到指挥台（快捷栏、提醒深链）：换成原生指挥台。
+                    let to_deck = nav::is_deck(&path) && !nav::is_deck(&self.path);
                     self.path = path;
+                    if to_deck {
+                        self.show_route(window, cx);
+                    }
                 }
                 PageMessage::Device(device) => {
                     if device != self.device {
@@ -424,11 +448,43 @@ impl Shell {
     pub fn navigate(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path.to_string();
         self.last_by_tab.remember(path);
-        self.run_script(&spa_route_script(path), cx);
-        if let Some(webview) = &self.webview {
-            webview.focus_handle(cx).focus(window, cx);
+        if !nav::is_deck(path) || self.deck.is_none() {
+            if self.webview.is_none() && self.endpoint.is_some() && self.dev_terminal.is_none() {
+                self.load_page(window, cx);
+            } else {
+                self.run_script(&spa_route_script(path), cx);
+            }
         }
+        self.show_route(window, cx);
         cx.notify();
+    }
+
+    fn build_deck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
+        let (language, palette) = (self.language, self.palette());
+        let deck = cx.new(|cx| Deck::new(endpoint, language, palette, window, cx));
+        // 整屏终端开合要重画外壳（藏不藏顶栏）。
+        cx.observe(&deck, |_, _, cx| cx.notify()).detach();
+        self.deck = Some(deck);
+    }
+
+    /// 路由在指挥台：显示原生指挥台、藏起主网页；否则反过来。
+    fn show_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_deck = nav::is_deck(&self.path) && self.deck.is_some();
+        if let Some(deck) = &self.deck {
+            deck.update(cx, |deck, cx| deck.set_visible(on_deck, window, cx));
+        }
+        if let Some(webview) = &self.webview {
+            webview.update(cx, |webview, _| {
+                if webview.visible() == on_deck {
+                    if on_deck { webview.hide() } else { webview.show() }
+                }
+            });
+            if !on_deck {
+                webview.focus_handle(cx).focus(window, cx);
+            }
+        }
     }
 
     /// 快捷键：不管焦点在网页还是原生部分，都和点顶栏按钮一样。
@@ -682,6 +738,10 @@ impl Shell {
         }
         if let Some(config) = fetched.config {
             self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
+            if let Some(deck) = &self.deck {
+                let language = self.language;
+                deck.update(cx, |deck, cx| deck.set_language(language, cx));
+            }
             if let Some(terminal) = &self.dev_terminal {
                 let language = self.language;
                 terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
@@ -716,39 +776,20 @@ impl Shell {
     }
 
     pub fn press_on_control(&mut self) {
-        self.control_pressed = true;
+        self.drag.press_on_control();
     }
 
     /// 顶栏上按下：先经过的是控件（见 `topbar::control`）就不当拖动；双击按系统设置缩放或最小化。
     pub fn press_on_bar(&mut self, event: &MouseDownEvent, window: &mut Window) {
-        if std::mem::take(&mut self.control_pressed) {
-            return;
-        }
-        if event.click_count >= 2 {
-            self.drag_from = None;
-            window.titlebar_double_click();
-            return;
-        }
-        self.drag_from = Some(event.position);
+        self.drag.press(event, window);
     }
 
     pub fn release_bar(&mut self) {
-        self.drag_from = None;
-        self.control_pressed = false;
+        self.drag.release();
     }
 
     pub fn drag_bar(&mut self, event: &MouseMoveEvent, window: &mut Window) {
-        let Some(from) = self.drag_from else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.drag_from = None;
-            return;
-        }
-        let moved = event.position - from;
-        if moved.x.abs() + moved.y.abs() < px(DRAG_THRESHOLD) {
-            return;
-        }
-        self.drag_from = None;
-        window.start_window_move();
+        self.drag.moved(event, window);
     }
 
     fn sync_palette_colors(&mut self, cx: &mut Context<Self>) {
@@ -756,6 +797,9 @@ impl Shell {
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
+        if let Some(deck) = &self.deck {
+            deck.update(cx, |deck, cx| deck.set_palette(colors, cx));
+        }
         if let Some(terminal) = &self.dev_terminal {
             terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
         }
@@ -819,7 +863,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// 打开 dsh 页面前清掉旧端口的登录 Cookie（规则在 `desktop_core::dsh_cookie`）。
-fn prune_dsh_cookies(webview: &wry::WebView, keep: &str) -> Result<usize, String> {
+pub(crate) fn prune_dsh_cookies(webview: &wry::WebView, keep: &str) -> Result<usize, String> {
     let cookies = webview.cookies().map_err(|error| format!("读取 dsh 登录状态失败：{error}"))?;
     let mut removed = 0;
     for cookie in cookies {
@@ -875,12 +919,16 @@ impl Render for Shell {
         let bar = topbar::render(view, cx);
 
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
-        content = match (&self.dev_terminal, &self.webview) {
-            (Some(terminal), _) => content.child(terminal.clone()),
-            (None, Some(webview)) => content.child(webview.clone()),
-            (None, None) => content,
+        let deck = self.deck.as_ref().filter(|_| nav::is_deck(&self.path));
+        content = match (&self.dev_terminal, deck, &self.webview) {
+            (Some(terminal), _, _) => content.child(terminal.clone()),
+            (None, Some(deck), _) => content.child(deck.clone()),
+            (None, None, Some(webview)) => content.child(webview.clone()),
+            (None, None, None) => content,
         };
-        let message = self.problem.clone().or_else(|| if self.webview.is_none() { self.link_text() } else { None });
+        let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
+        let message =
+            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(
@@ -903,7 +951,7 @@ impl Render for Shell {
             .bg(rgba(palette.bg))
             .text_color(rgba(palette.text))
             .relative()
-            .child(bar)
+            .when(!screen, |root| root.child(bar))
             .child(content)
             .when(self.palette_open, |root| {
                 // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。

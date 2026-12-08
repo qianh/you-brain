@@ -1,0 +1,180 @@
+//! 指挥台用的小控件，尺寸和颜色照 `apps/web/src/styles/components/` 里的 button、toggle、chip。
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::assets;
+use crate::theme::Palette;
+
+pub fn color(value: u32) -> Rgba {
+    rgba(value)
+}
+
+/// 0xRRGGBBAA 换透明度。
+pub fn alpha(value: u32, alpha: u8) -> u32 {
+    (value & 0xffffff00) | alpha as u32
+}
+
+/// `#rrggbb` → 0xRRGGBBff；认不出返回 None。
+pub fn hex(value: &str) -> Option<u32> {
+    let digits = value.strip_prefix('#')?;
+    (digits.len() == 6).then(|| u32::from_str_radix(digits, 16).ok()).flatten().map(|rgb| (rgb << 8) | 0xff)
+}
+
+pub fn icon(name: &str, size: f32, tint: u32) -> Svg {
+    svg().path(assets::icon(name)).size(px(size)).flex_none().text_color(color(tint))
+}
+
+/// `.icon-btn`：28 见方（`small` 时 24），悬停换底色和字色。
+pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small: bool) -> Stateful<Div> {
+    let id = id.into();
+    let group: SharedString = format!("{id:?}").into();
+    let size = if small { 24.0 } else { 28.0 };
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(if small { 6.0 } else { 8.0 }))
+        .cursor_pointer()
+        .hover(|button| button.bg(color(palette.hover)))
+        .active(|button| button.bg(color(palette.pressed)))
+        .child(icon(name, 16.0, palette.text_2).group_hover(group, |icon| icon.text_color(color(palette.text))))
+}
+
+/// 列表行尾的小图标按钮（`.deck-tty7-rename` / `-delete` / `-group-new`）：平时 text-3，悬停换成 `hover_fg` 字色、`hover_bg` 底。
+pub fn tool_button(id: impl Into<ElementId>, name: &str, palette: Palette, hover_fg: u32, hover_bg: u32) -> Stateful<Div> {
+    let id = id.into();
+    let group: SharedString = format!("{id:?}").into();
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(move |button| button.bg(color(hover_bg)))
+        .child(icon(name, 14.0, palette.text_3).group_hover(group, move |icon| icon.text_color(color(hover_fg))))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    /// 默认按钮：`surface-2` 底。
+    Secondary,
+    /// `ghost` / `quiet`：透明底，悬停才有底色。
+    Ghost,
+    Primary,
+}
+
+/// `.button`：`small` 是 24 高（`.sm` / `.small`），否则 28 高。
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, variant: Variant, small: bool, palette: Palette) -> Stateful<Div> {
+    button_base(id, variant, small, palette).child(label.into())
+}
+
+fn button_base(id: impl Into<ElementId>, variant: Variant, small: bool, palette: Palette) -> Stateful<Div> {
+    let (bg, fg, hover) = match variant {
+        Variant::Secondary => (palette.surface_2, palette.text, palette.surface_3),
+        Variant::Ghost => (0x00000000, palette.text, palette.hover),
+        Variant::Primary => (palette.accent_solid, 0xffffffff, palette.accent_solid),
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .h(px(if small { 24.0 } else { 28.0 }))
+        .px(px(if small { 10.0 } else { 12.0 }))
+        .rounded(px(8.0))
+        .bg(color(bg))
+        .text_color(color(fg))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |button| button.bg(color(hover)))
+        .active(|button| button.bg(color(palette.pressed)))
+}
+
+/// 带图标的按钮（图标在文字左边，网页 `<Button icon=…>`）。
+pub fn button_with_icon(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    label: impl Into<SharedString>,
+    variant: Variant,
+    small: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let tint = if variant == Variant::Primary { 0xffffffff } else { palette.text };
+    let label: SharedString = label.into();
+    button_base(id, variant, small, palette).child(icon(icon_name, 14.0, tint)).child(label)
+}
+
+/// `.toggle` 缩到 0.8（`.deck-tty7-active .toggle`）：36×20 → 28.8×16。
+pub fn toggle(id: impl Into<ElementId>, on: bool, palette: Palette) -> Stateful<Div> {
+    let scale = 0.8;
+    let knob = div()
+        .absolute()
+        .top(px(2.0 * scale))
+        .left(px(if on { 18.0 } else { 2.0 } * scale))
+        .size(px(16.0 * scale))
+        .rounded_full()
+        .bg(color(palette.surface))
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.06),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]);
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(px(36.0 * scale))
+        .h(px(20.0 * scale))
+        .rounded_full()
+        .bg(color(if on { palette.accent_solid } else { palette.surface_3 }))
+        .cursor_pointer()
+        .child(knob)
+}
+
+/// `.chip`：20 高的小胶囊（agent 名）。
+pub fn chip(label: impl Into<SharedString>, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(20.0))
+        .px(px(7.0))
+        .border_1()
+        .border_color(color(palette.border))
+        .rounded(px(6.0))
+        .bg(color(palette.surface_2))
+        .text_color(color(palette.text_2))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alpha, hex};
+
+    #[test]
+    fn parses_group_colors() {
+        assert_eq!(hex("#e5534b"), Some(0xe5534bff));
+        assert_eq!(hex("e5534b"), None);
+        assert_eq!(hex("#fff"), None);
+        assert_eq!(alpha(0xe5534bff, 0x24), 0xe5534b24);
+    }
+}

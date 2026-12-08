@@ -5,6 +5,8 @@
 mod app;
 mod assets;
 mod daemon_link;
+mod deck;
+mod drag;
 mod nav;
 mod palette;
 mod web;

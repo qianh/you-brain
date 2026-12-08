@@ -58,6 +58,10 @@ pub struct Palette {
     pub success: u32,
     pub warn: u32,
     pub danger: u32,
+    pub danger_text: u32,
+    pub danger_soft: u32,
+    /// 开关打开时的底色（`--accent-solid`）。
+    pub accent_solid: u32,
     /// 分段控件选中项的底：浅色和多巴胺是白底加描边和浅阴影，深色是 `surface-3`（`segmented.css`）。
     pub raised: bool,
 }
@@ -81,6 +85,9 @@ pub fn palette(theme: Resolved) -> Palette {
             success: 0x16a34aff,
             warn: 0xd97706ff,
             danger: 0xdc2626ff,
+            danger_text: 0xb91c1cff,
+            danger_soft: 0xdc26261a,
+            accent_solid: 0x5046e5ff,
             raised: true,
         },
         Resolved::Dopamine => Palette {
@@ -100,6 +107,9 @@ pub fn palette(theme: Resolved) -> Palette {
             success: 0x1fb57aff,
             warn: 0xff9a1fff,
             danger: 0xf0505aff,
+            danger_text: 0xb8262fff,
+            danger_soft: 0xf0505a1f,
+            accent_solid: 0xcc2f69ff,
             raised: true,
         },
         Resolved::Dark => Palette {
@@ -119,6 +129,9 @@ pub fn palette(theme: Resolved) -> Palette {
             success: 0x4ade80ff,
             warn: 0xfbbf24ff,
             danger: 0xf87171ff,
+            danger_text: 0xf87171ff,
+            danger_soft: 0xf8717124,
+            accent_solid: 0x5b52eeff,
             raised: false,
         },
     }
