@@ -69,7 +69,7 @@ function capsuleText(kind: CapsuleKind, count: number, t: (key: MessageKey, vars
 
 export function Shell({ children }: { children: ReactNode }) {
   const { t, error, streamError, reload, loading, status, language, client } = useDaemon();
-  const { activeDevice } = useActiveDevice();
+  const { activeDevice, selectDevice } = useActiveDevice();
   const { cards: quotaCards, nowMs: quotaNow, reload: reloadQuota } = useQuota();
   const { push } = useToast();
   const { setChoice } = useTheme();
@@ -135,18 +135,26 @@ export function Shell({ children }: { children: ReactNode }) {
       if (typeof detail?.message !== "string") return;
       push({ message: detail.message, tone: detail.tone === "danger" ? "danger" : "success" });
     };
+    // 原生指挥台换了当前设备：TODO 跟着换（detail 为设备 ID，null 为本机）。
+    const onSelectDevice = (event: Event): void => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      selectDevice(typeof detail === "string" && detail !== "" ? detail : null);
+    };
     window.addEventListener("you-brain:set-theme", onSetTheme);
     window.addEventListener("you-brain:toast", onToast);
+    window.addEventListener("you-brain:select-device", onSelectDevice);
     return () => {
       document.documentElement.classList.remove("shell-embedded");
       window.removeEventListener("you-brain:set-theme", onSetTheme);
       window.removeEventListener("you-brain:toast", onToast);
+      window.removeEventListener("you-brain:select-device", onSelectDevice);
     };
-  }, [push, setChoice]);
+  }, [push, setChoice, selectDevice]);
   const activeDeviceName = activeDevice?.name ?? null;
+  const activeDeviceId = activeDevice?.id ?? null;
   useEffect(() => {
-    postToShell({ type: "device", name: activeDeviceName });
-  }, [activeDeviceName]);
+    postToShell({ type: "device", id: activeDeviceId, name: activeDeviceName });
+  }, [activeDeviceId, activeDeviceName]);
 
   // 常驻页面各自记住滚动位置：切回时回到原来的位置，第一次到某页才回顶部。
   const scrollMemory = useRef(new Map<string, number>());

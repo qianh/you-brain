@@ -4,13 +4,17 @@
 //! 偏好（当前页面、面板开合、排序、分组展开和颜色、只看活跃、字号）和网页用同一批 ui-prefs 键，两边互通。
 
 mod actions;
+mod endpoints;
 mod panel;
 mod screen;
 pub mod sessions;
+mod t3;
 pub mod tabs;
 mod ui;
 
 use std::collections::HashMap;
+
+use futures::channel::mpsc::UnboundedSender;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -45,6 +49,24 @@ mod keys {
     pub const ACTIVE_ONLY: &str = "you-brain.deck.tty7-active-only";
     pub const EXPANDED: &str = "you-brain.deck.tty7-expanded";
     pub const COLORS: &str = "you-brain.deck.tty7-group-colors";
+    pub const T3_ENDPOINTS: &str = "you-brain.deck.t3-endpoints";
+    pub const T3_ACTIVE: &str = "you-brain.deck.t3-active";
+    /// 全局当前设备（和 TODO 共用；网页存在自己的本地存储里，这里存 ui-prefs，切换时互相通知）。
+    pub const ACTIVE_DEVICE: &str = "you-brain.active-device";
+}
+
+/// 指挥台告诉外壳的事。
+pub enum DeckEvent {
+    /// 当前设备换了（None 为本机）：外壳更新 TODO 分段上的设备名，并让网页 TODO 跟着换。
+    Device { id: Option<String>, name: Option<String> },
+}
+
+/// 一台设备上整屏终端的标签和连接（切到别的设备时收起来，切回来接着用）。
+#[derive(Default)]
+struct DeviceTerminals {
+    tabs: Tabs,
+    recent: Vec<u32>,
+    terminals: HashMap<u32, (Entity<TerminalView>, Subscription)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,16 +133,10 @@ pub struct Texts {
     pub back: &'static str,
     pub reference: &'static str,
     pub t3_settings: &'static str,
-    pub t3_connecting: &'static str,
-    pub t3_failed: &'static str,
-    pub t3_hint: &'static str,
     pub retry: &'static str,
-    pub local: &'static str,
     pub dsh_starting: &'static str,
     pub dsh_starting_hint: &'static str,
     pub dsh_error: &'static str,
-    pub muse_pending: &'static str,
-    pub working: &'static str,
 }
 
 pub fn texts(language: Language) -> &'static Texts {
@@ -137,16 +153,10 @@ pub fn texts(language: Language) -> &'static Texts {
         back: "返回",
         reference: "@ 引用",
         t3_settings: "连接设置",
-        t3_connecting: "正在连接 T3 Code…",
-        t3_failed: "连不上 T3 Code。",
-        t3_hint: "确认 T3 Code 已经启动，或在连接设置里改地址。",
         retry: "重试",
-        local: "本机",
         dsh_starting: "正在启动 DSH…",
         dsh_starting_hint: "第一次启动要多等一会儿。",
         dsh_error: "DSH 打不开：",
-        muse_pending: "Muse 下一步接入原生指挥台，现在请在网页版里用。",
-        working: " 个会话运行中",
     };
     const EN: Texts = Texts {
         sessions: "Terminal sessions",
@@ -161,16 +171,10 @@ pub fn texts(language: Language) -> &'static Texts {
         back: "Back",
         reference: "@ Reference",
         t3_settings: "Connection settings",
-        t3_connecting: "Connecting to T3 Code…",
-        t3_failed: "Could not reach T3 Code.",
-        t3_hint: "Make sure T3 Code is running, or change the address in connection settings.",
         retry: "Retry",
-        local: "This Mac",
         dsh_starting: "Starting DSH…",
         dsh_starting_hint: "The first start takes a little longer.",
         dsh_error: "DSH could not open: ",
-        muse_pending: "Muse comes to the native deck next; use the web version for now.",
-        working: " sessions working",
     };
     match language {
         Language::Zh => &ZH,
@@ -192,6 +196,8 @@ impl Endpoint {
 
 pub struct Deck {
     endpoint: Endpoint,
+    /// 我们自己网页的源（Muse、远程桌面暂时嵌它的 `/deck-part`）。
+    web_origin: String,
     language: Language,
     palette: Palette,
     prefs: HashMap<String, String>,
@@ -219,8 +225,33 @@ pub struct Deck {
     font_override: Option<f32>,
     /// 整屏终端顶栏的「全部会话」下拉。
     menu_open: bool,
-    t3: Pane,
     dsh: Pane,
+    /// 手动添加的 T3 端点。
+    endpoints: Vec<endpoints::Endpoint>,
+    /// 同账号的其他设备（每 20 秒刷新）。
+    devices: Vec<endpoints::Device>,
+    /// 见过的设备，掉出列表时还能显示名字。
+    known_devices: HashMap<String, endpoints::Device>,
+    devices_loaded: bool,
+    /// 全局当前设备；None 为本机。
+    active_device: Option<String>,
+    /// 当前 T3 标签：`local`、端点 id 或 `device:<id>`。
+    t3_active: String,
+    t3_panes: HashMap<String, Pane>,
+    t3_recent: Vec<String>,
+    /// 打开了远程桌面的设备。
+    rd_open: Vec<String>,
+    /// 嵌入的网页：`muse`、`rd:<设备>`。
+    parts: HashMap<String, Entity<WebView>>,
+    part_sender: UnboundedSender<t3::PartMessage>,
+    settings: Option<t3::Settings>,
+    device_rename: Option<t3::DeviceRename>,
+    browser_opening: Option<String>,
+    toast: Option<t3::Toast>,
+    toast_sequence: u64,
+    /// 右侧会话和整屏终端当前对应的设备（`local` 或设备 id），其他设备的标签收在 `stash` 里。
+    sessions_key: String,
+    stash: HashMap<String, DeviceTerminals>,
     drag: WindowDrag,
     /// 指挥台自己的焦点：收起整屏终端后交给它，快捷键才找得到外壳。
     focus: FocusHandle,
@@ -239,7 +270,16 @@ pub struct Deck {
 }
 
 impl Deck {
-    pub fn new(endpoint: Endpoint, language: Language, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        endpoint: Endpoint,
+        web_origin: String,
+        language: Language,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (part_sender, part_receiver) = futures::channel::mpsc::unbounded();
+        t3::listen_parts(part_receiver, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(texts(language).filter));
         let subscription = cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -249,6 +289,7 @@ impl Deck {
         });
         let mut deck = Self {
             endpoint,
+            web_origin,
             language,
             palette,
             prefs: HashMap::new(),
@@ -270,8 +311,25 @@ impl Deck {
             terminals: HashMap::new(),
             font_override: None,
             menu_open: false,
-            t3: Pane::Idle,
             dsh: Pane::Idle,
+            endpoints: Vec::new(),
+            devices: Vec::new(),
+            known_devices: HashMap::new(),
+            devices_loaded: false,
+            active_device: None,
+            t3_active: endpoints::LOCAL_ID.to_string(),
+            t3_panes: HashMap::new(),
+            t3_recent: Vec::new(),
+            rd_open: Vec::new(),
+            parts: HashMap::new(),
+            part_sender,
+            settings: None,
+            device_rename: None,
+            browser_opening: None,
+            toast: None,
+            toast_sequence: 0,
+            sessions_key: endpoints::LOCAL_ID.to_string(),
+            stash: HashMap::new(),
             drag: WindowDrag::default(),
             focus: cx.focus_handle(),
             sequence: 0,
@@ -285,6 +343,7 @@ impl Deck {
         };
         deck.load_prefs(window, cx);
         deck.start_polling(window, cx);
+        deck.start_device_polling(window, cx);
         deck
     }
 
@@ -378,9 +437,13 @@ impl Deck {
                     }
                 };
                 this.apply_prefs(prefs);
-                this.ensure_page(window, cx);
-                this.sync_webviews(window, cx);
-                cx.notify();
+                if this.devices_loaded {
+                    this.resolve_startup_device(window, cx);
+                }
+                if let Some((id, name)) = this.current_device() {
+                    cx.emit(DeckEvent::Device { id, name });
+                }
+                this.after_t3_change(window, cx);
             });
         })
         .detach();
@@ -412,6 +475,7 @@ impl Deck {
         self.font_override = self
             .pref(terminal::appearance::FONT_SIZE_KEY)
             .and_then(|raw| raw.parse::<f32>().ok());
+        self.init_t3();
     }
 
     /// 设置里能关掉 DSH、Muse（记为 "0"）；T3 总是开着。
@@ -441,15 +505,16 @@ impl Deck {
                         this.reload_sessions(cx);
                     }
                     let shown = if this.screen_shown() { this.tabs.active } else { None };
-                    (terminal::extras::viewing_target(shown, window.is_window_active(), true), this.endpoint.clone())
+                    let device = this.session_device().map(str::to_string);
+                    (terminal::extras::viewing_target(shown, window.is_window_active(), true), this.endpoint.clone(), device)
                 });
-                let Ok((viewing, endpoint)) = state else { return };
+                let Ok((viewing, endpoint, device)) = state else { return };
                 if viewing.is_some() || last.is_some() {
                     last = viewing;
                     let client = endpoint.client();
                     let _ = cx
                         .background_executor()
-                        .spawn(async move { terminal::extras::report_viewing(&client, viewing, None) })
+                        .spawn(async move { terminal::extras::report_viewing(&client, viewing, device.as_deref()) })
                         .await;
                 }
             }
@@ -462,11 +527,13 @@ impl Deck {
         self.sequence += 1;
         let mine = self.sequence;
         let client = self.endpoint.client();
-        let read = cx.background_executor().spawn(async move { client.get_json("/api/deck/tty7/sessions") });
+        let path = self.device_path("/api/deck/tty7/sessions");
+        let key = self.sessions_key.clone();
+        let read = cx.background_executor().spawn(async move { client.get_json(&path) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
-                if mine != this.sequence {
+                if mine != this.sequence || key != this.sessions_key {
                     return;
                 }
                 match result {
@@ -514,6 +581,44 @@ impl Deck {
         self.view = Some(view);
     }
 
+    /// 会话相关接口带上当前设备（`?deviceId=`）。
+    fn device_path(&self, path: &str) -> String {
+        terminal::extras::with_device(path, self.session_device())
+    }
+
+    /// 右侧会话当前对应的远端设备；本机为 None。
+    fn session_device(&self) -> Option<&str> {
+        (self.sessions_key != endpoints::LOCAL_ID).then_some(self.sessions_key.as_str())
+    }
+
+    /// 停在别的设备上时，右侧会话和整屏终端换成那台设备的；原来的标签和连接收起来，切回来接着用。
+    fn sync_device_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.tty7_device().unwrap_or_else(|| endpoints::LOCAL_ID.to_string());
+        if key == self.sessions_key {
+            return;
+        }
+        for (terminal, _) in self.terminals.values() {
+            terminal.update(cx, |terminal, cx| terminal.set_active(false, window, cx));
+        }
+        let current = DeviceTerminals {
+            tabs: std::mem::take(&mut self.tabs),
+            recent: std::mem::take(&mut self.recent),
+            terminals: std::mem::take(&mut self.terminals),
+        };
+        let old = std::mem::replace(&mut self.sessions_key, key.clone());
+        self.stash.insert(old, current);
+        let next = self.stash.remove(&key).unwrap_or_default();
+        self.tabs = next.tabs;
+        self.recent = next.recent;
+        self.terminals = next.terminals;
+        self.view = None;
+        self.error = None;
+        self.renaming = None;
+        self.creating = None;
+        self.reload_sessions(cx);
+        self.sync_terminals(window, cx);
+    }
+
     pub(crate) fn session(&self, pane: u32) -> Option<&sessions::Session> {
         self.view.as_ref()?.sessions.iter().find(|session| session.pane == pane)
     }
@@ -549,7 +654,7 @@ impl Deck {
             port: self.endpoint.port,
             token: self.endpoint.token.clone(),
             pane,
-            device_id: None,
+            device_id: self.session_device().map(str::to_string),
         };
         let (font_override, language, danger) = (self.font_override, self.language, self.palette.danger);
         let terminal = cx.new(|cx| {
@@ -625,9 +730,7 @@ impl Deck {
         }
         self.page = page;
         self.save_pref(keys::VIEW, Some(page.id().to_string()), cx);
-        self.ensure_page(window, cx);
-        self.sync_webviews(window, cx);
-        cx.notify();
+        self.after_t3_change(window, cx);
     }
 
     fn toggle_panel(&mut self, cx: &mut Context<Self>) {
@@ -642,9 +745,10 @@ impl Deck {
             return;
         }
         match self.page {
-            Page::T3 if matches!(self.t3, Pane::Idle) => self.load_t3(window, cx),
+            Page::T3 => self.ensure_t3(window, cx),
             Page::Dsh if matches!(self.dsh, Pane::Idle) => self.load_dsh(true, window, cx),
-            _ => {}
+            Page::Dsh => {}
+            Page::Muse => self.ensure_part("muse", "part=muse", window, cx),
         }
     }
 
@@ -654,31 +758,6 @@ impl Deck {
             .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
             .unwrap_or(DEFAULT_T3_URL)
             .to_string()
-    }
-
-    /// 先问 daemon（`/api/deck/t3`）T3 起没起；起了就加载转发地址，转发里才有主题底色和 % 引用。
-    fn load_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.t3 = Pane::Checking;
-        let url = self.t3_url();
-        let client = self.endpoint.client();
-        let path = format!("/api/deck/t3?url={}", encode_query(&url));
-        let read = cx.background_executor().spawn(async move { client.get_json(&path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.t3 = match result.ok().as_ref().and_then(t3_frame_url) {
-                    Some(src) => match build_webview(&src, window, cx) {
-                        Ok(webview) => Pane::Ready { url: src, webview },
-                        Err(error) => Pane::Failed(error),
-                    },
-                    None => Pane::Failed(url),
-                };
-                this.sync_webviews(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     /// DSH：daemon 按需启动，启动中每秒问一次；就绪后清掉旧端口的登录 Cookie 再加载。
@@ -781,30 +860,27 @@ impl Deck {
     fn reload_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
             Page::T3 => {
-                if let Pane::Ready { webview, .. } = &self.t3 {
-                    let _ = webview.read(cx).raw().reload();
-                } else {
-                    self.load_t3(window, cx);
-                }
+                self.reload_t3(window, cx);
                 self.reload_sessions(cx);
             }
             Page::Dsh => self.load_dsh(true, window, cx),
-            Page::Muse => {}
+            Page::Muse => self.part_command("muse", "muse-reconnect", cx),
         }
     }
 
     /// 只有正在显示的那个页面的 webview 露出来；整屏终端、别的菜单都要藏起来（原生视图会盖在 GPUI 画面上）。
+    /// 弹框开着时网页视图也要藏起来，不然会盖住弹框。
     fn sync_webviews(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let base = self.visible && !self.screen_shown() && self.pending_delete.is_none();
-        for (page, pane) in [(Page::T3, &self.t3), (Page::Dsh, &self.dsh)] {
-            if let Some(webview) = pane.webview() {
-                let show = base && self.page == page;
-                webview.update(cx, |webview, _| {
-                    if webview.visible() != show {
-                        if show { webview.show() } else { webview.hide() }
-                    }
-                });
-            }
+        let dialog = self.pending_delete.is_some() || self.settings.is_some() || self.device_rename.is_some();
+        let base = self.visible && !self.screen_shown() && !dialog;
+        let shown = if base { self.shown_webview() } else { None };
+        for webview in self.all_webviews() {
+            let show = shown.as_ref() == Some(&webview);
+            webview.update(cx, |webview, _| {
+                if webview.visible() != show {
+                    if show { webview.show() } else { webview.hide() }
+                }
+            });
         }
     }
 
@@ -861,9 +937,24 @@ impl Deck {
         let mut actions = div().flex().flex_row().items_center().gap(px(8.0));
         if self.page == Page::T3 {
             actions = actions
-                .child(ui::button_with_icon("deck-t3-settings", "settings", texts.t3_settings, Variant::Ghost, true, palette))
+                .child(
+                    ui::button_with_icon("deck-t3-settings", "settings", texts.t3_settings, Variant::Ghost, true, palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                )
                 .child(
                     ui::icon_button("deck-reload", "refresh", palette, false)
+                        .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
+                );
+        } else if self.page == Page::Muse {
+            let t3_texts = self.t3_texts();
+            actions = actions
+                .child(
+                    ui::button_with_icon("deck-muse-settings", "settings", t3_texts.muse_settings, Variant::Ghost, true, palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.part_command("muse", "muse-settings", cx))),
+                )
+                .child(
+                    ui::icon_button("deck-reload", "refresh", palette, false)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t3_texts.muse_reconnect).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
                 );
         } else if self.page == Page::Dsh {
@@ -908,19 +999,11 @@ impl Deck {
     }
 
     /// 内容区没有页面时的提示（`.dsh-deck-state`）。
-    fn state(&self, lines: Vec<(String, u32, f32)>, retry: Option<Page>, cx: &mut Context<Self>) -> Div {
+    fn state(&self, lines: Vec<(String, u32, f32)>, _cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let mut column = div().flex_1().flex().flex_col().items_center().justify_center().gap(px(12.0)).text_color(color(palette.text_2));
         for (text, tint, size) in lines {
             column = column.child(div().max_w(px(640.0)).text_size(px(size)).text_color(color(tint)).child(text));
-        }
-        if let Some(page) = retry {
-            column = column.child(ui::button("deck-retry", self.texts().retry, Variant::Secondary, true, palette).on_click(
-                cx.listener(move |this, _, window, cx| match page {
-                    Page::T3 => this.load_t3(window, cx),
-                    _ => this.load_dsh(true, window, cx),
-                }),
-            ));
         }
         column
     }
@@ -930,56 +1013,16 @@ impl Deck {
         let texts = self.texts();
         let view = div().flex_1().min_h_0().flex().flex_col();
         match self.page {
-            Page::T3 => {
-                let tab = div()
-                    .id("deck-t3-local")
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(24.0))
-                    .px(px(10.0))
-                    .border_1()
-                    .border_color(color(palette.accent))
-                    .rounded(px(8.0))
-                    .bg(color(palette.accent_soft))
-                    .text_color(color(palette.accent))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui::icon("laptop", 14.0, palette.accent))
-                    .child(texts.local);
-                let bar = div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .min_h(px(28.0))
-                    .child(tab)
-                    .child(ui::icon_button("deck-t3-add", "plus", palette, false));
-                let body: AnyElement = match &self.t3 {
-                    Pane::Ready { webview, .. } => div().flex_1().min_h_0().child(webview.clone()).into_any_element(),
-                    Pane::Failed(url) => self
-                        .state(
-                            vec![
-                                (texts.t3_failed.to_string(), palette.danger, 13.0),
-                                (texts.t3_hint.to_string(), palette.text_3, 12.0),
-                                (url.clone(), palette.text_3, 12.0),
-                            ],
-                            Some(Page::T3),
-                            cx,
-                        )
-                        .into_any_element(),
-                    _ => self.state(vec![(texts.t3_connecting.to_string(), palette.text_2, 13.0)], None, cx).into_any_element(),
-                };
-                view.gap(px(8.0)).child(bar).child(body)
-            }
+            Page::T3 => view.gap(px(8.0)).child(self.t3_bar(cx)).child(self.t3_body(cx)),
             Page::Dsh => {
                 let body: AnyElement = match &self.dsh {
                     Pane::Ready { webview, .. } => div().flex_1().min_h_0().child(webview.clone()).into_any_element(),
                     Pane::Failed(error) => self
-                        .state(vec![(format!("{}{error}", texts.dsh_error), palette.danger, 13.0)], Some(Page::Dsh), cx)
+                        .state(vec![(format!("{}{error}", texts.dsh_error), palette.danger, 13.0)], cx)
+                        .child(
+                            ui::button("deck-retry", texts.retry, Variant::Secondary, true, palette)
+                                .on_click(cx.listener(|this, _, window, cx| this.load_dsh(true, window, cx))),
+                        )
                         .into_any_element(),
                     _ => self
                         .state(
@@ -987,23 +1030,35 @@ impl Deck {
                                 (texts.dsh_starting.to_string(), palette.text_2, 13.0),
                                 (texts.dsh_starting_hint.to_string(), palette.text_3, 12.0),
                             ],
-                            None,
                             cx,
                         )
                         .into_any_element(),
                 };
                 view.child(body)
             }
-            Page::Muse => view.child(self.state(vec![(texts.muse_pending.to_string(), palette.text_3, 13.0)], None, cx)),
+            Page::Muse => match self.parts.get("muse") {
+                Some(webview) => view.child(div().flex_1().min_h_0().child(webview.clone())),
+                None => view.child(self.state(vec![(texts.loading.to_string(), palette.text_3, 13.0)], cx)),
+            },
         }
     }
 }
 
+impl EventEmitter<DeckEvent> for Deck {}
+
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog = self.delete_dialog(cx);
+        let overlays: Vec<AnyElement> = [
+            self.delete_dialog(window, cx).map(IntoElement::into_any_element),
+            self.settings_dialog(window, cx).map(IntoElement::into_any_element),
+            self.device_rename_dialog(window, cx).map(IntoElement::into_any_element),
+            self.toast_view(window, cx).map(IntoElement::into_any_element),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if self.screen_shown() {
-            return self.screen(window, cx).track_focus(&self.focus).relative().children(dialog).into_any_element();
+            return self.screen(window, cx).track_focus(&self.focus).children(overlays).into_any_element();
         }
         let main = div()
             .flex_1()
@@ -1026,14 +1081,13 @@ impl Render for Deck {
             .px(px(20.0))
             .child(main)
             .when(self.panel_open, |row| row.child(self.panel(window, cx)))
-            .relative()
-            .children(dialog)
+            .children(overlays)
             .into_any_element()
     }
 }
 
 /// 建一个装外部页面的 webview：新窗口链接交给系统浏览器。
-fn build_webview(url: &str, window: &mut Window, cx: &mut App) -> Result<Entity<WebView>, String> {
+pub(super) fn build_webview(url: &str, window: &mut Window, cx: &mut App) -> Result<Entity<WebView>, String> {
     let builder = wry::WebViewBuilder::new()
         .with_url(url)
         .with_devtools(cfg!(debug_assertions))
@@ -1049,7 +1103,7 @@ fn build_webview(url: &str, window: &mut Window, cx: &mut App) -> Result<Entity<
 }
 
 /// `/api/deck/t3` 的响应里取 T3 要加载的地址：有转发地址就用转发（换成转发的源，保留 T3 地址的路径）。
-fn t3_frame_url(body: &Value) -> Option<String> {
+pub(super) fn t3_frame_url(body: &Value) -> Option<String> {
     if body.get("state")?.as_str()? != "ready" {
         return None;
     }
@@ -1074,7 +1128,7 @@ fn path_and_query(url: &str) -> &str {
 }
 
 /// 查询参数值的百分号编码（保留 RFC 3986 的非保留字符）。
-fn encode_query(value: &str) -> String {
+pub(super) fn encode_query(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {

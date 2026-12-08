@@ -34,6 +34,7 @@ const SearchPage = lazy(() => loadChunk(loadSearch).then((m) => ({ default: m.Se
 const StatusPage = lazy(() => loadChunk(loadStatus).then((m) => ({ default: m.StatusPage })));
 const SettingsPage = lazy(() => loadChunk(loadSettings).then((m) => ({ default: m.SettingsPage })));
 const DesignPage = lazy(() => loadChunk(() => import("./pages/design.js")).then((m) => ({ default: m.DesignPage })));
+const DeckPartPage = lazy(() => loadChunk(() => import("./pages/deck-part.js")).then((m) => ({ default: m.DeckPartPage })));
 const PanelPage = lazy(() => loadChunk(() => import("./pages/panel.js")).then((m) => ({ default: m.PanelPage })));
 const ReminderPopupPage = lazy(() =>
   loadChunk(() => import("./pages/reminder-popup.js")).then((m) => ({ default: m.ReminderPopupPage })),
@@ -83,6 +84,8 @@ function Frame() {
   const { loading, today, t } = useDaemon();
   const panel = location.pathname === "/panel";
   const reminderPopup = location.pathname === "/reminder-popup";
+  // 原生指挥台嵌入的单块网页（Muse、远程桌面），不带外壳。
+  const deckPart = location.pathname === "/deck-part";
   useEffect(() => {
     if (location.pathname === "/") navigate("/deck", "replace");
   }, [location.pathname, navigate]);
@@ -129,9 +132,9 @@ function Frame() {
   }, [location.pathname, t]);
 
   useEffect(() => {
-    if (panel || reminderPopup) return undefined;
+    if (panel || reminderPopup || deckPart) return undefined;
     return prefetchPages();
-  }, [panel, reminderPopup]);
+  }, [panel, reminderPopup, deckPart]);
 
   if (reminderPopup) return <Suspense fallback={null}><ReminderPopupPage /></Suspense>;
   if (loading && !today && !panel) {
@@ -143,6 +146,7 @@ function Frame() {
     );
   }
   if (panel) return <Suspense fallback={null}><PanelPage /></Suspense>;
+  if (deckPart) return <Suspense fallback={null}><DeckPartPage /></Suspense>;
 
   let page = <Missing />;
   if (location.pathname === "/" || location.pathname === "/deck") page = <KeepAlive active="/deck" />;

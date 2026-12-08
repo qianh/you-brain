@@ -124,9 +124,8 @@ impl Deck {
         }
         let client = self.endpoint.client();
         let pane = rename.pane;
-        let send = cx.background_executor().spawn(async move {
-            client.send_json("POST", "/api/deck/tty7/rename", &json!({ "pane": pane, "name": next }))
-        });
+        let path = self.device_path("/api/deck/tty7/rename");
+        let send = cx.background_executor().spawn(async move { client.send_json("POST", &path, &json!({ "pane": pane, "name": next })) });
         cx.spawn(async move |this, cx| {
             let result = send.await;
             let _ = this.update(cx, |this, cx| {
@@ -187,7 +186,8 @@ impl Deck {
         }
         self.busy = true;
         let client = self.endpoint.client();
-        let send = cx.background_executor().spawn(async move { client.send_json("POST", "/api/deck/tty7/delete", &json!({ "pane": pane })) });
+        let path = self.device_path("/api/deck/tty7/delete");
+        let send = cx.background_executor().spawn(async move { client.send_json("POST", &path, &json!({ "pane": pane })) });
         cx.spawn_in(window, async move |this, cx| {
             let result = send.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -209,8 +209,8 @@ impl Deck {
         cx.notify();
     }
 
-    /// 删除确认框（`ConfirmDialog`，危险色）。
-    pub(super) fn delete_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// 删除确认框（`ConfirmDialog`，危险色），盖住整个窗口。
+    pub(super) fn delete_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let pane = self.pending_delete?;
         let palette = self.palette;
         let name = self.session(pane).map(sessions::session_title).unwrap_or_else(|| format!("%{pane}"));
@@ -241,50 +241,21 @@ impl Deck {
             .when(self.busy, |button| button.opacity(0.6))
             .child(title)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)));
-        let dialog = div()
-            .id("delete-dialog")
-            .occlude()
-            .w(px(420.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(color(palette.border_strong))
-            .bg(color(palette.surface))
-            .shadow(vec![BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.2),
-                offset: point(px(0.0), px(12.0)),
-                blur_radius: px(32.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
-            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(palette.text)).child(title))
-            .child(div().text_size(px(12.0)).line_height(px(19.0)).text_color(color(palette.text_2)).child(body))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(ui::button("delete-cancel", cancel, Variant::Ghost, false, palette).on_click(
-                        cx.listener(|this, _, window, cx| this.cancel_delete(window, cx)),
-                    ))
-                    .child(confirm),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000052))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.cancel_delete(window, cx)))
-                .child(dialog),
-        )
+        let footer = div()
+            .child(ui::button("delete-cancel", cancel, Variant::Ghost, false, palette).on_click(
+                cx.listener(|this, _, window, cx| this.cancel_delete(window, cx)),
+            ))
+            .child(confirm);
+        let deck = cx.entity().downgrade();
+        Some(ui::modal(
+            "delete-dialog",
+            window,
+            palette,
+            ui::DialogParts { title: title.into(), description: Some(body.into()), body: None, footer, wide: false },
+            move |window, cx| {
+                let _ = deck.update(cx, |this, cx| this.cancel_delete(window, cx));
+            },
+        ))
     }
 
     // ---- 新建 ----
@@ -369,7 +340,8 @@ impl Deck {
         }
         let harness = form.harness.clone();
         let client = self.endpoint.client();
-        let send = cx.background_executor().spawn(async move { client.send_json("POST", "/api/deck/tty7/start", &body) });
+        let path = self.device_path("/api/deck/tty7/start");
+        let send = cx.background_executor().spawn(async move { client.send_json("POST", &path, &body) });
         cx.spawn_in(window, async move |this, cx| {
             let result = send.await;
             let _ = this.update_in(cx, |this, window, cx| {

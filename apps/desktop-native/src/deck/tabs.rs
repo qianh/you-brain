@@ -62,6 +62,13 @@ pub fn touch_recent(recent: &mut Vec<u32>, pane: u32, max: usize) {
     recent.truncate(max);
 }
 
+/// 同 [`touch_recent`]，用于 T3 端点 id。
+pub fn touch_recent_str(recent: &mut Vec<String>, id: &str, max: usize) {
+    recent.retain(|item| item != id);
+    recent.insert(0, id.to_string());
+    recent.truncate(max);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,7 +17,7 @@ use you_brain_desktop_core::{dsh_cookie, local_path};
 use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 
 use crate::daemon_link::LinkEvent;
-use crate::deck::Deck;
+use crate::deck::{Deck, DeckEvent};
 use crate::drag::WindowDrag;
 use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -94,7 +94,8 @@ enum Link {
 #[derive(Debug, PartialEq)]
 enum PageMessage {
     Route(String),
-    Device(Option<String>),
+    /// 网页的当前设备（id、显示名）；都为 None 是本机。
+    Device { id: Option<String>, name: Option<String> },
     /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
     Shortcut(Shortcut),
     /// 网页调用桌面壳命令（`window.__TAURI__.core.invoke`）。
@@ -146,6 +147,8 @@ pub struct Shell {
     quota_index: usize,
     quota_held: bool,
     device: Option<String>,
+    /// 主网页建好后第一次报设备时，以原生指挥台的为准推给它（网页按自己的本地存储起步）。
+    web_device_synced: bool,
     refreshing: bool,
     /// 在顶栏空白处按下的位置，移动够远就开始拖窗口。
     drag: WindowDrag,
@@ -252,6 +255,7 @@ impl Shell {
             quota_index: 0,
             quota_held: false,
             device: None,
+            web_device_synced: false,
             refreshing: false,
             drag: WindowDrag::default(),
             problem: None,
@@ -395,6 +399,7 @@ impl Shell {
                 let webview = cx.new(|_| webview);
                 webview.focus_handle(cx).focus(window, cx);
                 self.webview = Some(webview);
+                self.web_device_synced = false;
             }
             Err(error) => self.problem = Some(format!("网页视图创建失败：{error}")),
         }
@@ -417,12 +422,24 @@ impl Shell {
                         self.show_route(window, cx);
                     }
                 }
-                PageMessage::Device(device) => {
-                    if device != self.device {
-                        eprintln!("u-brain-native: 指挥台设备 {}", device.as_deref().unwrap_or("本机"));
+                PageMessage::Device { id, name } => {
+                    let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
+                    if !self.web_device_synced && deck_device.is_some() {
+                        // 网页刚起来，按它自己记的设备起步；以指挥台的为准推回去。
+                        self.web_device_synced = true;
+                        if let Some((deck_id, _)) = deck_device.filter(|(deck_id, _)| *deck_id != id) {
+                            self.run_script(&page_event("you-brain:select-device", &serde_json::json!(deck_id)), cx);
+                            continue;
+                        }
+                    } else if let Some(deck) = &self.deck {
+                        // TODO 页里换了设备：指挥台跟着换。
+                        deck.update(cx, |deck, cx| deck.follow_device(id.clone(), window, cx));
+                    }
+                    if name != self.device {
+                        eprintln!("u-brain-native: 当前设备 {}", name.as_deref().unwrap_or("本机"));
                         changed = true;
                     }
-                    self.device = device;
+                    self.device = name;
                 }
                 PageMessage::Shortcut(shortcut) => {
                     eprintln!("u-brain-native: 快捷键 {shortcut:?}（网页转来）");
@@ -463,9 +480,19 @@ impl Shell {
         let Some(endpoint) = &self.endpoint else { return };
         let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
         let (language, palette) = (self.language, self.palette());
-        let deck = cx.new(|cx| Deck::new(endpoint, language, palette, window, cx));
+        let origin = dev_web_origin().unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
+        let deck = cx.new(|cx| Deck::new(endpoint, origin, language, palette, window, cx));
         // 整屏终端开合要重画外壳（藏不藏顶栏）。
         cx.observe(&deck, |_, _, cx| cx.notify()).detach();
+        // 指挥台换了设备：TODO 分段上的设备名跟着变，网页 TODO 也换过去。
+        cx.subscribe(&deck, |this, _, event: &DeckEvent, cx| match event {
+            DeckEvent::Device { id, name } => {
+                this.device = name.clone();
+                this.run_script(&page_event("you-brain:select-device", &serde_json::json!(id)), cx);
+                cx.notify();
+            }
+        })
+        .detach();
         self.deck = Some(deck);
     }
 
@@ -641,13 +668,11 @@ impl Shell {
             Run::Theme(choice) => {
                 // 网页保存偏好（写回 daemon）并换自己的主题，外壳这边立刻跟上。
                 self.theme_choice = choice;
-                let value = match choice {
-                    ThemeChoice::System => "system",
-                    ThemeChoice::Light => "light",
-                    ThemeChoice::Dark => "dark",
-                    ThemeChoice::Dopamine => "dopamine",
-                };
+                let value = theme_value(choice);
                 self.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
+                if let Some(deck) = &self.deck {
+                    deck.update(cx, |deck, cx| deck.set_theme(value, cx));
+                }
                 cx.notify();
             }
             Run::Sync => self.sync(cx),
@@ -797,8 +822,12 @@ impl Shell {
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
+        let choice = theme_value(self.theme_choice);
         if let Some(deck) = &self.deck {
-            deck.update(cx, |deck, cx| deck.set_palette(colors, cx));
+            deck.update(cx, |deck, cx| {
+                deck.set_palette(colors, cx);
+                deck.set_theme(choice, cx);
+            });
         }
         if let Some(terminal) = &self.dev_terminal {
             terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
@@ -836,7 +865,16 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 }
 
 /// 给网页发一个带数据的事件（网页在 embedded 模式下监听）。
-fn page_event(name: &str, detail: &Value) -> String {
+fn theme_value(choice: ThemeChoice) -> &'static str {
+    match choice {
+        ThemeChoice::System => "system",
+        ThemeChoice::Light => "light",
+        ThemeChoice::Dark => "dark",
+        ThemeChoice::Dopamine => "dopamine",
+    }
+}
+
+pub(crate) fn page_event(name: &str, detail: &Value) -> String {
     format!("window.dispatchEvent(new CustomEvent({}, {{ detail: {} }}));", Value::from(name), detail)
 }
 
@@ -893,8 +931,8 @@ fn page_message(body: &str) -> Option<PageMessage> {
             Some(PageMessage::Shortcut(shortcut))
         }
         "device" => {
-            let name = value.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
-            Some(PageMessage::Device(name.map(str::to_string)))
+            let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+            Some(PageMessage::Device { id: text("id"), name: text("name") })
         }
         _ => None,
     }
@@ -987,9 +1025,12 @@ mod tests {
         assert_eq!(page_message(r#"{"type":"route","path":"/todos?x=1#a"}"#), Some(PageMessage::Route("/todos?x=1#a".into())));
         assert_eq!(page_message(r#"{"type":"route","path":"//evil.com"}"#), None);
         assert_eq!(page_message(r#"{"type":"route","path":"https://x"}"#), None);
-        assert_eq!(page_message(r#"{"type":"device","name":"我的 Mac"}"#), Some(PageMessage::Device(Some("我的 Mac".into()))));
-        assert_eq!(page_message(r#"{"type":"device","name":null}"#), Some(PageMessage::Device(None)));
-        assert_eq!(page_message(r#"{"type":"device","name":"  "}"#), Some(PageMessage::Device(None)));
+        assert_eq!(
+            page_message(r#"{"type":"device","id":"mac-b","name":"我的 Mac"}"#),
+            Some(PageMessage::Device { id: Some("mac-b".into()), name: Some("我的 Mac".into()) })
+        );
+        assert_eq!(page_message(r#"{"type":"device","id":null,"name":null}"#), Some(PageMessage::Device { id: None, name: None }));
+        assert_eq!(page_message(r#"{"type":"device","name":"  "}"#), Some(PageMessage::Device { id: None, name: None }));
         assert_eq!(page_message(r#"{"type":"other","path":"/todos"}"#), None);
         assert_eq!(page_message("not json"), None);
     }

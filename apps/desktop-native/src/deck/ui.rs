@@ -63,6 +63,102 @@ pub fn tool_button(id: impl Into<ElementId>, name: &str, palette: Palette, hover
         .child(icon(name, 14.0, palette.text_3).group_hover(group, move |icon| icon.text_color(color(hover_fg))))
 }
 
+/// 弹框的内容（`<Dialog>`）：标题、说明、正文、底部按钮。
+pub struct DialogParts {
+    pub title: SharedString,
+    pub description: Option<SharedString>,
+    pub body: Option<AnyElement>,
+    pub footer: Div,
+    /// `.dialog.lg`：560 宽，否则 440。
+    pub wide: bool,
+}
+
+/// 盖住整个窗口（含顶栏）的遮罩加居中弹框（`.scrim` + `.dialog`）。点遮罩调 `dismiss`。
+pub fn modal(
+    id: impl Into<ElementId>,
+    window: &Window,
+    palette: Palette,
+    parts: DialogParts,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let size = window.viewport_size();
+    let mut head = div().flex().flex_col().gap(px(8.0)).pt(px(20.0)).px(px(20.0)).child(
+        div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).line_height(px(19.0)).text_color(color(palette.text)).child(parts.title),
+    );
+    if let Some(description) = parts.description {
+        head = head.child(div().text_size(px(12.0)).line_height(px(18.6)).text_color(color(palette.text_2)).child(description));
+    }
+    let dialog = div()
+        .id(id)
+        .occlude()
+        .w(px(if parts.wide { 560.0 } else { 440.0 }).min(size.width - px(32.0)))
+        .max_h(size.height - px(48.0))
+        .flex()
+        .flex_col()
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(color(palette.border_strong))
+        .bg(color(palette.surface))
+        .text_color(color(palette.text))
+        .text_size(px(12.0))
+        .shadow(vec![BoxShadow {
+            color: color(palette.shadow_pop).into(),
+            offset: point(px(0.0), px(10.0)),
+            blur_radius: px(30.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(head)
+        .when_some(parts.body, |dialog, body| {
+            dialog.child(div().id("dialog-body").flex_shrink(1.0).min_h_0().overflow_y_scroll().py(px(16.0)).px(px(20.0)).child(body))
+        })
+        .child(parts.footer.flex().flex_row().justify_end().gap(px(8.0)).mt(px(8.0)).px(px(20.0)).pb(px(20.0)));
+    deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .occlude()
+                .w(size.width)
+                .h(size.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .bg(color(palette.scrim))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
+                .child(dialog),
+        ),
+    )
+    .with_priority(10)
+}
+
+/// `<Input label>` 的标签（`.field label`）。
+pub fn field_label(text: impl Into<SharedString>, palette: Palette) -> Div {
+    div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(color(palette.text_2)).child(text.into())
+}
+
+/// `.field-control` 外框：28 高、左右 12、surface-2 底，聚焦时描边换强调色、底换 surface。
+pub fn field(focused: bool, error: bool, palette: Palette) -> Div {
+    div()
+        .h(px(28.0))
+        .px(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if error {
+            color(palette.danger)
+        } else if focused {
+            color(palette.accent)
+        } else {
+            rgba(0x00000000)
+        })
+        .bg(color(if focused { palette.surface } else { palette.surface_2 }))
+        .text_size(px(12.0))
+        .text_color(color(palette.text))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
     /// 默认按钮：`surface-2` 底。

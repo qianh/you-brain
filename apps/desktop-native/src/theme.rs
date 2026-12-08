@@ -64,6 +64,10 @@ pub struct Palette {
     pub accent_solid: u32,
     /// 分段控件选中项的底：浅色和多巴胺是白底加描边和浅阴影，深色是 `surface-3`（`segmented.css`）。
     pub raised: bool,
+    /// 弹框背后的遮罩（`--scrim`）。
+    pub scrim: u32,
+    /// 弹框阴影的颜色（`--shadow-pop`）。
+    pub shadow_pop: u32,
 }
 
 pub fn palette(theme: Resolved) -> Palette {
@@ -89,6 +93,8 @@ pub fn palette(theme: Resolved) -> Palette {
             danger_soft: 0xdc26261a,
             accent_solid: 0x5046e5ff,
             raised: true,
+            scrim: 0x14141c61,
+            shadow_pop: 0x0000001f,
         },
         Resolved::Dopamine => Palette {
             bg: 0xfcefe4ff,
@@ -111,6 +117,8 @@ pub fn palette(theme: Resolved) -> Palette {
             danger_soft: 0xf0505a1f,
             accent_solid: 0xcc2f69ff,
             raised: true,
+            scrim: 0x2b1a3361,
+            shadow_pop: 0x6e285024,
         },
         Resolved::Dark => Palette {
             bg: 0x16161aff,
@@ -133,6 +141,8 @@ pub fn palette(theme: Resolved) -> Palette {
             danger_soft: 0xf8717124,
             accent_solid: 0x5b52eeff,
             raised: false,
+            scrim: 0x0000008c,
+            shadow_pop: 0x00000047,
         },
     }
 }
