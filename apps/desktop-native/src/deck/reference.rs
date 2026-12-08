@@ -5,6 +5,9 @@
 //!
 //! T3 的页面经 daemon 转发加载时带着注入脚本（`packages/core/src/deck/t3/inject.ts`），它只和父窗口
 //! 用 postMessage 说话；原生壳里 T3 是顶层页面，[`T3_HOST_SHIM`] 给它补一个「父窗口」，把消息转成 IPC。
+//!
+//! DSH 的两个插件（`sidecars/dsh-host/plugins`：引用预览里「打开实时终端」、跟随主题）同样只认父窗口，
+//! 由 [`DSH_HOST_SHIM`] 补上。
 
 use std::collections::HashSet;
 
@@ -58,6 +61,34 @@ impl T3Message {
     }
 }
 
+/// DSH 插件发来的消息（网页 `terminalReferenceMessage`、`isDshThemeRequest`）。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DshMessage {
+    Ready,
+    ThemeRequest,
+    Open { pane: u32, workspace_id: String, tab_id: String },
+}
+
+impl DshMessage {
+    fn parse(value: &Value) -> Option<Self> {
+        if value.get("type")?.as_str()? != "dsh-host" {
+            return None;
+        }
+        let message = value.get("message")?;
+        let text = |key: &str| message.get(key)?.as_str().filter(|text| !text.is_empty()).map(str::to_string);
+        match message.get("type")?.as_str()? {
+            "u-brain:terminal-reference:ready" => Some(Self::Ready),
+            "u-brain:theme:request" => Some(Self::ThemeRequest),
+            "u-brain:terminal-reference:open" => Some(Self::Open {
+                pane: u32::try_from(message.get("pane")?.as_u64()?).ok()?,
+                workspace_id: text("workspaceId")?,
+                tab_id: text("tabId")?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// 选择器网页发来的消息。
 pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
     match value.get("type")?.as_str()? {
@@ -97,30 +128,54 @@ pub(super) const T3_HOST_SHIM: &str = r#"(() => {
   };
 })();"#;
 
+/// DSH 页面里的假 `window.parent`。和 [`T3_HOST_SHIM`] 不同：引用插件回话时还要求
+/// `parent !== window` 且 `event.source === parent`，所以 `parent` 一直是假宿主，`source` 单独盖掉。
+const DSH_HOST_SHIM: &str = r#"(() => {
+  if (window.top !== window || !window.ipc || window.__uBrainHostSend) return;
+  var ipc = window.ipc;
+  var host = {
+    postMessage: function (message) {
+      try { ipc.postMessage(JSON.stringify({ type: "dsh-host", message: message })); } catch (error) {}
+    }
+  };
+  try {
+    Object.defineProperty(window, "parent", { configurable: true, get: function () { return host; } });
+  } catch (error) {
+    return;
+  }
+  window.__uBrainHostSend = function (data) {
+    var event = new MessageEvent("message", { data: data, origin: location.origin });
+    Object.defineProperty(event, "source", { get: function () { return host; } });
+    window.dispatchEvent(event);
+  };
+})();"#;
+
 /// 只认本机回环页面（T3 经 daemon 转发或直连本机）发来的消息。
 fn loopback(uri: &str) -> bool {
     ["http://127.0.0.1:", "http://localhost:", "http://127.0.0.1/", "http://localhost/"].iter().any(|prefix| uri.starts_with(prefix))
 }
 
-/// 装 T3 的 webview：带 [`T3_HOST_SHIM`]，注入脚本的消息记在这个标签名下交回指挥台。
-pub(super) fn build_t3_webview(
+/// 装了假父窗口的 webview：本机页面发给「父窗口」的消息按 `parse` 认出后交回指挥台。
+fn build_hosted_webview(
     url: &str,
-    tab: String,
+    shim: &'static str,
     sender: UnboundedSender<PartMessage>,
+    parse: impl Fn(&str, &Value) -> Option<PartMessage> + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<WebView>, String> {
     let builder = wry::WebViewBuilder::new()
         .with_url(url)
         .with_devtools(cfg!(debug_assertions))
-        .with_initialization_script_for_main_only(T3_HOST_SHIM, true)
+        .with_initialization_script_for_main_only(shim, true)
         .with_ipc_handler(move |request| {
-            if !loopback(&request.uri().to_string()) {
+            let uri = request.uri().to_string();
+            if !loopback(&uri) {
                 return;
             }
             let Ok(value) = serde_json::from_str::<Value>(request.body()) else { return };
-            if let Some(message) = T3Message::parse(&value) {
-                let _ = sender.unbounded_send(PartMessage::T3 { tab: tab.clone(), message });
+            if let Some(message) = parse(&uri, &value) {
+                let _ = sender.unbounded_send(message);
             }
         })
         .with_new_window_req_handler(|url, _| {
@@ -132,6 +187,29 @@ pub(super) fn build_t3_webview(
             wry::NewWindowResponse::Deny
         });
     WebView::build(builder, window, cx).map(|webview| cx.new(|_| webview)).map_err(|error| format!("网页视图创建失败：{error}"))
+}
+
+/// 装 T3 的 webview：带 [`T3_HOST_SHIM`]，注入脚本的消息记在这个标签名下。
+pub(super) fn build_t3_webview(
+    url: &str,
+    tab: String,
+    sender: UnboundedSender<PartMessage>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Entity<WebView>, String> {
+    let parse = move |_: &str, value: &Value| T3Message::parse(value).map(|message| PartMessage::T3 { tab: tab.clone(), message });
+    build_hosted_webview(url, T3_HOST_SHIM, sender, parse, window, cx)
+}
+
+/// 装 DSH 的 webview：带 [`DSH_HOST_SHIM`]；消息带上页面地址，处理时只认当前这个 DSH。
+pub(super) fn build_dsh_webview(
+    url: &str,
+    sender: UnboundedSender<PartMessage>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Entity<WebView>, String> {
+    let parse = |uri: &str, value: &Value| DshMessage::parse(value).map(|message| PartMessage::Dsh { uri: uri.to_string(), message });
+    build_hosted_webview(url, DSH_HOST_SHIM, sender, parse, window, cx)
 }
 
 /// 深链（网页 `/deck?…`）要做的事。
@@ -300,6 +378,7 @@ impl Deck {
                 self.open_local_pane(pane, window, cx);
             }
             PartMessage::T3 { tab, message } => self.handle_t3_message(tab, message, window, cx),
+            PartMessage::Dsh { uri, message } => self.handle_dsh_message(&uri, message, window, cx),
             PartMessage::RdBack(_) => {}
         }
     }
@@ -371,10 +450,15 @@ impl Deck {
         });
     }
 
-    /// T3 只认多巴胺（其余跟着系统）；`tab` 为 None 时推给所有已加载的 T3。
-    pub(super) fn push_t3_theme(&self, tab: Option<&str>, cx: &mut Context<Self>) {
+    /// 内嵌的 T3、DSH 只认多巴胺（其余跟着系统）。
+    fn theme_message(&self) -> Value {
         let theme = if self.theme_choice == "dopamine" { "dopamine" } else { "light" };
-        let data = json!({ "type": "u-brain:theme", "theme": theme });
+        json!({ "type": "u-brain:theme", "theme": theme })
+    }
+
+    /// `tab` 为 None 时推给所有已加载的 T3。
+    pub(super) fn push_t3_theme(&self, tab: Option<&str>, cx: &mut Context<Self>) {
+        let data = self.theme_message();
         let tabs: Vec<String> = match tab {
             Some(tab) => vec![tab.to_string()],
             None => self.t3_ready.iter().cloned().collect(),
@@ -382,6 +466,38 @@ impl Deck {
         for tab in tabs {
             self.send_to_t3(&tab, &data, cx);
         }
+    }
+
+    // ---- DSH 插件 ----
+
+    fn handle_dsh_message(&mut self, uri: &str, message: DshMessage, window: &mut Window, cx: &mut Context<Self>) {
+        // 旧 DSH 端口上的页面不能打开终端。
+        let current = matches!(&self.dsh, Pane::Ready { url, .. } if split_origin(url).map(|(origin, _)| origin) == split_origin(uri).map(|(origin, _)| origin));
+        if !current {
+            return;
+        }
+        match message {
+            DshMessage::Ready => self.send_to_dsh(&json!({ "type": "u-brain:terminal-reference:host" }), cx),
+            DshMessage::ThemeRequest => self.push_dsh_theme(cx),
+            DshMessage::Open { pane, workspace_id, tab_id } => {
+                if !self.panel_open {
+                    self.toggle_panel(cx);
+                }
+                self.open_session(pane, Some((workspace_id, tab_id)), window, cx);
+            }
+        }
+    }
+
+    fn send_to_dsh(&self, data: &Value, cx: &mut Context<Self>) {
+        let Some(webview) = self.dsh.webview() else { return };
+        let script = format!("window.__uBrainHostSend && window.__uBrainHostSend({data})");
+        webview.update(cx, |webview, _| {
+            let _ = webview.raw().evaluate_script(&script);
+        });
+    }
+
+    pub(super) fn push_dsh_theme(&self, cx: &mut Context<Self>) {
+        self.send_to_dsh(&self.theme_message(), cx);
     }
 
     // ---- 深链 ----
@@ -402,6 +518,11 @@ impl Deck {
 
     /// 打开本机某个会话的整屏终端：停在远端设备时先换回本机；会话已经不在时提示。
     pub(super) fn open_local_pane(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_session(pane, None, window, cx);
+    }
+
+    /// `expect` 是引用记下的工作区和标签：序号被别的会话顶用时当作已经不在（网页 `resolveOpenRequest`）。
+    fn open_session(&mut self, pane: u32, expect: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         if self.tty7_device().is_some() {
             let local = self.t3_tabs().remove(0);
             self.select_tab(local, window, cx);
@@ -412,7 +533,13 @@ impl Deck {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let view = result.ok().map(|body| sessions::parse_view(&body));
-                let live = view.as_ref().is_some_and(|view| view.available && view.sessions.iter().any(|session| session.pane == pane));
+                let live = view.as_ref().is_some_and(|view| {
+                    view.available
+                        && view.sessions.iter().any(|session| {
+                            session.pane == pane
+                                && expect.as_ref().is_none_or(|(workspace, tab)| session.workspace_id == *workspace && session.tab_id == *tab)
+                        })
+                });
                 if !live {
                     let text = this.t3_texts().reference_missing;
                     this.show_toast(text.to_string(), true, cx);
@@ -473,7 +600,7 @@ impl Deck {
 
 #[cfg(test)]
 mod tests {
-    use super::{Link, PartMessage, T3Message, parse_link, parse_ref_message, thread_src};
+    use super::{DshMessage, Link, PartMessage, T3Message, parse_link, parse_ref_message, thread_src};
     use crate::deck::Page;
     use serde_json::json;
 
@@ -523,5 +650,20 @@ mod tests {
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:t3-ref:open"}})), Some(T3Message::Open));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "x"}})), None);
         assert_eq!(T3Message::parse(&json!({"type": "rd-back"})), None);
+    }
+
+    #[test]
+    fn parses_dsh_plugin_messages() {
+        let host = |message| DshMessage::parse(&json!({"type": "dsh-host", "message": message}));
+        assert_eq!(host(json!({"type": "u-brain:terminal-reference:ready"})), Some(DshMessage::Ready));
+        assert_eq!(host(json!({"type": "u-brain:theme:request"})), Some(DshMessage::ThemeRequest));
+        assert_eq!(
+            host(json!({"type": "u-brain:terminal-reference:open", "pane": 7, "workspaceId": "w", "tabId": "t"})),
+            Some(DshMessage::Open { pane: 7, workspace_id: "w".to_string(), tab_id: "t".to_string() })
+        );
+        assert_eq!(host(json!({"type": "u-brain:terminal-reference:open", "pane": -1, "workspaceId": "w", "tabId": "t"})), None);
+        assert_eq!(host(json!({"type": "u-brain:terminal-reference:open", "pane": 7, "workspaceId": "", "tabId": "t"})), None);
+        // T3 的消息不会被当成 DSH 的。
+        assert_eq!(DshMessage::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:theme:request"}})), None);
     }
 }

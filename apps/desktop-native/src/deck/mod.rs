@@ -877,7 +877,7 @@ impl Deck {
             self.dsh = Pane::Ready { url, webview: webview.clone() };
             return;
         }
-        self.dsh = match build_webview(&url, window, cx) {
+        self.dsh = match reference::build_dsh_webview(&url, self.part_sender.clone(), window, cx) {
             Ok(webview) => {
                 if let Err(error) = crate::app::prune_dsh_cookies(webview.read(cx).raw(), &url) {
                     eprintln!("u-brain-native: {error}");
@@ -1140,22 +1140,6 @@ pub(crate) fn is_reference_shortcut(event: &KeyDownEvent) -> bool {
     let m = &event.keystroke.modifiers;
     let key = event.keystroke.key.as_str();
     m.platform && !m.control && !m.alt && (key == "@" || (key == "2" && m.shift))
-}
-
-/// 建一个装外部页面的 webview：新窗口链接交给系统浏览器。
-pub(super) fn build_webview(url: &str, window: &mut Window, cx: &mut App) -> Result<Entity<WebView>, String> {
-    let builder = wry::WebViewBuilder::new()
-        .with_url(url)
-        .with_devtools(cfg!(debug_assertions))
-        .with_new_window_req_handler(|url, _| {
-            if url.starts_with("http://") || url.starts_with("https://") {
-                if let Err(error) = std::process::Command::new("open").arg(&url).spawn() {
-                    eprintln!("u-brain-native: 用浏览器打开链接失败：{error}");
-                }
-            }
-            wry::NewWindowResponse::Deny
-        });
-    WebView::build(builder, window, cx).map(|webview| cx.new(|_| webview)).map_err(|error| format!("网页视图创建失败：{error}"))
 }
 
 /// `/api/deck/t3` 的响应里取 T3 要加载的地址：有转发地址就用转发（换成转发的源，保留 T3 地址的路径）。

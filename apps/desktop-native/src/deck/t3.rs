@@ -61,6 +61,8 @@ pub(super) enum PartMessage {
     RefOpenTerminal(u32),
     /// T3 注入脚本的消息（哪个标签的）。
     T3 { tab: String, message: super::reference::T3Message },
+    /// DSH 插件的消息（`uri` 是发消息的页面）。
+    Dsh { uri: String, message: super::reference::DshMessage },
 }
 
 pub(super) struct Settings {
@@ -640,6 +642,7 @@ impl Deck {
         }
         if changed {
             self.push_t3_theme(None, cx);
+            self.push_dsh_theme(cx);
         }
     }
 
