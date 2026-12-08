@@ -885,27 +885,27 @@ describe("subscription cli backends", () => {
     expect((absent as LlmRequestError).message).toBe("未找到 codex 命令行，请先安装并登录");
   });
 
-  test("prepareGrokHome copies auth read-only and leaves the source untouched", async () => {
+  test("prepareGrokHome isolates config only; grokIsolationEnv points auth at the real file", async () => {
     const root = await tempDir();
     const userHome = join(root, "user");
     await mkdir(join(userHome, ".grok"), { recursive: true });
     const source = join(userHome, ".grok", "auth.json");
     const body = '{"refresh":"not-a-real-token"}';
     await writeFile(source, body, { mode: 0o600 });
-    const before = statSync(source);
     const home = await prepareGrokHome(join(root, "scratch"), userHome);
-    const copy = join(home, "auth.json");
-    expect(statSync(copy).mode & 0o777).toBe(0o400);
-    expect(readFileSync(copy, "utf8")).toBe(body);
-    const after = statSync(source);
-    expect(after.mtimeMs).toBe(before.mtimeMs);
-    expect(after.size).toBe(before.size);
-    expect(readFileSync(source, "utf8")).toBe(body);
+    expect(existsSync(join(home, "auth.json"))).toBe(false);
     expect(readFileSync(join(home, "config.toml"), "utf8")).toContain("max_retries = 1");
 
-    const empty = await prepareGrokHome(join(root, "scratch-empty"), join(root, "empty-user"));
-    expect(existsSync(join(empty, "config.toml"))).toBe(true);
-    expect(existsSync(join(empty, "auth.json"))).toBe(false);
+    const { grokAuthPath, grokIsolationEnv } = await import("../../src/llm/cli/grok-isolation.js");
+    expect(grokAuthPath(userHome)).toBe(source);
+    expect(grokIsolationEnv(home, userHome)).toMatchObject({
+      GROK_HOME: home,
+      GROK_AUTH_PATH: source,
+    });
+
+    const emptyHome = await prepareGrokHome(join(root, "scratch-empty"), join(root, "empty-user"));
+    expect(existsSync(join(emptyHome, "config.toml"))).toBe(true);
+    expect(existsSync(join(emptyHome, "auth.json"))).toBe(false);
   });
 });
 

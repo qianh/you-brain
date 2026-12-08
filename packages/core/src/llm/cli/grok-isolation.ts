@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Tool ids and the names the model is shown. Either spelling removes the tool. */
@@ -54,8 +54,13 @@ export const GROK_UNSET_ENV = [
   "GROK_SANDBOX",
 ] as const;
 
-export function grokIsolationEnv(home: string): NodeJS.ProcessEnv {
-  return { ...COMPAT_OFF, GROK_HOME: home };
+export function grokAuthPath(userHome: string): string {
+  return join(userHome, ".grok", "auth.json");
+}
+
+/** Isolated GROK_HOME for config and permissions; auth stays on the real file via GROK_AUTH_PATH. */
+export function grokIsolationEnv(home: string, userHome: string): NodeJS.ProcessEnv {
+  return { ...COMPAT_OFF, GROK_HOME: home, GROK_AUTH_PATH: grokAuthPath(userHome) };
 }
 
 function configText(): string {
@@ -87,19 +92,12 @@ campaigns = false
 
 /**
  * A private grok home so the user's MCP servers, hooks, and always-approve
- * mode are not loaded. Auth is copied read-only; the source file is not written.
+ * mode are not loaded. OIDC tokens are read/written via GROK_AUTH_PATH on the
+ * real ~/.grok/auth.json so refreshes survive after the scratch dir is removed.
  */
-export async function prepareGrokHome(scratch: string, userHome: string): Promise<string> {
+export async function prepareGrokHome(scratch: string, _userHome: string): Promise<string> {
   const home = join(scratch, "grok-home");
   await mkdir(home, { recursive: true });
   await writeFile(join(home, "config.toml"), configText(), "utf8");
-  const source = join(userHome, ".grok", "auth.json");
-  const target = join(home, "auth.json");
-  try {
-    await copyFile(source, target);
-    await chmod(target, 0o400);
-  } catch {
-    // This home has no grok login. The CLI reports that on its own.
-  }
   return home;
 }

@@ -58,9 +58,10 @@ async function execute(
   let grokHome = "";
   const childEnv: NodeJS.ProcessEnv = { ...options.env };
   const unset: string[] = [];
+  const userHome = options.homeDir ?? homedir();
   if (driver.provider === "grok-cli") {
-    grokHome = await prepareGrokHome(scratch, options.homeDir ?? homedir());
-    Object.assign(childEnv, grokIsolationEnv(grokHome));
+    grokHome = await prepareGrokHome(scratch, userHome);
+    Object.assign(childEnv, grokIsolationEnv(grokHome, userHome));
     unset.push(...GROK_UNSET_ENV);
   }
   const ctx: CliBuildContext = {
@@ -159,9 +160,10 @@ async function executeStream(
   let grokHome = "";
   const childEnv: NodeJS.ProcessEnv = { ...options.env };
   const unset: string[] = [];
+  const userHome = options.homeDir ?? homedir();
   if (driver.provider === "grok-cli") {
-    grokHome = await prepareGrokHome(scratch, options.homeDir ?? homedir());
-    Object.assign(childEnv, grokIsolationEnv(grokHome));
+    grokHome = await prepareGrokHome(scratch, userHome);
+    Object.assign(childEnv, grokIsolationEnv(grokHome, userHome));
     unset.push(...GROK_UNSET_ENV);
   }
   const ctx: CliBuildContext = {
