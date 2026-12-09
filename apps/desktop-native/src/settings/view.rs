@@ -83,6 +83,7 @@ impl Settings {
                     this.maybe_load_gateway(cx);
                     this.drain_integ_clears(window, cx);
                     this.drain_portrait_clears(window, cx);
+                    this.sync_portrait_scroll(cx);
                     this.poll_pairing(cx);
                     if this.focus_pending {
                         this.focus_pending = false;
@@ -196,7 +197,7 @@ impl Settings {
         if self.on_account() {
             self.load_account(cx);
         }
-        if self.on_model() || self.section == Section::Capture {
+        if self.on_model() || self.section == Section::Capture || self.on_portrait() {
             self.load_extras(cx);
         }
         if self.on_integrations() && !self.integ.loaded {

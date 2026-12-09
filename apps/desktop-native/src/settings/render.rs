@@ -357,7 +357,7 @@ impl Render for Settings {
                     .pt(px(12.0))
                     .pb(px(12.0))
                     .child(self.page_title())
-                    .child(div().flex().flex_row().items_start().gap(px(24.0)).flex_1().min_h_0().child(self.nav(cx)).child(main.min_h_0()))
+                    .child(div().flex().flex_row().items_stretch().gap(px(24.0)).flex_1().min_h_0().child(div().flex_none().child(self.nav(cx))).child(main.min_h_0()))
                     .into_any_element()
             } else {
                 div()

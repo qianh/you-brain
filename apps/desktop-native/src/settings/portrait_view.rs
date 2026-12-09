@@ -59,6 +59,8 @@ pub(super) struct PortraitState {
     pub clear_form: bool,
     /// 切层后文档回到顶部。
     pub reset_scroll: bool,
+    /// 上次画目录高亮时文档顶部的块；滚动后和它不同就重画。
+    pub last_top: usize,
 }
 
 impl Settings {
@@ -108,6 +110,7 @@ impl Settings {
             side_scroll: ScrollHandle::new(),
             clear_form: false,
             reset_scroll: false,
+            last_top: 0,
         }
     }
 
@@ -141,6 +144,18 @@ impl Settings {
         if std::mem::take(&mut self.portrait.reset_scroll) {
             self.portrait.main_scroll.set_offset(point(px(0.0), px(0.0)));
             self.portrait.side_scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+    }
+
+    /// 文档滚动后目录高亮要跟着变；滚轮不会通知视图，由定时器发现后重画。
+    pub(super) fn sync_portrait_scroll(&mut self, cx: &mut Context<Self>) {
+        if !self.on_portrait() {
+            return;
+        }
+        let top = self.portrait.main_scroll.top_item();
+        if top != self.portrait.last_top {
+            self.portrait.last_top = top;
+            cx.notify();
         }
     }
 
@@ -293,7 +308,7 @@ impl Settings {
         }
         self.portrait.saving = true;
         let variant = self.current_variant();
-        let on = rules::correction_hint_on(self.model.status.as_ref().and_then(|status| status.pointer("/consolidation/enabled")).and_then(Value::as_bool) == Some(true) || self.consolidation_enabled_for_hint());
+        let on = rules::correction_hint_on(self.consolidation_on());
         let body = json!({ "variant": variant, "section": section.trim(), "text": text.trim() });
         self.call("POST", "/api/portrait/corrections", body, Duration::from_secs(30), cx, move |this, result, cx| {
             this.portrait.saving = false;
@@ -315,9 +330,9 @@ impl Settings {
         cx.notify();
     }
 
-    /// 每日沉淀开没开（草稿里的角色是最新的已保存值）。
-    fn consolidation_enabled_for_hint(&self) -> bool {
-        self.draft.saved_roles.as_ref().and_then(|roles| roles.pointer("/consolidation/enabled")).and_then(Value::as_bool) == Some(true)
+    /// 每日沉淀明确开着才算开（网页 `status?.consolidation.enabled === true`）。
+    fn consolidation_on(&self) -> bool {
+        self.model.status.as_ref().and_then(|status| status.pointer("/consolidation/enabled")).and_then(Value::as_bool) == Some(true)
     }
 
     // ---- 小零件 ----
@@ -516,7 +531,7 @@ impl Settings {
                     .when(!current, |row| row.hover(move |row| row.bg(color(p.hover)).text_color(color(p.text))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(index) = jump {
-                            this.portrait.main_scroll.scroll_to_item(index);
+                            this.portrait.main_scroll.scroll_to_top_of_item(index);
                             cx.notify();
                         }
                     }))
@@ -678,7 +693,7 @@ impl Settings {
         let state = &self.portrait;
         let variant = self.current_variant();
         let allows = rules::correction_allows_form(&variant);
-        let hint_on = self.consolidation_enabled_for_hint() || self.model.status.as_ref().and_then(|status| status.pointer("/consolidation/enabled")).and_then(Value::as_bool) == Some(true);
+        let hint_on = self.consolidation_on();
         let mut block = self.block_divider(false).child(div().mb(px(8.0)).child(self.kicker(self.text("correctionTitle")))).child(self.note(self.text(if hint_on { "correctionHintOn" } else { "correctionHintOff" })));
         if !allows {
             block = block.child(div().mt(px(8.0)).child(self.note(self.text("correctionFullOnly"))));

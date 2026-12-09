@@ -232,6 +232,10 @@ pub fn parse_iso_ms(text: &str) -> Option<i64> {
     Some(((days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset_secs) * 1000) + millis)
 }
 
+pub(crate) fn days_from_civil_pub(year: i64, month: i64, day: i64) -> i64 {
+    days_from_civil(year, month, day)
+}
+
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -253,16 +257,16 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-struct Zoned {
-    days: i64,
-    year: i64,
-    month: i64,
-    day: i64,
-    hour: i64,
-    minute: i64,
+pub(crate) struct Zoned {
+    pub(crate) days: i64,
+    pub(crate) year: i64,
+    pub(crate) month: i64,
+    pub(crate) day: i64,
+    pub(crate) hour: i64,
+    pub(crate) minute: i64,
 }
 
-fn zoned(ms: i64, offset_secs: i64) -> Zoned {
+pub(crate) fn zoned(ms: i64, offset_secs: i64) -> Zoned {
     let local = ms.div_euclid(1000) + offset_secs;
     let days = local.div_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
