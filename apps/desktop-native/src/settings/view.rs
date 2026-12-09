@@ -9,6 +9,8 @@ use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
 use super::account_view::{AccountState, Undo};
+use super::draft::DraftState;
+use super::model_view::ModelState;
 use super::logic::{self, Section};
 use super::t;
 use crate::deck::Endpoint;
@@ -58,6 +60,10 @@ pub struct Settings {
     toast_sequence: u64,
     pub(super) scroll: ScrollHandle,
     pub(super) account: AccountState,
+    pub(super) draft: DraftState,
+    pub(super) model: ModelState,
+    pub(super) focus: FocusHandle,
+    focus_pending: bool,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -67,12 +73,22 @@ impl Settings {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.tick(cx);
+                    this.sync_inputs(window, cx);
+                    this.maybe_load_gateway(cx);
+                    if this.focus_pending {
+                        this.focus_pending = false;
+                        this.focus.focus(window, cx);
+                    }
+                });
+                if alive.is_err() {
                     return;
                 }
             }
         })
         .detach();
+        let draft = Self::build_draft(window, cx);
         Self {
             endpoint,
             language,
@@ -90,6 +106,10 @@ impl Settings {
             toast_sequence: 0,
             scroll: ScrollHandle::new(),
             account: AccountState::default(),
+            draft,
+            model: ModelState::default(),
+            focus: cx.focus_handle(),
+            focus_pending: false,
         }
     }
 
@@ -101,6 +121,7 @@ impl Settings {
         }
         self.visible = visible;
         if visible {
+            self.focus_pending = true;
             self.last_load = None;
             self.tick(cx);
         }
@@ -162,6 +183,9 @@ impl Settings {
         if self.on_account() {
             self.load_account(cx);
         }
+        if self.on_model() {
+            self.load_model(cx);
+        }
         self.sequence += 1;
         let mine = self.sequence;
         let client = self.endpoint.client();
@@ -175,6 +199,7 @@ impl Settings {
                 this.loading = false;
                 match config {
                     Ok(config) => {
+                        this.adopt_saved(&config, None);
                         this.config = Some(config);
                         this.load_error = None;
                     }
@@ -291,7 +316,7 @@ impl Settings {
 
     pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if logic::is_native(section) {
-            self.set_section(section, cx);
+            // 分区由外壳在导航成功后设置（有没保存的改动时导航会被拦下确认）。
             cx.emit(SettingsEvent::Navigate(logic::section_href(section)));
         } else {
             let stored = self.prefs.get("you-brain.memory.tab").map(String::as_str);

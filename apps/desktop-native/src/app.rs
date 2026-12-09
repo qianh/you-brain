@@ -543,6 +543,13 @@ impl Shell {
 
     /// 在已加载的网页里切路由；还没连上 daemon 时先记下，连上后直接打开它。
     pub fn navigate(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // 设置页有没保存的改动：先问要不要放弃（确认后设置页会再发一次导航）。
+        if let Some(settings) = self.settings.clone() {
+            let from = self.path.clone();
+            if settings.update(cx, |settings, cx| settings.guard_leave(&from, path, cx)) {
+                return;
+            }
+        }
         if let Some(deck) = self.native_deck().filter(|_| nav::is_deck(path)).cloned() {
             self.path = nav::HOME.to_string();
             self.last_by_tab.remember(nav::HOME);

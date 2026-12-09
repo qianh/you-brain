@@ -11,7 +11,7 @@ use crate::todos::widgets::segmented;
 use crate::topbar::Language;
 
 const PAGE_PAD: f32 = 20.0;
-const NAV_WIDTH: f32 = 220.0;
+pub(super) const NAV_WIDTH: f32 = 220.0;
 
 pub(super) const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
 pub(super) const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
@@ -97,7 +97,7 @@ impl Settings {
     }
 
     /// `SettingRow`：左边标题加说明，右边控件；第二行起上面一条分隔线。
-    fn row(&self, first: bool, title: String, hint: Option<String>, control: impl IntoElement) -> Div {
+    pub(super) fn row(&self, first: bool, title: String, hint: Option<String>, control: impl IntoElement) -> Div {
         let p = self.palette;
         let mut text = div().flex().flex_col().gap(px(2.0)).min_w_0().flex_1().child(
             div().text_size(px(13.0)).line_height(px(18.2)).font_weight(FontWeight::MEDIUM).child(title),
@@ -305,12 +305,22 @@ impl Render for Settings {
         } else {
             main = main.child(match self.section {
                 Section::Account => self.account_section(window, cx),
+                Section::Model => self.model_section(window, cx),
                 _ => self.appearance(cx),
             });
         }
+        let dirty = Self::section_has_draft(self.section) && self.is_dirty(cx);
         div()
             .relative()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                // ⌘S 保存（网页 `settings.tsx`）。
+                if event.keystroke.modifiers.platform && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt && event.keystroke.key == "s" {
+                    this.save(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .bg(color(p.bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
@@ -321,7 +331,8 @@ impl Render for Settings {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .px(px(PAGE_PAD))
-                    .py(px(12.0))
+                    .pt(px(12.0))
+                    .pb(px(if dirty { 96.0 } else { 12.0 }))
                     .child(
                         div()
                             .flex()
@@ -339,6 +350,8 @@ impl Render for Settings {
                     ),
             )
             .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })
+            .children(if dirty { self.save_bar(window, cx) } else { None })
+            .children(self.discard_dialog(window, cx))
             .children(self.toast_view(window, cx))
     }
 }

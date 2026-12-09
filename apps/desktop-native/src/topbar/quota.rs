@@ -123,7 +123,7 @@ pub fn tone(used: f64) -> Tone {
 }
 
 /// 能勾选的模型：本机有的，加上 magpie 有数字的；认识的按固定顺序在前，其余按 id 排。
-fn options(quota: &Value) -> Vec<(String, String)> {
+pub fn options(quota: &Value) -> Vec<(String, String)> {
     let mut ids: HashSet<String> = HashSet::new();
     for agent in quota.get("local").and_then(Value::as_array).into_iter().flatten() {
         if let Some(agent) = agent.as_str() {

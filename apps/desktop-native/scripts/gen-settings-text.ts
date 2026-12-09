@@ -21,7 +21,14 @@ const COMMON =
   /^(devices|device[A-Z]|role[A-Z]|dispatchDevice|dispatchTrust|dispatchPolicySaveFailed|kind[A-Z]|platform[A-Z]|cap[A-Z]|login[A-Z]|switch[A-Z]|signOut|signIn|drive[A-Z]|account[A-Z]|notSignedIn|signedInAs|thisDevice|mainBadge|lastActive|emptyDevices|undo$)/u;
 const common = Object.keys(zh).filter((key) => COMMON.test(key));
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common])].sort();
+/** 模型分区（`model.tsx`）和保存条、离开确认用到的公共文案。 */
+const MODEL = [
+  "provider", "model", "baseUrl", "baseUrlHint", "apiKey", "apiKeyHint", "leaveBlank", "saved", "testConnection", "testOk", "testFailed", "testHint",
+  "invalidBase", "invalidLimit", "invalidTime", "providerGroupApi", "magpieModelHint", "magpieModelPlaceholder", "modelBlankHint", "settingsDirty", "settingsRevert", "settingsSave", "settingsSaved",
+  "settingsDiscardTitle", "settingsDiscardBody", "settingsDiscard", "settingsStay", "settingsLoadTitle", "settingsLoadBody",
+];
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

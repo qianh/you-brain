@@ -1,7 +1,11 @@
 import { DECK_RENDERER_KEY, parseDeckRenderer, setDeckRenderer } from "./deck-renderer.js";
 import { DECK_VIEW_ENABLED_KEYS, setDeckViewEnabled } from "./deck-view.js";
+import { prefs } from "./prefs.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
 import { TODOS_RENDERER_KEY, parseTodosRenderer, setTodosRenderer } from "./todos-renderer.js";
+
+/** 额度展示勾选（`pages/panel/use-quota-selection.ts` 的键）。 */
+const QUOTA_DISPLAY_KEY = "you-brain.quota-display";
 
 /**
  * 原生设置页改了偏好后同步给网页：走各偏好自己的 setter，内存副本和订阅它的页面一起更新。
@@ -23,6 +27,9 @@ export function applyShellPref(key: string, value: string): void {
       return;
     case DECK_VIEW_ENABLED_KEYS.muse:
       setDeckViewEnabled("muse", value !== "0");
+      return;
+    case QUOTA_DISPLAY_KEY:
+      prefs.setItem(key, value);
       return;
     default:
   }

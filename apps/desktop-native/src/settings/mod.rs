@@ -6,6 +6,8 @@
 
 pub mod account;
 mod account_view;
+mod draft;
+mod model_view;
 pub mod logic;
 mod render;
 pub mod text;
