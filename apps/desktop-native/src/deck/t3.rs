@@ -382,6 +382,11 @@ impl Deck {
             return;
         }
         self.devices = devices;
+        // 当前设备的名字这时才知道（启动时只记着编号）：告诉外壳更新顶栏上的设备名。
+        if let Some(id) = self.active_device.clone() {
+            let name = self.known_devices.get(&id).map(|device| device.name.clone()).unwrap_or_else(|| id.clone());
+            cx.emit(DeckEvent::Device { id: Some(id), name: Some(name) });
+        }
         // 启动时记着的设备已离线（或不在了）就回本机；运行中切过去后掉线不跳走。
         if first && self.prefs_loaded {
             self.resolve_startup_device(window, cx);

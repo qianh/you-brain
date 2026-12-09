@@ -122,6 +122,7 @@ pub fn select_popup<I: Clone + PartialEq + 'static>(
     palette: Palette,
     on_pick: impl Fn(I, &mut Window, &mut App) + Clone + 'static,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
+    priority: usize,
 ) -> impl IntoElement {
     let mut list = div().id(SharedString::from(format!("{id}-list"))).flex().flex_col().max_h(px(320.0)).overflow_y_scroll().p(px(6.0)).gap(px(1.0));
     for (index, (option, label)) in options.iter().enumerate() {
@@ -149,11 +150,10 @@ pub fn select_popup<I: Clone + PartialEq + 'static>(
         );
     }
     deferred(
-        anchored().snap_to_window_with_margin(px(8.0)).child(
+        anchored().offset(point(px(0.0), px(32.0))).snap_to_window_with_margin(px(8.0)).child(
             div()
                 .id(SharedString::from(format!("{id}-pop")))
                 .occlude()
-                .mt(px(32.0))
                 .min_w(px(160.0))
                 .rounded(px(12.0))
                 .border_1()
@@ -170,7 +170,7 @@ pub fn select_popup<I: Clone + PartialEq + 'static>(
                 .child(list),
         ),
     )
-    .with_priority(5)
+    .with_priority(priority)
 }
 
 /// 不能点时的按钮外观（`:disabled`）：淡一些，鼠标不变手形。

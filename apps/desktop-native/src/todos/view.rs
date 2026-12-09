@@ -4,9 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use std::sync::Arc;
 
+use super::editor::ProjectChoice;
 use super::logic;
 use super::model::{self, Action, Board, Status};
 use super::t;
@@ -21,6 +24,8 @@ const REMOTE_POLL: Duration = Duration::from_secs(10);
 const DEVICE_POLL: Duration = Duration::from_secs(10);
 /// 开始、重试、批准这类操作要建工作区、派发到 T3，比普通请求慢。
 const ACTION_WAIT: Duration = Duration::from_secs(120);
+/// 读远端设备的任务板要经中转，等得久一些。
+const REMOTE_READ_WAIT: Duration = Duration::from_secs(30);
 const TOAST_SHORT: Duration = Duration::from_secs(3);
 const TOAST_LONG: Duration = Duration::from_secs(6);
 
@@ -56,6 +61,46 @@ pub(super) struct Toast {
     sequence: u64,
 }
 
+/// 新选的附件（还没上传）。
+pub(super) struct NewImage {
+    pub id: u64,
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub preview: Option<Arc<gpui::Image>>,
+}
+
+/// 项目选择器的搜索框和高亮行。
+pub(super) struct Picker {
+    pub query: Entity<InputState>,
+    pub active: usize,
+    pub _subscription: Subscription,
+}
+
+/// 正在新建或编辑的 TODO（`task` 为 None 是新建）。
+pub(super) struct Editor {
+    pub task: Option<super::model::Task>,
+    pub title: Entity<InputState>,
+    pub description: Entity<TextareaState>,
+    pub choice: ProjectChoice,
+    pub priority: u8,
+    pub saved: Vec<super::model::Image>,
+    pub added: Vec<NewImage>,
+    pub error: Option<String>,
+    pub next_image: u64,
+    pub picker: Option<Picker>,
+    pub priority_open: bool,
+    pub primary_open: bool,
+    pub _subscriptions: Vec<Subscription>,
+}
+
+/// 已保存附件的预览图（从 daemon 下载）。
+pub(super) enum Preview {
+    Loading,
+    Ready(Arc<gpui::Image>),
+    Failed,
+}
+
 pub struct Todos {
     pub(super) endpoint: Endpoint,
     pub(super) language: Language,
@@ -71,6 +116,8 @@ pub struct Todos {
     /// 后发出的读取覆盖先发出的，操作开始时也加一，让旧响应作废。
     sequence: u64,
     last_load: Option<Instant>,
+    /// 正在读的那一次（慢的远端读取没回来前不再发新的）。
+    reading: Option<u64>,
     last_devices: Option<Instant>,
     pub(super) tab: Tab,
     pub(super) project: String,
@@ -82,6 +129,13 @@ pub struct Todos {
     pub(super) toast: Option<Toast>,
     toast_sequence: u64,
     pub(super) scroll: ScrollHandle,
+    pub(super) editor: Option<Editor>,
+    pub(super) review: Option<super::review_view::Reviewing>,
+    pub(super) meeting: Option<super::meeting_view::Meeting>,
+    pub(super) gallery: Option<super::gallery_view::Gallery>,
+    /// 导入成功后把列表切到「全部」（会议导入、钉钉确认入队）。
+    pub(super) reveal_all: bool,
+    pub(super) previews: HashMap<String, Preview>,
 }
 
 impl EventEmitter<TodosEvent> for Todos {}
@@ -101,6 +155,7 @@ impl Todos {
             busy: false,
             sequence: 0,
             last_load: None,
+            reading: None,
             last_devices: None,
             tab: Tab::Tasks,
             project: "all".to_string(),
@@ -112,6 +167,12 @@ impl Todos {
             toast: None,
             toast_sequence: 0,
             scroll: ScrollHandle::new(),
+            editor: None,
+            review: None,
+            meeting: None,
+            gallery: None,
+            reveal_all: false,
+            previews: HashMap::new(),
         };
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -158,9 +219,14 @@ impl Todos {
         }
         self.device = id;
         self.sequence += 1;
+        self.reading = None;
         self.project = "all".to_string();
         self.menu = None;
         self.confirm = None;
+        self.editor = None;
+        self.review = None;
+        self.meeting = None;
+        self.gallery = None;
         self.launching = None;
         self.expanded.clear();
         self.last_load = None;
@@ -223,7 +289,7 @@ impl Todos {
         }
         let now = Instant::now();
         let interval = if self.device.is_some() { REMOTE_POLL } else { LOCAL_POLL };
-        if self.last_load.is_none_or(|at| now.duration_since(at) >= interval) {
+        if self.reading.is_none() && self.last_load.is_none_or(|at| now.duration_since(at) >= interval) {
             self.last_load = Some(now);
             self.load(cx);
         }
@@ -231,6 +297,10 @@ impl Todos {
             self.last_devices = Some(now);
             self.load_devices(cx);
         }
+    }
+
+    pub(super) fn device_query_pub(&self) -> String {
+        self.device_query()
     }
 
     fn device_query(&self) -> String {
@@ -248,13 +318,18 @@ impl Todos {
         }
         self.sequence += 1;
         let mine = self.sequence;
+        self.reading = Some(mine);
         let key = self.device_key();
         let path = format!("/api/tasks{}", self.device_query());
         let client = self.endpoint.client();
-        let read = cx.background_executor().spawn(async move { client.get_json(&path) });
+        let wait = if self.device.is_some() { REMOTE_READ_WAIT } else { Duration::from_secs(4) };
+        let read = cx.background_executor().spawn(async move { client.get_json_within(&path, wait) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
+                if this.reading == Some(mine) {
+                    this.reading = None;
+                }
                 if mine != this.sequence {
                     return;
                 }
@@ -300,17 +375,29 @@ impl Todos {
 
     /// 执行一个任务操作，成功后用返回的任务板替换当前的。`open_thread`：成功后打开这个任务的 T3 会话。
     pub(super) fn act(&mut self, action: Action, success: Option<String>, open_thread: Option<String>, cx: &mut Context<Self>) {
+        let path = format!("/api/tasks/action{}", self.device_query());
+        let body = action.body();
+        self.mutate(move |client| client.send_json_within("POST", &path, &body, ACTION_WAIT), move |_| success, open_thread, cx);
+    }
+
+    /// 跑一个会改任务板的请求（返回新的任务板）；同一时间只跑一个。成功后关掉确认框和编辑器。
+    pub(super) fn mutate(
+        &mut self,
+        work: impl FnOnce(you_brain_desktop_core::client::LoopbackClient) -> Result<serde_json::Value, String> + Send + 'static,
+        success: impl FnOnce(&Board) -> Option<String> + Send + 'static,
+        open_thread: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.sequence += 1;
+        self.reading = None;
         let key = self.device_key();
         let device = self.device.clone();
-        let path = format!("/api/tasks/action{}", self.device_query());
-        let body = action.body();
         let client = self.endpoint.client();
-        let work = cx.background_executor().spawn(async move { client.send_json_within("POST", &path, &body, ACTION_WAIT) });
+        let work = cx.background_executor().spawn(async move { work(client) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -332,17 +419,49 @@ impl Todos {
                         this.boards.insert(key.clone(), board);
                         this.errors.remove(&key);
                         this.confirm = None;
-                        if let Some(text) = success {
+                        this.editor = None;
+                        this.review = None;
+                        if std::mem::take(&mut this.reveal_all) {
+                            this.tab = Tab::Tasks;
+                            this.project = "all".into();
+                            this.status = "all".into();
+                        }
+                        let text = success(this.boards.get(&key).expect("just inserted"));
+                        if let Some(text) = text {
                             this.show_toast(text, false, cx);
                         }
                     }
-                    Err(error) => this.show_toast(error, true, cx),
+                    Err(error) => {
+                        this.reveal_all = false;
+                        this.mutation_failed(error, cx);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// 请求失败：审阅对话框开着就把错误放在对话框里（并取消勾选的确认），否则弹提示。
+    fn mutation_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        match self.review.as_mut() {
+            Some(review) => {
+                review.error = Some(error);
+                review.ack = false;
+                // 多仓库批次失败后任务板可能已经变了，重新读一次。
+                if review.is_batch() {
+                    self.last_load = None;
+                    self.reading = None;
+                    self.tick(cx);
+                }
+            }
+            None => self.show_toast(error, true, cx),
+        }
+    }
+
+    pub(super) fn tasks_path(&self) -> String {
+        format!("/api/tasks{}", self.device_query())
     }
 
     pub(super) fn start_task(&mut self, id: String, cx: &mut Context<Self>) {

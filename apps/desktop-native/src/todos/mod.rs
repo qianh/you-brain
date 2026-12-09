@@ -2,12 +2,18 @@
 //! `model` 解析 `/api/tasks` 的数据，`logic` 是筛选、排序、统计等纯函数（对照 `tasks/logic.ts`），
 //! `text` 是生成的中英文文案。
 
-// 编辑、审阅等界面还没做，部分规则暂时只被测试用到。
+// 部分规则暂时只被测试用到。
 #![allow(dead_code)]
 
+pub mod editor;
+mod editor_view;
+mod gallery_view;
 pub mod logic;
+pub mod meeting;
+mod meeting_view;
 pub mod model;
 mod render;
+mod review_view;
 pub mod text;
 mod view;
 mod widgets;

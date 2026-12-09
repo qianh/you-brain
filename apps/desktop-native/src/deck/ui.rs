@@ -81,6 +81,19 @@ pub fn modal(
     parts: DialogParts,
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let width = if parts.wide { 560.0 } else { 440.0 };
+    modal_sized(id, window, palette, parts, width, dismiss)
+}
+
+/// 指定宽度的弹框（会议导入的 `.dialog` 宽 1000）。
+pub fn modal_sized(
+    id: impl Into<ElementId>,
+    window: &Window,
+    palette: Palette,
+    parts: DialogParts,
+    width: f32,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let size = window.viewport_size();
     let mut head = div().flex().flex_col().gap(px(8.0)).pt(px(20.0)).px(px(20.0)).child(
         div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).line_height(px(19.0)).text_color(color(palette.text)).child(parts.title),
@@ -91,7 +104,7 @@ pub fn modal(
     let dialog = div()
         .id(id)
         .occlude()
-        .w(px(if parts.wide { 560.0 } else { 440.0 }).min(size.width - px(32.0)))
+        .w(px(width).min(size.width - px(32.0)))
         .max_h(size.height - px(48.0))
         .flex()
         .flex_col()

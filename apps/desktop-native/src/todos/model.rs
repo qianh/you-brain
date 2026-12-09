@@ -158,6 +158,8 @@ pub struct Board {
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
     pub connection_error: Option<String>,
+    /// 钉钉听记收件箱（只有本机的任务板有）。
+    pub inbox: Option<super::meeting::Inbox>,
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -237,7 +239,73 @@ pub fn parse_board(body: &Value) -> Board {
         projects: items(body, "projects").filter_map(parse_project).collect(),
         tasks: items(body, "tasks").filter_map(parse_task).collect(),
         connection_error: text(body, "connectionError").filter(|error| !error.is_empty()),
+        inbox: body.get("dingtalkInbox").filter(|inbox| inbox.is_object()).map(super::meeting::parse_inbox),
     }
+}
+
+/// 一个仓库待合并的变更。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diff {
+    pub head_sha: String,
+    pub base_sha: String,
+    pub stat: String,
+    pub diff: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewRepo {
+    pub project_id: String,
+    pub name: String,
+    pub phase: Phase,
+    /// 没有变更的仓库没有差异。
+    pub diff: Option<Diff>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewBatch {
+    pub token: String,
+    pub repositories: Vec<ReviewRepo>,
+}
+
+/// `GET /api/tasks/review` 的响应：任务、主仓库的差异，多仓库任务还有每个仓库的。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Review {
+    pub task: Task,
+    pub diff: Diff,
+    pub batch: Option<ReviewBatch>,
+}
+
+fn parse_diff(value: &Value) -> Option<Diff> {
+    Some(Diff {
+        head_sha: text(value, "headSha")?,
+        base_sha: text(value, "baseSha").unwrap_or_default(),
+        stat: text(value, "stat").unwrap_or_default(),
+        diff: text(value, "diff").unwrap_or_default(),
+        truncated: value.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+pub fn parse_review(body: &Value) -> Option<Review> {
+    Some(Review {
+        task: parse_task(body.get("task")?)?,
+        diff: parse_diff(body)?,
+        batch: body.get("batch").filter(|batch| batch.is_object()).and_then(|batch| {
+            Some(ReviewBatch {
+                token: text(batch, "token")?,
+                repositories: items(batch, "repositories")
+                    .filter_map(|repo| {
+                        Some(ReviewRepo {
+                            project_id: text(repo, "projectId")?,
+                            name: text(repo, "name").unwrap_or_default(),
+                            phase: Phase::parse(repo.get("phase")?.as_str()?)?,
+                            diff: repo.get("diff").filter(|diff| diff.is_object()).and_then(parse_diff),
+                        })
+                    })
+                    .collect(),
+            })
+        }),
+    })
 }
 
 /// `POST /api/tasks/action` 的请求体（网页 `TaskActionInput`）。
@@ -250,6 +318,11 @@ pub enum Action {
     Approve { id: String, review_sha: String },
     ApproveBatch { id: String, review_token: String },
     Reject { id: String, feedback: String },
+    InboxSync,
+    InboxInstall,
+    InboxLogin,
+    InboxConfirm { task_uuid: String, ids: Vec<String> },
+    InboxIgnore { task_uuid: String, ids: Vec<String> },
 }
 
 impl Action {
@@ -262,6 +335,11 @@ impl Action {
             Self::Approve { id, review_sha } => json!({ "action": "approve", "id": id, "reviewSha": review_sha }),
             Self::ApproveBatch { id, review_token } => json!({ "action": "approveBatch", "id": id, "reviewToken": review_token }),
             Self::Reject { id, feedback } => json!({ "action": "reject", "id": id, "feedback": feedback }),
+            Self::InboxSync => json!({ "action": "dingtalk-sync" }),
+            Self::InboxInstall => json!({ "action": "dingtalk-install" }),
+            Self::InboxLogin => json!({ "action": "dingtalk-login" }),
+            Self::InboxConfirm { task_uuid, ids } => json!({ "action": "dingtalk-confirm", "taskUuid": task_uuid, "ids": ids }),
+            Self::InboxIgnore { task_uuid, ids } => json!({ "action": "dingtalk-ignore", "taskUuid": task_uuid, "ids": ids }),
         }
     }
 }
@@ -309,6 +387,28 @@ mod tests {
         assert_eq!(Action::ApproveBatch { id: "t".into(), review_token: "tok".into() }.body(), json!({ "action": "approveBatch", "id": "t", "reviewToken": "tok" }));
         assert_eq!(Action::Reject { id: "t".into(), feedback: "改".into() }.body(), json!({ "action": "reject", "id": "t", "feedback": "改" }));
         assert_eq!(Action::Start("t".into()).body(), json!({ "action": "start", "id": "t" }));
+    }
+
+    #[test]
+    fn parses_a_single_and_a_batch_review() {
+        let task = json!({ "id": "t1", "title": "改", "priority": 1, "status": "review" });
+        let single = parse_review(&json!({ "task": task, "headSha": "abc", "baseSha": "def", "stat": " a.rs | 2 +-", "diff": "+x\n-y\n", "truncated": true })).unwrap();
+        assert_eq!(single.diff, Diff { head_sha: "abc".into(), base_sha: "def".into(), stat: " a.rs | 2 +-".into(), diff: "+x\n-y\n".into(), truncated: true });
+        assert!(single.batch.is_none());
+        let batch = parse_review(&json!({
+            "task": task, "headSha": "h", "baseSha": "b", "stat": "", "diff": "", "truncated": false,
+            "batch": { "token": "tok", "repositories": [
+                { "projectId": "p1", "name": "api", "phase": "pending", "diff": { "headSha": "h1", "baseSha": "b1", "stat": "s", "diff": "d", "truncated": false } },
+                { "projectId": "p2", "name": "web", "phase": "pending", "diff": null },
+                { "projectId": "p3", "name": "bad", "phase": "nope", "diff": null }
+            ] }
+        }))
+        .unwrap();
+        let repos = batch.batch.unwrap();
+        assert_eq!(repos.token, "tok");
+        assert_eq!(repos.repositories.len(), 2);
+        assert!(repos.repositories[0].diff.is_some() && repos.repositories[1].diff.is_none());
+        assert!(parse_review(&json!({ "headSha": "h" })).is_none());
     }
 
     #[test]

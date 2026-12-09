@@ -131,6 +131,28 @@ impl LoopbackClient {
         serde_json::from_str(&body).map_err(|_| ClientError::BadBody)
     }
 
+    /// 同 `get_json`，但等待时间由调用方定：读远端设备的数据要经中转，比本机慢。
+    pub fn get_json_within(&self, path: &str, wait: Duration) -> Result<serde_json::Value, ClientError> {
+        let response = self
+            .agent
+            .get(&format!("{}{path}", self.base))
+            .timeout(wait)
+            .set("Authorization", &self.authorization())
+            .call()
+            .map_err(classify_transport)?;
+        let status = response.status();
+        if !(200..300).contains(&status) {
+            return Err(ClientError::Status(status));
+        }
+        let body = response.into_string().map_err(|_| ClientError::BadBody)?;
+        serde_json::from_str(&body).map_err(|_| ClientError::BadBody)
+    }
+
+    /// 读一个 JSON，失败时带上 daemon 给的错误说明（如钉钉读取失败的原因），可直接给用户看。
+    pub fn read_json(&self, path: &str, wait: Duration) -> Result<serde_json::Value, String> {
+        written(self.agent.get(&format!("{}{path}", self.base)).timeout(wait).set("Authorization", &self.authorization()).call())
+    }
+
     /// 写操作（`POST`/`PUT` 一个 JSON）。失败时带上 daemon 给的错误说明，可直接给用户看。
     pub fn send_json(&self, method: &str, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
         let response = self
@@ -152,6 +174,44 @@ impl LoopbackClient {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string());
         written(response)
+    }
+
+    /// 带附件的写操作：`task` 字段放 JSON，每个附件一个 `images` 字段（同网页 `taskMutationBody`）。
+    pub fn send_multipart(
+        &self,
+        method: &str,
+        path: &str,
+        task: &serde_json::Value,
+        files: &[Attachment],
+        wait: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let boundary = format!("----u-brain-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos()));
+        let body = multipart_body(&boundary, &task.to_string(), files);
+        let response = self
+            .agent
+            .request(method, &format!("{}{path}", self.base))
+            .timeout(wait)
+            .set("Authorization", &self.authorization())
+            .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+            .send_bytes(&body);
+        written(response)
+    }
+
+    /// 下载一段二进制（任务附件）。失败时给出可直接显示的说明。
+    pub fn get_bytes(&self, path: &str, wait: Duration) -> Result<Vec<u8>, String> {
+        let response = self
+            .agent
+            .get(&format!("{}{path}", self.base))
+            .timeout(wait)
+            .set("Authorization", &self.authorization())
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::Status(code, _) => ClientError::Status(code).to_string(),
+                ureq::Error::Transport(_) => ClientError::Unreachable.to_string(),
+            })?;
+        let mut bytes = Vec::new();
+        response.into_reader().take(64 * 1024 * 1024).read_to_end(&mut bytes).map_err(|_| ClientError::BadBody.to_string())?;
+        Ok(bytes)
     }
 
     /// 上传一段原始字节（如粘贴的图片），按 `content_type` 区分类型。远程设备可能慢，等 30 秒。
@@ -192,6 +252,31 @@ fn classify_transport(error: ureq::Error) -> ClientError {
     }
 }
 
+/// 上传的附件。
+pub struct Attachment {
+    pub name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// `multipart/form-data` 请求体：`task` 字段在前，附件按顺序跟在后面。
+pub fn multipart_body(boundary: &str, task_json: &str, files: &[Attachment]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"task\"\r\n\r\n{task_json}\r\n").as_bytes());
+    for file in files {
+        // 文件名里的引号和换行会破坏头部，换成下划线。
+        let name: String = file.name.chars().map(|character| if matches!(character, '"' | '\r' | '\n' | '\\') { '_' } else { character }).collect();
+        let mime: String = file.mime_type.chars().filter(|character| !character.is_control()).collect();
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(&file.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
 /// 写操作的结果：2xx 返回 JSON（空响应当 null）；daemon 拒绝时取它的 `error.message`。
 fn written(response: Result<ureq::Response, ureq::Error>) -> Result<serde_json::Value, String> {
     match response {
@@ -223,7 +308,18 @@ fn ui_pref_value(body: &serde_json::Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{error_message, ui_pref_value};
+    use super::{error_message, multipart_body, ui_pref_value, Attachment};
+
+    #[test]
+    fn multipart_body_has_the_task_field_then_each_file() {
+        let files = [Attachment { name: "a\"b.png".into(), mime_type: "image/png".into(), bytes: vec![1, 2, 3] }];
+        let body = multipart_body("B", "{\"title\":\"x\"}", &files);
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with("--B\r\nContent-Disposition: form-data; name=\"task\"\r\n\r\n{\"title\":\"x\"}\r\n--B\r\n"));
+        assert!(text.contains("name=\"images\"; filename=\"a_b.png\"\r\nContent-Type: image/png\r\n\r\n"));
+        assert!(body.ends_with(b"\x01\x02\x03\r\n--B--\r\n"));
+        assert_eq!(multipart_body("B", "{}", &[]), b"--B\r\nContent-Disposition: form-data; name=\"task\"\r\n\r\n{}\r\n--B--\r\n");
+    }
 
     #[test]
     fn reads_daemon_error_messages() {

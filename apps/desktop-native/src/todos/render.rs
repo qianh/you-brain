@@ -14,7 +14,7 @@ const MONO: &str = "Menlo";
 const PAGE_PAD: f32 = 20.0;
 
 /// 显示时区相对 UTC 的偏移（秒），取系统当前时区。
-fn local_offset(utc_secs: i64) -> i64 {
+pub(super) fn local_offset(utc_secs: i64) -> i64 {
     let time = utc_secs as libc::time_t;
     let mut parts = unsafe { std::mem::zeroed::<libc::tm>() };
     unsafe { libc::localtime_r(&time, &mut parts) };
@@ -58,6 +58,16 @@ impl Todos {
             }
         });
         let refresh = button_with_icon("todos-refresh", "refresh", self.text("reload"), Variant::Ghost, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let create = button_with_icon("todos-new", "plus", self.text("tasksNew"), Variant::Primary, false, p);
+        let pending = self.board().and_then(|board| board.inbox.as_ref()).map_or(0, |inbox| inbox.pending());
+        let import = self.device.is_none().then(|| {
+            let mut import = button_with_icon("todos-import", "file", self.text("tasksMeetingImport"), Variant::Secondary, false, p);
+            if pending > 0 {
+                import = import.child(div().min_w(px(18.0)).h(px(18.0)).px(px(5.0)).flex().items_center().justify_center().rounded_full().bg(color(p.accent)).text_color(color(0xffffffff)).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).child(pending.to_string()));
+            }
+            if self.busy { disabled(import) } else { import.on_click(cx.listener(|this, _, window, cx| this.open_meeting(window, cx))) }
+        });
+        let create = if self.can_write() { create.on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx))) } else { disabled(create) };
         div()
             .flex()
             .flex_row()
@@ -74,7 +84,7 @@ impl Todos {
                     .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title))
                     .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("tasksLead"))),
             )
-            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).child(switch).child(refresh))
+            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).child(switch).child(refresh).children(import).child(create))
     }
 
     fn device_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -262,6 +272,7 @@ impl Todos {
                         }
                     })
                 },
+                5,
             ));
         }
         wrapper
@@ -315,6 +326,7 @@ impl Todos {
             state = state.child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title));
             if tasks.is_empty() && self.can_write() {
                 state = state.child(div().max_w(px(480.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(self.text("tasksNoTasksHint")));
+                state = state.child(button("todos-empty-new", self.text("tasksNew"), Variant::Secondary, false, p).on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx))));
             }
             state
         } else {
@@ -448,6 +460,31 @@ impl Todos {
                 start.on_click(cx.listener(move |this, _, _, cx| this.start_task(id.clone(), cx)))
             } else {
                 disabled(start)
+            });
+        }
+        if !task.images.is_empty() {
+            let shown = task.clone();
+            actions = actions.child(
+                button(SharedString::from(format!("todos-images-{}", task.id)), self.text_with("tasksImages", &[("count", &task.images.len().to_string())]), Variant::Ghost, true, p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_gallery(&shown, cx))),
+            );
+        }
+        if task.status == Status::Queued {
+            let edit = button_with_icon(SharedString::from(format!("todos-edit-{}", task.id)), "pencil", self.text("tasksEdit"), Variant::Ghost, true, p);
+            let editing = task.clone();
+            actions = actions.child(if can_write {
+                edit.on_click(cx.listener(move |this, _, window, cx| this.open_editor(Some(editing.clone()), window, cx)))
+            } else {
+                disabled(edit)
+            });
+        }
+        if task.status == Status::Review {
+            let inspect = button(SharedString::from(format!("todos-inspect-{}", task.id)), self.text("tasksInspect"), Variant::Primary, true, p);
+            let reviewing = task.clone();
+            actions = actions.child(if can_write {
+                inspect.on_click(cx.listener(move |this, _, window, cx| this.open_review(reviewing.clone(), window, cx)))
+            } else {
+                disabled(inspect)
             });
         }
         if task.status == Status::Failed {
@@ -880,6 +917,10 @@ impl Render for Todos {
                     .py(px(12.0))
                     .child(page),
             )
+            .children(self.editor_dialog(window, cx))
+            .children(self.review_dialog(window, cx))
+            .children(self.meeting_dialog(window, cx))
+            .children(self.gallery_dialog(window, cx))
             .children(self.confirm_dialog(window, cx))
             .children(self.toast_view(window, cx))
     }
