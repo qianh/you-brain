@@ -14,7 +14,7 @@ const MONO: &str = "Menlo";
 const PAGE_PAD: f32 = 20.0;
 
 /// 显示时区相对 UTC 的偏移（秒），取系统当前时区。
-pub(super) fn local_offset(utc_secs: i64) -> i64 {
+pub(crate) fn local_offset(utc_secs: i64) -> i64 {
     let time = utc_secs as libc::time_t;
     let mut parts = unsafe { std::mem::zeroed::<libc::tm>() };
     unsafe { libc::localtime_r(&time, &mut parts) };

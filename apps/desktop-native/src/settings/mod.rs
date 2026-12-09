@@ -4,6 +4,8 @@
 // 草稿、保存、离开确认的规则先备好，后面的分区会用到。
 #![allow(dead_code)]
 
+pub mod account;
+mod account_view;
 pub mod logic;
 mod render;
 pub mod text;

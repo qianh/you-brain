@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
+use super::account_view::{AccountState, Undo};
 use super::logic::{self, Section};
 use super::t;
 use crate::deck::Endpoint;
@@ -34,6 +35,8 @@ pub(super) struct Toast {
     pub text: String,
     pub danger: bool,
     pub sequence: u64,
+    /// 提示条上的按钮（「撤销」）和点它做的事。
+    pub action: Option<(String, Undo)>,
 }
 
 pub struct Settings {
@@ -54,6 +57,7 @@ pub struct Settings {
     pub(super) toast: Option<Toast>,
     toast_sequence: u64,
     pub(super) scroll: ScrollHandle,
+    pub(super) account: AccountState,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -85,6 +89,7 @@ impl Settings {
             toast: None,
             toast_sequence: 0,
             scroll: ScrollHandle::new(),
+            account: AccountState::default(),
         }
     }
 
@@ -106,7 +111,9 @@ impl Settings {
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
+            self.close_account_popups();
             self.scroll.set_offset(point(px(0.0), px(0.0)));
+            self.last_load = None;
             cx.notify();
         }
     }
@@ -152,6 +159,9 @@ impl Settings {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        if self.on_account() {
+            self.load_account(cx);
+        }
         self.sequence += 1;
         let mine = self.sequence;
         let client = self.endpoint.client();
@@ -258,10 +268,14 @@ impl Settings {
     }
 
     pub(super) fn show_toast(&mut self, text: String, danger: bool, cx: &mut Context<Self>) {
+        self.show_toast_with(text, danger, None, cx);
+    }
+
+    pub(super) fn show_toast_with(&mut self, text: String, danger: bool, action: Option<(String, Undo)>, cx: &mut Context<Self>) {
         self.toast_sequence += 1;
         let sequence = self.toast_sequence;
-        self.toast = Some(Toast { text, danger, sequence });
-        let wait = if danger { TOAST_LONG } else { TOAST_SHORT };
+        let wait = if danger || action.is_some() { TOAST_LONG } else { TOAST_SHORT };
+        self.toast = Some(Toast { text, danger, sequence, action });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {

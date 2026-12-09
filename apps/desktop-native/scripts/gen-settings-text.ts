@@ -16,7 +16,12 @@ const EXTRA = [
   "memorySettingsHint", "accountDevicesHint", "modelHint", "captureMemoryHint", "portraitHint", "integrationsHint",
 ];
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA])].sort();
+/** 账号与设备分区用到的公共文案（网页 `account.tsx`、`devices.tsx`、`devices/*`）。 */
+const COMMON =
+  /^(devices|device[A-Z]|role[A-Z]|dispatchDevice|dispatchTrust|dispatchPolicySaveFailed|kind[A-Z]|platform[A-Z]|cap[A-Z]|login[A-Z]|switch[A-Z]|signOut|signIn|drive[A-Z]|account[A-Z]|notSignedIn|signedInAs|thisDevice|mainBadge|lastActive|emptyDevices|undo$)/u;
+const common = Object.keys(zh).filter((key) => COMMON.test(key));
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

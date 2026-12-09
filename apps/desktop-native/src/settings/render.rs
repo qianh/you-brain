@@ -72,7 +72,7 @@ impl Settings {
                     .px(px(12.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(color(if selected { p.text } else { p.text_2 }))
                     .when(selected, |item| item.bg(color(p.accent_soft)))
@@ -93,7 +93,7 @@ impl Settings {
             .gap(px(2.0))
             .min_w_0()
             .child(div().text_size(px(14.0)).line_height(px(18.9)).font_weight(FontWeight::SEMIBOLD).child(self.text(section.label_key())))
-            .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text(section.hint_key())))
+            .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(self.text(section.hint_key())))
     }
 
     /// `SettingRow`：左边标题加说明，右边控件；第二行起上面一条分隔线。
@@ -103,7 +103,7 @@ impl Settings {
             div().text_size(px(13.0)).line_height(px(18.2)).font_weight(FontWeight::MEDIUM).child(title),
         );
         if let Some(hint) = hint {
-            text = text.child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(hint));
+            text = text.child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(hint));
         }
         div()
             .flex()
@@ -165,7 +165,7 @@ impl Settings {
             );
         }
         let theme_card = card(p).child(self.block_label("themeLabel")).child(themes).child(
-            div().px(px(16.0)).pb(px(12.0)).text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_3)).child(self.text("themeHint")),
+            div().px(px(16.0)).pb(px(12.0)).text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(self.text("themeHint")),
         );
 
         let language_card = card(p).child(self.row(
@@ -269,6 +269,25 @@ impl Settings {
             .cursor_pointer()
             .child(div().size(px(6.0)).rounded_full().flex_none().bg(color(if toast.danger { p.danger } else { p.success })))
             .child(toast.text.clone())
+            .children(toast.action.as_ref().map(|(label, undo)| {
+                let undo = undo.clone();
+                div()
+                    .id("settings-toast-action")
+                    .flex_none()
+                    .px(px(8.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .text_color(color(p.accent))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(move |button| button.bg(color(p.accent_soft)))
+                    .child(label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toast = None;
+                        this.run_undo(undo.clone(), cx);
+                    }))
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toast = None;
                 cx.notify();
@@ -284,7 +303,10 @@ impl Render for Settings {
         if self.config.is_none() && self.load_error.is_some() {
             main = main.child(div().text_size(px(12.0)).text_color(color(p.danger_text)).child(format!("{}：{}", self.text("fieldError"), self.load_error.clone().unwrap_or_default())));
         } else {
-            main = main.child(self.appearance(cx));
+            main = main.child(match self.section {
+                Section::Account => self.account_section(window, cx),
+                _ => self.appearance(cx),
+            });
         }
         div()
             .relative()
@@ -316,6 +338,7 @@ impl Render for Settings {
                             .child(div().flex().flex_row().items_start().gap(px(24.0)).child(self.nav(cx)).child(main)),
                     ),
             )
+            .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })
             .children(self.toast_view(window, cx))
     }
 }

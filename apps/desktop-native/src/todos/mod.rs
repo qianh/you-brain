@@ -19,6 +19,7 @@ mod view;
 pub(crate) mod widgets;
 
 pub use view::{Todos, TodosEvent};
+pub(crate) use render::local_offset;
 
 use crate::topbar::Language;
 
