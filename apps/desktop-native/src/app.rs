@@ -27,6 +27,7 @@ use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide:
 use crate::terminal::{self, TerminalView};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::today::{Today, TodayEvent};
+use crate::search::SearchPage;
 use crate::status::{StatusEvent, StatusPage};
 use crate::topics::{Topics, TopicsEvent};
 use crate::todos::{Todos, TodosEvent};
@@ -130,6 +131,7 @@ enum PageMessage {
     /// 话题页改由原生画（true）或网页画（false）。
     TopicsRenderer(bool),
     StatusRenderer(bool),
+    SearchRenderer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +219,9 @@ pub struct Shell {
     /// 原生状态页：路由在 `/status` 且设置里选了原生时显示。
     status_page: Option<Entity<StatusPage>>,
     status_native: bool,
+    /// 原生搜索页：路由在 `/search` 且设置里选了原生时显示。
+    search_page: Option<Entity<SearchPage>>,
+    search_native: bool,
 }
 
 impl Shell {
@@ -336,6 +341,8 @@ impl Shell {
             topics_native: dev_topics(),
             status_page: None,
             status_native: dev_status(),
+            search_page: None,
+            search_native: dev_search(),
         }
     }
 
@@ -361,7 +368,8 @@ impl Shell {
                             self.build_today(window, cx);
                             self.build_topics(window, cx);
                             self.build_status(window, cx);
-                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || (nav::is_topics(&self.path) && self.topics_native) || (nav::is_status(&self.path) && self.status_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
+                            self.build_search(window, cx);
+                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || (nav::is_topics(&self.path) && self.topics_native) || (nav::is_status(&self.path) && self.status_native) || (nav::is_search(&self.path) && self.search_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
                                 // 主网页已建过（daemon 换了端口）时要换到新地址。
                                 if self.webview.is_some() {
                                     self.load_page(window, cx);
@@ -508,7 +516,7 @@ impl Shell {
                         }
                         continue;
                     }
-                    if self.native_todos().is_some() && nav::is_todos(&path) || self.native_today().is_some() && nav::is_today(&path) || self.native_topics().is_some() && nav::is_topics(&path) || self.native_status().is_some() && nav::is_status(&path) || self.native_settings_route(&path) {
+                    if self.native_todos().is_some() && nav::is_todos(&path) || self.native_today().is_some() && nav::is_today(&path) || self.native_topics().is_some() && nav::is_topics(&path) || self.native_status().is_some() && nav::is_status(&path) || self.native_search().is_some() && nav::is_search(&path) || self.native_settings_route(&path) {
                         self.path = path.clone();
                         self.last_by_tab.remember(&path);
                         self.show_route(window, cx);
@@ -528,6 +536,7 @@ impl Shell {
                 PageMessage::TodayRenderer(native) => self.set_today_native(native, window, cx),
                 PageMessage::TopicsRenderer(native) => self.set_topics_native(native, window, cx),
                 PageMessage::StatusRenderer(native) => self.set_status_native(native, window, cx),
+                PageMessage::SearchRenderer(native) => self.set_search_native(native, window, cx),
                 PageMessage::Device { id, name } => {
                     let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
                     if !self.web_device_synced && deck_device.is_some() {
@@ -589,7 +598,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.native_todos().is_some() && nav::is_todos(path) || self.native_today().is_some() && nav::is_today(path) || self.native_topics().is_some() && nav::is_topics(path) || self.native_status().is_some() && nav::is_status(path) || self.native_settings_route(path) {
+        if self.native_todos().is_some() && nav::is_todos(path) || self.native_today().is_some() && nav::is_today(path) || self.native_topics().is_some() && nav::is_topics(path) || self.native_status().is_some() && nav::is_status(path) || self.native_search().is_some() && nav::is_search(path) || self.native_settings_route(path) {
             self.path = path.to_string();
             self.last_by_tab.remember(path);
             self.show_route(window, cx);
@@ -630,6 +639,11 @@ impl Shell {
     /// 原生状态页（设置里没选原生时为 None）。
     fn native_status(&self) -> Option<&Entity<StatusPage>> {
         self.status_page.as_ref().filter(|_| self.status_native)
+    }
+
+    /// 原生搜索页（设置里没选原生时为 None）。
+    fn native_search(&self) -> Option<&Entity<SearchPage>> {
+        self.search_page.as_ref().filter(|_| self.search_native)
     }
 
     /// 原生设置页（设置里没选原生时为 None）。
@@ -714,6 +728,36 @@ impl Shell {
         cx.notify();
     }
 
+    /// 兜底开关：搜索页换成原生的或换回网页的。
+    fn set_search_native(&mut self, native: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_native == native {
+            return;
+        }
+        eprintln!("u-brain-native: 搜索页改由{}画", if native { "原生" } else { "网页" });
+        self.search_native = native;
+        if !native && nav::is_search(&self.path) {
+            if self.webview.is_none() {
+                self.load_page(window, cx);
+            } else {
+                self.run_script(&spa_route_script(&self.path), cx);
+            }
+        }
+        self.show_route(window, cx);
+        cx.notify();
+    }
+
+    fn build_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        if self.search_page.is_some() {
+            return;
+        }
+        let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
+        let (language, palette) = (self.language, self.palette());
+        let page = cx.new(|cx| SearchPage::new(endpoint, language, palette, window, cx));
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        self.search_page = Some(page);
+    }
+
     fn build_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(endpoint) = &self.endpoint else { return };
         if self.status_page.is_some() {
@@ -793,6 +837,7 @@ impl Shell {
                     TODAY_RENDERER_PREF => this.set_today_native(value == "native", window, cx),
                     TOPICS_RENDERER_PREF => this.set_topics_native(value == "native", window, cx),
                     STATUS_RENDERER_PREF => this.set_status_native(value == "native", window, cx),
+                    SEARCH_RENDERER_PREF => this.set_search_native(value == "native", window, cx),
                     _ => {}
                 }
                 let _ = page;
@@ -819,6 +864,9 @@ impl Shell {
         }
         if let Some(status) = &self.status_page {
             status.update(cx, |status, cx| status.set_language(language, cx));
+        }
+        if let Some(search) = &self.search_page {
+            search.update(cx, |search, cx| search.set_language(language, cx));
         }
         if let Some(topics) = &self.topics {
             topics.update(cx, |topics, cx| topics.set_language(language, cx));
@@ -936,6 +984,14 @@ impl Shell {
         if let Some(status) = &self.status_page {
             status.update(cx, |status, cx| status.set_visible(on_status, cx));
         }
+        let on_search = nav::is_search(&self.path) && self.native_search().is_some();
+        if let Some(search) = &self.search_page {
+            let path = self.path.clone();
+            search.update(cx, |search, cx| {
+                search.set_route(&path, window, cx);
+                search.set_visible(on_search, window, cx);
+            });
+        }
         let on_topics = nav::is_topics(&self.path) && self.native_topics().is_some();
         if let Some(topics) = &self.topics {
             let path = self.path.clone();
@@ -956,7 +1012,7 @@ impl Shell {
                 settings.set_visible(on_settings, cx);
             });
         }
-        let on_native = on_deck || on_todos || on_today || on_topics || on_status || on_settings;
+        let on_native = on_deck || on_todos || on_today || on_topics || on_status || on_search || on_settings;
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
                 if webview.visible() == on_native {
@@ -1246,6 +1302,10 @@ impl Shell {
             if native_status != self.status_native {
                 let _ = self.message_sender.send(PageMessage::StatusRenderer(native_status));
             }
+            let native_search = pref(SEARCH_RENDERER_PREF) == Some("native") || dev_search();
+            if native_search != self.search_native {
+                let _ = self.message_sender.send(PageMessage::SearchRenderer(native_search));
+            }
             let native_topics = pref(TOPICS_RENDERER_PREF) == Some("native") || dev_topics();
             if native_topics != self.topics_native {
                 let _ = self.message_sender.send(PageMessage::TopicsRenderer(native_topics));
@@ -1333,6 +1393,9 @@ impl Shell {
         if let Some(status) = &self.status_page {
             status.update(cx, |status, cx| status.set_palette(colors, cx));
         }
+        if let Some(search) = &self.search_page {
+            search.update(cx, |search, cx| search.set_palette(colors, cx));
+        }
         if let Some(topics) = &self.topics {
             topics.update(cx, |topics, cx| topics.set_palette(colors, cx));
         }
@@ -1389,6 +1452,8 @@ const SETTINGS_RENDERER_PREF: &str = "you-brain.native.settings";
 const TODAY_RENDERER_PREF: &str = "you-brain.native.today";
 /// 状态页由谁画（网页 `lib/status-renderer.ts`）：默认网页。
 const STATUS_RENDERER_PREF: &str = "you-brain.native.status";
+/// 搜索页由谁画（网页 `lib/search-renderer.ts`）：默认网页。
+const SEARCH_RENDERER_PREF: &str = "you-brain.native.search";
 /// 话题页由谁画（网页 `lib/topics-renderer.ts`）：默认网页。
 const TOPICS_RENDERER_PREF: &str = "you-brain.native.topics";
 
@@ -1421,6 +1486,11 @@ fn dev_settings() -> bool {
 /// 开发用：设了 `U_BRAIN_NATIVE_STATUS=1` 时不看设置，状态页直接用原生的。
 fn dev_status() -> bool {
     std::env::var("U_BRAIN_NATIVE_STATUS").is_ok_and(|value| value == "1")
+}
+
+/// 开发用：设了 `U_BRAIN_NATIVE_SEARCH=1` 时不看设置，搜索页直接用原生的。
+fn dev_search() -> bool {
+    std::env::var("U_BRAIN_NATIVE_SEARCH").is_ok_and(|value| value == "1")
 }
 
 /// 开发用：设了 `U_BRAIN_NATIVE_TOPICS=1` 时不看设置，话题页直接用原生的。
@@ -1488,6 +1558,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
         "settings-renderer" => Some(PageMessage::SettingsRenderer(value.get("value")?.as_str()? == "native")),
         "topics-renderer" => Some(PageMessage::TopicsRenderer(value.get("value")?.as_str()? == "native")),
         "status-renderer" => Some(PageMessage::StatusRenderer(value.get("value")?.as_str()? == "native")),
+        "search-renderer" => Some(PageMessage::SearchRenderer(value.get("value")?.as_str()? == "native")),
         "today-renderer" => Some(PageMessage::TodayRenderer(value.get("value")?.as_str()? == "native")),
         "device" => {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
@@ -1543,6 +1614,7 @@ impl Render for Shell {
         let today = self.native_today().filter(|_| nav::is_today(&self.path));
         let topics = self.native_topics().filter(|_| nav::is_topics(&self.path));
         let status = self.native_status().filter(|_| nav::is_status(&self.path));
+        let search = self.native_search().filter(|_| nav::is_search(&self.path));
         content = if let Some(terminal) = &self.dev_terminal {
             content.child(terminal.clone())
         } else if let Some(deck) = deck {
@@ -1555,6 +1627,8 @@ impl Render for Shell {
             content.child(topics.clone())
         } else if let Some(status) = status {
             content.child(status.clone())
+        } else if let Some(search) = search {
+            content.child(search.clone())
         } else if let Some(settings) = settings {
             content.child(settings.clone())
         } else if let Some(webview) = &self.webview {
@@ -1564,7 +1638,7 @@ impl Render for Shell {
         };
         let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
         let message =
-            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && status.is_none() && settings.is_none() { self.link_text() } else { None });
+            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && status.is_none() && search.is_none() && settings.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(

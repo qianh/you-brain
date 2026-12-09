@@ -19,6 +19,7 @@ pub(super) const SETTINGS_RENDERER_PREF: &str = "you-brain.native.settings";
 pub(super) const TODAY_RENDERER_PREF: &str = "you-brain.native.today";
 pub(super) const TOPICS_RENDERER_PREF: &str = "you-brain.native.topics";
 pub(super) const STATUS_RENDERER_PREF: &str = "you-brain.native.status";
+pub(super) const SEARCH_RENDERER_PREF: &str = "you-brain.native.search";
 pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
@@ -216,6 +217,7 @@ impl Settings {
         let today_native = self.pref_is(TODAY_RENDERER_PREF, "native");
         let topics_native = self.pref_is(TOPICS_RENDERER_PREF, "native");
         let status_native = self.pref_is(STATUS_RENDERER_PREF, "native");
+        let search_native = self.pref_is(SEARCH_RENDERER_PREF, "native");
         let views_card = card(p)
             .child(self.block_label("deckViewsLabel"))
             .child(self.row(
@@ -264,7 +266,13 @@ impl Settings {
                 false,
                 self.text("statusRenderer"),
                 Some(self.text("statusRendererHint")),
-                renderer("settings-status-renderer", STATUS_RENDERER_PREF, status_native, "native", "web", entity),
+                renderer("settings-status-renderer", STATUS_RENDERER_PREF, status_native, "native", "web", entity.clone()),
+            ))
+            .child(self.row(
+                false,
+                self.text("searchRenderer"),
+                Some(self.text("searchRendererHint")),
+                renderer("settings-search-renderer", SEARCH_RENDERER_PREF, search_native, "native", "web", entity),
             ));
 
         div().flex().flex_col().gap(px(24.0)).min_w_0().child(theme_card).child(language_card).child(views_card)

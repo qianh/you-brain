@@ -4,6 +4,7 @@ import { prefs } from "./prefs.js";
 import { TERMINAL_NOTIFY_KEY } from "./terminal-notify.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
 import { TODAY_RENDERER_KEY, parseTodayRenderer, setTodayRenderer } from "./today-renderer.js";
+import { SEARCH_RENDERER_KEY, parseSearchRenderer, setSearchRenderer } from "./search-renderer.js";
 import { STATUS_RENDERER_KEY, parseStatusRenderer, setStatusRenderer } from "./status-renderer.js";
 import { TOPICS_RENDERER_KEY, parseTopicsRenderer, setTopicsRenderer } from "./topics-renderer.js";
 import { TODOS_RENDERER_KEY, parseTodosRenderer, setTodosRenderer } from "./todos-renderer.js";
@@ -28,6 +29,9 @@ export function applyShellPref(key: string, value: string): void {
       return;
     case TODAY_RENDERER_KEY:
       setTodayRenderer(parseTodayRenderer(value));
+      return;
+    case SEARCH_RENDERER_KEY:
+      setSearchRenderer(parseSearchRenderer(value));
       return;
     case STATUS_RENDERER_KEY:
       setStatusRenderer(parseStatusRenderer(value));

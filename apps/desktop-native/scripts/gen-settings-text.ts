@@ -73,7 +73,11 @@ const STATUS_EXTRA = [
 ];
 const statusKeys = [...Object.keys(zh).filter((key) => /^status[A-Z]/u.test(key)), ...STATUS_EXTRA];
 
-const keys = [...new Set([...topicKeys, ...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys, ...statusKeys])].sort();
+/** 搜索页（`search.tsx`、`search/`）：页面文案里 `search` 开头的整段进来，加上用到的公共词。 */
+const SEARCH_EXTRA = ["search", "searchPlaceholder", "results", "allSources", "retry", "actionFailed"];
+const searchKeys = [...Object.keys(zh).filter((key) => /^search[A-Z]/u.test(key) && key !== "searchPlaceholder"), ...SEARCH_EXTRA];
+
+const keys = [...new Set([...topicKeys, ...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys, ...statusKeys, ...searchKeys])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

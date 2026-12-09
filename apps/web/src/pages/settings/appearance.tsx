@@ -10,6 +10,7 @@ import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js"
 import { EMBEDDED } from "../../lib/embedded.js";
 import { setSettingsRenderer, useSettingsRenderer } from "../../lib/settings-renderer.js";
 import { setTodayRenderer, useTodayRenderer } from "../../lib/today-renderer.js";
+import { setSearchRenderer, useSearchRenderer } from "../../lib/search-renderer.js";
 import { setStatusRenderer, useStatusRenderer } from "../../lib/status-renderer.js";
 import { setTopicsRenderer, useTopicsRenderer } from "../../lib/topics-renderer.js";
 import { setTodosRenderer, useTodosRenderer } from "../../lib/todos-renderer.js";
@@ -41,6 +42,7 @@ export function AppearanceSection({
   const todayRenderer = useTodayRenderer();
   const topicsRenderer = useTopicsRenderer();
   const statusRenderer = useStatusRenderer();
+  const searchRenderer = useSearchRenderer();
 
   const moveTheme = (delta: number): void => {
     const index = THEMES.indexOf(choice);
@@ -194,6 +196,20 @@ export function AppearanceSection({
                 { value: "web", label: t("deckRendererWeb") },
               ]}
               onChange={(value) => setStatusRenderer(value === "native" ? "native" : "web")}
+            />
+          </SettingRow>
+        ) : null}
+        {EMBEDDED ? (
+          <SettingRow title={t("searchRenderer")} hint={t("searchRendererHint")} control="wide">
+            <Segmented
+              label={t("searchRenderer")}
+              labelledBy="radiogroup"
+              value={searchRenderer}
+              options={[
+                { value: "native", label: t("deckRendererNative") },
+                { value: "web", label: t("deckRendererWeb") },
+              ]}
+              onChange={(value) => setSearchRenderer(value === "native" ? "native" : "web")}
             />
           </SettingRow>
         ) : null}
