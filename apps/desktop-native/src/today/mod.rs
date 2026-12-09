@@ -2,6 +2,8 @@
 
 pub mod logic;
 pub mod model;
+pub mod reminders;
+mod reminders_view;
 mod view;
 
 pub use view::{Today, TodayEvent};

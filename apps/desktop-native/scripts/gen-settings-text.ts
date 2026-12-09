@@ -49,6 +49,10 @@ const TODAY_EXTRA = [
   "neverSynced", "noDrive", "noSummary", "openDrive", "panelGuideCapture", "panelGuideDone", "panelGuideDrive", "panelGuideModel",
   "reminders", "searchPlaceholder", "showLess", "showMoreCount", "statusOfflineBody", "statusOfflineTitle", "statusReconnect", "today",
   "todos", "topicsBook", "unassigned",
+  "actionFailed", "digestConclusions", "digestContinue", "digestDetailLoading", "digestDetailUnavailable", "digestFollow", "digestHideConclusions",
+  "digestRecentTodos", "digestTitle", "digestTodos", "digestTodosUnavailable", "digestViewConclusions", "popupTodoReplyNote", "reminderAddedTodo",
+  "reminderAddTodo", "reminderDetail", "reminderDetailHide", "reminderDone", "reminderIgnore", "reminderIgnoreRead", "reminderKindRecall", "reminderMute",
+  "reminderReactivate", "reminderReplyLabel", "reminderSnooze", "reminderSnoozeNextWeek", "reminderSnoozeThreeDays", "reminderSnoozeTomorrow", "reminderViewSource",
 ];
 const todayKeys = [...Object.keys(zh).filter((key) => /^today[A-Z]/u.test(key)), ...TODAY_EXTRA];
 

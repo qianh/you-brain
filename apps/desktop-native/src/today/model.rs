@@ -91,6 +91,15 @@ pub fn parse_topic_zones(value: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// 话题编号和名字（`/api/topics`），缺名字的用空串。
+pub fn parse_topic_names(value: &Value) -> Vec<(String, String)> {
+    value
+        .get("topics")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|item| Some((item.get("topicId")?.as_str()?.to_string(), item.get("name").and_then(Value::as_str).unwrap_or("").to_string()))).collect())
+        .unwrap_or_default()
+}
+
 /// 状态里今日页用到的几项。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct StatusView {

@@ -1,5 +1,5 @@
 //! 今日页界面：页头（记忆页签、按话题/按时间）、起步引导、统计四格、补传进度、会话区。
-//! 提醒列表单独一步做（`reminders`），目前这里不画。
+//! 提醒区在 `reminders_view.rs`，规则在 `reminders.rs`。
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::logic::{self, GuideSection, GuideStep, TodayMode};
 use super::model::{self, Day, Session, StatusView};
+use super::reminders_view::RemindersState;
 use crate::deck::Endpoint;
 use crate::deck::ui::{Variant, button, color, icon};
 use crate::settings::account::{Device, DriveState, device_label, parse_devices};
@@ -42,32 +43,35 @@ pub enum TodayEvent {
 }
 
 pub struct Today {
-    endpoint: Endpoint,
-    language: Language,
-    palette: Palette,
-    visible: bool,
-    day: Option<Day>,
-    status: Option<StatusView>,
-    devices: Vec<Device>,
-    topics: Vec<(String, String)>,
-    loading: bool,
-    offline: bool,
-    error: Option<String>,
-    sequence: u64,
-    last_load: Option<Instant>,
-    last_slow: Option<Instant>,
-    mode: TodayMode,
-    source_filter: Option<String>,
-    query: Entity<InputState>,
-    open_sessions: HashSet<String>,
-    collapsed: HashSet<String>,
-    expanded: HashSet<String>,
-    previous_keys: Option<HashSet<String>>,
-    arrived: HashSet<String>,
-    arrived_since: Option<Instant>,
-    scroll: ScrollHandle,
+    pub(super) endpoint: Endpoint,
+    pub(super) language: Language,
+    pub(super) palette: Palette,
+    pub(super) visible: bool,
+    pub(super) day: Option<Day>,
+    pub(super) status: Option<StatusView>,
+    pub(super) devices: Vec<Device>,
+    pub(super) topics: Vec<(String, String)>,
+    /// 话题编号和名字，早报「建议跟进」按它找话题。
+    pub(super) topic_names: Vec<(String, String)>,
+    pub(super) reminders: RemindersState,
+    pub(super) loading: bool,
+    pub(super) offline: bool,
+    pub(super) error: Option<String>,
+    pub(super) sequence: u64,
+    pub(super) last_load: Option<Instant>,
+    pub(super) last_slow: Option<Instant>,
+    pub(super) mode: TodayMode,
+    pub(super) source_filter: Option<String>,
+    pub(super) query: Entity<InputState>,
+    pub(super) open_sessions: HashSet<String>,
+    pub(super) collapsed: HashSet<String>,
+    pub(super) expanded: HashSet<String>,
+    pub(super) previous_keys: Option<HashSet<String>>,
+    pub(super) arrived: HashSet<String>,
+    pub(super) arrived_since: Option<Instant>,
+    pub(super) scroll: ScrollHandle,
     /// 会话区在页面子项里的位置，点「会话」统计格时滚到这里。
-    sessions_at: Option<usize>,
+    pub(super) sessions_at: Option<usize>,
 }
 
 impl EventEmitter<TodayEvent> for Today {}
@@ -99,6 +103,8 @@ impl Today {
             status: None,
             devices: Vec::new(),
             topics: Vec::new(),
+            topic_names: Vec::new(),
+            reminders: RemindersState::default(),
             loading: true,
             offline: false,
             error: None,
@@ -151,11 +157,11 @@ impl Today {
         self.tick(cx);
     }
 
-    fn text(&self, key: &str) -> String {
+    pub(super) fn text(&self, key: &str) -> String {
         t(self.language, key, &[])
     }
 
-    fn text_with(&self, key: &str, params: &[(&str, &str)]) -> String {
+    pub(super) fn text_with(&self, key: &str, params: &[(&str, &str)]) -> String {
         t(self.language, key, params)
     }
 
@@ -165,6 +171,9 @@ impl Today {
         if self.arrived_since.is_some_and(|at| at.elapsed() >= ARRIVED_FOR) {
             self.arrived.clear();
             self.arrived_since = None;
+            cx.notify();
+        }
+        if self.reminders.tick() {
             cx.notify();
         }
         if !self.visible {
@@ -181,18 +190,19 @@ impl Today {
         }
     }
 
-    fn load(&mut self, slow: bool, cx: &mut Context<Self>) {
+    pub(super) fn load(&mut self, slow: bool, cx: &mut Context<Self>) {
         self.sequence += 1;
         let mine = self.sequence;
         let client = self.endpoint.client();
         let read = cx.background_executor().spawn(async move {
             let day = client.get_json("/api/today");
             let status = client.get_json("/api/status").ok();
+            let reminders = client.get_json("/api/reminders").ok();
             let extra = slow.then(|| (client.get_json("/api/topics").ok(), client.get_json("/api/devices").ok(), client.get_json("/api/ui-prefs").ok()));
-            (day, status, extra)
+            (day, status, reminders, extra)
         });
         cx.spawn(async move |this, cx| {
-            let (day, status, extra) = read.await;
+            let (day, status, reminders, extra) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if mine != this.sequence {
                     return;
@@ -210,9 +220,13 @@ impl Today {
                 if let Some(status) = status {
                     this.status = Some(model::parse_status(&status));
                 }
+                if let Some(reminders) = reminders {
+                    this.apply_reminders(&reminders);
+                }
                 if let Some((topics, devices, prefs)) = extra {
                     if let Some(topics) = topics {
                         this.topics = model::parse_topic_zones(&topics);
+                        this.topic_names = model::parse_topic_names(&topics);
                     }
                     if let Some(devices) = devices {
                         this.devices = parse_devices(&devices);
@@ -241,7 +255,7 @@ impl Today {
 
     // ---- 操作 ----
 
-    fn open(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, path: String, cx: &mut Context<Self>) {
         cx.emit(TodayEvent::Navigate(path));
     }
 
@@ -261,7 +275,7 @@ impl Today {
         cx.notify();
     }
 
-    fn topic_path(&self, topic_id: &str) -> String {
+    pub(super) fn topic_path(&self, topic_id: &str) -> String {
         let zone = logic::topic_zone(&self.topics.iter().map(|(id, zone)| (id.as_str(), zone.as_str())).collect::<Vec<_>>(), topic_id);
         let base = if zone == "history" { "/topics/history" } else { "/topics" };
         format!("{base}?id={}", crate::deck::encode_query(topic_id))
@@ -843,6 +857,9 @@ impl Render for Today {
                 children.push(guide.flex_none().into_any_element());
             }
             children.push(self.stats_card(&day, cx).flex_none().into_any_element());
+            if let Some(reminders) = self.reminders_block(window, cx) {
+                children.push(reminders.flex_none().into_any_element());
+            }
             if day.sessions.is_empty() {
                 let setup = logic::empty_capture_setup(&steps);
                 let to_setup = |this: &mut Self, cx: &mut Context<Self>| this.open("/settings?section=integrations".into(), cx);
