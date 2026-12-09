@@ -29,7 +29,7 @@ fn resolved(p: Palette) -> Resolved {
 }
 
 /// `SourceTile`：32 见方，底 12%（深色 14%）、描边 22% 的来源主色，里面是 16 的线稿；不认识的来源显示首字母。
-fn source_tile(source: &str, p: Palette) -> Div {
+pub(super) fn source_tile(source: &str, p: Palette) -> Div {
     let theme = resolved(p);
     let (tile, ink) = tile_colors(source, theme, p);
     let with_alpha = |value: u32, alpha: f32| (value & 0xffffff00) | ((alpha * 255.0).round() as u32).min(255);

@@ -288,6 +288,26 @@ fn ago(count: i64, language: Language, zh: &str, en_one: &str, en_many: &str) ->
     }
 }
 
+/// 短日期时间（网页 `Intl.DateTimeFormat` 的 `dateStyle: short, timeStyle: short`）：
+/// 中文「2026/12/9 14:30」，英文「12/9/26, 2:30 PM」。空值写 `—`，解析不了的原样返回。
+pub fn short_stamp(iso: Option<&str>, language: Language, offset_secs: impl Fn(i64) -> i64) -> String {
+    let Some(iso) = iso.filter(|iso| !iso.trim().is_empty()) else { return "—".to_string() };
+    let Some(ms) = parse_iso_ms(iso) else { return iso.to_string() };
+    let at = zoned(ms, offset_secs(ms.div_euclid(1000)));
+    match language {
+        Language::Zh => format!("{}/{}/{} {:02}:{:02}", at.year, at.month, at.day, at.hour, at.minute),
+        Language::En => {
+            let (hour12, meridiem) = match at.hour {
+                0 => (12, "AM"),
+                1..=11 => (at.hour, "AM"),
+                12 => (12, "PM"),
+                hour => (hour - 12, "PM"),
+            };
+            format!("{}/{}/{:02}, {}:{:02} {}", at.month, at.day, at.year.rem_euclid(100), hour12, at.minute, meridiem)
+        }
+    }
+}
+
 /// 1 分钟内「刚刚」，1 小时内「N 分钟前」，同一天内「N 小时前」，前一个日历日「昨天 HH:mm」，
 /// 同年「M月D日 HH:mm」，跨年带年份。`offset_secs(utc 秒)` 给出显示时区相对 UTC 的偏移。
 pub fn format_relative(iso: Option<&str>, language: Language, offset_secs: impl Fn(i64) -> i64, now_ms: i64) -> String {
@@ -527,6 +547,18 @@ mod tests {
     fn rel(iso: &str, language: Language) -> String {
         let now = parse_iso_ms("2026-10-18T02:00:00.000Z").unwrap();
         format_relative(Some(iso), language, |_| 8 * 3600, now)
+    }
+
+    #[test]
+    fn short_stamp_matches_the_browser_short_format() {
+        let utc = |_: i64| 0;
+        assert_eq!(short_stamp(Some("2026-12-09T14:30:00Z"), Language::Zh, utc), "2026/12/9 14:30");
+        assert_eq!(short_stamp(Some("2026-12-09T14:05:00Z"), Language::En, utc), "12/9/26, 2:05 PM");
+        assert_eq!(short_stamp(Some("2026-12-09T00:00:00Z"), Language::En, utc), "12/9/26, 12:00 AM");
+        assert_eq!(short_stamp(Some("2026-12-09T12:00:00Z"), Language::En, utc), "12/9/26, 12:00 PM");
+        assert_eq!(short_stamp(Some("2026-12-09T14:30:00Z"), Language::Zh, |_| 8 * 3600), "2026/12/9 22:30");
+        assert_eq!(short_stamp(None, Language::Zh, utc), "—");
+        assert_eq!(short_stamp(Some("garbage"), Language::Zh, utc), "garbage");
     }
 
     #[test]

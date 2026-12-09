@@ -7,6 +7,8 @@
 pub mod account;
 mod account_view;
 mod draft;
+pub mod integrations;
+mod integrations_view;
 mod capture_view;
 mod model_view;
 pub mod logic;

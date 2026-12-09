@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::account_view::{AccountState, Undo};
 use super::draft::DraftState;
+use super::integrations_view::IntegState;
 use super::model_view::ModelState;
 use super::logic::{self, Section};
 use super::t;
@@ -62,6 +63,7 @@ pub struct Settings {
     pub(super) account: AccountState,
     pub(super) draft: DraftState,
     pub(super) model: ModelState,
+    pub(super) integ: IntegState,
     pub(super) focus: FocusHandle,
     focus_pending: bool,
 }
@@ -77,6 +79,8 @@ impl Settings {
                     this.tick(cx);
                     this.sync_inputs(window, cx);
                     this.maybe_load_gateway(cx);
+                    this.drain_integ_clears(window, cx);
+                    this.poll_pairing(cx);
                     if this.focus_pending {
                         this.focus_pending = false;
                         this.focus.focus(window, cx);
@@ -89,6 +93,7 @@ impl Settings {
         })
         .detach();
         let draft = Self::build_draft(window, cx);
+        let integ = Self::build_integ(window, cx);
         Self {
             endpoint,
             language,
@@ -108,6 +113,7 @@ impl Settings {
             account: AccountState::default(),
             draft,
             model: ModelState::default(),
+            integ,
             focus: cx.focus_handle(),
             focus_pending: false,
         }
@@ -133,6 +139,7 @@ impl Settings {
         if self.section != section {
             self.section = section;
             self.close_account_popups();
+            self.integ.loaded = false;
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             self.last_load = None;
             cx.notify();
@@ -185,6 +192,9 @@ impl Settings {
         }
         if self.on_model() || self.section == Section::Capture {
             self.load_extras(cx);
+        }
+        if self.on_integrations() && !self.integ.loaded {
+            self.load_integrations(cx);
         }
         self.sequence += 1;
         let mine = self.sequence;

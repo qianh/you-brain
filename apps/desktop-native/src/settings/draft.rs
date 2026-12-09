@@ -429,7 +429,7 @@ impl Settings {
 
     /// 分区是否有可编辑的草稿（模型、采集与记忆）。
     pub(super) fn section_has_draft(section: Section) -> bool {
-        matches!(section, Section::Model | Section::Capture)
+        matches!(section, Section::Model | Section::Capture | Section::Integrations)
     }
 }
 

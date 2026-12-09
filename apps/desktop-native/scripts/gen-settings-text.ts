@@ -34,7 +34,12 @@ const CAPTURE = [
   "notifications", "enabled", "disabledLabel", "statusCapturedCount",
 ];
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE])].sort();
+/** 接入分区（`integrations.tsx`、`telegram.tsx`、`dispatch.tsx`、`notion.tsx`、`search-key.tsx`）用到的公共文案。 */
+const INTEGRATIONS =
+  /^(codingPortrait$|telegram|dispatch(Policy|Title|NotEnrolled|Disconnected|LoadError)|knowledge(Notion|Token|Connection|Sync|Share)|search(Key|Enabled|Need|Fallback|Active|Hint|Title))/u;
+const integrations = Object.keys(zh).filter((key) => INTEGRATIONS.test(key));
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

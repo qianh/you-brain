@@ -314,6 +314,7 @@ impl Render for Settings {
                 Section::Account => self.account_section(window, cx),
                 Section::Model => self.model_section(window, cx),
                 Section::Capture => self.capture_section(window, cx),
+                Section::Integrations => self.integrations_section(window, cx),
                 _ => self.appearance(cx),
             });
         }
