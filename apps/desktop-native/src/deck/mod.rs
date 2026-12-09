@@ -4,14 +4,14 @@
 //! 偏好（当前页面、面板开合、排序、分组展开和颜色、只看活跃、字号）和网页用同一批 ui-prefs 键，两边互通。
 
 mod actions;
-mod endpoints;
+pub mod endpoints;
 mod panel;
 mod reference;
 mod screen;
 pub mod sessions;
 mod t3;
 pub mod tabs;
-mod ui;
+pub mod ui;
 
 use std::collections::{HashMap, HashSet};
 
@@ -205,7 +205,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    fn client(&self) -> LoopbackClient {
+    pub(crate) fn client(&self) -> LoopbackClient {
         LoopbackClient::new(self.port, &self.token)
     }
 }

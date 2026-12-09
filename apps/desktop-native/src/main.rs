@@ -18,6 +18,7 @@ mod shortcut;
 mod single_instance;
 mod system;
 mod terminal;
+mod todos;
 mod theme;
 mod topbar;
 mod tray;

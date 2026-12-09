@@ -25,6 +25,7 @@ use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide::Slide, Language};
 use crate::terminal::{self, TerminalView};
+use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
 actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
@@ -116,6 +117,8 @@ enum PageMessage {
     Invoke(bridge::Invoke),
     /// 指挥台改由网页画（true）或原生画（false）：设置里切换，或启动时读到的偏好。
     DeckRenderer(bool),
+    /// TODO 页改由原生画（true）或网页画（false）。
+    TodosRenderer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +191,9 @@ pub struct Shell {
     dev_terminal: Option<Entity<TerminalView>>,
     /// 原生指挥台：连上 daemon 后建好，路由在 `/deck` 时显示；主网页只承载别的页面，用到时才建。
     deck: Option<Entity<Deck>>,
+    /// 原生 TODO 页：和原生指挥台同时建好，路由在 `/todos` 且设置里选了原生时显示。
+    todos: Option<Entity<Todos>>,
+    todos_native: bool,
 }
 
 impl Shell {
@@ -297,6 +303,8 @@ impl Shell {
             quitting: false,
             dev_terminal: None,
             deck: None,
+            todos: None,
+            todos_native: dev_todos(),
         }
     }
 
@@ -317,7 +325,8 @@ impl Shell {
                         Some((pane, Some(device))) => self.open_dev_terminal(pane, Some(device), window, cx),
                         target => {
                             self.build_deck(window, cx);
-                            if (nav::is_deck(&self.path) && !self.deck_web) || self.webview.is_some() {
+                            self.build_todos(window, cx);
+                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || self.webview.is_some() {
                                 // 主网页已建过（daemon 换了端口）时要换到新地址。
                                 if self.webview.is_some() {
                                     self.load_page(window, cx);
@@ -464,6 +473,13 @@ impl Shell {
                         }
                         continue;
                     }
+                    if self.native_todos().is_some() && nav::is_todos(&path) {
+                        self.path = path.clone();
+                        self.last_by_tab.remember(&path);
+                        self.show_route(window, cx);
+                        changed = true;
+                        continue;
+                    }
                     self.last_by_tab.remember(&path);
                     self.path = path;
                 }
@@ -472,6 +488,7 @@ impl Shell {
                     self.page_scrolled = scrolled;
                 }
                 PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
+                PageMessage::TodosRenderer(native) => self.set_todos_native(native, window, cx),
                 PageMessage::Device { id, name } => {
                     let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
                     if !self.web_device_synced && deck_device.is_some() {
@@ -484,6 +501,9 @@ impl Shell {
                     } else if let Some(deck) = &self.deck {
                         // TODO 页里换了设备：指挥台跟着换。
                         deck.update(cx, |deck, cx| deck.follow_device(id.clone(), window, cx));
+                    }
+                    if let Some(todos) = &self.todos {
+                        todos.update(cx, |todos, cx| todos.follow_device(id.clone(), cx));
                     }
                     if name != self.device {
                         eprintln!("u-brain-native: 当前设备 {}", name.as_deref().unwrap_or("本机"));
@@ -523,6 +543,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        if self.native_todos().is_some() && nav::is_todos(path) {
+            self.path = path.to_string();
+            self.last_by_tab.remember(path);
+            self.show_route(window, cx);
+            cx.notify();
+            return;
+        }
         self.path = path.to_string();
         self.last_by_tab.remember(path);
         if self.webview.is_none() && self.endpoint.is_some() && self.dev_terminal.is_none() {
@@ -537,6 +564,59 @@ impl Shell {
     /// 原生指挥台（设置里选了网页时为 None，指挥台交给网页）。
     fn native_deck(&self) -> Option<&Entity<Deck>> {
         self.deck.as_ref().filter(|_| !self.deck_web)
+    }
+
+    /// 原生 TODO 页（设置里没选原生时为 None，TODO 交给网页）。
+    fn native_todos(&self) -> Option<&Entity<Todos>> {
+        self.todos.as_ref().filter(|_| self.todos_native)
+    }
+
+    /// 兜底开关：TODO 页换成原生的或换回网页的。
+    fn set_todos_native(&mut self, native: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.todos_native == native {
+            return;
+        }
+        eprintln!("u-brain-native: TODO 页改由{}画", if native { "原生" } else { "网页" });
+        self.todos_native = native;
+        if !native && nav::is_todos(&self.path) {
+            if self.webview.is_none() {
+                self.load_page(window, cx);
+            } else {
+                self.run_script(&spa_route_script(&self.path), cx);
+            }
+        }
+        self.show_route(window, cx);
+        cx.notify();
+    }
+
+    fn build_todos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        if self.todos.is_some() {
+            return;
+        }
+        let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
+        let (language, palette) = (self.language, self.palette());
+        let todos = cx.new(|cx| Todos::new(endpoint, language, palette, window, cx));
+        cx.observe(&todos, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&todos, window, |this, _, event: &TodosEvent, window, cx| match event {
+            TodosEvent::Device(id) => {
+                // 点了 TODO 页的设备栏：指挥台和网页一起换。
+                if let Some(deck) = &this.deck {
+                    deck.update(cx, |deck, cx| deck.follow_device(id.clone(), window, cx));
+                }
+                this.run_script(&page_event("you-brain:select-device", &serde_json::json!(id)), cx);
+                this.device = id.clone().map(|id| {
+                    this.deck.as_ref().and_then(|deck| deck.read(cx).current_device()).and_then(|(_, name)| name).unwrap_or(id)
+                });
+                cx.notify();
+            }
+            TodosEvent::Navigate(path) => this.navigate(path, window, cx),
+        })
+        .detach();
+        if let Some((id, _)) = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device()) {
+            todos.update(cx, |todos, cx| todos.follow_device(id, cx));
+        }
+        self.todos = Some(todos);
     }
 
     /// 兜底开关：换成网页画的指挥台（现有网页终端）或换回原生的。
@@ -570,6 +650,9 @@ impl Shell {
             DeckEvent::Device { id, name } => {
                 this.device = name.clone();
                 this.run_script(&page_event("you-brain:select-device", &serde_json::json!(id)), cx);
+                if let Some(todos) = &this.todos {
+                    todos.update(cx, |todos, cx| todos.follow_device(id.clone(), cx));
+                }
                 cx.notify();
             }
         })
@@ -580,16 +663,21 @@ impl Shell {
     /// 路由在指挥台：显示原生指挥台、藏起主网页；否则反过来。
     fn show_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_deck = nav::is_deck(&self.path) && self.native_deck().is_some();
+        let on_todos = nav::is_todos(&self.path) && self.native_todos().is_some();
         if let Some(deck) = &self.deck {
             deck.update(cx, |deck, cx| deck.set_visible(on_deck, window, cx));
         }
+        if let Some(todos) = &self.todos {
+            todos.update(cx, |todos, cx| todos.set_visible(on_todos, cx));
+        }
+        let on_native = on_deck || on_todos;
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
-                if webview.visible() == on_deck {
-                    if on_deck { webview.hide() } else { webview.show() }
+                if webview.visible() == on_native {
+                    if on_native { webview.hide() } else { webview.show() }
                 }
             });
-            if !on_deck {
+            if !on_native {
                 webview.focus_handle(cx).focus(window, cx);
             }
         }
@@ -790,6 +878,9 @@ impl Shell {
         }
         self.refreshing = true;
         self.run_script(REFRESH_SCRIPT, cx);
+        if let Some(todos) = self.native_todos().cloned() {
+            todos.update(cx, |todos, cx| todos.refresh(cx));
+        }
         let reload = self.reload(true, cx);
         cx.spawn(async move |this, cx| {
             reload.await;
@@ -849,12 +940,20 @@ impl Shell {
             if web != self.deck_web {
                 let _ = self.message_sender.send(PageMessage::DeckRenderer(web));
             }
+            let native_todos = pref(TODOS_RENDERER_PREF) == Some("native") || dev_todos();
+            if native_todos != self.todos_native {
+                let _ = self.message_sender.send(PageMessage::TodosRenderer(native_todos));
+            }
         }
         if let Some(config) = fetched.config {
             self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
             if let Some(deck) = &self.deck {
                 let language = self.language;
                 deck.update(cx, |deck, cx| deck.set_language(language, cx));
+            }
+            if let Some(todos) = &self.todos {
+                let language = self.language;
+                todos.update(cx, |todos, cx| todos.set_language(language, cx));
             }
             if let Some(terminal) = &self.dev_terminal {
                 let language = self.language;
@@ -922,6 +1021,9 @@ impl Shell {
                 deck.set_theme(choice, cx);
             });
         }
+        if let Some(todos) = &self.todos {
+            todos.update(cx, |todos, cx| todos.set_palette(colors, cx));
+        }
         if let Some(terminal) = &self.dev_terminal {
             terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
         }
@@ -960,6 +1062,8 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 /// 给网页发一个带数据的事件（网页在 embedded 模式下监听）。
 /// 指挥台由谁画（网页 `lib/deck-renderer.ts`）。
 const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
+/// TODO 页由谁画（网页 `lib/todos-renderer.ts`）：默认网页，验收通过前要在设置里选原生。
+const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
 
 fn theme_value(choice: ThemeChoice) -> &'static str {
     match choice {
@@ -980,6 +1084,11 @@ fn apply_input_colors(colors: Palette, cx: &mut App) {
     theme.colors.foreground = rgba(colors.text).into();
     theme.colors.muted_foreground = rgba(colors.text_3).into();
     theme.colors.caret = rgba(colors.text).into();
+}
+
+/// 开发用：设了 `U_BRAIN_NATIVE_TODOS=1` 时不看设置，TODO 页直接用原生的。
+fn dev_todos() -> bool {
+    std::env::var("U_BRAIN_NATIVE_TODOS").is_ok_and(|value| value == "1")
 }
 
 /// `U_BRAIN_NATIVE_TERMINAL=181` 或 `181@设备编号`。
@@ -1028,6 +1137,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
             Some(PageMessage::Shortcut(shortcut))
         }
         "deck-renderer" => Some(PageMessage::DeckRenderer(value.get("value")?.as_str()? == "web")),
+        "todos-renderer" => Some(PageMessage::TodosRenderer(value.get("value")?.as_str()? == "native")),
         "device" => {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
             Some(PageMessage::Device { id: text("id"), name: text("name") })
@@ -1077,15 +1187,17 @@ impl Render for Shell {
 
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
-        content = match (&self.dev_terminal, deck, &self.webview) {
-            (Some(terminal), _, _) => content.child(terminal.clone()),
-            (None, Some(deck), _) => content.child(deck.clone()),
-            (None, None, Some(webview)) => content.child(webview.clone()),
-            (None, None, None) => content,
+        let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
+        content = match (&self.dev_terminal, deck, todos, &self.webview) {
+            (Some(terminal), _, _, _) => content.child(terminal.clone()),
+            (None, Some(deck), _, _) => content.child(deck.clone()),
+            (None, None, Some(todos), _) => content.child(todos.clone()),
+            (None, None, None, Some(webview)) => content.child(webview.clone()),
+            (None, None, None, None) => content,
         };
         let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
         let message =
-            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() { self.link_text() } else { None });
+            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(

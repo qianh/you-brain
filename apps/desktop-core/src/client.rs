@@ -142,6 +142,18 @@ impl LoopbackClient {
         written(response)
     }
 
+    /// 同 `send_json`，但等待时间由调用方定：开始任务要建工作区并派发到 T3，可能超过默认的几秒。
+    pub fn send_json_within(&self, method: &str, path: &str, body: &serde_json::Value, wait: Duration) -> Result<serde_json::Value, String> {
+        let response = self
+            .agent
+            .request(method, &format!("{}{path}", self.base))
+            .timeout(wait)
+            .set("Authorization", &self.authorization())
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string());
+        written(response)
+    }
+
     /// 上传一段原始字节（如粘贴的图片），按 `content_type` 区分类型。远程设备可能慢，等 30 秒。
     pub fn post_bytes(&self, path: &str, content_type: &str, body: &[u8]) -> Result<serde_json::Value, String> {
         let response = self

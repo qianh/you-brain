@@ -1,0 +1,886 @@
+//! TODO 页的画面，尺寸和颜色照 `apps/web/src/styles/pages/tasks.css`。
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::logic::{self, Counts};
+use super::model::{Action, Phase, Status, Task};
+use super::view::{Confirm, Menu, Tab, Todos};
+use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
+use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
+use crate::theme::Palette;
+
+const MONO: &str = "Menlo";
+const PAGE_PAD: f32 = 20.0;
+
+/// 显示时区相对 UTC 的偏移（秒），取系统当前时区。
+fn local_offset(utc_secs: i64) -> i64 {
+    let time = utc_secs as libc::time_t;
+    let mut parts = unsafe { std::mem::zeroed::<libc::tm>() };
+    unsafe { libc::localtime_r(&time, &mut parts) };
+    parts.tm_gmtoff
+}
+
+fn status_tint(status: Status, worktree_blocked: bool, palette: Palette) -> u32 {
+    if worktree_blocked {
+        return palette.warn_text;
+    }
+    match status {
+        Status::Review => palette.warn_text,
+        Status::Preparing | Status::Planning | Status::Running | Status::Merging => palette.accent,
+        Status::Failed => palette.danger_text,
+        Status::Done => palette.success_text,
+        Status::Queued => palette.text_3,
+    }
+}
+
+impl Todos {
+    fn entity(cx: &mut Context<Self>) -> Entity<Self> {
+        cx.entity()
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let entity = Self::entity(cx);
+        let title = match self.device_name() {
+            Some(name) => format!("{} · {name}", self.text("navTasks")),
+            None => self.text("navTasks"),
+        };
+        let tabs = [(Tab::Tasks, self.text("tasksTabTasks")), (Tab::Projects, self.text("tasksTabProjects"))];
+        let switch = segmented("todos-tab", &tabs, &self.tab, p, {
+            let entity = entity.clone();
+            move |tab, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.tab = tab;
+                    this.menu = None;
+                    cx.notify();
+                })
+            }
+        });
+        let refresh = button_with_icon("todos-refresh", "refresh", self.text("reload"), Variant::Ghost, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .min_h(px(17.0 * 1.25 + 2.0 + 12.0 * 1.5))
+                    .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title))
+                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("tasksLead"))),
+            )
+            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).child(switch).child(refresh))
+    }
+
+    fn device_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        if self.devices.is_empty() {
+            return None;
+        }
+        let mut items: Vec<(Option<String>, String, bool)> = vec![(None, self.text("dshDeckT3Local"), true)];
+        items.extend(self.devices.iter().map(|device| (Some(device.id.clone()), device.name.clone(), device.online)));
+        let mut bar = div().flex().flex_row().items_center().gap(px(4.0)).pb(px(2.0)).overflow_hidden();
+        for (index, (id, name, online)) in items.into_iter().enumerate() {
+            let selected = id == self.device;
+            let key = id.clone().unwrap_or_else(|| "local".to_string());
+            let review = self.boards.get(&key).map_or(0, |board| board.tasks.iter().filter(|task| task.status == Status::Review).count());
+            let (fg, bg, border) = if selected { (p.accent, p.accent_soft, p.accent) } else { (p.text_2, p.surface, p.border) };
+            let target = id.clone();
+            let tab = div()
+                .id(SharedString::from(format!("todos-device-{index}")))
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(24.0))
+                .max_w(px(210.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(color(border))
+                .bg(color(bg))
+                .text_size(px(12.0))
+                .text_color(color(fg))
+                .when(selected, |tab| tab.font_weight(FontWeight::SEMIBOLD))
+                .when(!online, |tab| tab.opacity(0.72))
+                .cursor_pointer()
+                .hover(move |tab| if selected { tab } else { tab.bg(color(p.hover)).text_color(color(p.text)) })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_device(target.clone(), cx)))
+                .child(icon(if id.is_none() { "laptop" } else { "monitor" }, 14.0, fg))
+                .when(id.is_some(), |tab| tab.child(div().size(px(6.0)).flex_none().rounded_full().bg(color(if online { p.success } else { p.text_3 }))))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                .when(review > 0, |tab| {
+                    tab.child(
+                        div()
+                            .flex_none()
+                            .min_w(px(16.0))
+                            .h(px(16.0))
+                            .px(px(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(color(p.warn))
+                            .text_color(color(0xffffffff))
+                            .font_family(MONO)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(review.to_string()),
+                    )
+                });
+            bar = bar.child(tab);
+        }
+        Some(bar)
+    }
+
+    fn banners(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let p = self.palette;
+        let mut out = Vec::new();
+        let board = self.board();
+        let name = self.device_name().unwrap_or_default();
+        if self.remote_offline() && board.is_some() {
+            let back = button("todos-back-local", self.text("tasksBackToLocal"), Variant::Secondary, true, p)
+                .on_click(cx.listener(|this, _, _, cx| this.select_device(None, cx)))
+                .into_any_element();
+            out.push(banner(Tone::Warn, self.text_with("tasksDeviceOfflineCache", &[("name", &name)]), Some(back), p));
+        }
+        if self.remote_no_dispatch() && board.is_some() {
+            out.push(banner(Tone::Warn, self.text("tasksDeviceNoDispatchHint"), None, p));
+        }
+        if let Some(error) = self.errors.get(&self.device_key()).filter(|_| !self.remote_offline() && !self.remote_no_dispatch()) {
+            let retry = button("todos-retry", self.text("retry"), Variant::Secondary, true, p)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                .into_any_element();
+            out.push(banner(Tone::Danger, format!("{}: {error}", self.text("tasksLoadFailed")), Some(retry), p));
+        }
+        if let Some(detail) = board.and_then(|board| board.connection_error.as_deref()) {
+            out.push(banner(Tone::Warn, self.text_with("tasksConnection", &[("detail", detail)]), None, p));
+        }
+        out
+    }
+
+    fn metrics(&self, counts: Counts, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let pending = self.board().is_none();
+        let cells = [
+            ("all", "tasksAll", counts.all, p.text),
+            ("queued", "tasksQueued", counts.queued, p.text),
+            ("active", "tasksActive", counts.active, p.text),
+            ("review", "tasksReview", counts.review, p.warn_text),
+            ("done", "tasksDone", counts.done, p.success_text),
+        ];
+        let mut row = div().flex().flex_row().gap(px(12.0));
+        for (key, label, value, tint) in cells {
+            let selected = self.status == key;
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("todos-metric-{key}")))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.0))
+                    .p(px(16.0))
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(color(if selected { p.accent } else { p.border }))
+                    .bg(color(if selected { p.accent_soft } else { p.surface }))
+                    .cursor_pointer()
+                    .hover(move |cell| cell.border_color(color(p.accent)).bg(color(p.accent_soft)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.status = if this.status == key { "all".to_string() } else { key.to_string() };
+                        cx.notify();
+                    }))
+                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text(label)))
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(24.0))
+                            .line_height(px(26.4))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color(if pending { p.text_3 } else { tint }))
+                            .child(if pending { "—".to_string() } else { value.to_string() }),
+                    ),
+            );
+        }
+        row
+    }
+
+    fn filter_select(
+        &self,
+        kind: Menu,
+        options: Vec<(String, String)>,
+        value: &str,
+        label_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let open = self.menu == Some(kind);
+        let current = options.iter().find(|(option, _)| option == value).map(|(_, label)| label.clone()).unwrap_or_default();
+        let id = match kind {
+            Menu::Project => "todos-project-filter",
+            Menu::Status => "todos-status-filter",
+        };
+        let _ = label_key;
+        let entity = Self::entity(cx);
+        let trigger = select_trigger(id, current, open, p).on_click(cx.listener(move |this, _, _, cx| {
+            this.menu = if this.menu == Some(kind) { None } else { Some(kind) };
+            cx.notify();
+        }));
+        // 网页是两列各 170 宽的网格，下拉本身 140 宽靠左。
+        let mut wrapper = div().relative().w(px(140.0)).child(trigger);
+        if open {
+            let pick = entity.clone();
+            let close = entity;
+            wrapper = wrapper.child(select_popup(
+                id,
+                &options,
+                &value.to_string(),
+                p,
+                move |chosen: String, _, cx| {
+                    pick.update(cx, |this, cx| {
+                        match kind {
+                            Menu::Project => this.project = chosen,
+                            Menu::Status => this.status = chosen,
+                        }
+                        this.menu = None;
+                        cx.notify();
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        if this.menu == Some(kind) {
+                            this.menu = None;
+                            cx.notify();
+                        }
+                    })
+                },
+            ));
+        }
+        wrapper
+    }
+
+    fn tasks_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let empty = Vec::new();
+        let tasks = self.board().map_or(&empty, |board| &board.tasks);
+        let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
+        let filtered = logic::visible_tasks(tasks, &self.project, &self.status);
+        let counts = logic::task_counts(tasks, &self.project);
+        let pending = self.board().is_none();
+        let shown = if pending { "—".to_string() } else { filtered.len().to_string() };
+
+        let mut project_options = vec![("all".to_string(), self.text("tasksAllProjects")), ("unassigned".to_string(), self.text("tasksUnassigned"))];
+        project_options.extend(projects.iter().map(|project| (project.id.clone(), project.name.clone())));
+        let mut status_options = vec![("all".to_string(), self.text("tasksAllStates")), ("active".to_string(), self.text("tasksActive"))];
+        status_options.extend(Status::ALL.iter().map(|status| (status.as_str().to_string(), self.text(logic::status_key(*status)))));
+
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(color(p.border))
+            .text_size(px(12.0))
+            .text_color(color(p.text_2))
+            .child(self.text_with("tasksCount", &[("count", &shown)]))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .w(px(348.0))
+                    .max_w_full()
+                    .child(div().w(px(170.0)).child(self.filter_select(Menu::Project, project_options, &self.project.clone(), "tasksProjectFilter", cx)))
+                    .child(div().w(px(170.0)).child(self.filter_select(Menu::Status, status_options, &self.status.clone(), "tasksStatusFilter", cx))),
+            );
+
+        let body = if pending && self.loading {
+            div().flex().items_center().justify_center().min_h(px(150.0)).p(px(20.0)).text_size(px(12.0)).text_color(color(p.text_2)).child(self.text("tasksLoadingBoard"))
+        } else if filtered.is_empty() {
+            let title = self.text(if tasks.is_empty() { "tasksNoTasks" } else { "tasksNoMatches" });
+            let mut state = div().flex().flex_col().items_center().justify_center().gap(px(8.0)).py(px(32.0)).px(px(16.0)).text_align(TextAlign::Center);
+            state = state.child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title));
+            if tasks.is_empty() && self.can_write() {
+                state = state.child(div().max_w(px(480.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(self.text("tasksNoTasksHint")));
+            }
+            state
+        } else {
+            let mut list = div().flex().flex_col();
+            let last = filtered.len() - 1;
+            for (index, task) in filtered.iter().enumerate() {
+                list = list.child(self.task_row(task, index == last, cx));
+            }
+            list
+        };
+
+        let note = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .border_t_1()
+            .border_color(color(p.border))
+            .text_size(px(11.0))
+            .line_height(px(17.0))
+            .text_color(color(p.text_3))
+            .child(div().mt(px(2.0)).child(icon("info", 13.0, p.text_3)))
+            .child(div().flex_1().min_w_0().child(self.text("tasksQueueHint")));
+
+        let queue = div().min_w_0().flex().flex_col().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(body).child(note);
+        let flow = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .text_size(px(11.0))
+            .text_color(color(p.text_2))
+            .child(
+                div()
+                    .font_family(MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(p.accent))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(color(p.accent_soft))
+                    .child("T3 → develop"),
+            )
+            .child(self.text("tasksWorkflow"));
+        div().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, cx)).child(queue)
+    }
+
+    fn task_row(&self, task: &Task, last: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let board = self.board();
+        let projects = board.map_or(&[][..], |board| board.projects.as_slice());
+        let expanded = self.expanded.contains(&task.id);
+        let linked = task.project_ids();
+        let project_name = |id: &str| projects.iter().find(|project| project.id == id).map(|project| project.name.clone()).unwrap_or_else(|| self.text("tasksUnknownProject"));
+        let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
+        let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
+        let task_error = task.error.clone().or_else(|| task.run.as_ref().and_then(|run| run.error.clone())).filter(|error| !error.is_empty());
+        let connection_error = board.is_some_and(|board| board.connection_error.is_some());
+        let can_write = self.can_write();
+
+        let (prio_bg, prio_fg) = match task.priority {
+            0 => (p.danger_soft, p.danger_text),
+            1 => (p.warn_soft, p.warn_text),
+            _ => (p.surface_2, p.text_2),
+        };
+        let toggle_id = task.id.clone();
+        let summary = div()
+            .id(SharedString::from(format!("todos-item-{}", task.id)))
+            .flex_1()
+            .min_w(px(176.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .min_h(px(28.0))
+            .py(px(8.0))
+            .cursor_pointer()
+            .hover(move |row| row.bg(color(p.hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded.remove(&toggle_id) {
+                    this.expanded.insert(toggle_id.clone());
+                }
+                cx.notify();
+            }))
+            .child(icon("chevron-right", 14.0, p.text_3).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(28.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(color(prio_bg))
+                    .text_color(color(prio_fg))
+                    .font_family(MONO)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("P{}", task.priority)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .when(!expanded, |title| title.overflow_hidden().whitespace_nowrap().text_ellipsis())
+                    .text_size(px(13.0))
+                    .line_height(px(20.15))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(if task.status == Status::Done { p.text_2 } else { p.text }))
+                    .child(task.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(px(11.0))
+                    .text_color(color(status_tint(task.status, worktree_block.is_some(), p)))
+                    .child(self.text(logic::task_status_key(task))),
+            );
+
+        let mut actions = div().flex().flex_row().flex_wrap().items_center().justify_end().gap(px(8.0)).ml_auto().py(px(4.0));
+        if task.status == Status::Queued {
+            let id = task.id.clone();
+            let launching = self.launching.as_deref() == Some(task.id.as_str());
+            let label = format!("{}{}", self.text("tasksStartOne"), if launching { "…" } else { "" });
+            let start = button_with_icon(SharedString::from(format!("todos-start-{}", task.id)), "play", label, Variant::Secondary, true, p);
+            actions = actions.child(if can_write && !connection_error {
+                start.on_click(cx.listener(move |this, _, _, cx| this.start_task(id.clone(), cx)))
+            } else {
+                disabled(start)
+            });
+        }
+        if task.status == Status::Failed {
+            let id = task.id.clone();
+            let label = self.text(if batch.is_some_and(|batch| batch.approved) { "tasksResumeDelivery" } else { "tasksRetry" });
+            let retry = button(SharedString::from(format!("todos-retry-{}", task.id)), label, Variant::Secondary, true, p);
+            actions = actions.child(if can_write {
+                retry.on_click(cx.listener(move |this, _, _, cx| this.act(Action::Retry(id.clone()), None, None, cx)))
+            } else {
+                disabled(retry)
+            });
+        }
+        if Self::complete_allowed(task.status) {
+            let id = task.id.clone();
+            let complete = button_with_icon(SharedString::from(format!("todos-complete-{}", task.id)), "check", self.text("tasksComplete"), Variant::Ghost, true, p);
+            actions = actions.child(if can_write {
+                complete.on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm = Some(Confirm::Complete(id.clone()));
+                    cx.notify();
+                }))
+            } else {
+                disabled(complete)
+            });
+        }
+        let thread = logic::thread_href(task.run.as_ref().and_then(|run| run.thread_url.as_deref()), self.device.as_deref());
+        if let Some(href) = thread {
+            actions = actions.child(
+                div()
+                    .id(SharedString::from(format!("todos-thread-{}", task.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(color(p.accent))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::view::TodosEvent::Navigate(href.clone()))))
+                    .child(self.text("tasksOpenT3"))
+                    .child(icon("chevron-right", 12.0, p.accent)),
+            );
+        }
+
+        let mut item = div()
+            .flex()
+            .flex_col()
+            .when(!last, |item| item.border_b_1().border_color(color(p.border)))
+            .when(task.status == Status::Review, |item| item.bg(color(alpha(p.warn_soft, ((p.warn_soft & 0xff) * 35 / 100) as u8))))
+            .child(div().flex().flex_row().flex_wrap().items_center().gap_x(px(8.0)).px(px(16.0)).child(summary).child(actions));
+
+        if expanded {
+            let mut detail = div().min_w_0().flex().flex_col().pr(px(16.0)).pb(px(12.0)).pl(px(16.0 + 42.0 + 16.0));
+            if !task.description.is_empty() {
+                detail = detail.child(div().mt(px(8.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(task.description.clone()));
+            }
+            if let Some(source) = &task.dingtalk {
+                let url = format!("https://shanji.dingtalk.com/app/transcribes/{}", crate::deck::encode_query(&source.task_uuid));
+                detail = detail.child(
+                    div()
+                        .id(SharedString::from(format!("todos-ding-{}", task.id)))
+                        .mt(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(color(p.accent))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child(self.text_with("tasksDingTalkSource", &[("title", &source.title)])),
+                );
+            }
+            let names = if linked.is_empty() {
+                self.text("tasksUnassigned")
+            } else {
+                linked
+                    .iter()
+                    .map(|id| {
+                        let mark = if linked.len() > 1 && task.project_id.as_deref() == Some(*id) { format!(" ({})", self.text("tasksPrimaryProject")) } else { String::new() };
+                        format!("{}{mark}", project_name(id))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let updated = logic::format_relative(Some(&task.updated_at), self.language, local_offset, crate::app::now_ms());
+            let mut meta = div()
+                .mt(px(8.0))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(12.0))
+                .gap_y(px(8.0))
+                .text_size(px(11.0))
+                .text_color(color(p.text_3))
+                .child(div().flex().items_center().gap(px(4.0)).child(icon("folder", 12.0, p.text_3)).child(names));
+            if let Some(branch) = task.run.as_ref().and_then(|run| run.branch.clone()) {
+                meta = meta.child(div().font_family(MONO).child(branch));
+            }
+            detail = detail.child(meta.child(self.text_with("tasksUpdated", &[("when", &updated)])));
+            if let Some(batch) = batch.filter(|batch| {
+                task.status == Status::Failed || task.status == Status::Merging || batch.repositories.iter().any(|repo| repo.phase != Phase::Pending)
+            }) {
+                let mut list = div().mt(px(8.0)).flex().flex_row().flex_wrap().gap_x(px(12.0)).gap_y(px(4.0)).text_size(px(11.0)).text_color(color(p.text_2));
+                for id in &linked {
+                    let phase = batch.repositories.iter().find(|repo| repo.project_id == *id).map_or(Phase::Pending, |repo| repo.phase);
+                    list = list.child(format!("{} · {}", project_name(id), self.text(phase.text_key())));
+                }
+                detail = detail.child(list);
+            }
+            if let Some(block) = worktree_block {
+                let lead = match (&batch, &task_error) {
+                    (Some(_), Some(error)) => format!("{error}。"),
+                    _ => String::new(),
+                };
+                detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.warn_text)).child(format!("{lead}{}", logic::worktree_hint(block, self.language))));
+            } else if let Some(error) = task_error {
+                detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.danger_text)).child(error));
+            }
+            item = item.child(detail);
+        }
+        item
+    }
+
+    fn projects_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let empty = Vec::new();
+        let tasks = self.board().map_or(&empty, |board| &board.tasks);
+        let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
+        let connection_error = self.board().is_some_and(|board| board.connection_error.is_some());
+        let can_write = self.can_write();
+        let available = f32::from(window.viewport_size().width) - PAGE_PAD * 2.0;
+        let columns = (((available + 16.0) / (280.0 + 16.0)).floor() as usize).max(1);
+        let width = (available - 16.0 * (columns as f32 - 1.0)) / columns as f32;
+        let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));
+        for project in projects {
+            let unfinished = logic::project_tasks(tasks, &project.id);
+            let current = unfinished.first().copied();
+            let queued = tasks.iter().filter(|task| task.project_id.as_deref() == Some(project.id.as_str()) && task.status == Status::Queued).count();
+            let selected = self.project == project.id;
+            let pick = project.id.clone();
+            let head = div()
+                .id(SharedString::from(format!("todos-project-{}", project.id)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .min_w_0()
+                .px(px(16.0))
+                .pt(px(16.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.project = pick.clone();
+                    this.tab = Tab::Tasks;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(36.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.0))
+                        .bg(color(if project.enabled { p.success_soft } else { p.accent_soft }))
+                        .child(icon("folder", 16.0, if project.enabled { p.success_text } else { p.accent })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(14.0)).line_height(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(project.name.clone()))
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(MONO).text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(project.cwd.clone())),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .self_start()
+                        .min_w(px(24.0))
+                        .px(px(8.0))
+                        .py(px(1.0))
+                        .rounded_full()
+                        .flex()
+                        .justify_center()
+                        .bg(color(if queued > 0 { p.accent_soft } else { p.surface_2 }))
+                        .text_color(color(if queued > 0 { p.accent } else { p.text_3 }))
+                        .font_family(MONO)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(queued.to_string()),
+                );
+            let body = div().flex_1().min_h_0().flex().items_center().px(px(16.0)).py(px(12.0)).text_size(px(12.0)).line_height(px(18.6));
+            let body = match current {
+                Some(current) => {
+                    let (label_key, tint) = match current.status {
+                        Status::Review => ("tasksProjectReview", p.warn_text),
+                        Status::Failed => ("tasksProjectFailed", p.danger_text),
+                        other => (logic::status_key(other), p.text_2),
+                    };
+                    let more = if unfinished.len() > 1 { format!(" +{}", unfinished.len() - 1) } else { String::new() };
+                    body.child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(11.0)).font_weight(FontWeight::MEDIUM).text_color(color(tint)).child(self.text(label_key)))
+                            .child(div().max_h(px(38.0)).overflow_hidden().text_color(color(p.text)).child(format!("{}{more}", current.title))),
+                    )
+                }
+                None if queued > 0 => body.child(div().text_color(color(p.text_2)).child(self.text_with("tasksProjectQueued", &[("count", &queued.to_string())]))),
+                None => body.child(div().text_color(color(p.text_3)).child(self.text("tasksProjectIdle"))),
+            };
+            let toggle_id = project.id.clone();
+            let enabled = project.enabled;
+            let action = button_with_icon(
+                SharedString::from(format!("todos-toggle-{}", project.id)),
+                if enabled { "minus" } else { "play" },
+                self.text(if enabled { "tasksPause" } else { "tasksStart" }),
+                if enabled { Variant::Ghost } else { Variant::Secondary },
+                true,
+                p,
+            );
+            let action = if can_write && (enabled || !connection_error) {
+                action.on_click(cx.listener(move |this, _, _, cx| {
+                    if enabled {
+                        this.act(Action::Project { project_id: toggle_id.clone(), enabled: false }, None, None, cx);
+                    } else {
+                        this.confirm = Some(Confirm::StartProject(toggle_id.clone()));
+                        cx.notify();
+                    }
+                }))
+            } else {
+                disabled(action)
+            };
+            let foot = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .min_h(px(48.0))
+                .py(px(8.0))
+                .pl(px(16.0))
+                .pr(px(12.0))
+                .border_t_1()
+                .border_color(color(p.border))
+                .bg(color(alpha(p.surface_2, 0x73)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .text_size(px(11.0))
+                        .text_color(color(p.text_2))
+                        .whitespace_nowrap()
+                        .child(div().size(px(7.0)).flex_none().rounded_full().bg(color(if enabled { p.success } else { p.text_3 })))
+                        .child(self.text(if enabled { "tasksEnabled" } else { "tasksPaused" })),
+                )
+                .child(action);
+            grid = grid.child(
+                div()
+                    .w(px(width))
+                    .h(px(184.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(color(if selected { p.accent } else { p.border }))
+                    .bg(color(p.surface))
+                    .hover(move |card| if selected { card } else { card.border_color(color(p.border_strong)) })
+                    .child(head)
+                    .child(body)
+                    .child(foot),
+            );
+        }
+        if projects.is_empty() && !self.loading {
+            grid = grid.child(
+                div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(16.0))
+                    .text_size(px(12.0))
+                    .line_height(px(18.6))
+                    .text_color(color(p.text_2))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.text("tasksNoProjects")))
+                    .child(div().mt(px(8.0)).text_color(color(p.text_3)).child(self.text("tasksNoProjectsHint"))),
+            );
+        }
+        grid
+    }
+
+    fn device_empty(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let offline = self.remote_offline();
+        let name = self.device_name().unwrap_or_default();
+        let retry = button("todos-empty-retry", self.text("retry"), Variant::Secondary, true, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let back = button("todos-empty-back", self.text("tasksBackToLocal"), Variant::Ghost, true, p).on_click(cx.listener(|this, _, _, cx| this.select_device(None, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .py(px(48.0))
+            .text_align(TextAlign::Center)
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(self.text_with(if offline { "tasksDeviceOffline" } else { "tasksDeviceNoDispatch" }, &[("name", &name)])))
+            .child(div().max_w(px(480.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(self.text(if offline { "tasksDeviceOfflineHint" } else { "tasksDeviceNoDispatchHint" })))
+            .child(div().flex().flex_row().gap(px(8.0)).mt(px(8.0)).child(retry).child(back))
+    }
+
+    fn confirm_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let p = self.palette;
+        let confirm = self.confirm.as_ref()?;
+        let board = self.board();
+        let (title, description, label, action, success) = match confirm {
+            Confirm::Complete(id) => {
+                let title = board.and_then(|board| board.tasks.iter().find(|task| &task.id == id)).map(|task| task.title.clone()).unwrap_or_default();
+                (
+                    format!("{} · {title}", self.text("tasksComplete")),
+                    self.text("tasksCompleteHint"),
+                    self.text("tasksComplete"),
+                    Action::Complete(id.clone()),
+                    Some(self.text("tasksCompleted")),
+                )
+            }
+            Confirm::StartProject(id) => {
+                let name = board.and_then(|board| board.projects.iter().find(|project| &project.id == id)).map(|project| project.name.clone()).unwrap_or_default();
+                let prefix = self.device_name().map(|device| format!("{device} / ")).unwrap_or_default();
+                (format!("{} · {prefix}{name}", self.text("tasksStart")), self.text("tasksStartHint"), self.text("tasksStart"), Action::Project { project_id: id.clone(), enabled: true }, None)
+            }
+        };
+        let busy = self.busy;
+        let entity = Self::entity(cx);
+        let cancel = button("todos-confirm-cancel", self.text("cancel"), Variant::Ghost, false, p);
+        let cancel = if busy {
+            disabled(cancel)
+        } else {
+            cancel.on_click(cx.listener(|this, _, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            }))
+        };
+        let ok = button("todos-confirm-ok", label, Variant::Primary, false, p);
+        let ok = if busy { disabled(ok) } else { ok.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), success.clone(), None, cx))) };
+        Some(ui::modal(
+            "todos-confirm",
+            window,
+            p,
+            DialogParts { title: title.into(), description: Some(description.into()), body: None, footer: div().child(cancel).child(ok), wide: false },
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    if !this.busy {
+                        this.confirm = None;
+                        cx.notify();
+                    }
+                })
+            },
+        ))
+    }
+
+    fn toast_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let toast = self.toast.as_ref()?;
+        let p = self.palette;
+        let size = window.viewport_size();
+        let card = div()
+            .id("todos-toast")
+            .occlude()
+            .max_w(px(480.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .py(px(8.0))
+            .px(px(12.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(color(p.border_strong))
+            .bg(color(p.surface))
+            .text_size(px(12.0))
+            .text_color(color(if toast.danger { p.danger_text } else { p.text }))
+            .shadow(vec![BoxShadow {
+                color: color(p.shadow_pop).into(),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(30.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .cursor_pointer()
+            .child(div().size(px(6.0)).rounded_full().flex_none().bg(color(if toast.danger { p.danger } else { p.success })))
+            .child(toast.text.clone())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                cx.notify();
+            }));
+        Some(deferred(anchored().position(point(px(0.0), size.height - px(64.0))).child(div().w(size.width).flex().justify_center().child(card))).with_priority(11))
+    }
+}
+
+impl Render for Todos {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let mut page = div().flex().flex_col().gap(px(16.0)).child(self.header(cx));
+        if let Some(bar) = self.device_bar(cx) {
+            page = page.child(bar);
+        }
+        for banner in self.banners(cx) {
+            page = page.child(banner);
+        }
+        page = if self.board().is_none() && (self.remote_offline() || self.remote_no_dispatch()) {
+            page.child(self.device_empty(cx))
+        } else if self.tab == Tab::Projects {
+            page.child(self.projects_view(window, cx))
+        } else {
+            page.child(self.tasks_view(cx))
+        };
+        div()
+            .relative()
+            .size_full()
+            .bg(color(p.bg))
+            .text_color(color(p.text))
+            .font_family(".SystemUIFont")
+            .child(
+                div()
+                    .id("todos-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(PAGE_PAD))
+                    .py(px(12.0))
+                    .child(page),
+            )
+            .children(self.confirm_dialog(window, cx))
+            .children(self.toast_view(window, cx))
+    }
+}

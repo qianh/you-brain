@@ -9,7 +9,7 @@ pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 
 /// 线稿内容，取自 `icons.tsx` 的 `MARKUP`。
-const ICONS: [(&str, &str); 26] = [
+const ICONS: [(&str, &str); 33] = [
     ("command", r#"<path d="M6 6h4v4H6z"/><path d="M6 6V4.6A1.6 1.6 0 1 0 4.4 6H6M10 6V4.6A1.6 1.6 0 1 1 11.6 6H10M6 10v1.4A1.6 1.6 0 1 1 4.4 10H6M10 10v1.4A1.6 1.6 0 1 0 11.6 10H10"/>"#),
     ("check-circle", r#"<circle cx="8" cy="8" r="5.5"/><path d="m5.3 8.1 1.8 1.8 3.6-3.8"/>"#),
     ("book-open", r#"<path d="M8 4.2c-1.2-1-2.8-1.5-5-1.5v9.2c2.2 0 3.8.5 5 1.5 1.2-1 2.8-1.5 5-1.5V2.7c-2.2 0-3.8.5-5 1.5z"/><path d="M8 4.2v9.2"/>"#),
@@ -35,6 +35,13 @@ const ICONS: [(&str, &str); 26] = [
     ("server", r#"<rect x="2.5" y="2.4" width="11" height="4.4" rx="1"/><rect x="2.5" y="9.2" width="11" height="4.4" rx="1"/><path d="M5 4.6h.01M5 11.4h.01"/>"#),
     ("globe", r#"<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.6c1.6 1.6 2.4 3.4 2.4 5.4S9.6 11.8 8 13.4C6.4 11.8 5.6 10 5.6 8S6.4 4.2 8 2.6"/>"#),
     ("screen-share", r#"<rect x="2" y="2.8" width="12" height="8.2" rx="1.3"/><path d="M5.6 13.4h4.8M8 11v2.4"/><path d="M6.2 8.2 9.8 5v2.6M9.8 5H7.2"/>"#),
+    ("chevron-right", r#"<path d="m6 3.5 4.5 4.5L6 12.5"/>"#),
+    ("folder", r#"<path d="M2.4 4.6h4l1.2 1.4h5.9v6.4H2.4z"/>"#),
+    ("play", r#"<path d="M5.2 3.6v8.8L12.6 8z"/>"#),
+    ("minus", r#"<path d="M3.2 8h9.6"/>"#),
+    ("check", r#"<path d="m3.2 8.2 3 3.1 6.6-6.8"/>"#),
+    ("info", r#"<circle cx="8" cy="8" r="5.5"/><path d="M8 7.2V11"/><path d="M8 5.2h.01"/>"#),
+    ("file", r#"<path d="M4 2.4h5.2L12.4 5.6V13.6H4z"/><path d="M9.2 2.4v3.2h3.2"/>"#),
     ("sparkles", r#"<path d="M8 1.8 8.8 5 12 5.8 8.8 6.6 8 9.8 7.2 6.6 4 5.8 7.2 5z"/><path d="M12.2 9.2 12.6 10.6 14 11l-1.4.4-.4 1.4-.4-1.4L10.4 11l1.4-.4z"/>"#),
 ];
 

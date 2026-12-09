@@ -37,6 +37,11 @@ pub fn is_deck(path: &str) -> bool {
     pathname(path) == "/deck"
 }
 
+/// TODO 页（网页或原生，看设置里的 `you-brain.native.todos`）。
+pub fn is_todos(path: &str) -> bool {
+    pathname(path) == "/todos"
+}
+
 /// 设置按钮高亮：设置页，以及移进设置的记忆（今日、话题册、历史）。
 pub fn settings_active(path: &str) -> bool {
     matches!(pathname(path), "/settings" | "/today" | "/topics" | "/topics/history")
