@@ -10,7 +10,22 @@ import type { TerminalReference } from "../lib/terminal-reference.js";
 export type Session = DeckTty7SessionsResponse["sessions"][number];
 
 const SESSIONS_POLL_MS = 5_000;
+const REMOTE_POLL_MAX_MS = 60_000;
+const PREFETCH_RETRY_BASE_MS = 15_000;
+const PREFETCH_RETRY_MAX_MS = 120_000;
 const ORDER_KEY = "you-brain.deck.tty7-order";
+
+/** 远端会话轮询失败时的退避间隔：10s → 20s → 40s → 60s，避免把中转限流打满。 */
+export function remoteSessionBackoffMs(failures: number): number {
+  if (failures <= 0) return SESSIONS_POLL_MS;
+  return Math.min(SESSIONS_POLL_MS * 2 ** Math.min(failures, 4), REMOTE_POLL_MAX_MS);
+}
+
+/** 后台预拉远端会话失败时的退避间隔：15s → 30s → 60s → 120s。 */
+export function prefetchRetryDelayMs(failures: number): number {
+  if (failures <= 0) return PREFETCH_RETRY_BASE_MS;
+  return Math.min(PREFETCH_RETRY_BASE_MS * 2 ** Math.min(failures - 1, 3), PREFETCH_RETRY_MAX_MS);
+}
 
 export interface Tty7Order {
   groups: readonly string[];
@@ -172,6 +187,9 @@ export function useTty7Sessions(
   const orderKey = tty7OrderKey(deviceId);
   const cacheRef = useRef(new Map<string, DeckTty7SessionsResponse>());
   const prefetchedRef = useRef(new Set<string>());
+  const prefetchFailuresRef = useRef(new Map<string, number>());
+  const remoteFailuresRef = useRef(0);
+  const nextRemotePollAtRef = useRef(0);
   const [cacheTick, setCacheTick] = useState(0);
   const [list, setList] = useState<{ deviceKey: string; view: DeckTty7SessionsResponse | null; order: Tty7Order }>(() => ({
     deviceKey: targetKey,
@@ -187,6 +205,8 @@ export function useTty7Sessions(
   // 切换设备时立即切到该设备的缓存和排序，并作废上一个设备仍在途的轮询。
   useEffect(() => {
     sequence.current += 1;
+    remoteFailuresRef.current = 0;
+    nextRemotePollAtRef.current = 0;
     setList({
       deviceKey: targetKey,
       view: cacheRef.current.get(targetKey) ?? null,
@@ -226,10 +246,18 @@ export function useTty7Sessions(
           };
         });
         setErrorState({ deviceKey: targetKey, message: null });
+        remoteFailuresRef.current = 0;
+        nextRemotePollAtRef.current = 0;
       }
       return next;
     } catch (failure) {
-      if (mine === sequence.current) setErrorState({ deviceKey: targetKey, message: errorText(failure) });
+      if (mine === sequence.current) {
+        setErrorState({ deviceKey: targetKey, message: errorText(failure) });
+        if (deviceId !== null) {
+          remoteFailuresRef.current += 1;
+          nextRemotePollAtRef.current = Date.now() + remoteSessionBackoffMs(remoteFailuresRef.current);
+        }
+      }
       return null;
     }
   }, [client, deviceId, targetKey, orderKey]);
@@ -237,12 +265,16 @@ export function useTty7Sessions(
   // 指挥台切走（常驻但隐藏）时不轮询；切回或切换设备时立即拉一次。
   useEffect(() => {
     if (!pageActive) return;
+    remoteFailuresRef.current = 0;
+    nextRemotePollAtRef.current = 0;
     void reload();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
+      if (document.visibilityState !== "visible") return;
+      if (deviceId !== null && Date.now() < nextRemotePollAtRef.current) return;
+      void reload();
     }, SESSIONS_POLL_MS);
     return () => clearInterval(timer);
-  }, [reload, pageActive]);
+  }, [reload, pageActive, deviceId]);
 
   // 在线远端设备（及切到远端时的本机）后台预拉一次会话列表，点击设备标签时右侧面板 0ms 秒出。
   const knownSignature = knownDeviceIds.join("\n");
@@ -259,11 +291,14 @@ export function useTty7Sessions(
       prefetchedRef.current.add(candidate.key);
       void client.deckTty7Sessions(candidate.id).then(
         (next) => {
+          prefetchFailuresRef.current.delete(candidate.key);
           cacheRef.current.set(candidate.key, next);
           setCacheTick((value) => value + 1);
         },
         () => {
-          timers.push(setTimeout(() => prefetchedRef.current.delete(candidate.key), 15_000));
+          const failures = (prefetchFailuresRef.current.get(candidate.key) ?? 0) + 1;
+          prefetchFailuresRef.current.set(candidate.key, failures);
+          timers.push(setTimeout(() => prefetchedRef.current.delete(candidate.key), prefetchRetryDelayMs(failures)));
         },
       );
     }

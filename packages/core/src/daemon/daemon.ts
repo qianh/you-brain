@@ -243,6 +243,7 @@ import {
   DeviceIdentity as DispatchDeviceIdentity,
   DispatchExecutor,
   DispatchHub,
+  RelayMembersCache,
   type DispatchReadResult,
   type DispatchSender,
   type OutboxEntry,
@@ -281,7 +282,7 @@ import {
 } from "./clock.js";
 import { ACTIVITY_EPOCH, decideDelivery } from "../reminders/delivery.js";
 import { allocateCopied, appendCopied } from "./events.js";
-import { moveStateAside, revokeStoredGrant, takeGoogleCredential } from "./account-switch.js";
+import { moveStateAside, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
@@ -982,9 +983,10 @@ export class YouBrainDaemon {
   #dispatchRelayToken: SecretStore | null = null;
   #dispatchIdentity: DispatchDeviceIdentity | null = null;
   #dispatchExecutor: DispatchExecutor | null = null;
-  /** 云盘里登记的入网设备（不含本机），信任入网设备时用来验签；一分钟内复用。 */
-  #dispatchMembers: { list: DispatchSender[]; at: number } | null = null;
+  /** 云盘里登记的入网设备（不含本机），信任入网设备时用来验签；一分钟内复用，读不到时沿用旧缓存或本地持久化缓存。 */
+  #dispatchMembers: { accountKey: string; list: DispatchSender[]; at: number } | null = null;
   #dispatchMembersRefreshing: Promise<DispatchSender[]> | null = null;
+  #dispatchMembersCache: RelayMembersCache | null = null;
   #dispatchProjectsCache: Array<{ id: string; name: string }> = [];
   #dispatchProjectsRefreshing: Promise<Array<{ id: string; name: string }>> | null = null;
   /** 本机派活身份已登记进云盘（本次进程内）。 */
@@ -1053,8 +1055,6 @@ export class YouBrainDaemon {
   #driveKnown = false;
   /** Set while an interactive Google login waits for the browser. Only one runs at a time. */
   #loginFlow: Promise<string> | null = null;
-  /** In-flight revocation at Google. Sign-out does not wait for it. */
-  #revokeJob: Promise<void> | null = null;
   /** 无界面登录时拿到的授权链接，等 #googleLogin 返回时一并交给界面。 */
   #pendingAuthorization: { url: string; tunnel: string | null } | undefined;
   /** Set once a switch has signed out. Stop then moves the state database aside. */
@@ -1482,7 +1482,6 @@ export class YouBrainDaemon {
       await Promise.all(jobs);
       await this.#chain;
     }
-    if (this.#revokeJob) await this.#revokeJob;
     await this.#output?.whenIdle();
   }
 
@@ -1495,10 +1494,6 @@ export class YouBrainDaemon {
     this.#stopped = true;
     this.#abort.abort();
     this.#abortConsolidation();
-    // Revocation is best effort and must not hold the process. The abort above cancels it.
-    if (this.#revokeJob) {
-      await Promise.race([this.#revokeJob, delay(BACKGROUND_STOP_MS)]);
-    }
     this.#t3Watch?.stop();
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
@@ -1509,6 +1504,7 @@ export class YouBrainDaemon {
     this.#dispatchEvents = null;
     this.#dispatchMembers = null;
     this.#dispatchMembersRefreshing = null;
+    this.#dispatchMembersCache = null;
     this.#dispatchProjectsCache = [];
     this.#dispatchProjectsRefreshing = null;
     this.#deck?.telegram?.attachT3(null);
@@ -1580,6 +1576,7 @@ export class YouBrainDaemon {
               stateFile: this.#paths.stateFile,
               now: this.#clock.now(),
             });
+            await new RelayMembersCache(this.#paths.dataDir).clear();
           } catch (error) {
             console.error(`switch: backup ${error instanceof Error ? error.message : "failed"}`);
           }
@@ -3292,25 +3289,64 @@ export class YouBrainDaemon {
       .catch(() => undefined);
   }
 
-  /** 云盘里的入网设备（不含本机），一分钟内复用；读不到时沿用上一次的。 */
-  async #relayMembers(): Promise<DispatchSender[]> {
-    const cached = this.#dispatchMembers;
-    if (cached && this.#clock.nowMs() - cached.at < 60_000) return cached.list;
+  /** 当前 Google 账号对应的本地成员缓存键（换号隔离，Drive 暂时失效时仍能命中同账号缓存）。 */
+  #relayMembersAccountKey(): string {
+    return (
+      this.#local.account.permissionId ||
+      this.#local.driveRootId ||
+      this.#store?.getCursor(DRIVE_ACCOUNT_CURSOR) ||
+      ""
+    );
+  }
+
+  /** 云盘里的入网设备（不含本机），一分钟内复用；读不到时沿用内存或本地持久化缓存。 */
+  async #relayMembers(options?: { force?: boolean }): Promise<DispatchSender[]> {
+    const force = options?.force === true;
+    const accountKey = this.#relayMembersAccountKey();
+    let cached =
+      this.#dispatchMembers && this.#dispatchMembers.accountKey === accountKey
+        ? this.#dispatchMembers
+        : null;
+    if (!cached && this.#dispatchMembersCache && accountKey !== "") {
+      const persisted = await this.#dispatchMembersCache.read(accountKey).catch(() => null);
+      if (persisted !== null) {
+        const current = this.#dispatchMembers;
+        if (!current || current.accountKey !== accountKey) {
+          const self = this.#dispatchDeviceId;
+          cached = {
+            accountKey,
+            list: persisted.filter((member) => member.deviceId !== self),
+            at: 0,
+          };
+          this.#dispatchMembers = cached;
+        } else {
+          cached = current;
+        }
+      }
+    }
+    if (!force && cached && cached.at > 0 && this.#clock.nowMs() - cached.at < 60_000) return cached.list;
     const sync = this.#sync;
     if (!sync) return cached?.list ?? [];
 
-    let refresh = this.#dispatchMembersRefreshing;
+    let refresh = force ? null : this.#dispatchMembersRefreshing;
     if (!refresh) {
       refresh = (async () => {
         try {
           const self = this.#dispatchDeviceId;
-          const list = (await sync.listRelayMembers())
-            .filter((member) => member.deviceId !== self)
-            .map((member) => ({ deviceId: member.deviceId, name: member.name, publicKey: member.publicKey }));
-          this.#dispatchMembers = { list, at: this.#clock.nowMs() };
+          const raw = (await sync.listRelayMembers()).map((member) => ({
+            deviceId: member.deviceId,
+            name: member.name,
+            publicKey: member.publicKey,
+          }));
+          const list = raw.filter((member) => member.deviceId !== self);
+          this.#dispatchMembers = { accountKey, list, at: this.#clock.nowMs() };
+          if (this.#dispatchMembersCache && accountKey !== "") {
+            await this.#dispatchMembersCache.write(accountKey, raw).catch(() => undefined);
+          }
           return list;
         } catch {
-          return this.#dispatchMembers?.list ?? [];
+          const fallback = this.#dispatchMembers;
+          return fallback && fallback.accountKey === accountKey ? fallback.list : [];
         } finally {
           if (this.#dispatchMembersRefreshing === refresh) {
             this.#dispatchMembersRefreshing = null;
@@ -3320,12 +3356,15 @@ export class YouBrainDaemon {
       this.#dispatchMembersRefreshing = refresh;
     }
 
-    if (cached) return cached.list;
+    if (!force && cached) return cached.list;
 
     return Promise.race([
       refresh,
       new Promise<DispatchSender[]>((resolve) => {
-        const timer = setTimeout(() => resolve([]), 2_500);
+        const timer = setTimeout(() => {
+          const fallback = this.#dispatchMembers;
+          resolve(fallback && fallback.accountKey === accountKey ? fallback.list : []);
+        }, 2_500);
         (timer as { unref?: () => void }).unref?.();
       }),
     ]);
@@ -3362,9 +3401,7 @@ export class YouBrainDaemon {
       await sync.writeRelayMember({ deviceId, name, publicKey, updatedAt: this.#clock.now().toISOString() });
       this.#dispatchMemberPublished = signature;
     }
-    this.#dispatchMembers = null;
-    this.#dispatchMembersRefreshing = null;
-    await this.#relayMembers();
+    await this.#relayMembers({ force: true });
     if (!executor) return;
     const policy = await executor.policy();
     if (policy.autoConfigured) return;
@@ -3740,15 +3777,15 @@ export class YouBrainDaemon {
   }
 
   /**
-   * Deletes the stored grant and the Drive binding in the config file. Local data stays.
-   * Google is told afterwards and does not delay the caller.
+   * Deletes the locally stored grant and the Drive binding in the config file. Local data stays.
+   * Does not call Google's remote /revoke endpoint: multiple devices under the same account share
+   * the same OAuth client, and revoking one token invalidates every other device's grant.
    */
   async #dropGrant(): Promise<void> {
-    const serialized = await takeGoogleCredential(this.#secretStore());
+    await takeGoogleCredential(this.#secretStore());
     this.#local = clearGoogleConnection(this.#local);
     this.#forgetStatus();
     await writeLocalConfig(this.#configFile, this.#local);
-    this.#revokeInBackground(serialized);
   }
 
   /** 状态变了：丢掉缓存再通知页面，页面随后读到的就是新状态。 */
@@ -3767,19 +3804,6 @@ export class YouBrainDaemon {
     if (this.#driveReachable === reachable) return;
     this.#driveReachable = reachable;
     this.#forgetStatus();
-  }
-
-  /** Tells Google to revoke a grant that is already gone from this device. */
-  #revokeInBackground(serialized: string | null): void {
-    const job = revokeStoredGrant({
-      serialized,
-      signal: this.#abort.signal,
-      ...(this.#options.revokeFetch ? { fetcher: this.#options.revokeFetch } : {}),
-    }).then(() => undefined);
-    this.#revokeJob = job;
-    void job.finally(() => {
-      if (this.#revokeJob === job) this.#revokeJob = null;
-    });
   }
 
   /** Stops every Drive-backed service. The next login builds them again. */
@@ -4444,6 +4468,7 @@ export class YouBrainDaemon {
     if (!paths || this.#dispatchHub !== null) return;
     const deviceId = await resolveDispatchDeviceId(paths.dataDir);
     this.#dispatchDeviceId = deviceId;
+    this.#dispatchMembersCache = new RelayMembersCache(paths.dataDir);
     const automation = this.#ensureTaskAutomation();
     const tasks = this.#ensureTasks();
     const secretOptions = { platform: this.#platform, backend: this.#secretBackend };
@@ -4691,9 +4716,7 @@ export class YouBrainDaemon {
             publicKey: target.publicKey,
             updatedAt: this.#clock.now().toISOString(),
           });
-          this.#dispatchMembers = null;
-          this.#dispatchMembersRefreshing = null;
-          await this.#relayMembers();
+          await this.#relayMembers({ force: true });
         }
         await hub.refreshHello();
         this.changes.publish("deck", this.#clock.now().toISOString());

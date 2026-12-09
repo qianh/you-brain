@@ -582,6 +582,7 @@ impl Deck {
     fn retry_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab();
         self.t3_panes.remove(&tab.id);
+        self.reset_remote_poll_backoff();
         self.ensure_t3(window, cx);
         self.sync_webviews(window, cx);
     }

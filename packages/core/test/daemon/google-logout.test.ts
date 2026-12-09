@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { MemorySecretStore } from "../../src/auth/secret-store.js";
+import { RelayMembersCache } from "../../src/dispatch/index.js";
 import {
   startDaemon,
   type DaemonOptions,
@@ -27,7 +28,7 @@ afterEach(async () => {
 });
 
 describe("Google sign-out and account switch", () => {
-  it("signs out, revokes the grant, deletes the credential and keeps local data", async () => {
+  it("signs out locally without revoking the shared Google grant and keeps local data", async () => {
     const h = await harness();
     await login(h, "john@example.com", "perm-john");
     expect((await readStatus(h.daemon)).drive).toEqual({ reachable: true, accountEmail: "john@example.com" });
@@ -37,7 +38,8 @@ describe("Google sign-out and account switch", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, message: "已退出 john@example.com，本机数据已保留" });
 
-    expect(h.revoked).toEqual(["token=refresh-1"]);
+    // Other devices share the same Google OAuth client + account, so local sign-out must never revoke remotely.
+    expect(h.revoked).toEqual([]);
     expect(await h.secrets.get()).toBeNull();
     expect((await readStatus(h.daemon)).drive).toEqual({ reachable: false, accountEmail: null });
     const saved = await readFile(join(h.dirs.dataDir, "config.toml"), "utf8");
@@ -46,24 +48,8 @@ describe("Google sign-out and account switch", () => {
     expect(existsSync(join(h.dirs.dataDir, "state.sqlite"))).toBe(true);
   });
 
-  it("still signs out when Google cannot be reached", async () => {
+  it("still signs out immediately when Google cannot be reached", async () => {
     const h = await harness({ revokeFails: true });
-    await login(h, "john@example.com", "perm-john");
-
-    const response = await post(h.daemon, "/api/actions/google-logout");
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      ok: true,
-      message: "已退出 john@example.com，本机数据已保留",
-    });
-    expect(await h.secrets.get()).toBeNull();
-    expect((await readStatus(h.daemon)).drive.accountEmail).toBeNull();
-    await h.daemon.settled();
-    expect(h.revoked).toEqual(["token=refresh-1"]);
-  });
-
-  it("returns once the local grant is gone and does not wait for Google", async () => {
-    const h = await harness({ revokeHangs: true });
     await login(h, "john@example.com", "perm-john");
 
     const started = Date.now();
@@ -76,11 +62,8 @@ describe("Google sign-out and account switch", () => {
     });
     expect(await h.secrets.get()).toBeNull();
     expect((await readStatus(h.daemon)).drive.accountEmail).toBeNull();
-    expect(h.revoked).toEqual([]);
-
-    h.releaseRevoke();
     await h.daemon.settled();
-    expect(h.revoked).toEqual(["token=refresh-1"]);
+    expect(h.revoked).toEqual([]);
   });
 
   it("reports nothing to do when nobody is signed in", async () => {
@@ -132,10 +115,10 @@ describe("Google sign-out and account switch", () => {
     expect(body.error.message).toContain("切换账号");
     expect(await h.secrets.get()).toBeNull();
     expect((await readStatus(h.daemon)).drive).toEqual({ reachable: false, accountEmail: null });
-    expect(h.revoked).toEqual(["token=refresh-2"]);
+    expect(h.revoked).toEqual([]);
   });
 
-  it("switch signs out, moves the state aside and stops, so any account can sign in next", async () => {
+  it("switch signs out locally without revoking, moves the state aside and stops, so any account can sign in next", async () => {
     const h = await harness();
     await login(h, "john@example.com", "perm-john");
     const stateFile = join(h.dirs.dataDir, "state.sqlite");
@@ -145,6 +128,7 @@ describe("Google sign-out and account switch", () => {
     expect(response.status).toBe(200);
     expect(((await response.json()) as { ok: boolean }).ok).toBe(true);
     expect(await h.secrets.get()).toBeNull();
+    expect(h.revoked).toEqual([]);
 
     await h.daemon.closed;
     expect(existsSync(stateFile)).toBe(false);
@@ -158,6 +142,49 @@ describe("Google sign-out and account switch", () => {
     expect(other.status).toBe(200);
     expect((await readStatus(next.daemon)).drive.accountEmail).toBe("mary@example.com");
   });
+
+  it("clears persisted relay-members cache on account switch and keeps same-account members when Drive is offline", async () => {
+    const h = await harness();
+    await login(h, "john@example.com", "perm-john");
+
+    // Seed Drive relay/members and enable trustEnrolled, then verify trustedDeviceIds persists to disk.
+    await h.drive.put({
+      path: "you-brain/relay/members/peer-mac.json",
+      bytes: Buffer.from(
+        JSON.stringify({ deviceId: "peer-mac", name: "我的 Mac", publicKey: "pk-peer-mac", updatedAt: "2026-12-09T00:00:00.000Z" }),
+        "utf8",
+      ),
+      mimeType: "application/json",
+    });
+    const putPolicy = await fetch(`${h.daemon.baseUrl}/api/dispatch/policy`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${h.daemon.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ enabled: true, viewT3: true, trustEnrolled: true }),
+    });
+    expect(putPolicy.status).toBe(200);
+    const policyBefore = (await putPolicy.json()) as { trustedDeviceIds: string[] };
+    expect(policyBefore.trustedDeviceIds).toContain("peer-mac");
+
+    // Restart daemon with Drive unavailable (simulating transient Drive outage / revoked token):
+    // same account still loads persisted relay-members.json so trustedDeviceIds stays intact.
+    await h.daemon.stop();
+    const offline = await harness({ dirs: h.dirs });
+    const policyOffline = await fetch(`${offline.daemon.baseUrl}/api/dispatch/policy`, {
+      headers: { authorization: `Bearer ${offline.daemon.token}` },
+    });
+    expect(policyOffline.status).toBe(200);
+    expect(((await policyOffline.json()) as { trustedDeviceIds: string[] }).trustedDeviceIds).toContain("peer-mac");
+
+    // Switching accounts clears relay-members.json so another account cannot inherit trust.
+    await login(offline, "john@example.com", "perm-john");
+    const switched = await post(offline.daemon, "/api/actions/google-switch");
+    expect(switched.status).toBe(200);
+    await offline.daemon.closed;
+    expect(await new RelayMembersCache(h.dirs.dataDir).read("perm-john")).toBeNull();
+  }, 15_000);
 });
 
 interface Harness {

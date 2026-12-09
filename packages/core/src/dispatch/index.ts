@@ -47,3 +47,4 @@ export {
   type MasterModelOption,
   type MasterModelSelection,
 } from "./policy.js";
+export { RelayMembersCache } from "./relay-members-cache.js";

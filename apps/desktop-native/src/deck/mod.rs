@@ -16,7 +16,7 @@ mod ui;
 use std::collections::{HashMap, HashSet};
 
 use futures::channel::mpsc::UnboundedSender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -35,6 +35,7 @@ use tabs::Tabs;
 use ui::{Variant, color};
 
 const SESSIONS_POLL: Duration = Duration::from_secs(5);
+const REMOTE_POLL_MAX: Duration = Duration::from_secs(60);
 const DSH_POLL: Duration = Duration::from_secs(1);
 const DSH_CHECK: Duration = Duration::from_secs(3);
 const DEFAULT_T3_URL: &str = "http://127.0.0.1:3773/";
@@ -274,6 +275,8 @@ pub struct Deck {
     toast_sequence: u64,
     /// 右侧会话和整屏终端当前对应的设备（`local` 或设备 id），其他设备的标签收在 `stash` 里。
     sessions_key: String,
+    remote_poll_failures: u32,
+    next_remote_poll: Option<Instant>,
     stash: HashMap<String, DeviceTerminals>,
     drag: WindowDrag,
     /// 指挥台自己的焦点：收起整屏终端后交给它，快捷键才找得到外壳。
@@ -356,6 +359,8 @@ impl Deck {
             toast: None,
             toast_sequence: 0,
             sessions_key: endpoints::LOCAL_ID.to_string(),
+            remote_poll_failures: 0,
+            next_remote_poll: None,
             stash: HashMap::new(),
             drag: WindowDrag::default(),
             focus: cx.focus_handle(),
@@ -382,6 +387,7 @@ impl Deck {
         }
         self.visible = visible;
         if visible {
+            self.reset_remote_poll_backoff();
             self.reload_sessions(cx);
             self.ensure_page(window, cx);
         }
@@ -528,7 +534,7 @@ impl Deck {
             loop {
                 cx.background_executor().timer(SESSIONS_POLL).await;
                 let state = this.update_in(cx, |this, window, cx| {
-                    if this.visible {
+                    if this.visible && this.due_for_session_poll(Instant::now()) {
                         this.reload_sessions(cx);
                     }
                     let shown = if this.screen_shown() { this.tabs.active } else { None };
@@ -549,8 +555,20 @@ impl Deck {
         .detach();
     }
 
+    fn due_for_session_poll(&self, now: Instant) -> bool {
+        if self.session_device().is_none() {
+            return true;
+        }
+        self.next_remote_poll.is_none_or(|at| now >= at)
+    }
+
+    pub(super) fn reset_remote_poll_backoff(&mut self) {
+        self.remote_poll_failures = 0;
+        self.next_remote_poll = None;
+    }
+
     /// 后发出的请求覆盖先发出的；旧响应不会把新数据冲掉。
-    fn reload_sessions(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_sessions(&mut self, cx: &mut Context<Self>) {
         self.sequence += 1;
         let mine = self.sequence;
         let client = self.endpoint.client();
@@ -567,9 +585,16 @@ impl Deck {
                     Ok(body) => {
                         let view = sessions::parse_view(&body);
                         this.error = None;
+                        this.reset_remote_poll_backoff();
                         this.apply_view(view, cx);
                     }
-                    Err(error) => this.error = Some(format!("{error:?}")),
+                    Err(error) => {
+                        this.error = Some(format!("{error:?}"));
+                        if this.session_device().is_some() {
+                            this.remote_poll_failures = this.remote_poll_failures.saturating_add(1);
+                            this.next_remote_poll = Some(Instant::now() + remote_poll_backoff(this.remote_poll_failures));
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -643,6 +668,7 @@ impl Deck {
         self.error = None;
         self.renaming = None;
         self.creating = None;
+        self.reset_remote_poll_backoff();
         self.reload_sessions(cx);
         self.sync_terminals(window, cx);
     }
@@ -1179,10 +1205,21 @@ pub(super) fn encode_query(value: &str) -> String {
     out
 }
 
+/// 远端会话轮询失败时的退避间隔：10s → 20s → 40s → 60s，避免握手失败循环把中转限流打满。
+fn remote_poll_backoff(failures: u32) -> Duration {
+    if failures == 0 {
+        return SESSIONS_POLL;
+    }
+    let shift = failures.min(4);
+    let secs = SESSIONS_POLL.as_secs().saturating_mul(1_u64 << shift);
+    Duration::from_secs(secs.min(REMOTE_POLL_MAX.as_secs()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Page, encode_query, t3_frame_url};
+    use super::{Page, REMOTE_POLL_MAX, SESSIONS_POLL, encode_query, remote_poll_backoff, t3_frame_url};
     use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     fn t3_goes_through_the_forwarder() {
@@ -1199,5 +1236,15 @@ mod tests {
         assert_eq!(Page::parse(None), Page::T3);
         assert_eq!(Page::parse(Some("muse")), Page::Muse);
         assert_eq!(Page::parse(Some("t3")), Page::T3);
+    }
+
+    #[test]
+    fn remote_poll_backs_off_after_failures() {
+        assert_eq!(remote_poll_backoff(0), SESSIONS_POLL);
+        assert_eq!(remote_poll_backoff(1), Duration::from_secs(10));
+        assert_eq!(remote_poll_backoff(2), Duration::from_secs(20));
+        assert_eq!(remote_poll_backoff(3), Duration::from_secs(40));
+        assert_eq!(remote_poll_backoff(4), REMOTE_POLL_MAX);
+        assert_eq!(remote_poll_backoff(10), REMOTE_POLL_MAX);
     }
 }

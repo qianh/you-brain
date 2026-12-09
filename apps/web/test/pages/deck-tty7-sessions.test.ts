@@ -1,6 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
-import { initialDeckView, resolveOpenRequest, sessionTitle, tty7OrderKey, waitingCount, type Session } from "../../src/pages/deck-tty7-sessions.js";
+import {
+  initialDeckView,
+  prefetchRetryDelayMs,
+  remoteSessionBackoffMs,
+  resolveOpenRequest,
+  sessionTitle,
+  tty7OrderKey,
+  waitingCount,
+  type Session,
+} from "../../src/pages/deck-tty7-sessions.js";
 
 const make = (patch: Partial<Session>): Session => ({ pane: 1, cwd: "", tabLabel: null, status: null, ...patch }) as Session;
 
@@ -58,5 +67,20 @@ describe("deck-tty7-sessions", () => {
     it("加载失败时不报缺失（错误由列表自己的错误提示显示）", async () => {
       expect(await resolveOpenRequest(request, async () => null)).toEqual({ pane: null, missing: false });
     });
+  });
+
+  it("远端会话轮询与预拉失败时按指数退避并封顶", () => {
+    expect(remoteSessionBackoffMs(0)).toBe(5_000);
+    expect(remoteSessionBackoffMs(1)).toBe(10_000);
+    expect(remoteSessionBackoffMs(2)).toBe(20_000);
+    expect(remoteSessionBackoffMs(3)).toBe(40_000);
+    expect(remoteSessionBackoffMs(4)).toBe(60_000);
+    expect(remoteSessionBackoffMs(9)).toBe(60_000);
+
+    expect(prefetchRetryDelayMs(1)).toBe(15_000);
+    expect(prefetchRetryDelayMs(2)).toBe(30_000);
+    expect(prefetchRetryDelayMs(3)).toBe(60_000);
+    expect(prefetchRetryDelayMs(4)).toBe(120_000);
+    expect(prefetchRetryDelayMs(8)).toBe(120_000);
   });
 });
