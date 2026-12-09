@@ -21,7 +21,7 @@ import {
 import type { SecretStore } from "./secret-store.js";
 import { fetchViaSystemProxy, systemProxy } from "./system-proxy.js";
 
-export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 export const RELOGIN_REQUIRED_MESSAGE = "需要重新登录";
 

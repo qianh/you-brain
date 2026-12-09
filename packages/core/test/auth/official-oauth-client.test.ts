@@ -149,7 +149,7 @@ describe("official OAuth client", () => {
     await expect(oauth.getClient({ interactive: true })).rejects.toThrow(/cancelled/u);
     const url = new URL(seenUrl);
     expect(url.searchParams.get("client_id")).toBe(SAMPLE_ID);
-    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/drive");
+    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/drive.file");
     expect(url.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:8765/oauth/callback");
   });
 });

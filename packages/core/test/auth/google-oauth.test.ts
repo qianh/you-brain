@@ -73,8 +73,8 @@ function fakeOAuthClient() {
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 describe("Google OAuth", () => {
-  it("requests the full Drive scope", () => {
-    expect(GOOGLE_DRIVE_SCOPE).toBe("https://www.googleapis.com/auth/drive");
+  it("requests the non-sensitive drive.file scope", () => {
+    expect(GOOGLE_DRIVE_SCOPE).toBe("https://www.googleapis.com/auth/drive.file");
     expect(googleAuthorizationOptions("state-1", "challenge-1").scope).toEqual([
       GOOGLE_DRIVE_SCOPE,
     ]);
