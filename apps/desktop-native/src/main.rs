@@ -25,6 +25,7 @@ mod i18n;
 mod markdown;
 mod markdown_view;
 mod settings;
+mod status;
 mod theme;
 mod topbar;
 mod tray;

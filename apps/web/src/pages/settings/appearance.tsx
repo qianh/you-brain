@@ -10,6 +10,8 @@ import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js"
 import { EMBEDDED } from "../../lib/embedded.js";
 import { setSettingsRenderer, useSettingsRenderer } from "../../lib/settings-renderer.js";
 import { setTodayRenderer, useTodayRenderer } from "../../lib/today-renderer.js";
+import { setStatusRenderer, useStatusRenderer } from "../../lib/status-renderer.js";
+import { setTopicsRenderer, useTopicsRenderer } from "../../lib/topics-renderer.js";
 import { setTodosRenderer, useTodosRenderer } from "../../lib/todos-renderer.js";
 import { useTheme, type ThemeChoice } from "../../theme-context.js";
 import { SettingRow } from "./setting-row.js";
@@ -37,6 +39,8 @@ export function AppearanceSection({
   const todosRenderer = useTodosRenderer();
   const settingsRenderer = useSettingsRenderer();
   const todayRenderer = useTodayRenderer();
+  const topicsRenderer = useTopicsRenderer();
+  const statusRenderer = useStatusRenderer();
 
   const moveTheme = (delta: number): void => {
     const index = THEMES.indexOf(choice);
@@ -162,6 +166,34 @@ export function AppearanceSection({
                 { value: "web", label: t("deckRendererWeb") },
               ]}
               onChange={(value) => setTodayRenderer(value === "native" ? "native" : "web")}
+            />
+          </SettingRow>
+        ) : null}
+        {EMBEDDED ? (
+          <SettingRow title={t("topicsRenderer")} hint={t("topicsRendererHint")} control="wide">
+            <Segmented
+              label={t("topicsRenderer")}
+              labelledBy="radiogroup"
+              value={topicsRenderer}
+              options={[
+                { value: "native", label: t("deckRendererNative") },
+                { value: "web", label: t("deckRendererWeb") },
+              ]}
+              onChange={(value) => setTopicsRenderer(value === "native" ? "native" : "web")}
+            />
+          </SettingRow>
+        ) : null}
+        {EMBEDDED ? (
+          <SettingRow title={t("statusRenderer")} hint={t("statusRendererHint")} control="wide">
+            <Segmented
+              label={t("statusRenderer")}
+              labelledBy="radiogroup"
+              value={statusRenderer}
+              options={[
+                { value: "native", label: t("deckRendererNative") },
+                { value: "web", label: t("deckRendererWeb") },
+              ]}
+              onChange={(value) => setStatusRenderer(value === "native" ? "native" : "web")}
             />
           </SettingRow>
         ) : null}

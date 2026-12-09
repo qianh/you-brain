@@ -47,6 +47,11 @@ pub fn is_topics(path: &str) -> bool {
     matches!(pathname(path), "/topics" | "/topics/history")
 }
 
+/// 状态页（网页或原生，看设置里的 `you-brain.native.status`）。
+pub fn is_status(path: &str) -> bool {
+    pathname(path) == "/status"
+}
+
 /// TODO 页（网页或原生，看设置里的 `you-brain.native.todos`）。
 pub fn is_todos(path: &str) -> bool {
     pathname(path) == "/todos"

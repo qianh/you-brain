@@ -65,7 +65,15 @@ const TOPICS_COMMON = [
 ];
 const topicKeys = [...Object.keys(topicsZh), ...TOPICS_COMMON];
 
-const keys = [...new Set([...topicKeys, ...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys])].sort();
+/** 状态页（`status.tsx`、`status/`）：页面文案整段进来，加上用到的公共词。 */
+const STATUS_EXTRA = [
+  "statPending", "lastSync", "neverSynced", "reload", "cmdSync", "refreshFailed", "syncFailed", "syncStarted", "loginStarted", "actionFailed", "retry",
+  "consolidationStale", "errorLog", "noneYet", "notReady", "ready", "documents", "searchIndex", "groupRefine", "driveOk", "driveDown", "driveSignedOutLine",
+  "driveCheckingLine", "emptyCaptures", "capturedNever", "outboxLine", "outboxSessionLine", "disabledLabel", "consolidationNever",
+];
+const statusKeys = [...Object.keys(zh).filter((key) => /^status[A-Z]/u.test(key)), ...STATUS_EXTRA];
+
+const keys = [...new Set([...topicKeys, ...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys, ...statusKeys])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

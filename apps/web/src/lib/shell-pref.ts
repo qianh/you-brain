@@ -4,6 +4,8 @@ import { prefs } from "./prefs.js";
 import { TERMINAL_NOTIFY_KEY } from "./terminal-notify.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
 import { TODAY_RENDERER_KEY, parseTodayRenderer, setTodayRenderer } from "./today-renderer.js";
+import { STATUS_RENDERER_KEY, parseStatusRenderer, setStatusRenderer } from "./status-renderer.js";
+import { TOPICS_RENDERER_KEY, parseTopicsRenderer, setTopicsRenderer } from "./topics-renderer.js";
 import { TODOS_RENDERER_KEY, parseTodosRenderer, setTodosRenderer } from "./todos-renderer.js";
 
 /** 额度展示勾选（`pages/panel/use-quota-selection.ts` 的键）。 */
@@ -26,6 +28,12 @@ export function applyShellPref(key: string, value: string): void {
       return;
     case TODAY_RENDERER_KEY:
       setTodayRenderer(parseTodayRenderer(value));
+      return;
+    case STATUS_RENDERER_KEY:
+      setStatusRenderer(parseStatusRenderer(value));
+      return;
+    case TOPICS_RENDERER_KEY:
+      setTopicsRenderer(parseTopicsRenderer(value));
       return;
     case DECK_VIEW_ENABLED_KEYS.dsh:
       setDeckViewEnabled("dsh", value !== "0");

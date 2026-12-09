@@ -9,7 +9,7 @@ pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 
 /// 线稿内容，取自 `icons.tsx` 的 `MARKUP`。
-const ICONS: [(&str, &str); 41] = [
+const ICONS: [(&str, &str); 43] = [
     ("external-link", r#"<path d="M6.2 3.4H3.6v9h9V9.8"/><path d="M8.4 3.4H12.6V7.6"/><path d="M12.4 3.6 7.2 8.8"/>"#),
     ("chevron-up", r#"<path d="m3.5 10 4.5-4.5L12.5 10"/>"#),
     ("copy", r#"<rect x="5.2" y="5.2" width="7.4" height="7.4" rx="1.2"/><path d="M10.8 5.2V3.8A1.2 1.2 0 0 0 9.6 2.6H3.8A1.2 1.2 0 0 0 2.6 3.8v5.8a1.2 1.2 0 0 0 1.2 1.2h1.4"/>"#),
@@ -50,6 +50,8 @@ const ICONS: [(&str, &str); 41] = [
     ("palette", r#"<path d="M8 2.4a5.6 5.6 0 1 0 0 11.2h.8a1.4 1.4 0 0 0 0-2.8h-.4a1.2 1.2 0 0 1 0-2.4 3.2 3.2 0 0 0 0-6z"/><path d="M5.4 6.2h.01M6.6 4.4h.01M9.6 4.4h.01"/>"#),
     ("cpu", r#"<rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6.4 2.4v1.6M9.6 2.4v1.6M6.4 12v1.6M9.6 12v1.6M2.4 6.4H4M2.4 9.6H4M12 6.4h1.6M12 9.6h1.6"/>"#),
     ("shield", r#"<path d="M8 2.2 13 4.2v3.6c0 3-2 4.8-5 5.8-3-1-5-2.8-5-5.8V4.2z"/>"#),
+    ("alert", r#"<path d="M8 2.4 14.2 13.4H1.8z"/><path d="M8 6.4v3.2"/><path d="M8 11.4h.01"/>"#),
+    ("alert-circle", r#"<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3.3"/><path d="M8 10.8h.01"/>"#),
     ("sparkles", r#"<path d="M8 1.8 8.8 5 12 5.8 8.8 6.6 8 9.8 7.2 6.6 4 5.8 7.2 5z"/><path d="M12.2 9.2 12.6 10.6 14 11l-1.4.4-.4 1.4-.4-1.4L10.4 11l1.4-.4z"/>"#),
 ];
 
