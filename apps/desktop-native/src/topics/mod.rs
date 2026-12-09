@@ -2,6 +2,7 @@
 
 pub mod logic;
 pub mod model;
+pub mod reorganize;
 mod view;
 
 pub use view::{Topics, TopicsEvent};

@@ -1033,17 +1033,20 @@ impl Topics {
             cx.notify();
         })));
         if self.edit.session_menu == Some(index) {
-            let mut items: Vec<(SplitKind, String)> = vec![(SplitKind::Create, self.text("splitToNew"))];
+            let mut items: Vec<(&'static str, String)> = vec![("create", self.text("splitToNew"))];
             if others > 0 {
-                items.push((SplitKind::Assign, self.text("moveToOther")));
+                items.push(("assign", self.text("moveToOther")));
             }
             let (pick, close) = (cx.entity(), cx.entity());
             menu = menu.child(select_popup(
                 "topics-session-menu",
                 &items,
-                &SplitKind::Create,
+                &"",
                 p,
-                move |kind: SplitKind, window, cx| pick.update(cx, |this, cx| this.open_split(index, kind, window, cx)),
+                move |item: &'static str, window, cx| {
+                    let kind = if item == "assign" { SplitKind::Assign } else { SplitKind::Create };
+                    pick.update(cx, |this, cx| this.open_split(index, kind, window, cx))
+                },
                 move |_, cx| {
                     close.update(cx, |this, cx| {
                         if this.edit.session_menu == Some(index) {

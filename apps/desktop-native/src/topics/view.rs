@@ -9,10 +9,13 @@ use gpui_kit::*;
 use you_brain_desktop_core::client::ClientError;
 
 mod edit;
+mod reorganize_view;
 
 use edit::Edit;
+use reorganize_view::Reorganize;
 
 use super::logic::{self, Route, StatusFilter};
+use super::reorganize;
 use super::model::{self, Detail, SessionLink, Status, TopicItem, Zone};
 use crate::deck::Endpoint;
 use crate::deck::ui::{Variant, alpha, button, color, icon};
@@ -90,6 +93,7 @@ pub struct Topics {
     located: Option<(String, String)>,
     focus: FocusHandle,
     edit: Edit,
+    reorg: Reorganize,
 }
 
 impl EventEmitter<TopicsEvent> for Topics {}
@@ -147,6 +151,7 @@ impl Topics {
             located: None,
             focus: cx.focus_handle(),
             edit: Edit::new(language, window, cx),
+            reorg: Reorganize::new(),
         }
     }
 
@@ -221,6 +226,7 @@ impl Topics {
         if !self.visible {
             return;
         }
+        self.watch_reorganize(cx);
         let now = Instant::now();
         if self.last_load.is_none_or(|at| now.duration_since(at) >= POLL) {
             self.last_load = Some(now);
@@ -516,7 +522,7 @@ impl Topics {
             .justify_between()
             .gap(px(16.0))
             .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("topicsBook")))
-            .child(div().flex_none().child(switcher))
+            .child(div().flex_none().flex().flex_row().items_center().gap(px(8.0)).child(self.reorganize_button(cx)).child(switcher))
     }
 
     // ---- 列表 ----
@@ -1078,6 +1084,7 @@ impl Render for Topics {
             .child(self.header(cx).flex_none())
             .child(body)
             .children(self.edit_dialogs(window, cx))
+            .children(self.reorganize_dialog(window, cx))
             .children(self.toast_view(cx))
     }
 }
