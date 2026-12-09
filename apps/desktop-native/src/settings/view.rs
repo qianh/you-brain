@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use super::account_view::{AccountState, Undo};
 use super::draft::DraftState;
 use super::integrations_view::IntegState;
+use super::portrait_view::PortraitState;
 use super::model_view::ModelState;
 use super::logic::{self, Section};
 use super::t;
@@ -64,6 +65,7 @@ pub struct Settings {
     pub(super) draft: DraftState,
     pub(super) model: ModelState,
     pub(super) integ: IntegState,
+    pub(super) portrait: PortraitState,
     pub(super) focus: FocusHandle,
     focus_pending: bool,
 }
@@ -80,6 +82,7 @@ impl Settings {
                     this.sync_inputs(window, cx);
                     this.maybe_load_gateway(cx);
                     this.drain_integ_clears(window, cx);
+                    this.drain_portrait_clears(window, cx);
                     this.poll_pairing(cx);
                     if this.focus_pending {
                         this.focus_pending = false;
@@ -94,6 +97,7 @@ impl Settings {
         .detach();
         let draft = Self::build_draft(window, cx);
         let integ = Self::build_integ(window, cx);
+        let portrait = Self::build_portrait(window, cx);
         Self {
             endpoint,
             language,
@@ -114,6 +118,7 @@ impl Settings {
             draft,
             model: ModelState::default(),
             integ,
+            portrait,
             focus: cx.focus_handle(),
             focus_pending: false,
         }
@@ -140,6 +145,7 @@ impl Settings {
             self.section = section;
             self.close_account_popups();
             self.integ.loaded = false;
+            self.portrait.loaded = false;
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             self.last_load = None;
             cx.notify();
@@ -195,6 +201,9 @@ impl Settings {
         }
         if self.on_integrations() && !self.integ.loaded {
             self.load_integrations(cx);
+        }
+        if self.on_portrait() && !self.portrait.loaded {
+            self.load_portrait(cx);
         }
         self.sequence += 1;
         let mine = self.sequence;

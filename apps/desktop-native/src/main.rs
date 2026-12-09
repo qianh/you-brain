@@ -20,6 +20,7 @@ mod system;
 mod terminal;
 mod todos;
 mod i18n;
+mod markdown;
 mod settings;
 mod theme;
 mod topbar;

@@ -76,7 +76,7 @@ impl Section {
 }
 
 /// 已经做成原生的分区；其余分区仍由网页设置页显示（路由到网页）。
-pub const NATIVE_SECTIONS: [Section; 5] = [Section::Account, Section::Model, Section::Capture, Section::Integrations, Section::Appearance];
+pub const NATIVE_SECTIONS: [Section; 6] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Appearance];
 
 pub fn is_native(section: Section) -> bool {
     NATIVE_SECTIONS.contains(&section)
@@ -485,7 +485,7 @@ mod tests {
         assert_eq!(section_target(Section::Memory, None), "/today");
         assert_eq!(section_target(Section::Memory, Some("today")), "/today");
         assert_eq!(section_target(Section::Capture, Some("topics")), "/settings?section=capture");
-        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && !is_native(Section::Portrait));
+        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && is_native(Section::Portrait) && !is_native(Section::Memory));
     }
 
     #[test]

@@ -8,6 +8,8 @@ pub mod account;
 mod account_view;
 mod draft;
 pub mod integrations;
+pub mod portrait;
+mod portrait_view;
 mod integrations_view;
 mod capture_view;
 mod model_view;

@@ -303,6 +303,18 @@ impl Settings {
     }
 }
 
+impl Settings {
+    fn page_title(&self) -> Div {
+        let p = self.palette;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("settings")))
+            .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("settingsLead")))
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
@@ -315,6 +327,7 @@ impl Render for Settings {
                 Section::Model => self.model_section(window, cx),
                 Section::Capture => self.capture_section(window, cx),
                 Section::Integrations => self.integrations_section(window, cx),
+                Section::Portrait => self.portrait_page(window, cx),
                 _ => self.appearance(cx),
             });
         }
@@ -333,7 +346,20 @@ impl Render for Settings {
             .bg(color(p.bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
-            .child(
+            .child(if self.section == Section::Portrait {
+                // 画像分区撑满窗口高度，文档和侧栏各自滚动（网页 `.settings-page.is-portrait`）。
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .px(px(PAGE_PAD))
+                    .pt(px(12.0))
+                    .pb(px(12.0))
+                    .child(self.page_title())
+                    .child(div().flex().flex_row().items_start().gap(px(24.0)).flex_1().min_h_0().child(self.nav(cx)).child(main.min_h_0()))
+                    .into_any_element()
+            } else {
                 div()
                     .id("settings-scroll")
                     .size_full()
@@ -342,22 +368,9 @@ impl Render for Settings {
                     .px(px(PAGE_PAD))
                     .pt(px(12.0))
                     .pb(px(if dirty { 96.0 } else { 12.0 }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("settings")))
-                                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("settingsLead"))),
-                            )
-                            .child(div().flex().flex_row().items_start().gap(px(24.0)).child(self.nav(cx)).child(main)),
-                    ),
-            )
+                    .child(div().flex().flex_col().gap(px(16.0)).child(self.page_title()).child(div().flex().flex_row().items_start().gap(px(24.0)).child(self.nav(cx)).child(main)))
+                    .into_any_element()
+            })
             .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })
             .children(if dirty { self.save_bar(window, cx) } else { None })
             .children(self.discard_dialog(window, cx))

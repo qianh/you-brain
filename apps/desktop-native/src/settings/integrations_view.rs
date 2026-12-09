@@ -208,7 +208,7 @@ impl Settings {
         self.load_integrations(cx);
     }
 
-    fn call(&mut self, method: &'static str, path: &'static str, body: Value, wait: Duration, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static) {
+    pub(super) fn call(&mut self, method: &'static str, path: &'static str, body: Value, wait: Duration, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static) {
         let client = self.endpoint.client();
         let work = cx.background_executor().spawn(async move { client.send_json_within(method, path, &body, wait) });
         cx.spawn(async move |this, cx| {
@@ -218,7 +218,7 @@ impl Settings {
         .detach();
     }
 
-    fn failure(&self, message: String) -> String {
+    pub(super) fn failure(&self, message: String) -> String {
         if message.trim().is_empty() { self.text("actionFailed") } else { message }
     }
 

@@ -39,7 +39,11 @@ const INTEGRATIONS =
   /^(codingPortrait$|telegram|dispatch(Policy|Title|NotEnrolled|Disconnected|LoadError)|knowledge(Notion|Token|Connection|Sync|Share)|search(Key|Enabled|Need|Fallback|Active|Hint|Title))/u;
 const integrations = Object.keys(zh).filter((key) => INTEGRATIONS.test(key));
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations])].sort();
+/** 画像分区（`portrait.tsx`、`portrait/`）：页面文案整段进来，另加通用的重试和加载失败。 */
+const PORTRAIT = /^(portrait|proposal|probe|correction)/u;
+const portrait = [...Object.keys(zh).filter((key) => PORTRAIT.test(key)), "retry", "loadFailed"];
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 
