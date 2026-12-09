@@ -1,7 +1,9 @@
 //! 今日页界面：页头（记忆页签、按话题/按时间）、起步引导、统计四格、补传进度、会话区。
 //! 提醒区在 `reminders_view.rs`，规则在 `reminders.rs`。
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use you_brain_desktop_core::client::ClientError;
@@ -22,6 +24,7 @@ use crate::settings::t;
 use crate::theme::Palette;
 use crate::todos::logic::format_relative;
 use crate::todos::local_offset;
+use crate::palette::items::{ListKey, next_index};
 use crate::todos::widgets::segmented;
 use crate::topbar::Language;
 
@@ -72,6 +75,14 @@ pub struct Today {
     pub(super) scroll: ScrollHandle,
     /// 会话区在页面子项里的位置，点「会话」统计格时滚到这里。
     pub(super) sessions_at: Option<usize>,
+    /// 键盘高亮的会话（网页里是焦点所在的那一行）。
+    cursor: Option<String>,
+    /// 这一帧画出来的会话行，按页面顺序；折叠的、没展开的不在里面。
+    visible_keys: RefCell<Vec<String>>,
+    /// 上一帧各会话行的位置，上下键移动后据此滚到可见。
+    row_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    focus: FocusHandle,
+    focus_pending: bool,
 }
 
 impl EventEmitter<TodayEvent> for Today {}
@@ -122,6 +133,11 @@ impl Today {
             arrived_since: None,
             scroll: ScrollHandle::new(),
             sessions_at: None,
+            cursor: None,
+            visible_keys: RefCell::new(Vec::new()),
+            row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            focus: cx.focus_handle(),
+            focus_pending: false,
         }
     }
 
@@ -133,6 +149,7 @@ impl Today {
         }
         self.visible = visible;
         if visible {
+            self.focus_pending = true;
             self.last_load = None;
             self.last_slow = None;
             self.tick(cx);
@@ -543,6 +560,8 @@ impl Today {
         let title = if session.title.is_empty() { self.text("conversation") } else { session.title.clone() };
         let meta = format!("{} · {} · {}", source_label(&session.source), device_label(&session.device, &self.devices), self.rel(moment));
         let key = session.key.clone();
+        self.visible_keys.borrow_mut().push(key.clone());
+        let current = self.cursor.as_deref() == Some(session.key.as_str());
         let mut copy = div()
             .flex()
             .flex_col()
@@ -578,10 +597,10 @@ impl Today {
             .child(source_tile_sized(&session.source, p, 32.0, 8.0, 16.0))
             .child(copy)
             .child(side)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.open_sessions.remove(&toggle_key) {
-                    this.open_sessions.insert(toggle_key.clone());
-                }
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.cursor = Some(toggle_key.clone());
+                window.focus(&this.focus, cx);
+                this.toggle_session(&toggle_key);
                 cx.notify();
             }));
         let drive_slot = div().absolute().top(px(12.0)).right(px(40.0)).child(match &session.file_id {
@@ -602,11 +621,84 @@ impl Today {
             }
             None => div().flex().items_center().justify_center().size(px(28.0)).opacity(0.4).child(icon("external-link", 16.0, p.text_2)).into_any_element(),
         });
-        let mut row = div().relative().flex().flex_col().min_w_0().when(!first, |row| row.border_t_1().border_color(color(p.border))).when(arrived, |row| row.bg(color(p.accent_soft))).child(head).child(drive_slot);
+        let bounds = self.row_bounds.clone();
+        let bounds_key = key.clone();
+        let tracker = canvas(move |area, _, _| { bounds.borrow_mut().insert(bounds_key.clone(), area); }, |_, (), _, _| {}).absolute().size_full();
+        // 键盘焦点环：网页是 inset 的描边。
+        let ring = div().absolute().top_0().left_0().size_full().border_2().border_color(color(p.accent));
+        let mut row = div().relative().flex().flex_col().min_w_0().when(!first, |row| row.border_t_1().border_color(color(p.border))).when(arrived, |row| row.bg(color(p.accent_soft))).child(tracker).child(head).child(drive_slot);
+        if current {
+            row = row.child(ring);
+        }
         if open {
             row = row.child(self.session_detail(session));
         }
         row
+    }
+
+    fn toggle_session(&mut self, key: &str) {
+        if !self.open_sessions.remove(key) {
+            self.open_sessions.insert(key.to_string());
+        }
+    }
+
+    /// 上下键、Home/End 在会话行之间移动，Enter/空格展开收起（网页 `useSessionArrows`）。
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+            return;
+        }
+        if self.query.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let key = keystroke.key.as_str();
+        let list_key = match key {
+            "down" | "j" => ListKey::Down,
+            "up" | "k" => ListKey::Up,
+            "home" => ListKey::Home,
+            "end" => ListKey::End,
+            "enter" | "space" => {
+                if let Some(current) = self.cursor.clone().filter(|current| self.visible_keys.borrow().contains(current)) {
+                    self.toggle_session(&current);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+            _ => return,
+        };
+        let keys = self.visible_keys.borrow().clone();
+        if keys.is_empty() {
+            return;
+        }
+        let at = self.cursor.as_ref().and_then(|current| keys.iter().position(|key| key == current));
+        // 还没高亮任何一行时：下键到第一行，上键到最后一行（网页 `nextIndex` 从 -1 起步）。
+        let next = match (at, list_key) {
+            (None, ListKey::Down) => 0,
+            (None, ListKey::Up) => keys.len() - 1,
+            (current, _) => next_index(current.unwrap_or(0), keys.len(), list_key),
+        };
+        self.cursor = Some(keys[next].clone());
+        self.scroll_to_row(&keys[next]);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// 把行滚到可见：上一帧量到的位置超出滚动区就挪最少的距离。
+    fn scroll_to_row(&self, key: &str) {
+        let Some(row) = self.row_bounds.borrow().get(key).copied() else { return };
+        let view = self.scroll.bounds();
+        let mut offset = self.scroll.offset();
+        let margin = px(12.0);
+        if row.top() < view.top() + margin {
+            offset.y += view.top() + margin - row.top();
+        } else if row.bottom() > view.bottom() - margin {
+            offset.y -= row.bottom() - (view.bottom() - margin);
+        } else {
+            return;
+        }
+        offset.y = offset.y.min(px(0.0));
+        self.scroll.set_offset(offset);
     }
 
     fn session_detail(&self, session: &Session) -> Div {
@@ -849,6 +941,11 @@ impl Today {
 impl Render for Today {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        if self.focus_pending && self.visible {
+            self.focus_pending = false;
+            window.focus(&self.focus, cx);
+        }
+        self.visible_keys.borrow_mut().clear();
         let mut children: Vec<AnyElement> = vec![self.memory_tabs(cx).flex_none().into_any_element(), self.header(cx).flex_none().into_any_element()];
         self.sessions_at = None;
         if self.offline && self.day.is_none() {
@@ -885,11 +982,14 @@ impl Render for Today {
             children.push(crate::todos::widgets::banner(crate::todos::widgets::Tone::Danger, format!("{}（{error}）", self.text("todayLoadError")), Some(retry), p).into_any_element());
         }
         div()
+            .id("today-page")
             .relative()
             .size_full()
             .bg(color(p.bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .child(div().id("today-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(20.0)).px(px(PAGE_PAD)).py(px(12.0)).children(children))
     }
 }

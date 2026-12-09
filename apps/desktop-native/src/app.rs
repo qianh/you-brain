@@ -1021,6 +1021,9 @@ impl Shell {
             });
             if !on_native {
                 webview.focus_handle(cx).focus(window, cx);
+            } else {
+                // 隐藏的网页可能还握着键盘（macOS 上代码里移焦点不会交还），原生页的按键要先拿回来。
+                let _ = webview.read(cx).raw().focus_parent();
             }
         }
     }
