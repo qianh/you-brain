@@ -37,6 +37,11 @@ pub fn is_deck(path: &str) -> bool {
     pathname(path) == "/deck"
 }
 
+/// 今日页（网页或原生，看设置里的 `you-brain.native.today`）。
+pub fn is_today(path: &str) -> bool {
+    pathname(path) == "/today"
+}
+
 /// TODO 页（网页或原生，看设置里的 `you-brain.native.todos`）。
 pub fn is_todos(path: &str) -> bool {
     pathname(path) == "/todos"

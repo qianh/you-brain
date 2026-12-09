@@ -43,7 +43,16 @@ const integrations = Object.keys(zh).filter((key) => INTEGRATIONS.test(key));
 const PORTRAIT = /^(portrait|proposal|probe|correction)/u;
 const portrait = [...Object.keys(zh).filter((key) => PORTRAIT.test(key)), "retry", "loadFailed"];
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait])].sort();
+/** 今日页（`today.tsx`、`today/`、`session-row.tsx`）：页面文案整段进来，加上用到的公共词。 */
+const TODAY_EXTRA = [
+  "byTime", "byTopic", "conclusions", "conversation", "driveChecking", "driveDown", "driveOk", "driveSignedOut", "navMemory", "navToday",
+  "neverSynced", "noDrive", "noSummary", "openDrive", "panelGuideCapture", "panelGuideDone", "panelGuideDrive", "panelGuideModel",
+  "reminders", "searchPlaceholder", "showLess", "showMoreCount", "statusOfflineBody", "statusOfflineTitle", "statusReconnect", "today",
+  "todos", "topicsBook", "unassigned",
+];
+const todayKeys = [...Object.keys(zh).filter((key) => /^today[A-Z]/u.test(key)), ...TODAY_EXTRA];
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 

@@ -205,13 +205,15 @@ pub fn guide_summary(steps: &[GuideStep]) -> (usize, usize, bool) {
     (done, steps.len(), done < steps.len())
 }
 
-/// 已完成的步骤只有在还有没做完的时候才折成一行摘要。
+/// 已完成的步骤只有在还有没做完的时候才折成一行摘要（托盘面板的迷你引导用，P4）。
+#[allow(dead_code)]
 pub fn fold_guide_steps(steps: &[GuideStep]) -> (Vec<&GuideStep>, Vec<&GuideStep>, bool) {
     let (done, pending): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.done);
     let collapsed = !done.is_empty() && !pending.is_empty();
     (done, pending, collapsed)
 }
 
+#[allow(dead_code)]
 pub fn join_guide_names(names: &[String], separator: &str) -> String {
     names.iter().filter(|name| !name.is_empty()).cloned().collect::<Vec<_>>().join(separator)
 }
@@ -300,6 +302,73 @@ pub fn arrived_keys<'a>(previous: Option<&HashSet<String>>, next: &'a [String]) 
 /// 话题在哪个区；找不到按活跃（`topicZone`）。
 pub fn topic_zone<'a>(topics: &[(&str, &'a str)], topic_id: &str) -> &'a str {
     topics.iter().find(|(id, _)| *id == topic_id).map_or("active", |(_, zone)| *zone)
+}
+
+// ---- 按话题分组 ----
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TopicGroup {
+    pub topic_id: Option<String>,
+    pub topic_name: String,
+    /// 在传入列表里的下标，按更新时间新到旧。
+    pub members: Vec<usize>,
+}
+
+pub struct Groupable<'a> {
+    pub session_key: &'a str,
+    pub topic_id: Option<&'a str>,
+    pub topic_name: Option<&'a str>,
+    pub updated_at: Option<&'a str>,
+}
+
+/// 按话题分组（`groupSessionsByTopic`）：组内新到旧，组之间按各自最新会话新到旧，同时间按话题名排；
+/// 没话题的归到「未归属」，后面的会话带了话题名就改用它。
+pub fn group_sessions_by_topic(sessions: &[Groupable], unassigned: &str) -> Vec<TopicGroup> {
+    let mut groups: Vec<TopicGroup> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for (at, session) in sessions.iter().enumerate() {
+        let key = session.topic_id.unwrap_or("");
+        if let Some(&found) = index.get(key) {
+            groups[found].members.push(at);
+            if session.topic_id.is_some() && groups[found].topic_name == unassigned {
+                if let Some(name) = session.topic_name.filter(|name| !name.is_empty()) {
+                    groups[found].topic_name = name.to_string();
+                }
+            }
+            continue;
+        }
+        let topic_name = match session.topic_id {
+            None => unassigned.to_string(),
+            Some(_) => session.topic_name.filter(|name| !name.is_empty()).unwrap_or(unassigned).to_string(),
+        };
+        index.insert(key, groups.len());
+        groups.push(TopicGroup { topic_id: session.topic_id.map(str::to_string), topic_name, members: vec![at] });
+    }
+    let newest = |left: &usize, right: &usize| {
+        let (left, right) = (&sessions[*left], &sessions[*right]);
+        let delta = stamp(right.updated_at) - stamp(left.updated_at);
+        if delta > 0.0 {
+            std::cmp::Ordering::Greater
+        } else if delta < 0.0 {
+            std::cmp::Ordering::Less
+        } else {
+            left.session_key.cmp(right.session_key)
+        }
+    };
+    for group in &mut groups {
+        group.members.sort_by(newest);
+    }
+    groups.sort_by(|left, right| {
+        let delta = stamp(sessions[right.members[0]].updated_at) - stamp(sessions[left.members[0]].updated_at);
+        if delta > 0.0 {
+            std::cmp::Ordering::Greater
+        } else if delta < 0.0 {
+            std::cmp::Ordering::Less
+        } else {
+            left.topic_name.cmp(&right.topic_name)
+        }
+    });
+    groups
 }
 
 // ---- 来源筛选 ----
@@ -445,6 +514,23 @@ mod tests {
         assert_eq!(arrived_keys(Some(&previous), &next), vec![&"b".to_string()]);
         assert_eq!(topic_zone(&[("t1", "history")], "t1"), "history");
         assert_eq!(topic_zone(&[("t1", "history")], "t2"), "active");
+    }
+
+    #[test]
+    fn topic_groups_order_by_latest_session() {
+        let item = |key, topic: Option<&'static str>, name: Option<&'static str>, at: Option<&'static str>| Groupable { session_key: key, topic_id: topic, topic_name: name, updated_at: at };
+        let sessions = [
+            item("a", Some("t1"), None, Some("2026-12-09T08:00:00Z")),
+            item("b", None, None, Some("2026-12-09T09:00:00Z")),
+            item("c", Some("t1"), Some("话题一"), Some("2026-12-09T10:00:00Z")),
+            item("d", Some("t2"), Some("话题二"), Some("2026-12-09T07:00:00Z")),
+            item("e", Some("t2"), Some("话题二"), None),
+        ];
+        let groups = group_sessions_by_topic(&sessions, "未归属");
+        let view: Vec<_> = groups.iter().map(|group| (group.topic_id.as_deref(), group.topic_name.as_str(), group.members.clone())).collect();
+        // t1 最新 10:00 在前（名字被后来的会话补上），未归属 09:00，t2 最新 07:00 最后；t2 内没时间的排后。
+        assert_eq!(view, vec![(Some("t1"), "话题一", vec![2, 0]), (None, "未归属", vec![1]), (Some("t2"), "话题二", vec![3, 4])]);
+        assert!(group_sessions_by_topic(&[], "x").is_empty());
     }
 
     #[test]

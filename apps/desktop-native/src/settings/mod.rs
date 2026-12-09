@@ -11,7 +11,7 @@ pub mod integrations;
 pub mod portrait;
 mod portrait_view;
 mod integrations_view;
-mod capture_view;
+pub(crate) mod capture_view;
 mod model_view;
 pub mod logic;
 mod render;

@@ -16,6 +16,7 @@ pub(super) const NAV_WIDTH: f32 = 220.0;
 pub(super) const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
 pub(super) const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
 pub(super) const SETTINGS_RENDERER_PREF: &str = "you-brain.native.settings";
+pub(super) const TODAY_RENDERER_PREF: &str = "you-brain.native.today";
 pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
@@ -210,6 +211,7 @@ impl Settings {
         let deck_native = !self.pref_is(DECK_RENDERER_PREF, "web");
         let todos_native = self.pref_is(TODOS_RENDERER_PREF, "native");
         let settings_native = self.pref_is(SETTINGS_RENDERER_PREF, "native");
+        let today_native = self.pref_is(TODAY_RENDERER_PREF, "native");
         let views_card = card(p)
             .child(self.block_label("deckViewsLabel"))
             .child(self.row(
@@ -240,7 +242,13 @@ impl Settings {
                 false,
                 self.text("settingsRenderer"),
                 Some(self.text("settingsRendererHint")),
-                renderer("settings-settings-renderer", SETTINGS_RENDERER_PREF, settings_native, "native", "web", entity),
+                renderer("settings-settings-renderer", SETTINGS_RENDERER_PREF, settings_native, "native", "web", entity.clone()),
+            ))
+            .child(self.row(
+                false,
+                self.text("todayRenderer"),
+                Some(self.text("todayRendererHint")),
+                renderer("settings-today-renderer", TODAY_RENDERER_PREF, today_native, "native", "web", entity),
             ));
 
         div().flex().flex_col().gap(px(24.0)).min_w_0().child(theme_card).child(language_card).child(views_card)

@@ -18,7 +18,6 @@ mod shortcut;
 mod single_instance;
 mod system;
 mod terminal;
-#[allow(dead_code)]
 mod today;
 mod todos;
 mod i18n;

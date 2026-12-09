@@ -9,7 +9,9 @@ pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 
 /// 线稿内容，取自 `icons.tsx` 的 `MARKUP`。
-const ICONS: [(&str, &str); 39] = [
+const ICONS: [(&str, &str); 41] = [
+    ("external-link", r#"<path d="M6.2 3.4H3.6v9h9V9.8"/><path d="M8.4 3.4H12.6V7.6"/><path d="M12.4 3.6 7.2 8.8"/>"#),
+    ("chevron-up", r#"<path d="m3.5 10 4.5-4.5L12.5 10"/>"#),
     ("copy", r#"<rect x="5.2" y="5.2" width="7.4" height="7.4" rx="1.2"/><path d="M10.8 5.2V3.8A1.2 1.2 0 0 0 9.6 2.6H3.8A1.2 1.2 0 0 0 2.6 3.8v5.8a1.2 1.2 0 0 0 1.2 1.2h1.4"/>"#),
     ("command", r#"<path d="M6 6h4v4H6z"/><path d="M6 6V4.6A1.6 1.6 0 1 0 4.4 6H6M10 6V4.6A1.6 1.6 0 1 1 11.6 6H10M6 10v1.4A1.6 1.6 0 1 1 4.4 10H6M10 10v1.4A1.6 1.6 0 1 0 11.6 10H10"/>"#),
     ("check-circle", r#"<circle cx="8" cy="8" r="5.5"/><path d="m5.3 8.1 1.8 1.8 3.6-3.8"/>"#),

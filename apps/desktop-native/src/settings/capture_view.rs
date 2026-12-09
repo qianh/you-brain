@@ -29,7 +29,12 @@ fn resolved(p: Palette) -> Resolved {
 }
 
 /// `SourceTile`：32 见方，底 12%（深色 14%）、描边 22% 的来源主色，里面是 16 的线稿；不认识的来源显示首字母。
-pub(super) fn source_tile(source: &str, p: Palette) -> Div {
+pub(crate) fn source_tile(source: &str, p: Palette) -> Div {
+    source_tile_sized(source, p, 32.0, 8.0, 16.0)
+}
+
+/// 同一个来源图标块，尺寸可调（今日页的来源标签用小号：20 见方、6 圆角、12 的线稿）。
+pub(crate) fn source_tile_sized(source: &str, p: Palette, size: f32, radius: f32, glyph: f32) -> Div {
     let theme = resolved(p);
     let (tile, ink) = tile_colors(source, theme, p);
     let with_alpha = |value: u32, alpha: f32| (value & 0xffffff00) | ((alpha * 255.0).round() as u32).min(255);
@@ -38,17 +43,17 @@ pub(super) fn source_tile(source: &str, p: Palette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .size(px(32.0))
-        .rounded(px(8.0))
+        .size(px(size))
+        .rounded(px(radius))
         .border_1()
         .border_color(color(with_alpha(tile, 0.22)))
         .bg(color(with_alpha(tile, if theme == Resolved::Dark { 0.14 } else { 0.12 })))
         .text_color(color(ink));
     match assets::source(source) {
-        Some(path) => block.child(svg().path(path).size(px(16.0)).text_color(color(ink))),
+        Some(path) => block.child(svg().path(path).size(px(glyph)).text_color(color(ink))),
         None => {
             let letter = source.trim().chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_else(|| "·".into());
-            block.child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(letter))
+            block.child(div().text_size(px(if size < 24.0 { 10.0 } else { 13.0 })).font_weight(FontWeight::SEMIBOLD).child(letter))
         }
     }
 }

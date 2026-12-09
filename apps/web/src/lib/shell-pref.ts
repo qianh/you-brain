@@ -3,6 +3,7 @@ import { DECK_VIEW_ENABLED_KEYS, setDeckViewEnabled } from "./deck-view.js";
 import { prefs } from "./prefs.js";
 import { TERMINAL_NOTIFY_KEY } from "./terminal-notify.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
+import { TODAY_RENDERER_KEY, parseTodayRenderer, setTodayRenderer } from "./today-renderer.js";
 import { TODOS_RENDERER_KEY, parseTodosRenderer, setTodosRenderer } from "./todos-renderer.js";
 
 /** 额度展示勾选（`pages/panel/use-quota-selection.ts` 的键）。 */
@@ -22,6 +23,9 @@ export function applyShellPref(key: string, value: string): void {
       return;
     case SETTINGS_RENDERER_KEY:
       setSettingsRenderer(parseSettingsRenderer(value));
+      return;
+    case TODAY_RENDERER_KEY:
+      setTodayRenderer(parseTodayRenderer(value));
       return;
     case DECK_VIEW_ENABLED_KEYS.dsh:
       setDeckViewEnabled("dsh", value !== "0");
