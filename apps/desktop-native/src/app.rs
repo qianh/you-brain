@@ -25,6 +25,7 @@ use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide::Slide, Language};
 use crate::terminal::{self, TerminalView};
+use crate::settings::{self, Settings, SettingsEvent};
 use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
@@ -119,6 +120,8 @@ enum PageMessage {
     DeckRenderer(bool),
     /// TODO 页改由原生画（true）或网页画（false）。
     TodosRenderer(bool),
+    /// 设置页的已做好的分区改由原生画（true）或网页画（false）。
+    SettingsRenderer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +197,9 @@ pub struct Shell {
     /// 原生 TODO 页：和原生指挥台同时建好，路由在 `/todos` 且设置里选了原生时显示。
     todos: Option<Entity<Todos>>,
     todos_native: bool,
+    /// 原生设置页：路由在已做好的分区且设置里选了原生时显示，其余分区仍由网页画。
+    settings: Option<Entity<Settings>>,
+    settings_native: bool,
 }
 
 impl Shell {
@@ -305,6 +311,8 @@ impl Shell {
             deck: None,
             todos: None,
             todos_native: dev_todos(),
+            settings: None,
+            settings_native: dev_settings(),
         }
     }
 
@@ -326,7 +334,8 @@ impl Shell {
                         target => {
                             self.build_deck(window, cx);
                             self.build_todos(window, cx);
-                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || self.webview.is_some() {
+                            self.build_settings(window, cx);
+                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
                                 // 主网页已建过（daemon 换了端口）时要换到新地址。
                                 if self.webview.is_some() {
                                     self.load_page(window, cx);
@@ -473,7 +482,7 @@ impl Shell {
                         }
                         continue;
                     }
-                    if self.native_todos().is_some() && nav::is_todos(&path) {
+                    if self.native_todos().is_some() && nav::is_todos(&path) || self.native_settings_route(&path) {
                         self.path = path.clone();
                         self.last_by_tab.remember(&path);
                         self.show_route(window, cx);
@@ -489,6 +498,7 @@ impl Shell {
                 }
                 PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
                 PageMessage::TodosRenderer(native) => self.set_todos_native(native, window, cx),
+                PageMessage::SettingsRenderer(native) => self.set_settings_native(native, window, cx),
                 PageMessage::Device { id, name } => {
                     let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
                     if !self.web_device_synced && deck_device.is_some() {
@@ -543,7 +553,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.native_todos().is_some() && nav::is_todos(path) {
+        if self.native_todos().is_some() && nav::is_todos(path) || self.native_settings_route(path) {
             self.path = path.to_string();
             self.last_by_tab.remember(path);
             self.show_route(window, cx);
@@ -569,6 +579,87 @@ impl Shell {
     /// 原生 TODO 页（设置里没选原生时为 None，TODO 交给网页）。
     fn native_todos(&self) -> Option<&Entity<Todos>> {
         self.todos.as_ref().filter(|_| self.todos_native)
+    }
+
+    /// 原生设置页（设置里没选原生时为 None）。
+    fn native_settings(&self) -> Option<&Entity<Settings>> {
+        self.settings.as_ref().filter(|_| self.settings_native)
+    }
+
+    /// 这个地址是不是由原生设置页画：设置页里已做成原生的分区。
+    fn native_settings_route(&self, path: &str) -> bool {
+        self.native_settings().is_some() && settings::logic::section_of(path).is_some_and(settings::logic::is_native)
+    }
+
+    /// 兜底开关：设置页（已做好的分区）换成原生的或换回网页的。
+    fn set_settings_native(&mut self, native: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_native == native {
+            return;
+        }
+        eprintln!("u-brain-native: 设置页改由{}画", if native { "原生" } else { "网页" });
+        self.settings_native = native;
+        if !native && settings::logic::section_of(&self.path).is_some_and(settings::logic::is_native) {
+            if self.webview.is_none() {
+                self.load_page(window, cx);
+            } else {
+                self.run_script(&spa_route_script(&self.path), cx);
+            }
+        }
+        self.show_route(window, cx);
+        cx.notify();
+    }
+
+    fn build_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        if self.settings.is_some() {
+            return;
+        }
+        let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
+        let (language, palette, choice) = (self.language, self.palette(), self.theme_choice);
+        let page = cx.new(|cx| Settings::new(endpoint, language, palette, choice, window, cx));
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&page, window, |this, page, event: &SettingsEvent, window, cx| match event {
+            SettingsEvent::Navigate(path) => this.navigate(path, window, cx),
+            SettingsEvent::Theme(choice) => {
+                // 和命令面板换主题一样：网页保存偏好并换自己的主题，外壳这边立刻跟上。
+                this.theme_choice = *choice;
+                let value = theme_value(*choice);
+                this.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
+                this.sync_palette_colors(cx);
+                cx.notify();
+            }
+            SettingsEvent::Language(language) => this.set_language(*language, cx),
+            SettingsEvent::Pref { key, value } => {
+                this.run_script(&page_event("you-brain:set-pref", &serde_json::json!({ "key": key, "value": value })), cx);
+                match key.as_str() {
+                    DECK_RENDERER_PREF => this.set_deck_web(value == "web", window, cx),
+                    TODOS_RENDERER_PREF => this.set_todos_native(value == "native", window, cx),
+                    SETTINGS_RENDERER_PREF => this.set_settings_native(value == "native", window, cx),
+                    _ => {}
+                }
+                let _ = page;
+            }
+        })
+        .detach();
+        self.settings = Some(page);
+    }
+
+    /// 语言换了：外壳和各原生页立刻换文案（`/api/config` 轮询到同样的值时不会再变）。
+    fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        if let Some(deck) = &self.deck {
+            deck.update(cx, |deck, cx| deck.set_language(language, cx));
+        }
+        if let Some(todos) = &self.todos {
+            todos.update(cx, |todos, cx| todos.set_language(language, cx));
+        }
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.set_language(language, cx));
+        }
+        if let Some(terminal) = &self.dev_terminal {
+            terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
+        }
+        cx.notify();
     }
 
     /// 兜底开关：TODO 页换成原生的或换回网页的。
@@ -670,7 +761,17 @@ impl Shell {
         if let Some(todos) = &self.todos {
             todos.update(cx, |todos, cx| todos.set_visible(on_todos, cx));
         }
-        let on_native = on_deck || on_todos;
+        let on_settings = self.native_settings_route(&self.path);
+        if let Some(settings) = &self.settings {
+            let section = settings::logic::section_of(&self.path);
+            settings.update(cx, |settings, cx| {
+                if let Some(section) = section.filter(|_| on_settings) {
+                    settings.set_section(section, cx);
+                }
+                settings.set_visible(on_settings, cx);
+            });
+        }
+        let on_native = on_deck || on_todos || on_settings;
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
                 if webview.visible() == on_native {
@@ -881,6 +982,9 @@ impl Shell {
         if let Some(todos) = self.native_todos().cloned() {
             todos.update(cx, |todos, cx| todos.refresh(cx));
         }
+        if let Some(settings) = self.native_settings().cloned() {
+            settings.update(cx, |settings, cx| settings.refresh(cx));
+        }
         let reload = self.reload(true, cx);
         cx.spawn(async move |this, cx| {
             reload.await;
@@ -940,25 +1044,18 @@ impl Shell {
             if web != self.deck_web {
                 let _ = self.message_sender.send(PageMessage::DeckRenderer(web));
             }
+            let native_settings = pref(SETTINGS_RENDERER_PREF) == Some("native") || dev_settings();
+            if native_settings != self.settings_native {
+                let _ = self.message_sender.send(PageMessage::SettingsRenderer(native_settings));
+            }
             let native_todos = pref(TODOS_RENDERER_PREF) == Some("native") || dev_todos();
             if native_todos != self.todos_native {
                 let _ = self.message_sender.send(PageMessage::TodosRenderer(native_todos));
             }
         }
         if let Some(config) = fetched.config {
-            self.language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
-            if let Some(deck) = &self.deck {
-                let language = self.language;
-                deck.update(cx, |deck, cx| deck.set_language(language, cx));
-            }
-            if let Some(todos) = &self.todos {
-                let language = self.language;
-                todos.update(cx, |todos, cx| todos.set_language(language, cx));
-            }
-            if let Some(terminal) = &self.dev_terminal {
-                let language = self.language;
-                terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
-            }
+            let language = Language::parse(config.pointer("/ui/language").and_then(Value::as_str));
+            self.set_language(language, cx);
         }
         let selected = match &self.quota {
             Some(_) => quota::selection(
@@ -1024,6 +1121,13 @@ impl Shell {
         if let Some(todos) = &self.todos {
             todos.update(cx, |todos, cx| todos.set_palette(colors, cx));
         }
+        if let Some(settings) = &self.settings {
+            let choice = self.theme_choice;
+            settings.update(cx, |settings, cx| {
+                settings.set_palette(colors, cx);
+                settings.set_theme_choice(choice, cx);
+            });
+        }
         if let Some(terminal) = &self.dev_terminal {
             terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
         }
@@ -1064,6 +1168,8 @@ fn is_dark(appearance: WindowAppearance) -> bool {
 const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
 /// TODO 页由谁画（网页 `lib/todos-renderer.ts`）：默认网页，验收通过前要在设置里选原生。
 const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
+/// 设置页由谁画（网页 `lib/settings-renderer.ts`）：默认网页。
+const SETTINGS_RENDERER_PREF: &str = "you-brain.native.settings";
 
 fn theme_value(choice: ThemeChoice) -> &'static str {
     match choice {
@@ -1084,6 +1190,11 @@ fn apply_input_colors(colors: Palette, cx: &mut App) {
     theme.colors.foreground = rgba(colors.text).into();
     theme.colors.muted_foreground = rgba(colors.text_3).into();
     theme.colors.caret = rgba(colors.text).into();
+}
+
+/// 开发用：设了 `U_BRAIN_NATIVE_SETTINGS=1` 时不看设置，设置页已做好的分区直接用原生的。
+fn dev_settings() -> bool {
+    std::env::var("U_BRAIN_NATIVE_SETTINGS").is_ok_and(|value| value == "1")
 }
 
 /// 开发用：设了 `U_BRAIN_NATIVE_TODOS=1` 时不看设置，TODO 页直接用原生的。
@@ -1138,6 +1249,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
         }
         "deck-renderer" => Some(PageMessage::DeckRenderer(value.get("value")?.as_str()? == "web")),
         "todos-renderer" => Some(PageMessage::TodosRenderer(value.get("value")?.as_str()? == "native")),
+        "settings-renderer" => Some(PageMessage::SettingsRenderer(value.get("value")?.as_str()? == "native")),
         "device" => {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
             Some(PageMessage::Device { id: text("id"), name: text("name") })
@@ -1188,16 +1300,18 @@ impl Render for Shell {
         let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
         let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
-        content = match (&self.dev_terminal, deck, todos, &self.webview) {
-            (Some(terminal), _, _, _) => content.child(terminal.clone()),
-            (None, Some(deck), _, _) => content.child(deck.clone()),
-            (None, None, Some(todos), _) => content.child(todos.clone()),
-            (None, None, None, Some(webview)) => content.child(webview.clone()),
-            (None, None, None, None) => content,
+        let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path));
+        content = match (&self.dev_terminal, deck, todos, settings, &self.webview) {
+            (Some(terminal), ..) => content.child(terminal.clone()),
+            (None, Some(deck), ..) => content.child(deck.clone()),
+            (None, None, Some(todos), ..) => content.child(todos.clone()),
+            (None, None, None, Some(settings), _) => content.child(settings.clone()),
+            (None, None, None, None, Some(webview)) => content.child(webview.clone()),
+            (None, None, None, None, None) => content,
         };
         let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
         let message =
-            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() { self.link_text() } else { None });
+            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && settings.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(

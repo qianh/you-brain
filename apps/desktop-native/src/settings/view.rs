@@ -1,0 +1,294 @@
+//! 设置页的状态和数据：配置、偏好、当前分区。画面在 `render.rs`。
+//! 数据走 daemon 现有接口：`/api/config`（语言）、`/api/ui-prefs`（主题、指挥台页面、渲染开关）。
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use serde_json::{Map, Value, json};
+
+use super::logic::{self, Section};
+use super::t;
+use crate::deck::Endpoint;
+use crate::theme::{self, Palette, ThemeChoice};
+use crate::topbar::Language;
+
+const TOAST_SHORT: Duration = Duration::from_secs(3);
+const TOAST_LONG: Duration = Duration::from_secs(6);
+const PREFS_POLL: Duration = Duration::from_secs(5);
+
+/// 设置页告诉外壳的事。
+pub enum SettingsEvent {
+    /// 去别的页面（未做成原生的分区、记忆）。
+    Navigate(String),
+    /// 主题换了：外壳立刻换颜色。
+    Theme(ThemeChoice),
+    /// 语言换了：外壳和各原生页立刻换文案。
+    Language(Language),
+    /// 偏好改了（渲染开关、指挥台页面启用）：外壳按新值重选，并同步给网页。
+    Pref { key: String, value: String },
+}
+
+pub(super) struct Toast {
+    pub text: String,
+    pub danger: bool,
+    pub sequence: u64,
+}
+
+pub struct Settings {
+    pub(super) endpoint: Endpoint,
+    pub(super) language: Language,
+    pub(super) palette: Palette,
+    pub(super) theme_choice: ThemeChoice,
+    visible: bool,
+    pub(super) section: Section,
+    /// 上次保存的配置（`/api/config`）；读到之前是 None。
+    pub(super) config: Option<Value>,
+    pub(super) loading: bool,
+    pub(super) load_error: Option<String>,
+    /// 偏好的当前值（`/api/ui-prefs`）。
+    pub(super) prefs: HashMap<String, String>,
+    last_load: Option<std::time::Instant>,
+    sequence: u64,
+    pub(super) toast: Option<Toast>,
+    toast_sequence: u64,
+    pub(super) scroll: ScrollHandle,
+}
+
+impl EventEmitter<SettingsEvent> for Settings {}
+
+impl Settings {
+    pub fn new(endpoint: Endpoint, language: Language, palette: Palette, theme_choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Self {
+            endpoint,
+            language,
+            palette,
+            theme_choice,
+            visible: false,
+            section: Section::Appearance,
+            config: None,
+            loading: true,
+            load_error: None,
+            prefs: HashMap::new(),
+            last_load: None,
+            sequence: 0,
+            toast: None,
+            toast_sequence: 0,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    // ---- 外壳调用 ----
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
+            self.last_load = None;
+            self.tick(cx);
+        }
+        cx.notify();
+    }
+
+    /// 路由换分区（网页的 `?section=`）。
+    pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.section = section;
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+            cx.notify();
+        }
+    }
+
+    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+
+    pub fn set_theme_choice(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        if self.theme_choice != choice {
+            self.theme_choice = choice;
+            cx.notify();
+        }
+    }
+
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        cx.notify();
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.last_load = None;
+        self.tick(cx);
+    }
+
+    pub(super) fn text(&self, key: &str) -> String {
+        t(self.language, key, &[])
+    }
+
+    // ---- 读取 ----
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.last_load.is_some_and(|at| now.duration_since(at) < PREFS_POLL) {
+            return;
+        }
+        self.last_load = Some(now);
+        self.load(cx);
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.sequence += 1;
+        let mine = self.sequence;
+        let client = self.endpoint.client();
+        let read = cx.background_executor().spawn(async move { (client.read_json("/api/config", Duration::from_secs(8)), client.get_json("/api/ui-prefs").ok()) });
+        cx.spawn(async move |this, cx| {
+            let (config, prefs) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if mine != this.sequence {
+                    return;
+                }
+                this.loading = false;
+                match config {
+                    Ok(config) => {
+                        this.config = Some(config);
+                        this.load_error = None;
+                    }
+                    Err(error) => this.load_error = Some(error),
+                }
+                if let Some(map) = prefs.as_ref().and_then(|prefs| prefs.get("prefs")).and_then(Value::as_object) {
+                    this.prefs = map.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string()))).collect();
+                    this.theme_choice = theme::parse_choice(this.prefs.get(theme::THEME_PREF_KEY).map(String::as_str));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ---- 写入 ----
+
+    /// 存一个偏好（`None` 是删除），立即生效，后台写回 daemon。
+    pub(super) fn set_pref(&mut self, key: &str, value: Option<&str>, cx: &mut Context<Self>) {
+        match value {
+            Some(value) => self.prefs.insert(key.to_string(), value.to_string()),
+            None => self.prefs.remove(key),
+        };
+        let patch = logic::pref_patch(key, value);
+        if let Some(value) = value {
+            cx.emit(SettingsEvent::Pref { key: key.to_string(), value: value.to_string() });
+        }
+        let client = self.endpoint.client();
+        let failed = self.text("actionFailed");
+        cx.spawn(async move |this, cx| {
+            let sent = cx.background_executor().spawn(async move { client.send_json("PUT", "/api/ui-prefs", &patch) }).await;
+            if sent.is_err() {
+                let _ = this.update(cx, |this, cx| this.show_toast(failed, true, cx));
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn choose_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        if self.theme_choice == choice {
+            return;
+        }
+        self.theme_choice = choice;
+        let value = match choice {
+            ThemeChoice::System => "system",
+            ThemeChoice::Light => "light",
+            ThemeChoice::Dark => "dark",
+            ThemeChoice::Dopamine => "dopamine",
+        };
+        self.set_pref(theme::THEME_PREF_KEY, Some(value), cx);
+        cx.emit(SettingsEvent::Theme(choice));
+    }
+
+    /// 渲染开关（TODO、设置、指挥台）：存偏好再通知外壳重选。
+    pub(super) fn choose_renderer(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        self.set_pref(key, Some(value), cx);
+    }
+
+    /// 语言写进配置：外观只改 `ui`，写在上次保存的配置上，失败就还原（网页 `persistAppearance`）。
+    pub(super) fn choose_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        let Some(saved) = self.config.clone() else { return };
+        if self.language == language {
+            return;
+        }
+        let previous = self.language;
+        let mut patch = Map::new();
+        patch.insert("language".into(), json!(if language == Language::En { "en" } else { "zh" }));
+        let next = logic::appearance_config(&saved, &patch);
+        self.language = language;
+        self.config = Some(next.clone());
+        cx.emit(SettingsEvent::Language(language));
+        let client = self.endpoint.client();
+        cx.spawn(async move |this, cx| {
+            let saved = cx.background_executor().spawn(async move { client.send_json("PUT", "/api/config", &next) }).await;
+            let _ = this.update(cx, |this, cx| match saved {
+                Ok(config) => {
+                    this.config = Some(config);
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.config = Some(saved_config_with(&this.config, previous));
+                    this.language = previous;
+                    cx.emit(SettingsEvent::Language(previous));
+                    this.show_toast(error, true, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn show_toast(&mut self, text: String, danger: bool, cx: &mut Context<Self>) {
+        self.toast_sequence += 1;
+        let sequence = self.toast_sequence;
+        self.toast = Some(Toast { text, danger, sequence });
+        let wait = if danger { TOAST_LONG } else { TOAST_SHORT };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|toast| toast.sequence == sequence) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if logic::is_native(section) {
+            self.set_section(section, cx);
+            cx.emit(SettingsEvent::Navigate(logic::section_href(section)));
+        } else {
+            let stored = self.prefs.get("you-brain.memory.tab").map(String::as_str);
+            cx.emit(SettingsEvent::Navigate(logic::section_target(section, stored)));
+        }
+    }
+}
+
+/// 把配置里的语言写回 `previous`（保存失败时还原）。
+fn saved_config_with(config: &Option<Value>, previous: Language) -> Value {
+    let mut patch = Map::new();
+    patch.insert("language".into(), json!(if previous == Language::En { "en" } else { "zh" }));
+    logic::appearance_config(config.as_ref().unwrap_or(&Value::Null), &patch)
+}

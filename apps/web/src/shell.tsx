@@ -22,6 +22,7 @@ import { parseThemeChoice } from "./lib/theme.js";
 import { useTheme } from "./theme-context.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
+import { applyShellPref } from "./lib/shell-pref.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
 import { MEMORY_TAB_KEY, isMemoryPath, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
 import { modLabel, shortcutMod } from "./lib/shortcuts.js";
@@ -140,12 +141,19 @@ export function Shell({ children }: { children: ReactNode }) {
       const detail = (event as CustomEvent<unknown>).detail;
       selectDevice(typeof detail === "string" && detail !== "" ? detail : null);
     };
+    // 原生设置页改了偏好：网页的内存副本跟着更新，网页里的设置页和各页面才不会读到旧值。
+    const onSetPref = (event: Event): void => {
+      const detail = (event as CustomEvent<{ key?: unknown; value?: unknown }>).detail;
+      if (typeof detail?.key === "string" && typeof detail.value === "string") applyShellPref(detail.key, detail.value);
+    };
     window.addEventListener("you-brain:set-theme", onSetTheme);
+    window.addEventListener("you-brain:set-pref", onSetPref);
     window.addEventListener("you-brain:toast", onToast);
     window.addEventListener("you-brain:select-device", onSelectDevice);
     return () => {
       document.documentElement.classList.remove("shell-embedded");
       window.removeEventListener("you-brain:set-theme", onSetTheme);
+      window.removeEventListener("you-brain:set-pref", onSetPref);
       window.removeEventListener("you-brain:toast", onToast);
       window.removeEventListener("you-brain:select-device", onSelectDevice);
     };

@@ -19,6 +19,8 @@ mod single_instance;
 mod system;
 mod terminal;
 mod todos;
+mod i18n;
+mod settings;
 mod theme;
 mod topbar;
 mod tray;

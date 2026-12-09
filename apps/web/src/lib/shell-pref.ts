@@ -1,0 +1,29 @@
+import { DECK_RENDERER_KEY, parseDeckRenderer, setDeckRenderer } from "./deck-renderer.js";
+import { DECK_VIEW_ENABLED_KEYS, setDeckViewEnabled } from "./deck-view.js";
+import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
+import { TODOS_RENDERER_KEY, parseTodosRenderer, setTodosRenderer } from "./todos-renderer.js";
+
+/**
+ * 原生设置页改了偏好后同步给网页：走各偏好自己的 setter，内存副本和订阅它的页面一起更新。
+ * 认不出的键忽略（主题另有 `you-brain:set-theme`）。
+ */
+export function applyShellPref(key: string, value: string): void {
+  switch (key) {
+    case DECK_RENDERER_KEY:
+      setDeckRenderer(parseDeckRenderer(value));
+      return;
+    case TODOS_RENDERER_KEY:
+      setTodosRenderer(parseTodosRenderer(value));
+      return;
+    case SETTINGS_RENDERER_KEY:
+      setSettingsRenderer(parseSettingsRenderer(value));
+      return;
+    case DECK_VIEW_ENABLED_KEYS.dsh:
+      setDeckViewEnabled("dsh", value !== "0");
+      return;
+    case DECK_VIEW_ENABLED_KEYS.muse:
+      setDeckViewEnabled("muse", value !== "0");
+      return;
+    default:
+  }
+}

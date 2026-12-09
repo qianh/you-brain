@@ -1,0 +1,44 @@
+/**
+ * 把网页设置页用到的中英文文案生成到 `src/settings/text.rs`（键名和网页一致）。
+ * 网页改了文案后重新运行：`bun apps/desktop-native/scripts/gen-settings-text.ts`。
+ */
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { en, zh } from "../../web/src/i18n/messages.ts";
+import { zh as settingsZh } from "../../web/src/i18n/pages/settings.ts";
+
+/** 设置页模块里的全部文案，再加上来自公共文案的这些键。 */
+const EXTRA = [
+  "settingsLead", "navMemory", "groupModel", "portrait", "settings", "themeLabel", "themeSystem", "themeLight", "themeDark", "themeDopamine", "themeHint",
+  "language", "languageZh", "languageEn", "fieldError", "actionFailed", "retry", "cancel", "reload", "loading",
+  "memorySettingsHint", "accountDevicesHint", "modelHint", "captureMemoryHint", "portraitHint", "integrationsHint",
+];
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA])].sort();
+const missing = keys.filter((key) => !(key in zh) || !(key in en));
+if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
+
+function literal(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000b-\u001f]/u.test(text)) throw new Error(`文案里有控制字符：${text}`);
+  return JSON.stringify(text);
+}
+
+const rows = (table: Record<string, string>): string => keys.map((key) => `    (${literal(key)}, ${literal(table[key] ?? "")}),`).join("\n");
+
+const output = `//! 由 \`scripts/gen-settings-text.ts\` 生成，不要手改：网页设置页（\`apps/web/src/i18n/pages/settings.ts\`）
+//! 和用到的公共文案，键名和网页一致，按键名排序。占位符写成 \`{name}\`，用 \`settings::t\` 替换。
+
+pub const ZH: &[(&str, &str)] = &[
+${rows(zh as Record<string, string>)}
+];
+
+pub const EN: &[(&str, &str)] = &[
+${rows(en as Record<string, string>)}
+];
+`;
+
+writeFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/settings/text.rs"), output);
+console.log(`生成 ${keys.length} 条`);

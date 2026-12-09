@@ -16,26 +16,15 @@ mod render;
 mod review_view;
 pub mod text;
 mod view;
-mod widgets;
+pub(crate) mod widgets;
 
 pub use view::{Todos, TodosEvent};
 
 use crate::topbar::Language;
 
-/// 取文案；`{name}` 按 `params` 替换。键不存在时原样返回键名（网页 `translate` 也是这样）。
+/// 取文案；`{name}` 按 `params` 替换。
 pub fn t(language: Language, key: &str, params: &[(&str, &str)]) -> String {
-    let table = match language {
-        Language::Zh => text::ZH,
-        Language::En => text::EN,
-    };
-    let mut out = match table.binary_search_by(|(name, _)| (*name).cmp(key)) {
-        Ok(index) => table[index].1.to_string(),
-        Err(_) => return key.to_string(),
-    };
-    for (name, value) in params {
-        out = out.replace(&format!("{{{name}}}"), value);
-    }
-    out
+    crate::i18n::translate(text::ZH, text::EN, language, key, params)
 }
 
 #[cfg(test)]

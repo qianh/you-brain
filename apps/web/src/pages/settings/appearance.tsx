@@ -8,6 +8,7 @@ import { useDaemon } from "../../daemon-context.js";
 import { setDeckRenderer, useDeckRenderer } from "../../lib/deck-renderer.js";
 import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js";
 import { EMBEDDED } from "../../lib/embedded.js";
+import { setSettingsRenderer, useSettingsRenderer } from "../../lib/settings-renderer.js";
 import { setTodosRenderer, useTodosRenderer } from "../../lib/todos-renderer.js";
 import { useTheme, type ThemeChoice } from "../../theme-context.js";
 import { SettingRow } from "./setting-row.js";
@@ -33,6 +34,7 @@ export function AppearanceSection({
   const museEnabled = enabledViews.some((item) => item.value === "muse");
   const deckRenderer = useDeckRenderer();
   const todosRenderer = useTodosRenderer();
+  const settingsRenderer = useSettingsRenderer();
 
   const moveTheme = (delta: number): void => {
     const index = THEMES.indexOf(choice);
@@ -130,6 +132,20 @@ export function AppearanceSection({
                 { value: "web", label: t("deckRendererWeb") },
               ]}
               onChange={(value) => setTodosRenderer(value === "native" ? "native" : "web")}
+            />
+          </SettingRow>
+        ) : null}
+        {EMBEDDED ? (
+          <SettingRow title={t("settingsRenderer")} hint={t("settingsRendererHint")} control="wide">
+            <Segmented
+              label={t("settingsRenderer")}
+              labelledBy="radiogroup"
+              value={settingsRenderer}
+              options={[
+                { value: "native", label: t("deckRendererNative") },
+                { value: "web", label: t("deckRendererWeb") },
+              ]}
+              onChange={(value) => setSettingsRenderer(value === "native" ? "native" : "web")}
             />
           </SettingRow>
         ) : null}
