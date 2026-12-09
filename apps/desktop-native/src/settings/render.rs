@@ -27,7 +27,7 @@ const THEMES: [(ThemeChoice, &str, &str); 4] = [
 ];
 
 /// `.card`：面板底、描边、14 圆角。
-fn card(p: Palette) -> Div {
+pub(super) fn card(p: Palette) -> Div {
     div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
@@ -99,11 +99,18 @@ impl Settings {
     /// `SettingRow`：左边标题加说明，右边控件；第二行起上面一条分隔线。
     pub(super) fn row(&self, first: bool, title: String, hint: Option<String>, control: impl IntoElement) -> Div {
         let p = self.palette;
+        let hint = hint.map(|hint| div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(hint).into_any_element());
+        self.row_with(first, title, hint, control)
+    }
+
+    /// 说明是现成的元素（要自己上色时用）。
+    pub(super) fn row_with(&self, first: bool, title: String, hint: Option<AnyElement>, control: impl IntoElement) -> Div {
+        let p = self.palette;
         let mut text = div().flex().flex_col().gap(px(2.0)).min_w_0().flex_1().child(
             div().text_size(px(13.0)).line_height(px(18.2)).font_weight(FontWeight::MEDIUM).child(title),
         );
         if let Some(hint) = hint {
-            text = text.child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(hint));
+            text = text.child(hint);
         }
         div()
             .flex()
@@ -306,6 +313,7 @@ impl Render for Settings {
             main = main.child(match self.section {
                 Section::Account => self.account_section(window, cx),
                 Section::Model => self.model_section(window, cx),
+                Section::Capture => self.capture_section(window, cx),
                 _ => self.appearance(cx),
             });
         }

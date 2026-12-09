@@ -18,6 +18,10 @@ use crate::todos::widgets::disabled;
 pub(super) enum TextField {
     Model,
     BaseUrl,
+    /// 话题的活跃上限（配置）。
+    Limit,
+    /// 每日沉淀时间（角色）。
+    Time,
 }
 
 pub(super) struct DraftState {
@@ -32,6 +36,8 @@ pub(super) struct DraftState {
     pub model_input: Entity<InputState>,
     pub base_input: Entity<InputState>,
     pub key_input: Entity<InputState>,
+    pub limit_input: Entity<InputState>,
+    pub time_input: Entity<InputState>,
     pub replacing_key: bool,
     /// 本次运行里保存过或测试通过的密钥所属来源（和网页一样，启动时不知道哪些已保存）。
     pub stored_keys: HashSet<String>,
@@ -49,7 +55,16 @@ impl Settings {
         let model_input = cx.new(|cx| InputState::new(window, cx));
         let base_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
         let key_input = cx.new(|cx| InputState::new(window, cx).masked(true));
-        for (input, field) in [(&model_input, Some(TextField::Model)), (&base_input, Some(TextField::BaseUrl)), (&key_input, None)] {
+        let limit_input = cx.new(|cx| InputState::new(window, cx));
+        let time_input = cx.new(|cx| InputState::new(window, cx).placeholder("HH:mm"));
+        let inputs = [
+            (&model_input, Some(TextField::Model)),
+            (&base_input, Some(TextField::BaseUrl)),
+            (&key_input, None),
+            (&limit_input, Some(TextField::Limit)),
+            (&time_input, Some(TextField::Time)),
+        ];
+        for (input, field) in inputs {
             cx.subscribe_in(input, window, move |this, input, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
                     let value = input.read(cx).value().to_string();
@@ -78,6 +93,8 @@ impl Settings {
             model_input,
             base_input,
             key_input,
+            limit_input,
+            time_input,
             replacing_key: false,
             stored_keys: HashSet::new(),
             busy: false,
@@ -99,20 +116,45 @@ impl Settings {
     }
 
     fn edit_text(&mut self, field: TextField, value: String, cx: &mut Context<Self>) {
-        let (key, current) = match field {
-            TextField::Model => ("model", self.draft_str("/llm/model")),
-            TextField::BaseUrl => ("baseUrl", self.draft_str("/llm/baseUrl")),
+        let current = match field {
+            TextField::Model => self.draft_str("/llm/model"),
+            TextField::BaseUrl => self.draft_str("/llm/baseUrl"),
+            TextField::Limit => logic::number_text(self.draft.config.as_ref().and_then(|config| config.pointer("/topics/activeLimit"))),
+            TextField::Time => self.draft.roles.as_ref().and_then(|roles| roles.pointer("/consolidation/time")).and_then(Value::as_str).unwrap_or("").to_string(),
         };
         // 程序填入的值（同步草稿）和草稿一致，不算用户改动。
         if current == value {
             return;
         }
-        self.edit_llm(key, Value::String(value), cx);
+        match field {
+            TextField::Model => self.edit_llm("model", Value::String(value), cx),
+            TextField::BaseUrl => self.edit_llm("baseUrl", Value::String(value), cx),
+            TextField::Limit => self.edit_config(&["topics", "activeLimit"], logic::number_value(&value), cx),
+            TextField::Time => self.edit_roles(&["consolidation", "time"], Value::String(value), cx),
+        }
     }
 
     pub(super) fn edit_llm(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         let Some(config) = self.draft.config.as_mut() else { return };
         config["llm"][key] = value;
+        self.draft.touched = true;
+        self.draft.error = None;
+        cx.notify();
+    }
+
+    /// 改草稿配置里 `path` 指的字段（路径上缺的对象会补上）。
+    pub(super) fn edit_config(&mut self, path: &[&str], value: Value, cx: &mut Context<Self>) {
+        let Some(config) = self.draft.config.as_mut() else { return };
+        set_path(config, path, value);
+        self.draft.touched = true;
+        self.draft.error = None;
+        cx.notify();
+    }
+
+    /// 改草稿角色里 `path` 指的字段。
+    pub(super) fn edit_roles(&mut self, path: &[&str], value: Value, cx: &mut Context<Self>) {
+        let Some(roles) = self.draft.roles.as_mut() else { return };
+        set_path(roles, path, value);
         self.draft.touched = true;
         self.draft.error = None;
         cx.notify();
@@ -142,10 +184,14 @@ impl Settings {
                 self.draft.config = Some(config.clone());
                 self.draft.inputs_stale = true;
             }
-            self.draft.roles = self.draft.saved_roles.clone();
+            if self.draft.roles != self.draft.saved_roles {
+                self.draft.roles = self.draft.saved_roles.clone();
+                self.draft.inputs_stale = true;
+            }
         } else {
             if self.draft.roles.is_none() {
                 self.draft.roles = self.draft.saved_roles.clone();
+                self.draft.inputs_stale = true;
             }
             // 改过草稿：只更新界面设置，别的字段保留用户的改动。
             if let (Some(draft), Some(ui)) = (self.draft.config.as_mut(), config.get("ui")) {
@@ -165,6 +211,15 @@ impl Settings {
         }
         self.draft.inputs_stale = false;
         let (model, base) = (self.draft_str("/llm/model"), self.draft_str("/llm/baseUrl"));
+        let limit = logic::number_text(self.draft.config.as_ref().and_then(|config| config.pointer("/topics/activeLimit")));
+        let time = self.draft.roles.as_ref().and_then(|roles| roles.pointer("/consolidation/time")).and_then(Value::as_str).unwrap_or("").to_string();
+        for (input, value) in [(&self.draft.limit_input, limit), (&self.draft.time_input, time)] {
+            input.update(cx, |input, cx| {
+                if input.value() != value.as_str() {
+                    input.set_value(value.clone(), window, cx);
+                }
+            });
+        }
         self.draft.model_input.update(cx, |input, cx| {
             if input.value() != model.as_str() {
                 input.set_value(model.clone(), window, cx);
@@ -372,8 +427,20 @@ impl Settings {
         )
     }
 
-    /// 分区是否有可编辑的草稿（目前只有模型）。
+    /// 分区是否有可编辑的草稿（模型、采集与记忆）。
     pub(super) fn section_has_draft(section: Section) -> bool {
-        matches!(section, Section::Model)
+        matches!(section, Section::Model | Section::Capture)
     }
+}
+
+/// 把 `value` 写到 `root` 的 `path` 处，路径上不是对象的地方换成空对象。
+fn set_path(root: &mut Value, path: &[&str], value: Value) {
+    let mut node = root;
+    for key in path {
+        if !node.is_object() {
+            *node = json!({});
+        }
+        node = &mut node[*key];
+    }
+    *node = value;
 }

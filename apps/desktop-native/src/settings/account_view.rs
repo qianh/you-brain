@@ -71,7 +71,7 @@ fn now_ms() -> i64 {
 }
 
 /// `swatch-8` 的颜色（设备图标块用）：深色浅灰，浅色深灰，多巴胺偏紫。
-fn swatch_8(p: Palette) -> (u32, u32) {
+pub(super) fn swatch_8(p: Palette) -> (u32, u32) {
     if !p.raised {
         (0xe4e4e7ff, 0xe4e4e7ff)
     } else if p == crate::theme::palette(crate::theme::Resolved::Dopamine) {
@@ -603,7 +603,7 @@ impl Settings {
         card
     }
 
-    fn section_title(&self, title: String, hint: Option<String>) -> Div {
+    pub(super) fn section_title(&self, title: String, hint: Option<String>) -> Div {
         let p = self.palette;
         div()
             .flex()

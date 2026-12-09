@@ -76,7 +76,7 @@ impl Section {
 }
 
 /// 已经做成原生的分区；其余分区仍由网页设置页显示（路由到网页）。
-pub const NATIVE_SECTIONS: [Section; 3] = [Section::Account, Section::Model, Section::Appearance];
+pub const NATIVE_SECTIONS: [Section; 4] = [Section::Account, Section::Model, Section::Capture, Section::Appearance];
 
 pub fn is_native(section: Section) -> bool {
     NATIVE_SECTIONS.contains(&section)
@@ -320,6 +320,103 @@ pub fn pref_patch(key: &str, value: Option<&str>) -> Value {
     }
 }
 
+/// 采集开关列出的来源（网页 `ACTIVE_CAPTURE_SOURCES`：协议里的来源去掉 `deck`）。
+pub const CAPTURE_SOURCES: [&str; 10] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "grok-bot", "dsh"];
+
+/// 来源的显示名（`sourceLabel`）；不认识的原样显示。
+pub fn source_label(source: &str) -> &str {
+    match source {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "grok-build" => "Grok",
+        "cursor" => "Cursor",
+        "gemini-cli" => "Gemini CLI",
+        "pi" => "Pi",
+        "t3-code" => "T3 Code",
+        "zcode" => "ZCode",
+        "dsh" => "DeepSeek Harness",
+        other => other,
+    }
+}
+
+/// 状态里各来源已采集的会话数（`readCaptureCounts`）：`sessionCount`、`sessions`、`count` 里第一个合法的非负数。
+pub fn capture_counts(status: &Value) -> std::collections::HashMap<String, i64> {
+    let mut counts = std::collections::HashMap::new();
+    let Some(items) = status.get("captures").and_then(Value::as_array) else { return counts };
+    for item in items {
+        let source = item.get("source").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if source.is_empty() {
+            continue;
+        }
+        let count = ["sessionCount", "sessions", "count"].iter().find_map(|key| {
+            let number = item.get(*key)?.as_f64()?;
+            (number.is_finite() && number >= 0.0).then_some(number as i64)
+        });
+        if let Some(count) = count {
+            counts.insert(source.to_string(), count);
+        }
+    }
+    counts
+}
+
+/// 「立即沉淀」能不能点（`consolidateGate`）：没启用、不是主设备都不行。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConsolidateGate {
+    Ready,
+    Off,
+    NotMain,
+}
+
+pub fn consolidate_gate(enabled: bool, device_id: Option<&str>, main_device: Option<&str>) -> ConsolidateGate {
+    if !enabled {
+        return ConsolidateGate::Off;
+    }
+    match device_id {
+        Some(id) if !id.is_empty() && Some(id) == main_device => ConsolidateGate::Ready,
+        _ => ConsolidateGate::NotMain,
+    }
+}
+
+/// 最近一次沉淀的一句话（`formatConsolidationRun`）。
+pub fn format_consolidation_run(day: &str, ok: bool, error: &str, succeeded: &str, failed: &str) -> String {
+    if ok {
+        return format!("{day} {succeeded}");
+    }
+    let error = error.trim();
+    if error.is_empty() { format!("{day} {failed}") } else { format!("{day} {failed}（{error}）") }
+}
+
+/// 终端会话提醒的偏好键；daemon 读同一个键（`TERMINAL_NOTIFY_KEY`）。
+pub const TERMINAL_NOTIFY_PREF: &str = "you-brain.deck.terminal-notify";
+
+/// 值为 "0" 才是关，没有这个键就是开（`terminalNotifyOn`）。
+pub fn terminal_notify_on(stored: Option<&str>) -> bool {
+    stored != Some("0")
+}
+
+/// 要写进偏好的值：关写 "0"；开返回 None，表示删掉键回到默认（`terminalNotifyValue`）。
+pub fn terminal_notify_value(on: bool) -> Option<&'static str> {
+    if on { None } else { Some("0") }
+}
+
+/// 文本框里的数字写进配置：能解析成整数就存整数，其余有限数照存，解析不了存 0（`numberOrZero`）。
+pub fn number_value(text: &str) -> Value {
+    match text.trim().parse::<f64>() {
+        Ok(number) if number.is_finite() => {
+            if number.fract() == 0.0 && number.abs() < 9e15 { json!(number as i64) } else { json!(number) }
+        }
+        _ => json!(0),
+    }
+}
+
+/// 配置里的数字显示在文本框里。
+pub fn number_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,7 +485,7 @@ mod tests {
         assert_eq!(section_target(Section::Memory, None), "/today");
         assert_eq!(section_target(Section::Memory, Some("today")), "/today");
         assert_eq!(section_target(Section::Capture, Some("topics")), "/settings?section=capture");
-        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && !is_native(Section::Capture));
+        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && is_native(Section::Capture) && !is_native(Section::Portrait));
     }
 
     #[test]
@@ -443,5 +540,55 @@ mod tests {
         let mut patch = Map::new();
         patch.insert("language".into(), json!("en"));
         assert_eq!(appearance_config(&saved, &patch), json!({ "ui": { "language": "en", "x": 1 }, "llm": { "provider": "a" } }));
+    }
+
+    #[test]
+    fn capture_rules_follow_the_web() {
+        assert_eq!(CAPTURE_SOURCES.len(), 10);
+        assert!(!CAPTURE_SOURCES.contains(&"deck"));
+        assert_eq!(source_label("dsh"), "DeepSeek Harness");
+        assert_eq!(source_label("grok-bot"), "grok-bot");
+        let status = json!({ "captures": [
+            { "source": "codex", "sessionCount": 12 },
+            { "source": " cursor ", "sessions": 3.0 },
+            { "source": "pi", "count": -1 },
+            { "source": "", "count": 4 },
+            { "source": "zcode", "sessionCount": "9", "count": 2 }
+        ] });
+        let counts = capture_counts(&status);
+        assert_eq!((counts.get("codex"), counts.get("cursor"), counts.get("pi"), counts.get("zcode")), (Some(&12), Some(&3), None, Some(&2)));
+        assert!(capture_counts(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn consolidation_gate_and_run_text() {
+        assert_eq!(consolidate_gate(false, Some("a"), Some("a")), ConsolidateGate::Off);
+        assert_eq!(consolidate_gate(true, Some("a"), Some("b")), ConsolidateGate::NotMain);
+        assert_eq!(consolidate_gate(true, None, None), ConsolidateGate::NotMain);
+        assert_eq!(consolidate_gate(true, Some(""), Some("")), ConsolidateGate::NotMain);
+        assert_eq!(consolidate_gate(true, Some("a"), Some("a")), ConsolidateGate::Ready);
+        assert_eq!(format_consolidation_run("2026-12-08", true, "", "成功", "失败"), "2026-12-08 成功");
+        assert_eq!(format_consolidation_run("2026-12-08", false, "  ", "成功", "失败"), "2026-12-08 失败");
+        assert_eq!(format_consolidation_run("2026-12-08", false, "超时", "成功", "失败"), "2026-12-08 失败（超时）");
+    }
+
+    #[test]
+    fn terminal_notify_defaults_to_on() {
+        assert!(terminal_notify_on(None) && terminal_notify_on(Some("1")) && !terminal_notify_on(Some("0")));
+        assert_eq!(terminal_notify_value(true), None);
+        assert_eq!(terminal_notify_value(false), Some("0"));
+    }
+
+    #[test]
+    fn number_fields_keep_integers_and_fall_back_to_zero() {
+        assert_eq!(number_value("12"), json!(12));
+        assert_eq!(number_value(" 7 "), json!(7));
+        assert_eq!(number_value("2.5"), json!(2.5));
+        assert_eq!(number_value("abc"), json!(0));
+        assert_eq!(number_value(""), json!(0));
+        assert_eq!(number_value("NaN"), json!(0));
+        assert_eq!(number_text(Some(&json!(30))), "30");
+        assert_eq!(number_text(None), "");
+        assert!(validate(&json!({ "topics": { "activeLimit": 0 } }), &json!({ "consolidation": { "time": "02:30" } })).contains(&"invalidLimit"));
     }
 }

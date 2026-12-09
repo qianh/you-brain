@@ -215,7 +215,7 @@ fn shadow_pop(theme: Resolved) -> BoxShadow {
 }
 
 /// 来源图标块的底色和线稿色（`tokens.css` 的 `--tile-*`、`--tile-*-ink`）。
-fn tile_colors(source: &str, theme: Resolved, colors: Palette) -> (u32, u32) {
+pub(crate) fn tile_colors(source: &str, theme: Resolved, colors: Palette) -> (u32, u32) {
     let index = match source {
         "claude-code" => 0,
         "codex" => 1,

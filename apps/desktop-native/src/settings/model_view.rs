@@ -25,11 +25,14 @@ pub(super) struct ModelState {
     pub test_result: Option<TestResult>,
     pub status_warnings: Vec<String>,
     pub captures: Option<Value>,
+    /// `/api/status` 原样（采集分区读沉淀状态、各来源计数）。
+    pub status: Option<Value>,
     pub quota: Option<Value>,
     /// magpie 网关的模型目录：None 还在拉；空表示没拉到（退回手填）。
     pub gateway: Option<Vec<(String, String)>>,
     pub gateway_for: Option<String>,
     pub gateway_loading: bool,
+    pub consolidating: bool,
 }
 
 pub(super) struct TestResult {
@@ -38,11 +41,11 @@ pub(super) struct TestResult {
     pub at: Instant,
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-fn tone_colors(tone: Tone, p: Palette) -> (u32, u32, u32) {
+pub(super) fn tone_colors(tone: Tone, p: Palette) -> (u32, u32, u32) {
     match tone {
         Tone::Neutral => (p.text_2, p.surface_2, p.border),
         Tone::Accent => (p.accent, p.accent_soft, alpha(p.accent, 71)),
@@ -52,7 +55,7 @@ fn tone_colors(tone: Tone, p: Palette) -> (u32, u32, u32) {
 }
 
 /// 带圆点的语气小胶囊；`warn` 用警告色（探测「未登录」等）。
-fn chip(label: String, fg: u32, bg: u32, border: u32) -> Div {
+pub(super) fn chip(label: String, fg: u32, bg: u32, border: u32) -> Div {
     div()
         .flex_none()
         .flex()
@@ -76,7 +79,7 @@ impl Settings {
     // ---- 读取 ----
 
     /// 模型分区要的数据：角色（草稿的一部分）、daemon 状态里的命令行告警、额度。
-    pub(super) fn load_model(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_extras(&mut self, cx: &mut Context<Self>) {
         let client = self.endpoint.client();
         let read = cx.background_executor().spawn(async move {
             (client.read_json("/api/roles", Duration::from_secs(8)), client.get_json("/api/status").ok(), client.get_json("/api/quota").ok())
@@ -93,6 +96,7 @@ impl Settings {
                 if let Some(status) = status {
                     this.model.status_warnings = status.get("warnings").and_then(Value::as_array).map(|items| items.iter().filter_map(|item| item.get("code").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default();
                     this.model.captures = status.get("captures").cloned();
+                    this.model.status = Some(status);
                 }
                 if quota.is_some() {
                     this.model.quota = quota;

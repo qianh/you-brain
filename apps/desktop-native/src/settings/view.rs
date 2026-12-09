@@ -183,8 +183,8 @@ impl Settings {
         if self.on_account() {
             self.load_account(cx);
         }
-        if self.on_model() {
-            self.load_model(cx);
+        if self.on_model() || self.section == Section::Capture {
+            self.load_extras(cx);
         }
         self.sequence += 1;
         let mine = self.sequence;
@@ -224,8 +224,11 @@ impl Settings {
             None => self.prefs.remove(key),
         };
         let patch = logic::pref_patch(key, value);
-        if let Some(value) = value {
-            cx.emit(SettingsEvent::Pref { key: key.to_string(), value: value.to_string() });
+        match value {
+            Some(value) => cx.emit(SettingsEvent::Pref { key: key.to_string(), value: value.to_string() }),
+            // 删掉键也要告诉网页，目前只有终端提醒会这样（空值表示删除）。
+            None if key == logic::TERMINAL_NOTIFY_PREF => cx.emit(SettingsEvent::Pref { key: key.to_string(), value: String::new() }),
+            None => {}
         }
         let client = self.endpoint.client();
         let failed = self.text("actionFailed");

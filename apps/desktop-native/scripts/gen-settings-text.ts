@@ -28,7 +28,13 @@ const MODEL = [
   "settingsDiscardTitle", "settingsDiscardBody", "settingsDiscard", "settingsStay", "settingsLoadTitle", "settingsLoadBody",
 ];
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL])].sort();
+/** 采集与记忆分区（`capture.tsx`）用到的公共文案。 */
+const CAPTURE = [
+  "groupCapture", "remindersHint", "activeLimit", "topicsHint", "consolidationOn", "consolidationTime", "consolidation", "consolidationNever",
+  "notifications", "enabled", "disabledLabel", "statusCapturedCount",
+];
+
+const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 
