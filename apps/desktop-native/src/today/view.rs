@@ -773,6 +773,7 @@ impl Today {
         }
         let focused = self.query.read(cx).focus_handle(cx).is_focused(window);
         let search = div()
+            .id("today-search")
             .flex_none()
             .w(px(220.0))
             .h(px(30.0))
@@ -783,7 +784,9 @@ impl Today {
             .border_1()
             .border_color(color(if focused { p.accent } else { p.border }))
             .bg(color(p.surface))
-            .child(Input::new(&self.query).appearance(false).px_0().text_size(px(13.0)).text_color(color(p.text)));
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.query.update(cx, |input, cx| input.focus(window, cx))))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).px_0().text_size(px(13.0)).text_color(color(p.text))));
         div().flex().flex_row().items_center().gap(px(12.0)).child(tabs).child(search)
     }
 

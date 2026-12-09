@@ -42,6 +42,11 @@ pub fn is_today(path: &str) -> bool {
     pathname(path) == "/today"
 }
 
+/// 话题册（活跃和历史两个分区；网页或原生，看设置里的 `you-brain.native.topics`）。
+pub fn is_topics(path: &str) -> bool {
+    matches!(pathname(path), "/topics" | "/topics/history")
+}
+
 /// TODO 页（网页或原生，看设置里的 `you-brain.native.todos`）。
 pub fn is_todos(path: &str) -> bool {
     pathname(path) == "/todos"

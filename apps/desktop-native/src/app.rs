@@ -27,6 +27,7 @@ use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide:
 use crate::terminal::{self, TerminalView};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::today::{Today, TodayEvent};
+use crate::topics::{Topics, TopicsEvent};
 use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
@@ -125,6 +126,8 @@ enum PageMessage {
     SettingsRenderer(bool),
     /// 今日页改由原生画（true）或网页画（false）。
     TodayRenderer(bool),
+    /// 话题页改由原生画（true）或网页画（false）。
+    TopicsRenderer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +209,9 @@ pub struct Shell {
     /// 原生今日页：路由在 `/today` 且设置里选了原生时显示。
     today: Option<Entity<Today>>,
     today_native: bool,
+    /// 原生话题页：路由在 `/topics`、`/topics/history` 且设置里选了原生时显示。
+    topics: Option<Entity<Topics>>,
+    topics_native: bool,
 }
 
 impl Shell {
@@ -321,6 +327,8 @@ impl Shell {
             settings_native: dev_settings(),
             today: None,
             today_native: dev_today(),
+            topics: None,
+            topics_native: dev_topics(),
         }
     }
 
@@ -344,7 +352,8 @@ impl Shell {
                             self.build_todos(window, cx);
                             self.build_settings(window, cx);
                             self.build_today(window, cx);
-                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
+                            self.build_topics(window, cx);
+                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || (nav::is_topics(&self.path) && self.topics_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
                                 // 主网页已建过（daemon 换了端口）时要换到新地址。
                                 if self.webview.is_some() {
                                     self.load_page(window, cx);
@@ -491,7 +500,7 @@ impl Shell {
                         }
                         continue;
                     }
-                    if self.native_todos().is_some() && nav::is_todos(&path) || self.native_today().is_some() && nav::is_today(&path) || self.native_settings_route(&path) {
+                    if self.native_todos().is_some() && nav::is_todos(&path) || self.native_today().is_some() && nav::is_today(&path) || self.native_topics().is_some() && nav::is_topics(&path) || self.native_settings_route(&path) {
                         self.path = path.clone();
                         self.last_by_tab.remember(&path);
                         self.show_route(window, cx);
@@ -509,6 +518,7 @@ impl Shell {
                 PageMessage::TodosRenderer(native) => self.set_todos_native(native, window, cx),
                 PageMessage::SettingsRenderer(native) => self.set_settings_native(native, window, cx),
                 PageMessage::TodayRenderer(native) => self.set_today_native(native, window, cx),
+                PageMessage::TopicsRenderer(native) => self.set_topics_native(native, window, cx),
                 PageMessage::Device { id, name } => {
                     let deck_device = self.deck.as_ref().and_then(|deck| deck.read(cx).current_device());
                     if !self.web_device_synced && deck_device.is_some() {
@@ -570,7 +580,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.native_todos().is_some() && nav::is_todos(path) || self.native_today().is_some() && nav::is_today(path) || self.native_settings_route(path) {
+        if self.native_todos().is_some() && nav::is_todos(path) || self.native_today().is_some() && nav::is_today(path) || self.native_topics().is_some() && nav::is_topics(path) || self.native_settings_route(path) {
             self.path = path.to_string();
             self.last_by_tab.remember(path);
             self.show_route(window, cx);
@@ -601,6 +611,11 @@ impl Shell {
     /// 原生今日页（设置里没选原生时为 None）。
     fn native_today(&self) -> Option<&Entity<Today>> {
         self.today.as_ref().filter(|_| self.today_native)
+    }
+
+    /// 原生话题页（设置里没选原生时为 None）。
+    fn native_topics(&self) -> Option<&Entity<Topics>> {
+        self.topics.as_ref().filter(|_| self.topics_native)
     }
 
     /// 原生设置页（设置里没选原生时为 None）。
@@ -649,6 +664,41 @@ impl Shell {
         cx.notify();
     }
 
+    /// 兜底开关：话题页换成原生的或换回网页的。
+    fn set_topics_native(&mut self, native: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.topics_native == native {
+            return;
+        }
+        eprintln!("u-brain-native: 话题页改由{}画", if native { "原生" } else { "网页" });
+        self.topics_native = native;
+        if !native && nav::is_topics(&self.path) {
+            if self.webview.is_none() {
+                self.load_page(window, cx);
+            } else {
+                self.run_script(&spa_route_script(&self.path), cx);
+            }
+        }
+        self.show_route(window, cx);
+        cx.notify();
+    }
+
+    fn build_topics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(endpoint) = &self.endpoint else { return };
+        if self.topics.is_some() {
+            return;
+        }
+        let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
+        let (language, palette) = (self.language, self.palette());
+        let page = cx.new(|cx| Topics::new(endpoint, language, palette, window, cx));
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&page, window, |this, _, event: &TopicsEvent, window, cx| match event {
+            TopicsEvent::Navigate(path) => this.navigate(path, window, cx),
+            TopicsEvent::Pref { key, value } => this.run_script(&page_event("you-brain:set-pref", &serde_json::json!({ "key": key, "value": value })), cx),
+        })
+        .detach();
+        self.topics = Some(page);
+    }
+
     fn build_today(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(endpoint) = &self.endpoint else { return };
         if self.today.is_some() {
@@ -693,6 +743,7 @@ impl Shell {
                     TODOS_RENDERER_PREF => this.set_todos_native(value == "native", window, cx),
                     SETTINGS_RENDERER_PREF => this.set_settings_native(value == "native", window, cx),
                     TODAY_RENDERER_PREF => this.set_today_native(value == "native", window, cx),
+                    TOPICS_RENDERER_PREF => this.set_topics_native(value == "native", window, cx),
                     _ => {}
                 }
                 let _ = page;
@@ -716,6 +767,9 @@ impl Shell {
         }
         if let Some(today) = &self.today {
             today.update(cx, |today, cx| today.set_language(language, cx));
+        }
+        if let Some(topics) = &self.topics {
+            topics.update(cx, |topics, cx| topics.set_language(language, cx));
         }
         if let Some(terminal) = &self.dev_terminal {
             terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
@@ -826,6 +880,16 @@ impl Shell {
         if let Some(today) = &self.today {
             today.update(cx, |today, cx| today.set_visible(on_today, cx));
         }
+        let on_topics = nav::is_topics(&self.path) && self.native_topics().is_some();
+        if let Some(topics) = &self.topics {
+            let path = self.path.clone();
+            topics.update(cx, |topics, cx| {
+                if on_topics {
+                    topics.set_route(&path, cx);
+                }
+                topics.set_visible(on_topics, cx);
+            });
+        }
         let on_settings = self.native_settings_route(&self.path);
         if let Some(settings) = &self.settings {
             let section = settings::logic::section_of(&self.path);
@@ -836,7 +900,7 @@ impl Shell {
                 settings.set_visible(on_settings, cx);
             });
         }
-        let on_native = on_deck || on_todos || on_today || on_settings;
+        let on_native = on_deck || on_todos || on_today || on_topics || on_settings;
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
                 if webview.visible() == on_native {
@@ -1053,6 +1117,9 @@ impl Shell {
         if let Some(today) = self.native_today().cloned() {
             today.update(cx, |today, cx| today.refresh(cx));
         }
+        if let Some(topics) = self.native_topics().cloned() {
+            topics.update(cx, |topics, cx| topics.refresh(cx));
+        }
         let reload = self.reload(true, cx);
         cx.spawn(async move |this, cx| {
             reload.await;
@@ -1115,6 +1182,10 @@ impl Shell {
             let native_settings = pref(SETTINGS_RENDERER_PREF) == Some("native") || dev_settings();
             if native_settings != self.settings_native {
                 let _ = self.message_sender.send(PageMessage::SettingsRenderer(native_settings));
+            }
+            let native_topics = pref(TOPICS_RENDERER_PREF) == Some("native") || dev_topics();
+            if native_topics != self.topics_native {
+                let _ = self.message_sender.send(PageMessage::TopicsRenderer(native_topics));
             }
             let native_today = pref(TODAY_RENDERER_PREF) == Some("native") || dev_today();
             if native_today != self.today_native {
@@ -1196,6 +1267,9 @@ impl Shell {
         if let Some(today) = &self.today {
             today.update(cx, |today, cx| today.set_palette(colors, cx));
         }
+        if let Some(topics) = &self.topics {
+            topics.update(cx, |topics, cx| topics.set_palette(colors, cx));
+        }
         if let Some(settings) = &self.settings {
             let choice = self.theme_choice;
             settings.update(cx, |settings, cx| {
@@ -1247,6 +1321,8 @@ const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
 const SETTINGS_RENDERER_PREF: &str = "you-brain.native.settings";
 /// 今日页由谁画（网页 `lib/today-renderer.ts`）：默认网页。
 const TODAY_RENDERER_PREF: &str = "you-brain.native.today";
+/// 话题页由谁画（网页 `lib/topics-renderer.ts`）：默认网页。
+const TOPICS_RENDERER_PREF: &str = "you-brain.native.topics";
 
 fn theme_value(choice: ThemeChoice) -> &'static str {
     match choice {
@@ -1272,6 +1348,11 @@ fn apply_input_colors(colors: Palette, cx: &mut App) {
 /// 开发用：设了 `U_BRAIN_NATIVE_SETTINGS=1` 时不看设置，设置页已做好的分区直接用原生的。
 fn dev_settings() -> bool {
     std::env::var("U_BRAIN_NATIVE_SETTINGS").is_ok_and(|value| value == "1")
+}
+
+/// 开发用：设了 `U_BRAIN_NATIVE_TOPICS=1` 时不看设置，话题页直接用原生的。
+fn dev_topics() -> bool {
+    std::env::var("U_BRAIN_NATIVE_TOPICS").is_ok_and(|value| value == "1")
 }
 
 /// 开发用：设了 `U_BRAIN_NATIVE_TODAY=1` 时不看设置，今日页直接用原生的。
@@ -1332,6 +1413,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
         "deck-renderer" => Some(PageMessage::DeckRenderer(value.get("value")?.as_str()? == "web")),
         "todos-renderer" => Some(PageMessage::TodosRenderer(value.get("value")?.as_str()? == "native")),
         "settings-renderer" => Some(PageMessage::SettingsRenderer(value.get("value")?.as_str()? == "native")),
+        "topics-renderer" => Some(PageMessage::TopicsRenderer(value.get("value")?.as_str()? == "native")),
         "today-renderer" => Some(PageMessage::TodayRenderer(value.get("value")?.as_str()? == "native")),
         "device" => {
             let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
@@ -1385,6 +1467,7 @@ impl Render for Shell {
         let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
         let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path));
         let today = self.native_today().filter(|_| nav::is_today(&self.path));
+        let topics = self.native_topics().filter(|_| nav::is_topics(&self.path));
         content = if let Some(terminal) = &self.dev_terminal {
             content.child(terminal.clone())
         } else if let Some(deck) = deck {
@@ -1393,6 +1476,8 @@ impl Render for Shell {
             content.child(todos.clone())
         } else if let Some(today) = today {
             content.child(today.clone())
+        } else if let Some(topics) = topics {
+            content.child(topics.clone())
         } else if let Some(settings) = settings {
             content.child(settings.clone())
         } else if let Some(webview) = &self.webview {
@@ -1402,7 +1487,7 @@ impl Render for Shell {
         };
         let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
         let message =
-            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && settings.is_none() { self.link_text() } else { None });
+            self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && settings.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { en, zh } from "../../web/src/i18n/messages.ts";
 import { zh as settingsZh } from "../../web/src/i18n/pages/settings.ts";
+import { zh as topicsZh } from "../../web/src/i18n/pages/topics.ts";
 
 /** 设置页模块里的全部文案，再加上来自公共文案的这些键。 */
 const EXTRA = [
@@ -56,7 +57,15 @@ const TODAY_EXTRA = [
 ];
 const todayKeys = [...Object.keys(zh).filter((key) => /^today[A-Z]/u.test(key)), ...TODAY_EXTRA];
 
-const keys = [...new Set([...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys])].sort();
+/** 话题页：页面模块里的全部文案，加上来自公共文案的这些键。 */
+const TOPICS_COMMON = [
+  "aliases", "byAuto", "byUser", "conclusions", "conversation", "groupLabel", "historyNote", "nextStep", "noConclusions", "noDrive", "noSessions", "noSummary",
+  "noTodos", "openDrive", "openTodoCount", "searchTopics", "showLess", "showMore", "statusPage", "summary", "supersededHide", "supersededShow", "supersededTag",
+  "todoDropped", "todos", "topicPage", "topicPageDay", "topicPageLess", "topicPageMore", "userLocked", "zoneActive", "zoneHistory", "navToday", "topicsBook",
+];
+const topicKeys = [...Object.keys(topicsZh), ...TOPICS_COMMON];
+
+const keys = [...new Set([...topicKeys, ...Object.keys(settingsZh), ...EXTRA, ...common, ...MODEL, ...CAPTURE, ...integrations, ...portrait, ...todayKeys])].sort();
 const missing = keys.filter((key) => !(key in zh) || !(key in en));
 if (missing.length) throw new Error(`网页文案里没有：${missing.join("、")}`);
 
