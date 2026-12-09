@@ -61,7 +61,7 @@ const todayKeys = [...Object.keys(zh).filter((key) => /^today[A-Z]/u.test(key)),
 const TOPICS_COMMON = [
   "aliases", "byAuto", "byUser", "conclusions", "conversation", "groupLabel", "historyNote", "nextStep", "noConclusions", "noDrive", "noSessions", "noSummary",
   "noTodos", "openDrive", "openTodoCount", "searchTopics", "showLess", "showMore", "statusPage", "summary", "supersededHide", "supersededShow", "supersededTag",
-  "todoDropped", "todos", "topicPage", "topicPageDay", "topicPageLess", "topicPageMore", "userLocked", "zoneActive", "zoneHistory", "navToday", "topicsBook",
+  "todoDropped", "todos", "addConclusion", "conclusionPlaceholder", "sessionForConclusion", "conclusionNeedSession", "chooseTopic", "newTopic", "existingTopic", "topicName", "topicPage", "topicPageDay", "topicPageLess", "topicPageMore", "userLocked", "zoneActive", "zoneHistory", "navToday", "topicsBook",
 ];
 const topicKeys = [...Object.keys(topicsZh), ...TOPICS_COMMON];
 

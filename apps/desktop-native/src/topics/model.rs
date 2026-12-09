@@ -22,7 +22,6 @@ impl Status {
         }
     }
 
-    #[allow(dead_code)] // 写操作（改状态）用
     pub fn wire(self) -> &'static str {
         match self {
             Status::Active => "active",

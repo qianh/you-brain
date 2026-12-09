@@ -258,6 +258,90 @@ fn citation_end(chars: &[char], at: usize) -> Option<usize> {
     (cursor > digits && chars.get(cursor) == Some(&']')).then_some(cursor + 1)
 }
 
+// ---- 写操作的规则（网页 `logic.ts` 的 `nextAliases` 等）----
+
+/// 别名的一次增删；`None` 表示什么都不用做（空名、已存在、不在列表里）。
+pub enum AliasChange<'a> {
+    Add(&'a str),
+    Remove(&'a str),
+}
+
+pub fn next_aliases(current: &[String], change: AliasChange) -> Option<Vec<String>> {
+    match change {
+        AliasChange::Remove(name) => {
+            if !current.iter().any(|alias| alias == name) {
+                return None;
+            }
+            Some(current.iter().filter(|alias| alias.as_str() != name).cloned().collect())
+        }
+        AliasChange::Add(name) => {
+            let name = name.trim();
+            if name.is_empty() || current.iter().any(|alias| alias == name) {
+                return None;
+            }
+            let mut next = current.to_vec();
+            next.push(name.to_string());
+            Some(next)
+        }
+    }
+}
+
+/// 待办状态变化后列表里「未完成」徽标的数字。
+pub fn open_todo_count_after(count: u64, from: &str, to: &str) -> u64 {
+    match (from == "open", to == "open") {
+        (true, false) => count.saturating_sub(1),
+        (false, true) => count + 1,
+        _ => count,
+    }
+}
+
+/// 把一条待办换成新状态（标成用户改的、锁定）。
+pub fn with_todo_status(todos: &[TodoItem], id: &str, status: &str) -> Vec<TodoItem> {
+    todos.iter().map(|todo| if todo.id == id { TodoItem { status: status.to_string(), by_user: true, ..todo.clone() } } else { todo.clone() }).collect()
+}
+
+/// 乐观更新时先改列表里那一行，免得等请求回来才变。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListPatch {
+    pub topic_id: String,
+    pub name: Option<String>,
+    pub status: Option<Status>,
+    pub aliases: Option<Vec<String>>,
+    pub open_todo_count: Option<u64>,
+}
+
+pub fn apply_list_patch(topic: &mut TopicItem, patch: Option<&ListPatch>) {
+    let Some(patch) = patch.filter(|patch| patch.topic_id == topic.id) else { return };
+    if let Some(name) = &patch.name {
+        topic.name = name.clone();
+    }
+    if let Some(status) = patch.status {
+        topic.status = status;
+    }
+    if let Some(aliases) = &patch.aliases {
+        topic.aliases = aliases.clone();
+    }
+    if let Some(count) = patch.open_todo_count {
+        topic.open_todo_count = count;
+    }
+}
+
+/// 毫秒时间戳写成 UTC 的 ISO 字符串（乐观加的结论先用本机时间）。
+pub fn iso_utc(ms: i64) -> String {
+    let at = crate::todos::logic::zoned(ms, 0);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:00.000Z", at.year, at.month, at.day, at.hour, at.minute)
+}
+
+/// 提示里引用的名称：空白压成一个空格，超过 `max` 个字符截断加省略号。
+pub fn toast_quote(text: &str, max: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max {
+        return collapsed;
+    }
+    let cut: String = collapsed.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +449,61 @@ mod tests {
         assert_eq!(topic_page_body("没有二级标题\n# 一级"), "");
         assert_eq!(topic_page_body("## Open to-dos\n- x"), "");
         assert_eq!(topic_page_body("##没空格\n## 现状 [cx]\n[c9]"), "## 现状 [cx]");
+    }
+
+    #[test]
+    fn alias_changes() {
+        let current = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(next_aliases(&current, AliasChange::Add(" c ")), Some(vec!["a".into(), "b".into(), "c".into()]));
+        assert_eq!(next_aliases(&current, AliasChange::Add("a")), None);
+        assert_eq!(next_aliases(&current, AliasChange::Add("   ")), None);
+        assert_eq!(next_aliases(&current, AliasChange::Remove("a")), Some(vec!["b".into()]));
+        assert_eq!(next_aliases(&current, AliasChange::Remove("x")), None);
+    }
+
+    #[test]
+    fn open_count_follows_status() {
+        assert_eq!(open_todo_count_after(3, "open", "done"), 2);
+        assert_eq!(open_todo_count_after(0, "open", "dropped"), 0);
+        assert_eq!(open_todo_count_after(3, "done", "open"), 4);
+        assert_eq!(open_todo_count_after(3, "done", "dropped"), 3);
+    }
+
+    #[test]
+    fn todo_status_swap_marks_user() {
+        let todo = |id: &str, status: &str| TodoItem { id: id.into(), text: id.into(), status: status.into(), by_user: false, confidence: 0.5, ts: String::new() };
+        let next = with_todo_status(&[todo("a", "open"), todo("b", "open")], "b", "done");
+        assert_eq!(next[0].status, "open");
+        assert!(!next[0].by_user);
+        assert_eq!(next[1].status, "done");
+        assert!(next[1].by_user);
+    }
+
+    #[test]
+    fn list_patch_only_touches_its_topic() {
+        let mut one = topic("1", "旧名", Status::Active, Zone::Active);
+        let mut two = topic("2", "另一个", Status::Active, Zone::Active);
+        let patch = ListPatch { topic_id: "1".into(), name: Some("新名".into()), status: Some(Status::Done), aliases: Some(vec!["x".into()]), open_todo_count: Some(4) };
+        apply_list_patch(&mut one, Some(&patch));
+        apply_list_patch(&mut two, Some(&patch));
+        apply_list_patch(&mut two, None);
+        assert_eq!((one.name.as_str(), one.status, one.aliases.clone(), one.open_todo_count), ("新名", Status::Done, vec!["x".to_string()], 4));
+        assert_eq!((two.name.as_str(), two.status, two.open_todo_count), ("另一个", Status::Active, 0));
+    }
+
+    #[test]
+    fn quote_collapses_and_truncates() {
+        assert_eq!(toast_quote("  a \n b\t c ", 36), "a b c");
+        assert_eq!(toast_quote("0123456789", 10), "0123456789");
+        assert_eq!(toast_quote("0123456789a", 10), "0123456789…");
+        assert_eq!(toast_quote("01234 6789a", 5), "01234…");
+        assert_eq!(toast_quote("0123 56789a", 5), "0123…");
+    }
+
+    #[test]
+    fn iso_round_trips_to_the_minute() {
+        let ms = parse_iso_ms("2026-12-09T08:05:00.000Z").unwrap();
+        assert_eq!(iso_utc(ms), "2026-12-09T08:05:00.000Z");
+        assert_eq!(parse_iso_ms(&iso_utc(ms + 59_000)), Some(ms));
     }
 }

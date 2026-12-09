@@ -8,6 +8,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use you_brain_desktop_core::client::ClientError;
 
+mod edit;
+
+use edit::Edit;
+
 use super::logic::{self, Route, StatusFilter};
 use super::model::{self, Detail, SessionLink, Status, TopicItem, Zone};
 use crate::deck::Endpoint;
@@ -85,6 +89,7 @@ pub struct Topics {
     sessions_at: Option<usize>,
     located: Option<(String, String)>,
     focus: FocusHandle,
+    edit: Edit,
 }
 
 impl EventEmitter<TopicsEvent> for Topics {}
@@ -141,6 +146,7 @@ impl Topics {
             sessions_at: None,
             located: None,
             focus: cx.focus_handle(),
+            edit: Edit::new(language, window, cx),
         }
     }
 
@@ -179,6 +185,7 @@ impl Topics {
             self.page_open = false;
             self.superseded_open = false;
             self.last_load = None;
+            self.edit.reset_for_topic();
         }
         cx.notify();
     }
@@ -248,6 +255,7 @@ impl Topics {
                         this.offline = false;
                         this.failed = false;
                         this.topics = model::parse_topics(&value);
+                        this.apply_patch_to_list();
                         this.loaded = true;
                         this.follow_zone(cx);
                     }
@@ -273,7 +281,8 @@ impl Topics {
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
-                if mine != this.detail_sequence || this.route.id.as_deref() != Some(id.as_str()) {
+                // 正在写的时候，读回来的是改之前的，别盖掉乐观更新。
+                if mine != this.detail_sequence || this.route.id.as_deref() != Some(id.as_str()) || this.edit.busy {
                     return;
                 }
                 match result {
@@ -347,6 +356,11 @@ impl Topics {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = &event.keystroke.modifiers;
+        if event.keystroke.key == "escape" {
+            self.cancel_rename(cx);
+            self.cancel_alias(cx);
+            return;
+        }
         if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift || self.query.focus_handle(cx).is_focused(window) {
             return;
         }
@@ -662,7 +676,7 @@ impl Topics {
 
     // ---- 详情 ----
 
-    fn detail_pane(&mut self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn detail_pane(&mut self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut children: Vec<AnyElement> = Vec::new();
         let pad = |element: Div| element.flex_none().w_full().max_w(px(READ_WIDTH)).self_center().px(px(PAGE_PAD));
@@ -686,7 +700,7 @@ impl Topics {
         match (&self.detail, self.phase) {
             (Some(detail), _) if self.route.id.as_deref() == Some(detail.id.as_str()) => {
                 let detail = detail.clone();
-                for (index, block) in self.detail_blocks(&detail, cx).into_iter().enumerate() {
+                for (index, block) in self.detail_blocks(&detail, window, cx).into_iter().enumerate() {
                     let _ = index;
                     children.push(pad(block).into_any_element());
                 }
@@ -722,11 +736,10 @@ impl Topics {
     }
 
     /// 详情里的各块（页头、摘要、…），每块一个直接子项，方便按位置滚动。
-    fn detail_blocks(&mut self, detail: &Detail, cx: &mut Context<Self>) -> Vec<Div> {
+    fn detail_blocks(&mut self, detail: &Detail, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let p = self.palette;
         let mut blocks: Vec<Div> = Vec::new();
         let others = self.topics.iter().filter(|topic| topic.id != detail.id).count();
-        let _ = others;
 
         // 页头
         let relative = self.rel(detail.last_active.as_deref());
@@ -741,32 +754,13 @@ impl Topics {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(detail.name.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(color(p.border))
-                                .text_size(px(12.0))
-                                .child(dot(detail.status, p))
-                                .child(self.text(detail.status.label_key())),
-                        ),
-                )
+                .child(self.title_row(detail, others, window, cx))
                 .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(meta)),
         );
+
+        if let Some(note) = self.history_note(detail) {
+            blocks.push(note);
+        }
 
         // 摘要
         let summary = if detail.summary.trim().is_empty() {
@@ -824,11 +818,11 @@ impl Topics {
         if let Some(block) = self.page_section(detail, cx) {
             blocks.push(block);
         }
-        blocks.push(self.todos_section(detail));
-        blocks.push(self.conclusions_section(detail, cx));
+        blocks.push(self.todos_section(detail, cx));
+        blocks.push(self.conclusions_section(detail, window, cx));
         self.sessions_at = Some(blocks.len() + 0);
-        blocks.push(self.sessions_section(detail, cx));
-        blocks.push(self.aliases_section(detail));
+        blocks.push(self.sessions_section(detail, others, cx));
+        blocks.push(self.aliases_section(detail, window, cx));
         blocks
     }
 
@@ -860,7 +854,7 @@ impl Topics {
         Some(section(self.text("topicPage"), hint, actions, prose, p))
     }
 
-    fn todos_section(&self, detail: &Detail) -> Div {
+    fn todos_section(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let sorted = logic::sort_todos(&detail.todos);
         let open = sorted.iter().filter(|todo| todo.status == "open").count();
@@ -871,9 +865,7 @@ impl Topics {
             let mut list = div().flex().flex_col();
             for todo in sorted {
                 let done = todo.status != "open";
-                let mark = div().flex_none().size(px(16.0)).flex().items_center().justify_center().rounded_full().border_1().border_color(color(p.border_strong)).text_color(color(p.text_3)).when(done, |mark| mark.bg(color(p.surface_2))).when(todo.status == "done", |mark| mark.child(icon("check", 12.0, p.text_3))).when(todo.status == "dropped", |mark| mark.child(icon("x", 12.0, p.text_3)));
-                let who = self.text(if todo.by_user { "byUser" } else { "byAuto" });
-                let _ = who;
+                let mark = self.todo_check(todo, cx);
                 list = list.child(
                     div()
                         .flex()
@@ -884,7 +876,8 @@ impl Topics {
                         .text_size(px(12.0))
                         .child(mark)
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(done, |text| text.text_color(color(p.text_3)).line_through()).child(todo.text.clone()))
-                        .when(todo.status == "dropped", |row| row.child(chip(self.text("todoDropped"), None, p))),
+                        .when(todo.status == "dropped", |row| row.child(chip(self.text("todoDropped"), None, p)))
+                        .when(todo.status == "open", |row| row.child(self.todo_drop(todo, cx))),
                 );
             }
             list.into_any_element()
@@ -892,7 +885,7 @@ impl Topics {
         section(self.text("todos"), hint, None, body, p)
     }
 
-    fn conclusions_section(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
+    fn conclusions_section(&self, detail: &Detail, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let all = logic::sort_conclusions(&detail.conclusions);
         let superseded: Option<&Vec<String>> = detail.page.as_ref().map(|page| &page.superseded);
@@ -956,10 +949,11 @@ impl Topics {
                 ),
             );
         }
-        section(self.text("conclusions"), hint, None, body, p)
+        body = body.children(self.conclusion_form(detail, window, cx));
+        section(self.text("conclusions"), hint, Some(self.conclusion_action(detail, cx)), body, p)
     }
 
-    fn sessions_section(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
+    fn sessions_section(&self, detail: &Detail, others: usize, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let hint = (!detail.sessions.is_empty()).then(|| detail.sessions.len().to_string());
         let body: AnyElement = if detail.sessions.is_empty() {
@@ -967,14 +961,14 @@ impl Topics {
         } else {
             let mut list = div().flex().flex_col();
             for (index, session) in detail.sessions.iter().enumerate() {
-                list = list.child(self.session_row(session, index, cx));
+                list = list.child(self.session_row(session, index, others, cx));
             }
             list.into_any_element()
         };
         section(self.text("sessionList"), hint, None, body, p)
     }
 
-    fn session_row(&self, session: &SessionLink, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn session_row(&self, session: &SessionLink, index: usize, others: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let focused = self.route.session.as_deref() == Some(session.key.as_str());
         let title = if session.title.trim().is_empty() { self.text("conversation") } else { session.title.trim().to_string() };
@@ -1022,15 +1016,12 @@ impl Topics {
             )
             .child(div().flex_none().text_size(px(11.0)).text_color(color(p.text_3)).whitespace_nowrap().child(self.rel(session.updated_at.as_deref())))
             .child(div().flex_none().child(drive))
+            .child(self.session_menu(index, others, cx))
     }
 
-    fn aliases_section(&self, detail: &Detail) -> Div {
+    fn aliases_section(&self, detail: &Detail, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut chips = div().flex().flex_row().flex_wrap().items_center().gap(px(8.0));
-        for alias in &detail.aliases {
-            chips = chips.child(chip(alias.clone(), None, p).h(px(24.0)).text_size(px(12.0)));
-        }
-        section(self.text("aliases"), None, None, chips, p)
+        section(self.text("aliases"), None, None, self.alias_chips(detail, window, cx), p)
     }
 }
 
@@ -1064,12 +1055,13 @@ impl Render for Topics {
                 grid = grid.child(if narrow { rail.w_full() } else { rail });
             }
             if !narrow || detail_open {
-                grid = grid.child(self.detail_pane(narrow, cx));
+                grid = grid.child(self.detail_pane(narrow, window, cx));
             }
             grid.into_any_element()
         };
         div()
             .id("topics-page")
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
@@ -1085,5 +1077,7 @@ impl Render for Topics {
             .child(self.memory_tabs(cx).flex_none())
             .child(self.header(cx).flex_none())
             .child(body)
+            .children(self.edit_dialogs(window, cx))
+            .children(self.toast_view(cx))
     }
 }
