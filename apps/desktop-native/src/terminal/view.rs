@@ -8,9 +8,9 @@
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use alacritty_terminal::grid::{Dimensions as _, Scroll};
+use alacritty_terminal::grid::{Dimensions as _, Indexed, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
@@ -33,6 +33,7 @@ use super::input::{self, KeyInput, MouseAction, MouseButton as ReportButton, Mou
 use super::latency::{self, Probe};
 use super::link::{self, Link, LinkCmd, LinkEvent, Size, Target};
 use super::links;
+use super::marks;
 use super::tty7::{self, Notify, Prefs};
 use crate::topbar::Language;
 
@@ -46,6 +47,8 @@ const SIZE_CHECK: Duration = Duration::from_millis(60);
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// 光标闪烁半周期（xterm 600ms）。
 const BLINK: Duration = Duration::from_millis(600);
+/// 可视铃声闪多久。
+const BELL_FLASH: Duration = Duration::from_millis(120);
 /// 终端内边距（网页 `.deck-tty7-xterm .xterm { padding: 4px 6px }`）。
 const PAD_X: f32 = 6.0;
 const PAD_Y: f32 = 4.0;
@@ -126,6 +129,26 @@ fn hsla(c: Rgb) -> Hsla {
     Rgba { r: c.r as f32 / 255.0, g: c.g as f32 / 255.0, b: c.b as f32 / 255.0, a: 1.0 }.into()
 }
 
+/// 指针下的链接：在视口第几行的哪几列画下划线。
+#[derive(Clone, PartialEq)]
+struct Hover {
+    row: usize,
+    cols: Range<usize>,
+}
+
+/// 指针下能点开的东西。
+enum LinkTarget {
+    Url(String),
+    File(links::FileLink),
+}
+
+struct Found {
+    target: LinkTarget,
+    hover: Hover,
+    /// 网址在网格里的首尾（双击整个选中用）。
+    span: (GridPoint, GridPoint),
+}
+
 /// 字宽、行高（像素），按字体和字号量出来。
 #[derive(Clone, Copy)]
 struct Cell {
@@ -186,7 +209,16 @@ pub struct TerminalView {
     passthrough: bool,
     pub reference_enabled: bool,
     press: Option<Press>,
-    hover_link: Option<(usize, Range<usize>, String)>,
+    hover_link: Option<Hover>,
+    /// ⌘ 按着：这时链接可以点开，文件路径也出下划线。
+    command_held: bool,
+    pointer: Option<Point<Pixels>>,
+    /// 滚轮缓动：画面比实际滚动位置落后几行、实际位置、上一帧时间。
+    scroll_lag: f32,
+    scroll_target: usize,
+    scroll_frame: Instant,
+    /// 可视铃声：在闪的时候有值。
+    bell: Option<Task<()>>,
     blink_on: bool,
     blink_epoch: u64,
     probe: Option<Probe>,
@@ -253,6 +285,12 @@ impl TerminalView {
             reference_enabled: false,
             press: None,
             hover_link: None,
+            command_held: false,
+            pointer: None,
+            scroll_lag: 0.0,
+            scroll_target: 0,
+            scroll_frame: Instant::now(),
+            bell: None,
             blink_on: true,
             blink_epoch: 0,
             probe: latency::enabled().then(Probe::default),
@@ -441,6 +479,8 @@ impl TerminalView {
                 }
                 LinkEvent::Live => {
                     eprintln!("u-brain-native: 终端 %{} 回放结束，实时输出", self.target.pane);
+                    // 回放和这条消息可能同一批到：先把回放攒下的丢掉，免得当成实时的。
+                    self.engine.end_replay();
                     self.live = true;
                     if let Some(count) = latency::autotype_count().filter(|_| !std::mem::replace(&mut self.autotyped, true)) {
                         self.autotype(count, cx);
@@ -492,6 +532,9 @@ impl TerminalView {
         }
         for reply in self.engine.take_replies(self.live) {
             self.send(LinkCmd::Input(reply));
+        }
+        if self.engine.take_bell() {
+            self.ring(cx);
         }
         self.after_output(bytes > 0, cx);
         if bytes > 0 && std::env::var_os("U_BRAIN_TERMINAL_DEBUG").is_some() {
@@ -880,9 +923,9 @@ impl TerminalView {
             let text_system = window.text_system();
             let font_id = text_system.resolve_font(&chosen);
             let width = text_system.advance(font_id, font_size, 'W').map(|s| s.width).unwrap_or(px(7.0));
-            // xterm：字高取字体的上下伸部之和，行高 = 字高 × 行距，取整。
+            // 同 tty7：行高 = 字号 × 行距（13 × 1.4 → 18），但不矮于字本身。
             let char_height = (text_system.ascent(font_id, font_size) + text_system.descent(font_id, font_size).abs()).ceil();
-            Cell { width, height: (char_height * line_height).floor().max(px(1.0)) }
+            Cell { width, height: (font_size * line_height).round().max(char_height) }
         });
         if inner.size.width <= px(0.0) || inner.size.height <= px(0.0) {
             return;
@@ -924,15 +967,16 @@ impl TerminalView {
         viewport_to_point(self.engine.term.grid().display_offset(), GridPoint::new(row, Column(col)))
     }
 
-    /// 视口某一行所在的那段文字（含自动换行续接的行）里，指定格子上的网址。
-    fn link_at(&self, col: usize, row: usize) -> Option<(usize, Range<usize>, String)> {
+    /// 指定格子上的链接：网址（看整段自动换行续接的文字），`files` 时再认本机会话里的文件路径。
+    fn link_at(&self, col: usize, row: usize, files: bool) -> Option<Found> {
         let term = &self.engine.term;
         let grid = term.grid();
         let point = self.grid_point(col, row);
         // OSC 8 超链接（Claude Code 等输出的带标记链接）。
         if let Some(link) = grid[point].hyperlink() {
             let uri = link.uri().to_string();
-            return links::is_browser_url(&uri).then(|| (row, col..col + 1, uri));
+            let hover = Hover { row, cols: col..col + 1 };
+            return links::is_browser_url(&uri).then(|| Found { target: LinkTarget::Url(uri), hover, span: (point, point) });
         }
         let wraps = |line: Line| grid[line][Column(term.columns() - 1)].flags.contains(Flags::WRAPLINE);
         let mut first = point.line;
@@ -957,16 +1001,41 @@ impl TerminalView {
             }
             line += 1;
         }
-        for (start, end, url) in links::find_urls(&text) {
+        // 点在宽字符的后半格也算它。
+        let index = cells.iter().rposition(|cell| *cell <= point)?;
+        // 只在当前行画下划线：取这一行上的列范围。
+        let found = |start: usize, end: usize, target: LinkTarget| {
             let span = cells.get(start..end)?;
-            if span.iter().any(|cell| *cell == point) {
-                // 只在当前行画下划线：取这一行上的列范围。
-                let on_row: Vec<usize> = span.iter().filter(|cell| cell.line == point.line).map(|cell| cell.column.0).collect();
-                let range = on_row.first().copied().unwrap_or(col)..on_row.last().copied().unwrap_or(col) + 1;
-                return Some((row, range, url));
+            let on_row: Vec<usize> = span.iter().filter(|cell| cell.line == point.line).map(|cell| cell.column.0).collect();
+            let cols = on_row.first().copied().unwrap_or(col)..on_row.last().copied().unwrap_or(col) + 1;
+            Some(Found { target, hover: Hover { row, cols }, span: (*span.first()?, *span.last()?) })
+        };
+        if self.prefs.detect_urls {
+            if let Some((start, end, url)) = links::find_urls(&text).into_iter().find(|(start, end, _)| (*start..*end).contains(&index)) {
+                return found(start, end, LinkTarget::Url(url));
             }
         }
-        None
+        if !files || self.target.device_id.is_some() {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let home = std::env::var("HOME").ok();
+        let link = links::file_at(&chars, index, self.engine.shell.cwd.as_deref(), home.as_deref())?;
+        found(link.start, link.end, LinkTarget::File(link))
+    }
+
+    fn update_hover(&mut self, command: bool, cx: &mut Context<Self>) {
+        let hover = self
+            .pointer
+            .filter(|position| self.bounds.contains(position))
+            .and_then(|position| self.cell_at(position))
+            .and_then(|(col, row, _)| self.link_at(col, row, command))
+            .map(|found| found.hover);
+        if hover != self.hover_link || command != self.command_held {
+            self.hover_link = hover;
+            self.command_held = command;
+            cx.notify();
+        }
     }
 
     // ---- 鼠标 ----
@@ -995,6 +1064,14 @@ impl TerminalView {
             MouseButton::Right => ReportButton::Right,
             _ => return,
         };
+        // ⌘ 点击打开链接，开着鼠标上报的程序里也一样。
+        if button == ReportButton::Left && event.modifiers.platform {
+            match self.link_at(col, row, true).map(|found| found.target) {
+                Some(LinkTarget::Url(url)) => return links::open(&url),
+                Some(LinkTarget::File(link)) => return links::open_file(link, self.prefs.file_command.as_deref()),
+                None => {}
+            }
+        }
         if self.mouse_reporting(event.modifiers.shift) {
             self.report_mouse(Some(button), MouseAction::Press, &event.modifiers, col, row, cx);
             self.press = Some(Press::Report(button));
@@ -1009,7 +1086,19 @@ impl TerminalView {
             _ => SelectionType::Simple,
         };
         let point = self.grid_point(col, row);
-        self.engine.term.selection = Some(Selection::new(kind, point, side));
+        // 双击网址选整个网址（按词选会在冒号处断开）。路径和括号对本来就按词选得全。
+        let url = (event.click_count == 2 && self.prefs.smart_select)
+            .then(|| self.link_at(col, row, false))
+            .flatten();
+        let selection = match url {
+            Some(found) => {
+                let mut selection = Selection::new(SelectionType::Simple, found.span.0, Side::Left);
+                selection.update(found.span.1, Side::Right);
+                selection
+            }
+            None => Selection::new(kind, point, side),
+        };
+        self.engine.term.selection = Some(selection);
         self.press = Some(Press::Select { moved: kind != SelectionType::Simple });
         cx.notify();
     }
@@ -1034,11 +1123,8 @@ impl TerminalView {
                 if self.engine.term.mode().contains(TermMode::MOUSE_MOTION) && self.bounds.contains(&event.position) {
                     self.report_mouse(None, MouseAction::Motion, &event.modifiers, col, row, cx);
                 }
-                let hover = if self.bounds.contains(&event.position) { self.link_at(col, row) } else { None };
-                if hover != self.hover_link {
-                    self.hover_link = hover;
-                    cx.notify();
-                }
+                self.pointer = Some(event.position);
+                self.update_hover(event.modifiers.platform, cx);
             }
         }
     }
@@ -1054,13 +1140,8 @@ impl TerminalView {
             }
             Press::Select { moved } => {
                 if !moved {
-                    // 单击没拖：清掉选区；点在网址上就打开。
+                    // 单击没拖：清掉选区。
                     self.engine.term.selection = None;
-                    if let Some((col, row, _)) = cell {
-                        if let Some((_, _, url)) = self.link_at(col, row) {
-                            links::open(&url);
-                        }
-                    }
                 }
                 cx.notify();
             }
@@ -1098,8 +1179,59 @@ impl TerminalView {
             };
             self.send_input(arrow.repeat(lines.unsigned_abs() as usize), cx);
         } else {
+            let before = self.engine.term.grid().display_offset();
             self.engine.term.scroll_display(Scroll::Delta(lines));
+            let after = self.engine.term.grid().display_offset();
+            // 滚轮的一格缓动到位；触控板本来就是连续的。
+            if self.prefs.smooth_scroll && matches!(event.delta, ScrollDelta::Lines(_)) {
+                let limit = self.engine.term.screen_lines() as f32;
+                if self.scroll_lag == 0.0 {
+                    self.scroll_frame = Instant::now();
+                }
+                self.scroll_lag = (self.scroll_lag + (after as f32 - before as f32)).clamp(-limit, limit);
+                self.scroll_target = after;
+            } else {
+                self.scroll_lag = 0.0;
+            }
         }
+        cx.notify();
+    }
+
+    /// 缓动走一帧，返回画面应该画在第几行（可带小数）。
+    fn scroll_position(&mut self, window: &mut Window) -> f32 {
+        let grid = self.engine.term.grid();
+        let (offset, history) = (grid.display_offset(), grid.history_size());
+        if self.scroll_lag != 0.0 {
+            let now = Instant::now();
+            // 约 150 毫秒走完。
+            self.scroll_lag *= (-(now - self.scroll_frame).as_secs_f32() / 0.035).exp();
+            self.scroll_frame = now;
+            // 别处滚过（打字回到底部、跳命令、新输出顶上来）就不再缓动。
+            if self.scroll_lag.abs() < 0.03 || offset != self.scroll_target {
+                self.scroll_lag = 0.0;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        (offset as f32 - self.scroll_lag).clamp(0.0, history as f32)
+    }
+
+    /// ⌘↑ / ⌘↓：翻到上一条 / 下一条命令。
+    fn jump_command(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let offset = self.engine.term.grid().display_offset();
+        if let Some(target) = marks::jump_offset(&marks::commands(&self.engine.term), offset, delta) {
+            self.engine.term.scroll_display(Scroll::Delta(target as i32 - offset as i32));
+            cx.notify();
+        }
+    }
+
+    /// ⇧⌘A：选中一条命令的输出。
+    fn select_output(&mut self, cx: &mut Context<Self>) {
+        let term = &self.engine.term;
+        let Some((start, end)) = marks::output_to_select(term, &marks::commands(term), term.grid().display_offset()) else { return };
+        let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(start, Column(0)), Side::Left);
+        selection.update(GridPoint::new(end, term.last_column()), Side::Right);
+        self.engine.term.selection = Some(selection);
         cx.notify();
     }
 
@@ -1156,6 +1288,14 @@ impl TerminalView {
                     self.paste_clipboard(cx);
                     true
                 }
+                "up" | "down" if !m.shift && !m.alt && !m.control => {
+                    self.jump_command(if key == "up" { -1 } else { 1 }, cx);
+                    true
+                }
+                "a" if m.shift => {
+                    self.select_output(cx);
+                    true
+                }
                 "a" => {
                     let term = &self.engine.term;
                     let start = GridPoint::new(term.topmost_line(), Column(0));
@@ -1205,6 +1345,21 @@ impl TerminalView {
     // ---- 命令行辅助：灰字建议、Ctrl+R、Tab 补全、⌘F、命令完成通知 ----
 
     /// 每批输出之后：记历史、发通知、标记查找要重算；不在命令行上了就关掉菜单。
+    fn ring(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.bell_audible {
+            crate::mac::beep();
+        }
+        if self.prefs.bell_visual {
+            self.bell = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BELL_FLASH).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.bell = None;
+                    cx.notify();
+                });
+            }));
+        }
+    }
+
     fn after_output(&mut self, had_bytes: bool, cx: &mut Context<Self>) {
         let executed = std::mem::take(&mut self.engine.shell.executed);
         let finished = std::mem::take(&mut self.engine.shell.finished);
@@ -1517,7 +1672,7 @@ impl TerminalView {
     // ---- 绘制 ----
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        window.paint_quad(fill(bounds, hsla(colors::BACKGROUND)));
+        window.paint_quad(fill(bounds, hsla(colors::theme().background)));
         if !self.revealed {
             return;
         }
@@ -1530,10 +1685,27 @@ impl TerminalView {
         let focused = self.focus.is_focused(window);
         let ghost = if focused { self.ghost_suffix() } else { None };
         self.refresh_find();
-        self.paint_grid(ghost, window, cx);
+        let position = self.scroll_position(window);
+        let offset = self.engine.term.grid().display_offset() as i32;
+        // 缓动中画的是中间位置：临时翻到那里，画完翻回来。
+        let shift = position.ceil() - position;
+        let back = position.ceil() as i32 - offset;
+        // 只在缓动中翻：每翻一次终端都会记一个事件，每帧都记会越攒越多。
+        if back != 0 {
+            self.engine.term.scroll_display(Scroll::Delta(back));
+        }
+        self.paint_grid(ghost, shift, window, cx);
+        if back != 0 {
+            self.engine.term.scroll_display(Scroll::Delta(-back));
+        }
+        self.paint_scrollbar(window);
+        if self.bell.is_some() {
+            window.paint_quad(fill(bounds, rgba(0xffffff26)));
+        }
     }
 
-    fn paint_grid(&mut self, ghost: Option<String>, window: &mut Window, cx: &mut App) {
+    /// `shift`：整屏往上挪几分之一行（滚轮缓动时），底下多画一行补上。
+    fn paint_grid(&mut self, ghost: Option<String>, shift: f32, window: &mut Window, cx: &mut App) {
         let Some(cell) = self.cell else { return };
         let (cw, lh) = (cell.width, cell.height);
         let focused = self.focus.is_focused(window);
@@ -1546,6 +1718,7 @@ impl TerminalView {
             .unwrap_or_default();
         let font_size = px(self.appearance.font_size);
         let base_font = self.font();
+        // 文件路径只在按着 ⌘ 时才会进 `hover_link`；网址悬停就出下划线。
         let hover = self.hover_link.clone();
         let blink_on = self.blink_on;
         let marked = self.marked.clone();
@@ -1554,7 +1727,7 @@ impl TerminalView {
         let overrides = content.colors;
         let offset = content.display_offset as i32;
         let default_bg = colors::named_rgb(NamedColor::Background, overrides);
-        let origin = self.bounds.origin;
+        let origin = point(self.bounds.origin.x, self.bounds.origin.y - lh * shift);
         let cell_origin = |row: i32, col: usize| point(origin.x + cw * col as f32, origin.y + lh * row as f32);
 
         let cursor = content.cursor;
@@ -1577,9 +1750,14 @@ impl TerminalView {
         let mut batches: Vec<Batch> = Vec::new();
         let selection = content.selection;
 
-        for indexed in content.display_iter {
+        let grid = self.engine.term.grid();
+        let below = Line(rows - offset);
+        let extra = (shift > 0.0 && offset > 0).then(|| (0..columns).map(move |column| Indexed { point: GridPoint::new(below, Column(column)), cell: &grid[below][Column(column)] }));
+        let last_row = if extra.is_some() { rows } else { rows - 1 };
+
+        for indexed in content.display_iter.chain(extra.into_iter().flatten()) {
             let row = indexed.point.line.0 + offset;
-            if row < 0 || row >= rows {
+            if row < 0 || row > last_row {
                 continue;
             }
             let cell = indexed.cell;
@@ -1608,7 +1786,7 @@ impl TerminalView {
             }
             let under_cursor = solid_block && row == cursor_row && col == cursor_col;
             if under_cursor {
-                fg = colors::CURSOR_ACCENT;
+                fg = colors::theme().cursor_accent;
             }
             let c = if cell.c == '\0' { ' ' } else { cell.c };
             let mut run_font = base_font.clone();
@@ -1619,7 +1797,7 @@ impl TerminalView {
                 run_font.style = FontStyle::Italic;
             }
             let color = if flags.contains(Flags::DIM) && !under_cursor { hsla(fg).opacity(colors::DIM_OPACITY) } else { hsla(fg) };
-            let hovered = hover.as_ref().is_some_and(|(hover_row, range, _)| *hover_row as i32 == row && range.contains(&col));
+            let hovered = hover.as_ref().is_some_and(|hover| hover.row as i32 == row && hover.cols.contains(&col));
             let run = TextRun {
                 len: c.len_utf8(),
                 font: run_font,
@@ -1649,7 +1827,7 @@ impl TerminalView {
         for (rect, color) in backgrounds {
             window.paint_quad(fill(rect, color));
         }
-        let (selection_rgb, selection_alpha) = colors::SELECTION;
+        let (selection_rgb, selection_alpha) = (colors::theme().selection, colors::theme().selection_alpha);
         for rect in selected {
             window.paint_quad(fill(rect, hsla(selection_rgb).opacity(selection_alpha)));
         }
@@ -1695,7 +1873,7 @@ impl TerminalView {
 
         // 灰字历史建议，从光标处开始，放不下就接到下一行。
         if let Some(suffix) = ghost.filter(|_| offset == 0 && (0..rows).contains(&cursor_row)) {
-            let color = hsla(colors::FOREGROUND).opacity(0.38);
+            let color = hsla(colors::theme().foreground).opacity(0.38);
             for (down, col, text) in assist::ghost_rows(&suffix, cursor_col, columns) {
                 let row = cursor_row + down as i32;
                 if row >= rows {
@@ -1710,7 +1888,7 @@ impl TerminalView {
 
         // 输入法组字中的文字画在光标处，带下划线。
         if let Some(marked) = marked {
-            let color = hsla(colors::FOREGROUND);
+            let color = hsla(colors::theme().foreground);
             let run = TextRun {
                 len: marked.len(),
                 font: base_font,
@@ -1721,11 +1899,15 @@ impl TerminalView {
             };
             let at = cell_origin(cursor_row.clamp(0, rows.max(1) - 1), cursor_col);
             let line = window.text_system().shape_line(marked.into(), font_size, &[run], None);
-            window.paint_quad(fill(Bounds::new(at, size(line.width, lh)), hsla(colors::BACKGROUND)));
+            window.paint_quad(fill(Bounds::new(at, size(line.width, lh)), hsla(colors::theme().background)));
             let _ = line.paint(at, lh, TextAlign::Left, None, window, cx);
         }
 
-        // 往上翻看历史时，右边画一条细滚动条（xterm 的覆盖式滚动条）。
+    }
+
+    /// 往上翻看历史时，右边画一条细滚动条（xterm 的覆盖式滚动条）。
+    fn paint_scrollbar(&self, window: &mut Window) {
+        let rows = self.engine.term.screen_lines();
         let history = self.engine.term.grid().history_size();
         let display_offset = self.engine.term.grid().display_offset();
         if history > 0 && display_offset > 0 {
@@ -1768,15 +1950,15 @@ impl TerminalView {
                 .px(px(10.0))
                 .py(px(4.0))
                 .border_1()
-                .border_color(hsla(colors::BORDER))
+                .border_color(hsla(colors::theme().border))
                 .rounded(px(8.0))
-                .bg(hsla(colors::BACKGROUND))
+                .bg(hsla(colors::theme().background))
                 .text_color(hsla(color))
                 .text_size(px(12.0))
                 .child(text)
         };
         if let Some(text) = connection {
-            let mut row = item(text.into(), colors::FLOAT_TEXT);
+            let mut row = item(text.into(), colors::theme().foreground);
             if self.status == Status::Disconnected {
                 row = row.child(
                     div()
@@ -1796,16 +1978,16 @@ impl TerminalView {
             items.push(row.into_any_element());
         }
         if self.pasting {
-            items.push(item(t.pasting.into(), colors::FLOAT_TEXT).into_any_element());
+            items.push(item(t.pasting.into(), colors::theme().foreground).into_any_element());
         }
         if let Some(error) = &self.error {
             items.push(item(error.clone().into(), self.danger).into_any_element());
         }
         if let Some(warning) = &self.warning {
-            items.push(item(warning.clone().into(), colors::FLOAT_TEXT).into_any_element());
+            items.push(item(warning.clone().into(), colors::theme().foreground).into_any_element());
         }
         if self.lease_lost {
-            items.push(item(t.lease_lost.into(), colors::FLOAT_TEXT).into_any_element());
+            items.push(item(t.lease_lost.into(), colors::theme().foreground).into_any_element());
         }
         if items.is_empty() {
             return None;
@@ -1864,12 +2046,12 @@ impl TerminalView {
             .flex_col()
             .bg(rgb(0x1c1c22))
             .border_1()
-            .border_color(hsla(colors::BORDER))
+            .border_color(hsla(colors::theme().border))
             .rounded(px(8.0))
             .shadow_lg()
             .text_size(px(13.0))
             .font_family(mono)
-            .text_color(hsla(colors::FOREGROUND))
+            .text_color(hsla(colors::theme().foreground))
             // 点菜单不要冒泡到终端（终端按下会关菜单、开始选区）。
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         panel = if below + height <= total { panel.top(below) } else { panel.bottom(total - (px(PAD_Y) + cell.height * row as f32)) };
@@ -1882,13 +2064,13 @@ impl TerminalView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_color(if menu_query_empty(menu) { hsla(colors::FOREGROUND).opacity(0.45) } else { hsla(colors::FOREGROUND) })
-                    .child(div().text_color(hsla(colors::FOREGROUND).opacity(0.45)).child("⌃R"))
+                    .text_color(if menu_query_empty(menu) { hsla(colors::theme().foreground).opacity(0.45) } else { hsla(colors::theme().foreground) })
+                    .child(div().text_color(hsla(colors::theme().foreground).opacity(0.45)).child("⌃R"))
                     .child(shown),
             );
         }
         if empty {
-            panel = panel.child(div().h(px(MENU_ITEM_H)).px(px(8.0)).flex().items_center().text_color(hsla(colors::FOREGROUND).opacity(0.45)).child(t.history_empty));
+            panel = panel.child(div().h(px(MENU_ITEM_H)).px(px(8.0)).flex().items_center().text_color(hsla(colors::theme().foreground).opacity(0.45)).child(t.history_empty));
         }
         for index in window {
             let item = &menu.items[index];
@@ -1920,7 +2102,7 @@ impl TerminalView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .text_size(px(12.0))
-                        .text_color(hsla(colors::FOREGROUND).opacity(0.45))
+                        .text_color(hsla(colors::theme().foreground).opacity(0.45))
                         .child(detail.clone()),
                 );
             }
@@ -1943,7 +2125,7 @@ impl TerminalView {
         let below = px(PAD_Y) + lh * (row + 1) as f32;
         let fits_below = row + 1 + window.len() <= screen_rows;
         let total = self.bounds.size.height + px(PAD_Y * 2.0);
-        let (selection_rgb, selection_alpha) = colors::SELECTION;
+        let (selection_rgb, selection_alpha) = (colors::theme().selection, colors::theme().selection_alpha);
         let mut list = div()
             .id("terminal-completions")
             .absolute()
@@ -1952,10 +2134,10 @@ impl TerminalView {
             .h(height)
             .flex()
             .flex_col()
-            .bg(hsla(colors::BACKGROUND))
+            .bg(hsla(colors::theme().background))
             .font_family(mono)
             .text_size(px(self.appearance.font_size))
-            .text_color(hsla(colors::FOREGROUND))
+            .text_color(hsla(colors::theme().foreground))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         list = if fits_below { list.top(below) } else { list.bottom(total - (px(PAD_Y) + lh * row as f32)) };
         for index in window {
@@ -1996,7 +2178,7 @@ impl TerminalView {
     fn find_view(&self) -> Option<Div> {
         let find = self.find.as_ref()?;
         let t = texts(self.language);
-        let dim = hsla(colors::FOREGROUND).opacity(0.45);
+        let dim = hsla(colors::theme().foreground).opacity(0.45);
         let count = if find.query.is_empty() {
             String::new()
         } else if find.matches.is_empty() {
@@ -2019,11 +2201,11 @@ impl TerminalView {
                 .gap(px(10.0))
                 .bg(rgb(0x1c1c22))
                 .border_1()
-                .border_color(hsla(colors::BORDER))
+                .border_color(hsla(colors::theme().border))
                 .rounded(px(8.0))
                 .shadow_lg()
                 .text_size(px(13.0))
-                .text_color(hsla(colors::FOREGROUND))
+                .text_color(hsla(colors::theme().foreground))
                 .child(div().text_color(dim).child("⌘F"))
                 .child(query.flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden())
                 .child(div().text_size(px(12.0)).text_color(dim).child(count))
@@ -2102,18 +2284,19 @@ impl Render for TerminalView {
         let floats = self.floats(cx);
         let menu = self.menu_view(cx);
         let find = self.find_view();
-        let pointer = self.hover_link.is_some();
+        let pointer = self.command_held && self.hover_link.is_some();
         div()
             .id(("terminal", self.target.pane as usize))
             .key_context("Terminal")
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(hsla(colors::BACKGROUND))
+            .bg(hsla(colors::theme().background))
             .when(self.active, |root| root.track_focus(&self.focus))
             .cursor(if pointer { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| this.update_hover(event.modifiers.platform, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))

@@ -12,6 +12,7 @@ pub mod input;
 pub mod latency;
 pub mod link;
 pub mod links;
+pub mod marks;
 pub mod shell;
 pub mod tty7;
 pub mod view;

@@ -16,6 +16,7 @@ use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler, Timeout as _};
 
 use super::colors;
+use super::marks;
 use super::shell::{Mark, Scanner};
 
 #[derive(Clone, Default)]
@@ -59,6 +60,8 @@ pub struct ShellState {
     pub cwd: Option<String>,
     pub vi_mode: bool,
     running: Option<(Option<String>, Instant)>,
+    /// 最近一个 `A` 所在行（算上滚动历史），紧接着的 `B` 用它算提示符占几行。
+    prompt_top: Option<i64>,
     /// 新执行的命令（记进历史）和结束的命令（发通知），由界面取走。
     pub executed: Vec<String>,
     pub finished: Vec<Finished>,
@@ -84,6 +87,7 @@ pub struct Engine {
     parser: Processor<StdSyncHandler>,
     scanner: Scanner,
     pub shell: ShellState,
+    bell: bool,
 }
 
 impl Engine {
@@ -96,7 +100,7 @@ impl Engine {
             ..Config::default()
         };
         let term = Term::new(config, &GridSize { cols: cols.max(2), rows: rows.max(1) }, events.clone());
-        Self { term, events, parser: Processor::new(), scanner: Scanner::default(), shell: ShellState::default() }
+        Self { term, events, parser: Processor::new(), scanner: Scanner::default(), shell: ShellState::default(), bell: false }
     }
 
     /// 在每个 shell 标记处切开喂给 alacritty，这样记下的是标记那一刻的光标位置。
@@ -116,14 +120,19 @@ impl Engine {
             Mark::PromptStart => {
                 shell.integrated = true;
                 shell.input_start = None;
+                let grid = self.term.grid();
+                shell.prompt_top = Some(grid.cursor.point.line.0 as i64 + grid.history_size() as i64);
             }
             Mark::InputStart => {
                 shell.integrated = true;
                 let cursor = self.term.grid().cursor.point;
                 let history = self.term.grid().history_size() as i64;
                 shell.input_start = Some((cursor.line.0 as i64 + history, cursor.column.0));
+                let top = shell.prompt_top.take().map(|top| Line((top - history) as i32));
+                marks::mark_prompt(&mut self.term, top);
             }
             Mark::Command(command) => {
+                marks::mark_output(&mut self.term);
                 shell.integrated = true;
                 shell.input_start = None;
                 if let Some(command) = command.as_ref().filter(|command| !command.trim().is_empty()) {
@@ -203,12 +212,25 @@ impl Engine {
         self.parser.stop_sync(&mut self.term);
     }
 
+    /// 回放结束：回放里攒下的应答、铃声、执行过和结束的命令都不算数。
+    pub fn end_replay(&mut self) {
+        self.take_replies(false);
+        self.shell.executed.clear();
+        self.shell.finished.clear();
+    }
+
+    /// 上次取过之后响过铃（回放里的不算）。
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
+    }
+
     /// 取出这段时间终端要回给程序的应答；`live` 之前的一律丢掉。
     pub fn take_replies(&mut self, live: bool) -> Vec<Vec<u8>> {
         let pending: Vec<Event> = self.events.0.lock().map(|mut events| std::mem::take(&mut *events)).unwrap_or_default();
         if !live {
             return Vec::new();
         }
+        self.bell |= pending.iter().any(|event| matches!(event, Event::Bell));
         pending
             .into_iter()
             .filter_map(|event| match event {
@@ -281,6 +303,45 @@ mod tests {
         // 全屏程序里没有命令行。
         engine.advance(b"\x1b[?1049h");
         assert!(engine.prompt_input().is_none());
+    }
+
+    #[test]
+    fn replay_in_the_same_batch_as_live_is_dropped() {
+        let mut engine = Engine::new(80, 24);
+        engine.advance(b"\x07\x1b[c\x1b]133;C;old\x07\x1b]133;D;0\x07");
+        engine.end_replay();
+        assert!(engine.take_replies(true).is_empty());
+        assert!(!engine.take_bell() && engine.shell.executed.is_empty() && engine.shell.finished.is_empty());
+    }
+
+    #[test]
+    fn bell_rings_only_when_live() {
+        let mut engine = Engine::new(80, 24);
+        engine.advance(b"\x07");
+        engine.take_replies(false);
+        assert!(!engine.take_bell());
+        engine.advance(b"\x07");
+        engine.take_replies(true);
+        assert!(engine.take_bell() && !engine.take_bell());
+        // 结束 OSC 的 BEL 不是铃声。
+        engine.advance(b"\x1b]0;title\x07");
+        engine.take_replies(true);
+        assert!(!engine.take_bell());
+    }
+
+    #[test]
+    fn double_click_selects_paths_and_bracket_pairs() {
+        use alacritty_terminal::index::Side;
+        use alacritty_terminal::selection::{Selection, SelectionType};
+        let mut engine = Engine::new(60, 3);
+        engine.advance(b"see ~/a-b/src/main.rs:12 (x [y] z) end");
+        let mut pick = |column: usize| {
+            engine.term.selection = Some(Selection::new(SelectionType::Semantic, Point::new(Line(0), Column(column)), Side::Left));
+            engine.term.selection_to_string().unwrap()
+        };
+        assert_eq!(pick(8), "~/a-b/src/main.rs");
+        assert_eq!(pick(25), "(x [y] z)");
+        assert_eq!(pick(28), "[y]");
     }
 
     #[test]

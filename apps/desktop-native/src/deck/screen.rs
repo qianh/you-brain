@@ -11,7 +11,6 @@ use crate::terminal::appearance::{FONT_MAX, FONT_MIN};
 use crate::topbar;
 
 /// 终端配色（`tokens.css` 的 `--term-*`，三套主题共用）。
-const TERM_BG: u32 = 0x101014ff;
 const TERM_FG: u32 = 0xd8d8dfff;
 const TERM_BORDER: u32 = 0x2c2c34ff;
 
@@ -55,7 +54,7 @@ impl Deck {
                     cx.stop_propagation();
                 }
             }))
-            .bg(color(TERM_BG))
+            .bg(color(crate::terminal::colors::theme().background_rgba()))
             .text_color(color(TERM_FG))
             .child(self.screen_bar(cx))
             .child(body)

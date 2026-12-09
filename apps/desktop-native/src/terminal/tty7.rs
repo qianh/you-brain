@@ -1,5 +1,5 @@
-//! 本机 tty7 的设置和资源：命令提示、Tab 补全、历史搜索、Option 键、命令完成通知都跟 tty7 的
-//! 设置一致（tty7「设置 → 提示符与命令历史」）；历史和补全规格直接用 tty7 的。
+//! 本机 tty7 的设置和资源：命令提示、Tab 补全、历史搜索、Option 键、命令完成通知、链接、铃声、
+//! 滚动和鼠标都跟 tty7 的设置一致；历史和补全规格直接用 tty7 的。
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +22,17 @@ pub struct Prefs {
     pub option_as_alt: bool,
     pub notify: Notify,
     pub notify_after: Duration,
+    /// 输出里的网址悬停出下划线、⌘ 点击打开（tty7「Detect URLs」）。
+    pub detect_urls: bool,
+    /// ⌘ 点击文件路径时运行的命令，可用 `{path}`、`{line}`、`{column}`；没填用默认应用。
+    pub file_command: Option<String>,
+    /// 双击选整个网址（路径和括号对由终端本身按词选）。
+    pub smart_select: bool,
+    /// 鼠标滚轮一格缓动到位；触控板不受影响。
+    pub smooth_scroll: bool,
+    pub bell_visual: bool,
+    pub bell_audible: bool,
+    pub hide_mouse_while_typing: bool,
 }
 
 impl Default for Prefs {
@@ -34,6 +45,13 @@ impl Default for Prefs {
             option_as_alt: true,
             notify: Notify::Unfocused,
             notify_after: Duration::from_secs(10),
+            detect_urls: true,
+            file_command: None,
+            smart_select: true,
+            smooth_scroll: true,
+            bell_visual: true,
+            bell_audible: false,
+            hide_mouse_while_typing: true,
         }
     }
 }
@@ -66,15 +84,24 @@ pub fn parse_prefs(config: &Value) -> Prefs {
             .filter(|secs| *secs >= 0.0)
             .map(Duration::from_secs_f64)
             .unwrap_or(defaults.notify_after),
+        detect_urls: flag("link_url", defaults.detect_urls),
+        file_command: config.get("link_file_command").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(String::from),
+        smart_select: flag("smart_select", defaults.smart_select),
+        smooth_scroll: flag("smooth_scroll", defaults.smooth_scroll),
+        bell_visual: config.get("bell").and_then(Value::as_str).map_or(defaults.bell_visual, |bell| matches!(bell, "visual" | "both")),
+        bell_audible: config.get("bell").and_then(Value::as_str).map_or(defaults.bell_audible, |bell| matches!(bell, "audible" | "both")),
+        hide_mouse_while_typing: flag("mouse_hide_while_typing", defaults.hide_mouse_while_typing),
     }
 }
 
+/// tty7 的 `config.json`；没装或读不到时为 `None`。
+pub fn config() -> Option<Value> {
+    let bytes = std::fs::read(config_dir()?.join("config.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub fn load_prefs() -> Prefs {
-    config_dir()
-        .and_then(|dir| std::fs::read(dir.join("config.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .map(|config| parse_prefs(&config))
-        .unwrap_or_default()
+    config().map(|config| parse_prefs(&config)).unwrap_or_default()
 }
 
 pub fn history_file() -> Option<PathBuf> {
@@ -113,6 +140,15 @@ mod tests {
         // 提示编辑器关了，Tab 和 Ctrl+R 都还给 shell。
         let prefs = parse_prefs(&json!({ "prompt_editor": false, "tab_completion": true, "history_search": true }));
         assert!(!prefs.hints && !prefs.tab_completion && !prefs.history_search);
+        let prefs = parse_prefs(&json!({
+            "link_url": false, "link_file_command": "code -g {path}:{line}", "smart_select": false,
+            "smooth_scroll": false, "bell": "both", "mouse_hide_while_typing": false
+        }));
+        assert!(!prefs.detect_urls && !prefs.smart_select && !prefs.smooth_scroll && !prefs.hide_mouse_while_typing);
+        assert!(prefs.bell_visual && prefs.bell_audible);
+        assert_eq!(prefs.file_command.as_deref(), Some("code -g {path}:{line}"));
+        let silent = parse_prefs(&json!({ "bell": "none", "link_file_command": null }));
+        assert!(!silent.bell_visual && !silent.bell_audible && silent.file_command.is_none());
         // 缺的项用默认值。
         assert_eq!(parse_prefs(&json!({})), Prefs::default());
     }

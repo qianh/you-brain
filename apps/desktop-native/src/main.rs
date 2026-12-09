@@ -136,6 +136,10 @@ fn main() {
         cx.bind_keys(app::key_bindings());
         cx.bind_keys(palette::key_bindings());
         cx.bind_keys(terminal::key_bindings());
+        // 打字时藏起指针是 GPUI 的默认行为；tty7 里关掉了就跟着关。
+        if !terminal::tty7::load_prefs().hide_mouse_while_typing {
+            cx.set_cursor_hide_mode(gpui_kit::CursorHideMode::Never);
+        }
         install_menus(cx);
 
         let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);

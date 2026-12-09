@@ -125,3 +125,12 @@ pub fn round_webview(webview: &wry::WebView, radius: f64) {
         }
     }
 }
+
+/// 系统提示音（终端铃声）。
+pub fn beep() {
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        safe fn NSBeep();
+    }
+    NSBeep();
+}
