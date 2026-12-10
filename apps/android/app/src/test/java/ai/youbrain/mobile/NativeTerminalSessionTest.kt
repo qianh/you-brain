@@ -171,6 +171,7 @@ class NativeTerminalSessionTest {
 
             // 首屏应请求 24 KB 极速尾部回放
             assertTrue(sentText.any { it.contains(""""type":"connect"""") && it.contains(""""maxReplayBytes":24576""") })
+            assertTrue(sentText.any { it.contains(""""type":"connect"""") && it.contains(""""reflow":true""") })
 
             firstListener.onMessageText("""{"type":"ready"}""")
             firstListener.onMessageText("""{"type":"size","size":{"cols":120,"rows":30,"cell_w":9,"cell_h":18}}""")
@@ -180,23 +181,32 @@ class NativeTerminalSessionTest {
             assertFalse(states.lastOrNull()?.revealed == true)
             assertTrue(sentBinary.isEmpty())
 
-            // 收到 replayEnd + 紧随其后的 lease("U-Brain")：
-            // 1. 短收口窗吸收完首波 SIGWINCH 重绘后一次性亮屏停在最底部；
-            // 2. 重复收到 lease("U-Brain") 绝不再回发 resize，避免 lease <-> resize 死循环！
+            // replayEnd 之后一次性亮屏；终端按会话的尺寸（120×30）解析，不按手机的 60×24，重排交给绘制层。
             firstListener.onMessageText("""{"type":"replayEnd"}""")
-            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
             assertTrue(revealedLatch.await(3, TimeUnit.SECONDS))
 
             assertEquals(TerminalConnectionStatus.READY, states.last().status)
             assertTrue(states.last().revealed)
-            assertEquals(60, session.withEmulator { it.mColumns })
-            assertEquals(24, session.withEmulator { it.mRows })
-            val resizeCountAfterReveal = sentText.count { it.contains(""""type":"resize"""") }
-            assertEquals(1, resizeCountAfterReveal)
-            // 再次收到我方 lease 广播时，不应触发任何额外 resize
-            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
-            firstListener.onMessageText("""{"type":"lease","by":"U-Brain"}""")
-            assertEquals(resizeCountAfterReveal, sentText.count { it.contains(""""type":"resize"""") })
+            assertEquals(120, session.withEmulator { it.mColumns })
+            assertEquals(30, session.withEmulator { it.mRows })
+            fun resizes() = sentText.filter { it.contains(""""type":"resize"""") }
+            // 屏幕尺寸连接时已经报过；别人拿走尺寸控制权也不用抢回。
+            firstListener.onMessageText("""{"type":"lease","by":"另一端"}""")
+            firstListener.onMessageText("""{"type":"lease","by":null}""")
+            assertTrue(resizes().isEmpty())
+
+            // 屏幕变了只上报给后台，终端尺寸等后台通知才改。
+            session.updateSize(TerminalGridSize(cols = 45, rows = 20, cellW = 12, cellH = 24))
+            val resizeDeadline = System.currentTimeMillis() + 3_000L
+            while (resizes().isEmpty() && System.currentTimeMillis() < resizeDeadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, resizes().size)
+            assertTrue(resizes().single().contains(""""cols":45"""))
+            assertEquals(120, session.withEmulator { it.mColumns })
+            firstListener.onMessageText("""{"type":"size","size":{"cols":200,"rows":50,"cell_w":8,"cell_h":16}}""")
+            assertEquals(200, session.withEmulator { it.mColumns })
+            assertEquals(50, session.withEmulator { it.mRows })
             // 回放解析期间 replaying 必须为 true，DA1 查询应答不得泄漏进 sentBinary
             assertTrue(sentBinary.isEmpty())
 

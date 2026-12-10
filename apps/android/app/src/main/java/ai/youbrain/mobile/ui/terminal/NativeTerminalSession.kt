@@ -41,7 +41,6 @@ data class TerminalSessionSnapshot(
     val status: TerminalConnectionStatus = TerminalConnectionStatus.CONNECTING,
     val detail: String = "",
     val warning: String = "",
-    val leaseHolder: String = "",
     val revealed: Boolean = false,
     val replayBytesReceived: Int = 0,
     val reconnecting: Boolean = false,
@@ -432,12 +431,14 @@ class NativeTerminalSession(
     private var pendingScreenSwap = false
     private var liveStarted = false
     private var replayEnded = false
-    private var hasLease = true
     private var isDark = isDarkInitial
     private var reconnectAttempt = 0
     private var connectionGen = 0L
 
+    /** 本机屏幕能放下的行列数。终端本身按会话尺寸（lastServerSize）解析，由绘制层按这个宽度重排。 */
     private var currentTargetSize: TerminalGridSize = initialSize
+    /** 最近一次告诉后台的屏幕尺寸。 */
+    private var reportedSize: TerminalGridSize? = null
     private var lastServerSize: TerminalGridSize? = null
     private var replayHintSize: TerminalGridSize? = null
     private val replayBuffer = ByteArrayOutputStream()
@@ -527,7 +528,7 @@ class NativeTerminalSession(
         colors[TextStyle.COLOR_INDEX_CURSOR] = if (dark) DARK_CURSOR else LIGHT_CURSOR
     }
 
-    private fun appendSanitizedLocked(bytes: ByteArray, maxRuleCols: Int = if (hasLease) currentTargetSize.cols else emulator.mColumns) {
+    private fun appendSanitizedLocked(bytes: ByteArray, maxRuleCols: Int = emulator.mColumns) {
         if (bytes.isEmpty()) return
         val clean = csiSanitizer.filter(bytes, maxRuleCols = maxRuleCols)
         if (clean.isNotEmpty()) {
@@ -623,7 +624,7 @@ class NativeTerminalSession(
             replaying = true
             liveStarted = false
             replayEnded = false
-            hasLease = true
+            reportedSize = null
             lastServerSize = null
             replayHintSize = null
             replayBuffer.reset()
@@ -644,7 +645,6 @@ class NativeTerminalSession(
                 status = TerminalConnectionStatus.CONNECTING,
                 detail = if (keepExisting) "正在恢复终端连接…" else "",
                 warning = "",
-                leaseHolder = "",
                 revealed = keepExisting,
                 replayBytesReceived = 0,
                 reconnecting = keepExisting,
@@ -667,7 +667,7 @@ class NativeTerminalSession(
                     ws = remoteWs ?: return
                     connectSent = true
                     sz = currentTargetSize
-                    lastServerSize = sz
+                    reportedSize = sz
                 }
                 ws.sendText(buildConnectPayload(sz))
             }
@@ -850,6 +850,7 @@ class NativeTerminalSession(
                 },
             )
             put("maxReplayBytes", maxReplayBytes)
+            put("reflow", true)
         }
         return json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), obj)
     }
@@ -942,11 +943,8 @@ class NativeTerminalSession(
                 "replayEnd" -> {
                     replayEnded = true
                     if (!revealed || pendingScreenSwap) {
-                        val hintDiffers = replayHintSize != null &&
-                            (replayHintSize!!.cols != currentTargetSize.cols || replayHintSize!!.rows != currentTargetSize.rows)
-                        val ruleWiderThanDevice = KittyCsiSanitizer.detectMaxRuleRun(replayBuffer.toByteArray()) > currentTargetSize.cols
-                        if (hintDiffers || ruleWiderThanDevice) {
-                            // 刚把电脑宽屏切到手机窄屏，短暂吸收紧随其后的 SIGWINCH 窄屏重绘再一次性亮屏停在底部
+                        if (replayHintSize != null && lastServerSize != null && !sameGrid(replayHintSize, lastServerSize)) {
+                            // 会话尺寸刚变过，短暂吸收紧随其后的 SIGWINCH 重绘再一次性亮屏停在底部
                             armSettleWindow = true
                         } else {
                             cancelTimers = true
@@ -963,19 +961,11 @@ class NativeTerminalSession(
                     liveStarted = true
                     replayEnded = true
                     if (!revealed || pendingScreenSwap) {
-                        // 收到 live 说明接下来是 SIGWINCH 窄屏重绘或实时输出，启动短收口窗（180ms 静默 / 650ms 上限）
+                        // 收到 live 说明接下来是 SIGWINCH 重绘或实时输出，启动短收口窗（180ms 静默 / 650ms 上限）
                         // 吸收完首波重绘后一次性停在最底部，避免亮屏瞬间眼睁睁看着 Claude Code 重绘滚屏。
                         armSettleWindow = true
                     } else {
                         replaying = false
-                        if (hasLease && (lastServerSize == null || lastServerSize!!.cols != currentTargetSize.cols || lastServerSize!!.rows != currentTargetSize.rows)) {
-                            if (emulator.mColumns != currentTargetSize.cols || emulator.mRows != currentTargetSize.rows) {
-                                emulator.resize(currentTargetSize.cols, currentTargetSize.rows)
-                                screenDirty = true
-                            }
-                            lastServerSize = currentTargetSize
-                            pendingResize = currentTargetSize
-                        }
                     }
                 }
                 "size" -> {
@@ -988,47 +978,11 @@ class NativeTerminalSession(
                         val srv = TerminalGridSize(cols, rows, cw.coerceAtLeast(1), ch.coerceAtLeast(1))
                         lastServerSize = srv
                         if (!revealed || pendingScreenSwap) {
-                            // 若未收到显式 replaySize，仅保留首条尺寸作为回放提示，不被 LeaseTake 新尺寸覆盖
+                            // 若未收到显式 replaySize，仅保留首条尺寸作为回放提示，不被后续尺寸覆盖
                             if (replayHintSize == null) replayHintSize = srv
-                        } else if (!hasLease) {
-                            if (emulator.mColumns != srv.cols || emulator.mRows != srv.rows) {
-                                emulator.resize(srv.cols, srv.rows)
-                                screenDirty = true
-                            }
-                        }
-                    }
-                }
-                "lease" -> {
-                    val by = obj["by"]?.jsonPrimitive?.contentOrNull
-                    val ours = by == null || by == "U-Brain"
-                    val wasOurs = hasLease
-                    val nextHolder = if (ours) "" else by.ifBlank { "桌面窗口" }
-                    hasLease = ours
-                    if (snapshot.leaseHolder != nextHolder) {
-                        snapshot = snapshot.copy(leaseHolder = nextHolder)
-                        stateChanged = true
-                    }
-                    if (!revealed || pendingScreenSwap) {
-                        // tty7 在发送 lease(63) 前已 flushReplay()：收到 lease 进入短收口窗即可亮屏
-                        replayEnded = true
-                        armSettleWindow = true
-                    } else if (!ours) {
-                        lastServerSize?.let { srv ->
-                            if (emulator.mColumns != srv.cols || emulator.mRows != srv.rows) {
-                                emulator.resize(srv.cols, srv.rows)
-                                screenDirty = true
-                            }
-                        }
-                    } else if (!wasOurs) {
-                        // 仅当租约从「被其他窗口占用」恢复为「我方持有」时才重新对齐尺寸；
-                        // 原本已持有时重复收到 lease("U-Brain") 绝不再回发 resize，彻底斩断 lease <-> resize 死循环！
-                        if (emulator.mColumns != currentTargetSize.cols || emulator.mRows != currentTargetSize.rows) {
-                            emulator.resize(currentTargetSize.cols, currentTargetSize.rows)
+                        } else if (emulator.mColumns != srv.cols || emulator.mRows != srv.rows) {
+                            emulator.resize(srv.cols, srv.rows)
                             screenDirty = true
-                        }
-                        if (lastServerSize == null || lastServerSize!!.cols != currentTargetSize.cols || lastServerSize!!.rows != currentTargetSize.rows) {
-                            lastServerSize = currentTargetSize
-                            pendingResize = currentTargetSize
                         }
                     }
                 }
@@ -1107,7 +1061,7 @@ class NativeTerminalSession(
      * 必须在持有 lock 时调用：
      * 1. 全程保持 `replaying = true` 解析回放字节，杜绝历史中的 DA/DSR/OSC 查询应答回写进原会话！
      * 2. 若是断线无感重连（`pendingScreenSwap`），先在后台新开干净的 emulator 解析完毕再一次性切换，全程零闪烁。
-     * 3. 历史回放（`replayBuffer`）按历史尺寸解析，切到手机目标尺寸后再解析收口期捕获的 `postLiveBuffer`（SIGWINCH 重绘）。
+     * 3. 历史回放（`replayBuffer`）按历史尺寸解析，切到会话当前尺寸后再解析收口期捕获的 `postLiveBuffer`（SIGWINCH 重绘）。
      */
     private fun revealLocked(sendResizeIfNeeded: Boolean): TerminalGridSize? {
         if (revealed && !pendingScreenSwap) {
@@ -1125,34 +1079,28 @@ class NativeTerminalSession(
         val liveBytes = postLiveBuffer.toByteArray()
         postLiveBuffer.reset()
 
-        val target = currentTargetSize
-        val hint = replayHintSize
-        // 持有手机租约时直接在当前设备列宽下解析，并通过 KittyCsiSanitizer 将宽屏超长水平分隔线（─/━/═）
-        // 自适应截齐为 target.cols，彻底避免 Termux shrink reflow 把 1 条桌面横线折成 2~4 条堆叠横线并挤坏输入框！
-        val renderCols = if (hasLease) target.cols else (hint?.cols ?: target.cols)
-        val renderRows = if (hasLease) target.rows else (hint?.rows ?: target.rows)
+        val server = lastServerSize ?: replayHintSize ?: currentTargetSize
+        val replayAt = replayHintSize ?: server
 
         if (wasSwap) {
             csiSanitizer.reset()
-            emulator = createEmulator(renderCols, renderRows, isDark)
-        } else if (emulator.mColumns != renderCols || emulator.mRows != renderRows) {
-            emulator.resize(renderCols, renderRows)
+            emulator = createEmulator(replayAt.cols, replayAt.rows, isDark)
+        } else if (emulator.mColumns != replayAt.cols || emulator.mRows != replayAt.rows) {
+            emulator.resize(replayAt.cols, replayAt.rows)
         }
 
-        if (replayBytes.isNotEmpty()) {
-            appendSanitizedLocked(replayBytes, maxRuleCols = renderCols)
+        if (replayBytes.isNotEmpty()) appendSanitizedLocked(replayBytes)
+
+        if (emulator.mColumns != server.cols || emulator.mRows != server.rows) {
+            emulator.resize(server.cols, server.rows)
         }
+
+        if (liveBytes.isNotEmpty()) appendSanitizedLocked(liveBytes)
 
         var resizeToSend: TerminalGridSize? = null
-        if (hasLease && sendResizeIfNeeded && connected &&
-            (lastServerSize == null || lastServerSize!!.cols != target.cols || lastServerSize!!.rows != target.rows)
-        ) {
-            lastServerSize = target
-            resizeToSend = target
-        }
-
-        if (liveBytes.isNotEmpty()) {
-            appendSanitizedLocked(liveBytes, maxRuleCols = renderCols)
+        if (sendResizeIfNeeded && connected && !sameGrid(reportedSize, currentTargetSize)) {
+            reportedSize = currentTargetSize
+            resizeToSend = currentTargetSize
         }
 
         // 关键：必须等历史回放彻底 append 完成后才开放终端查询应答！
@@ -1199,85 +1147,33 @@ class NativeTerminalSession(
         maxRevealJob = null
     }
 
-    fun updateSize(next: TerminalGridSize, claimLease: Boolean = false) {
+    private fun sameGrid(a: TerminalGridSize?, b: TerminalGridSize?): Boolean =
+        a?.cols == b?.cols && a?.rows == b?.rows
+
+    /** 本机屏幕尺寸变了：画面马上按新宽度重排，同时告诉后台（本机最宽时会话尺寸跟着变）。 */
+    fun updateSize(next: TerminalGridSize) {
         if (next.cols < 20 || next.rows < 6) return
-        var immediateResize: TerminalGridSize? = null
-        var scheduleDebouncedResize = false
-        var majorColsJump = false
-        var myGen = 0L
-        var stateChanged = false
-        var screenDirty = false
-        val ws: UpstreamWs?
+        val myGen: Long
         synchronized(lock) {
             if (closed) return
-            myGen = connectionGen
-            val prevCols = currentTargetSize.cols
-            val sizeChanged = next.cols != currentTargetSize.cols || next.rows != currentTargetSize.rows
             currentTargetSize = next
-            ws = remoteWs
-            if (claimLease && !hasLease) {
-                hasLease = true
-                snapshot = snapshot.copy(leaseHolder = "")
-                stateChanged = true
-            }
-            if (hasLease && revealed && !pendingScreenSwap && (sizeChanged || claimLease)) {
-                val colDelta = kotlin.math.abs(next.cols - prevCols)
-                // 折叠屏合上/展开或横竖屏切换导致列宽剧变（>= 20% 且 >= 12 列）时，
-                // 不做本地强行折行（会把已有横线折碎），改为防抖后无感刷新一次该宽度下的干净画面。
-                majorColsJump = !claimLease && prevCols > 0 && colDelta >= maxOf(12, prevCols / 5)
-                if (!majorColsJump && (emulator.mColumns != next.cols || emulator.mRows != next.rows)) {
-                    emulator.resize(next.cols, next.rows)
-                    screenDirty = true
-                }
-                if (connected && (lastServerSize == null || lastServerSize!!.cols != next.cols || lastServerSize!!.rows != next.rows || claimLease)) {
-                    if (claimLease) {
-                        lastServerSize = next
-                        immediateResize = next
-                    } else {
-                        // 软键盘弹出/收起动画与折叠切换防抖 160ms 等稳定后再发 1 次远端操作。
-                        scheduleDebouncedResize = true
-                    }
-                }
-            }
+            myGen = connectionGen
         }
-        if (immediateResize != null) {
-            resizeDebounceJob?.cancel()
-            resizeDebounceJob = null
-            ws?.sendText(buildResizePayload(immediateResize!!))
-        } else if (scheduleDebouncedResize) {
-            val triggerCleanRefresh = majorColsJump
-            resizeDebounceJob?.cancel()
-            resizeDebounceJob = scope.launch(Dispatchers.IO) {
-                delay(RESIZE_DEBOUNCE_MS)
-                if (triggerCleanRefresh) {
-                    val stillValid = synchronized(lock) { !closed && connected && hasLease && myGen == connectionGen }
-                    if (stillValid) {
-                        reconnect(preserveScreen = true)
-                    }
-                    return@launch
-                }
-                val pair: Pair<UpstreamWs, TerminalGridSize>? = synchronized(lock) {
-                    if (closed || !connected || !hasLease || myGen != connectionGen) return@synchronized null
-                    val target = currentTargetSize
-                    if (lastServerSize != null && lastServerSize!!.cols == target.cols && lastServerSize!!.rows == target.rows) {
-                        return@synchronized null
-                    }
-                    val activeWs = remoteWs ?: return@synchronized null
-                    lastServerSize = target
-                    activeWs to target
-                }
-                pair?.let { (activeWs, sz) ->
-                    activeWs.sendText(buildResizePayload(sz))
-                }
+        onScreenDirty(false)
+        // 软键盘弹出/收起动画与折叠切换防抖 160ms 等稳定后再发 1 次远端操作。
+        resizeDebounceJob?.cancel()
+        resizeDebounceJob = scope.launch(Dispatchers.IO) {
+            delay(RESIZE_DEBOUNCE_MS)
+            val pair: Pair<UpstreamWs, TerminalGridSize>? = synchronized(lock) {
+                if (closed || !connected || !revealed || pendingScreenSwap || myGen != connectionGen) return@synchronized null
+                val target = currentTargetSize
+                if (sameGrid(reportedSize, target)) return@synchronized null
+                val activeWs = remoteWs ?: return@synchronized null
+                reportedSize = target
+                activeWs to target
             }
+            pair?.let { (activeWs, size) -> activeWs.sendText(buildResizePayload(size)) }
         }
-        if (stateChanged) emitState()
-        if (screenDirty) onScreenDirty(false)
-    }
-
-    fun reclaimLease() {
-        val sz = synchronized(lock) { currentTargetSize }
-        updateSize(sz, claimLease = true)
     }
 
     fun dismissWarning() {
@@ -1291,22 +1187,10 @@ class NativeTerminalSession(
     fun sendBytes(bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val ws: UpstreamWs?
-        var resizeToSend: TerminalGridSize? = null
-        var stateChanged = false
         synchronized(lock) {
             if (closed || !connected) return
             ws = remoteWs
-            if (!hasLease) {
-                hasLease = true
-                snapshot = snapshot.copy(leaseHolder = "")
-                stateChanged = true
-                emulator.resize(currentTargetSize.cols, currentTargetSize.rows)
-                lastServerSize = currentTargetSize
-                resizeToSend = currentTargetSize
-            }
         }
-        if (stateChanged) emitState()
-        resizeToSend?.let { ws?.sendText(buildResizePayload(it)) }
         ws?.sendBinary(bytes)
     }
 

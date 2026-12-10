@@ -40,10 +40,27 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class TerminalWidthMode(val fixedCols: Int?, val label: String) {
-    FIT(null, "适屏"),
-    WIDE_80(80, "80列"),
-    WIDE_100(100, "100列"),
+/** 内容比屏幕宽时怎么显示。两种都不改会话尺寸。 */
+enum class TerminalWidthMode(val label: String) {
+    /** 按本机屏幕宽度重新换行。 */
+    FIT("适屏"),
+    /** 保持原来的排版，左右滑动看。 */
+    RAW("原样"),
+}
+
+/** 屏幕上的一行：画更早历史的一行文字，或画终端内容里的若干段。 */
+private class ViewRow(val history: String?, val line: ReflowLine?)
+
+/** 当前要画的画面：rows 从上到下；offset、maxOffset 是离底部的行数。 */
+private class ViewFrame(val rows: List<ViewRow>, val offset: Int, val maxOffset: Int, val layoutCols: Int) {
+    /** 终端里 (row, col) 这一格画在屏幕的第几行第几列；没画出来返回 null。 */
+    fun locate(row: Int, col: Int): Pair<Int, Int>? {
+        rows.forEachIndexed { screenRow, viewRow ->
+            val hit = viewRow.line?.segments?.firstOrNull { it.row == row && col >= it.startCol && col < it.endCol }
+            if (hit != null) return screenRow to hit.displayCol + col - hit.startCol
+        }
+        return null
+    }
 }
 
 /**
@@ -263,9 +280,20 @@ class NativeTerminalCanvasView(
                     // 备用屏全屏 TUI（vim / less / htop / tmux / Codex 等）将手指上下滑动转为滚轮或方向键。
                     verticalRemainderPx -= distanceY
                     val rowHeight = max(1, fontLineSpacing).toFloat()
-                    val deltaRows = (verticalRemainderPx / rowHeight).toInt()
+                    val movedRows = (verticalRemainderPx / rowHeight).toInt()
+                    var deltaRows = 0
+                    if (movedRows != 0) {
+                        verticalRemainderPx -= movedRows * rowHeight
+                        // 重排后一屏放不下时先在手机上翻，翻到头再把滚动交给程序。
+                        val next = (scrollRowOffset + movedRows).coerceIn(0, currentMaxTranscriptRows())
+                        deltaRows = movedRows - (next - scrollRowOffset)
+                        if (next != scrollRowOffset) {
+                            scrollRowOffset = next
+                            reportScrollUpState()
+                            invalidate()
+                        }
+                    }
                     if (deltaRows != 0) {
-                        verticalRemainderPx -= deltaRows * rowHeight
                         val steps = min(6, kotlin.math.abs(deltaRows))
                         // deltaRows > 0 表示手指向下拉（查看上方内容 -> 向上滚/按上方向键）
                         val scrollUp = deltaRows > 0
@@ -455,8 +483,7 @@ class NativeTerminalCanvasView(
         val availW = viewW - padH * 2f
         val availH = viewH - padV * 2f
         if (availW <= 0f || availH <= 0f || fontWidth <= 0f || fontLineSpacing <= 0) return null
-        val fitCols = floor(availW / fontWidth).toInt().coerceIn(28, 300)
-        val cols = widthMode.fixedCols ?: fitCols
+        val cols = floor(availW / fontWidth).toInt().coerceIn(28, 300)
         val rows = floor(availH / fontLineSpacing.toFloat()).toInt().coerceIn(8, 160)
         return TerminalGridSize(
             cols = cols,
@@ -517,10 +544,70 @@ class NativeTerminalCanvasView(
 
     private fun currentMaxTranscriptRows(): Int {
         val s = session ?: return 0
-        val (liveRows, cols) = s.withEmulator { em ->
-            (if (em.isAlternateBufferActive) 0 else em.screen.activeTranscriptRows) to em.mColumns
+        val rows = viewGrid()?.rows ?: return 0
+        return s.withEmulator { em -> buildFrame(em, scrollRowOffset + rows).maxOffset }
+    }
+
+    private fun viewGrid(): TerminalGridSize? = computeGridSize(width, height) ?: lastMeasuredGrid
+
+    private fun reflowRow(em: TerminalEmulator, externalRow: Int): ReflowRow {
+        val screen = em.screen
+        val line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(externalRow))
+        val cols = em.mColumns
+        val cells = IntArray(cols) { ' '.code }
+        val chars = line.mText
+        var index = 0
+        var col = 0
+        while (index < line.spaceUsed && col < cols) {
+            val code = Character.codePointAt(chars, index, line.spaceUsed)
+            index += Character.charCount(code)
+            val size = WcWidth.width(code)
+            if (size <= 0) continue
+            cells[col] = code
+            if (size == 2 && col + 1 < cols) cells[col + 1] = 0
+            col += size
         }
-        return liveRows + getWrappedEarlierLines(cols).size
+        // 行尾空白不算内容；带底色的空白（高亮条）要留着。
+        var length = cols
+        while (length > 0 && cells[length - 1] == ' '.code) {
+            val style = line.getStyle(length - 1)
+            val inverse = (TextStyle.decodeEffect(style) and TextStyle.CHARACTER_ATTRIBUTE_INVERSE) != 0
+            if (inverse || TextStyle.decodeBackColor(style) != TextStyle.COLOR_INDEX_BACKGROUND) break
+            length -= 1
+        }
+        return ReflowRow(cells, length, screen.getLineWrap(externalRow))
+    }
+
+    /** 必须在 withEmulator 里调用。终端尺寸和屏幕一致时，结果就是原画面。 */
+    private fun buildFrame(em: TerminalEmulator, wantedOffset: Int): ViewFrame {
+        val grid = viewGrid()
+        val viewRows = grid?.rows ?: em.mRows
+        val layoutCols = if (widthMode == TerminalWidthMode.RAW) em.mColumns else (grid?.cols ?: em.mColumns)
+        val top = if (em.isAlternateBufferActive) 0 else -em.screen.activeTranscriptRows
+        var bottom = em.mRows - 1
+        // 对端的屏幕比这边高时，光标下面的空行不占位置。
+        if (em.mRows > viewRows) {
+            while (bottom > em.cursorRow && reflowRow(em, bottom).length == 0) bottom -= 1
+        }
+        val back = ReflowScrollback(top, bottom, layoutCols, em.cursorRow, em.cursorCol) { reflowRow(em, it) }
+        val earlier = getWrappedEarlierLines(layoutCols)
+        val offset = max(0, wantedOffset)
+        back.ensure(offset + viewRows)
+        val known = back.size + earlier.size
+        val clamped = if (back.exhausted) min(offset, max(0, known - viewRows)) else offset
+        val maxOffset = if (back.exhausted) max(0, known - viewRows) else offset + back.remainingRows + earlier.size
+        val count = min(viewRows, max(0, known - clamped))
+        val rows = ArrayList<ViewRow>(count)
+        for (fromBottom in clamped + count - 1 downTo clamped) {
+            rows.add(
+                if (fromBottom < back.size) {
+                    ViewRow(null, back.fromBottom(fromBottom))
+                } else {
+                    ViewRow(earlier.getOrNull(earlier.size - 1 - (fromBottom - back.size)).orEmpty(), null)
+                },
+            )
+        }
+        return ViewFrame(rows, clamped, maxOffset, layoutCols)
     }
 
     private fun maybeTriggerEarlierHistoryLoad() {
@@ -592,31 +679,29 @@ class NativeTerminalCanvasView(
         }
     }
 
-    private fun extractRowTextAtY(y: Float): String {
-        val s = session ?: return ""
+    /** 触点对应终端里哪一行文字、那一行的第几列。重排后要换算回原来的位置。 */
+    private fun sourceAt(x: Float, y: Float): Pair<String, Int>? {
+        val s = session ?: return null
         val screenRow = ((y - padV) / max(1, fontLineSpacing).toFloat()).toInt()
+        val screenCol = ((x - padH + scrollXPx) / max(1f, fontWidth)).toInt()
         return s.withEmulator { em ->
-            val rows = em.mRows
-            val cols = em.mColumns
-            if (rows <= 0 || cols <= 0 || screenRow !in 0 until rows) return@withEmulator ""
-            val screen = em.screen
-            val liveTranscript = if (em.isAlternateBufferActive) 0 else screen.activeTranscriptRows
-            val earlierWrapped = getWrappedEarlierLines(cols)
-            val totalScrollRows = liveTranscript + earlierWrapped.size
-            val clampedOffset = scrollRowOffset.coerceIn(0, totalScrollRows)
-            val externalRow = -clampedOffset + screenRow
-            if (externalRow < -liveTranscript) {
-                val earlierIdx = earlierWrapped.size + (externalRow + liveTranscript)
-                return@withEmulator earlierWrapped.getOrNull(earlierIdx).orEmpty()
-            }
-            screen.getSelectedText(0, externalRow, cols - 1, externalRow, true, true).orEmpty()
+            val viewRow = buildFrame(em, scrollRowOffset).rows.getOrNull(screenRow) ?: return@withEmulator null
+            viewRow.history?.let { return@withEmulator it to screenCol }
+            val segments = viewRow.line?.segments.orEmpty()
+            val segment = segments.lastOrNull { it.displayCol <= screenCol } ?: segments.firstOrNull()
+                ?: return@withEmulator null
+            val row = segment.row
+            if (row >= em.mRows || row < -em.screen.activeTranscriptRows) return@withEmulator null
+            val text = em.screen.getSelectedText(0, row, em.mColumns - 1, row, true, true).orEmpty()
+            text to segment.startCol + (screenCol - segment.displayCol)
         }
     }
 
+    private fun extractRowTextAtY(y: Float): String = sourceAt(padH, y)?.first.orEmpty()
+
     private fun findUrlAtTouch(x: Float, y: Float): String? {
-        val rowText = extractRowTextAtY(y)
+        val (rowText, tappedCol) = sourceAt(x, y) ?: return null
         if (!rowText.contains("http://") && !rowText.contains("https://")) return null
-        val tappedCol = ((x - padH + scrollXPx) / max(1f, fontWidth)).toInt()
         if (tappedCol < 0) return null
         for (match in HTTP_URL_REGEX.findAll(rowText)) {
             val cleaned = cleanUrlCandidate(match.value)
@@ -645,6 +730,7 @@ class NativeTerminalCanvasView(
     private fun displayColumnsOf(text: String): Int = displayColumnsBefore(text, text.length)
 
     private fun maxHorizontalScrollPx(): Float {
+        if (widthMode == TerminalWidthMode.FIT) return 0f
         val s = session ?: return 0f
         val cols = s.withEmulator { it.mColumns }
         val contentW = cols * fontWidth + padH * 2f
@@ -949,11 +1035,10 @@ class NativeTerminalCanvasView(
             if (rows <= 0 || cols <= 0) return@withEmulator
 
             val liveTranscript = if (em.isAlternateBufferActive) 0 else screen.activeTranscriptRows
-            val earlierWrapped = getWrappedEarlierLines(cols)
-            val totalScrollRows = liveTranscript + earlierWrapped.size
-            val clampedOffset = scrollRowOffset.coerceIn(0, totalScrollRows)
+            val frame = buildFrame(em, scrollRowOffset)
+            val totalScrollRows = frame.maxOffset
+            val clampedOffset = frame.offset
             scrollRowOffset = clampedOffset
-            val topRow = -clampedOffset
 
             val reverseVideo = em.isReverseVideo
             val cursorRow = em.cursorRow
@@ -968,29 +1053,37 @@ class NativeTerminalCanvasView(
             canvas.save()
             canvas.translate(padH - scrollXPx, padV)
 
-            val viewVisibleColsStart = max(0, floor((scrollXPx - padH) / fontWidth).toInt() - 1)
-            val viewVisibleColsEnd = min(cols, ceil((scrollXPx + width) / fontWidth).toInt() + 1)
+            val screenColsStart = max(0, floor((scrollXPx - padH) / fontWidth).toInt() - 1)
+            val screenColsEnd = min(frame.layoutCols, ceil((scrollXPx + width) / fontWidth).toInt() + 1)
 
-            for (screenRow in 0 until rows) {
-                val externalRow = topRow + screenRow
+            for ((screenRow, viewRow) in frame.rows.withIndex()) {
                 val rowTopY = (screenRow * fontLineSpacing).toFloat()
                 val rowBottomY = rowTopY + fontLineSpacing
                 val baselineY = rowTopY + fontAscent
 
-                if (externalRow < -liveTranscript) {
-                    val earlierIdx = earlierWrapped.size + (externalRow + liveTranscript)
-                    if (earlierIdx in earlierWrapped.indices) {
-                        drawEarlierHistoryLine(
-                            canvas = canvas,
-                            line = earlierWrapped[earlierIdx],
-                            baselineY = baselineY,
-                            viewVisibleColsStart = viewVisibleColsStart,
-                            viewVisibleColsEnd = viewVisibleColsEnd,
-                            fgColor = baseFgColor,
-                        )
-                    }
+                val history = viewRow.history
+                if (history != null) {
+                    drawEarlierHistoryLine(
+                        canvas = canvas,
+                        line = history,
+                        baselineY = baselineY,
+                        viewVisibleColsStart = screenColsStart,
+                        viewVisibleColsEnd = screenColsEnd,
+                        fgColor = baseFgColor,
+                    )
                     continue
                 }
+
+                // 一行屏幕可能由几段拼成（压缩掉的留白、软换行接上的下一行）：每段平移到它的位置上画。
+                for (segment in viewRow.line?.segments.orEmpty()) {
+                val externalRow = segment.row
+                if (externalRow < -liveTranscript || externalRow >= rows) continue
+                val shift = segment.displayCol - segment.startCol
+                val viewVisibleColsStart = max(segment.startCol, screenColsStart - shift)
+                val viewVisibleColsEnd = min(min(segment.endCol, cols), screenColsEnd - shift)
+                if (viewVisibleColsStart >= viewVisibleColsEnd) continue
+                canvas.save()
+                canvas.translate(shift * fontWidth, 0f)
 
                 val internalRow = screen.externalToInternalRow(externalRow)
                 val lineObj = screen.allocateFullLineIfNecessary(internalRow)
@@ -1057,7 +1150,8 @@ class NativeTerminalCanvasView(
                 }
 
                 // 光标绘制（Block / Underline / Bar）。
-                val rowHasCursor = cursorVisible && externalRow == cursorRow && cursorCol in 0 until cols
+                val rowHasCursor = cursorVisible && externalRow == cursorRow &&
+                    cursorCol >= segment.startCol && cursorCol < segment.endCol
                 if (rowHasCursor) {
                     val cx = cursorCol * fontWidth
                     cursorPaint.color = cursorColor
@@ -1175,13 +1269,16 @@ class NativeTerminalCanvasView(
                         col += charCols
                     }
                 }
+                canvas.restore()
+                }
             }
 
             // 输入法正在拼写中文（composing）时，就地绘制在终端原始光标处，选词后直接落入终端原输入框。
             val composing = composingPreview
-            if (composing.isNotEmpty() && clampedOffset == 0 && cursorRow in 0 until rows && cursorCol in 0 until cols) {
-                val cx = cursorCol * fontWidth
-                val cyTop = (cursorRow * fontLineSpacing).toFloat()
+            val cursorAt = if (composing.isNotEmpty() && clampedOffset == 0) frame.locate(cursorRow, cursorCol) else null
+            if (cursorAt != null) {
+                val cx = cursorAt.second * fontWidth
+                val cyTop = (cursorAt.first * fontLineSpacing).toFloat()
                 val cyBottom = cyTop + fontLineSpacing
                 val cBaseline = cyTop + fontAscent
                 fallbackPaint.color = baseFgColor
@@ -1201,8 +1298,9 @@ class NativeTerminalCanvasView(
             // 右侧绘制细长竖向滚动指示条，反馈当前所在历史位置。
             if (totalScrollRows > 0 && (clampedOffset > 0 || !scroller.isFinished)) {
                 val trackH = max(dp(24f), height - dp(16f))
-                val totalVisibleAndHistory = (rows + totalScrollRows).toFloat()
-                val thumbH = max(dp(22f), trackH * (rows.toFloat() / totalVisibleAndHistory))
+                val shownRows = max(1, frame.rows.size)
+                val totalVisibleAndHistory = (shownRows + totalScrollRows).toFloat()
+                val thumbH = max(dp(22f), trackH * (shownRows.toFloat() / totalVisibleAndHistory))
                 // clampedOffset == 0 在最底部（progress = 1f），clampedOffset == totalScrollRows 在最顶部（progress = 0f）。
                 val progress = 1f - (clampedOffset.toFloat() / totalScrollRows.toFloat()).coerceIn(0f, 1f)
                 val top = dp(8f) + (trackH - thumbH) * progress

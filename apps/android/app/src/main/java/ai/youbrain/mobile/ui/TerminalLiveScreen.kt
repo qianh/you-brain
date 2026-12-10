@@ -219,7 +219,7 @@ fun TerminalLiveScreen(
     fun ensureSessionStarted(grid: TerminalGridSize) {
         val existing = sessionRef
         if (existing != null && startedSessionKey) {
-            existing.updateSize(grid, claimLease = false)
+            existing.updateSize(grid)
             return
         }
         startedSessionKey = true
@@ -591,33 +591,6 @@ fun TerminalLiveScreen(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = TermHairline)
-        }
-
-        // 租约被桌面窗口接管时的提示条
-        if (snapshot.leaseHolder.isNotBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .zIndex(2f)
-                    .background(TermBlue.copy(alpha = 0.16f))
-                    .clickable { sessionRef?.reclaimLease() }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "尺寸正由 ${snapshot.leaseHolder} 控制",
-                    fontSize = 12.sp,
-                    color = TermBlue,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "适配手机宽度",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TermBlue,
-                )
-            }
         }
 
         if (snapshot.warning.isNotBlank()) {
