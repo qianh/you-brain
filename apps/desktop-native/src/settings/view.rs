@@ -67,6 +67,8 @@ pub struct Settings {
     pub(super) integ: IntegState,
     pub(super) portrait: PortraitState,
     pub(super) focus: FocusHandle,
+    /// 侧栏的键盘焦点：上下键切换分区（网页 `nav.tsx` 的 tablist）。
+    pub(super) nav_focus: FocusHandle,
     focus_pending: bool,
 }
 
@@ -121,6 +123,7 @@ impl Settings {
             integ,
             portrait,
             focus: cx.focus_handle(),
+            nav_focus: cx.focus_handle(),
             focus_pending: false,
         }
     }

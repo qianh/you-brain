@@ -60,9 +60,31 @@ fn preview(choice: ThemeChoice, p: Palette) -> Div {
 }
 
 impl Settings {
-    fn nav(&self, cx: &mut Context<Self>) -> Div {
+    fn nav(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        let mut list = div().flex().flex_col().gap(px(2.0)).w(px(NAV_WIDTH)).flex_none();
+        let mut list = div()
+            .id("settings-nav")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .w(px(NAV_WIDTH))
+            .flex_none()
+            .track_focus(&self.nav_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let modifiers = &event.keystroke.modifiers;
+                if modifiers.platform || modifiers.control || modifiers.alt || modifiers.shift {
+                    return;
+                }
+                let target = match event.keystroke.key.as_str() {
+                    "down" | "right" => logic::next_section(this.section, 1),
+                    "up" | "left" => logic::next_section(this.section, -1),
+                    "home" => logic::SECTIONS[0],
+                    "end" => logic::SECTIONS[logic::SECTIONS.len() - 1],
+                    _ => return,
+                };
+                this.open_section(target, cx);
+                cx.stop_propagation();
+            }));
         for section in logic::SECTIONS {
             let selected = section == self.section;
             list = list.child(
@@ -83,7 +105,10 @@ impl Settings {
                     .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
                     .child(icon(section.icon(), 16.0, if selected { p.accent } else { p.text_3 }))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(self.text(section.label_key())))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_section(section, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.nav_focus, cx);
+                        this.open_section(section, cx)
+                    })),
             );
         }
         list
