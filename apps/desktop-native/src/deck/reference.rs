@@ -1,7 +1,7 @@
-//! `%` 引用选择器和指挥台深链（6.3）。
+//! `;;` 引用选择器和指挥台深链（6.3）。
 //!
 //! 选择器第一步沿用网页的（`/deck-part?part=ref`）：透明网页盖在窗口上，只画弹框和遮罩；选中的
-//! `@/path/...md` 由这里写进终端或 T3。在终端里敲 `%` 打开却没选就关掉时，把 `%` 还给会话。
+//! `@/path/...md` 由这里写进终端或 T3。敲 `;;` 打开后直接关掉不留下分号；在选择器里又敲一个分号才把 `;;` 写回会话。
 //!
 //! T3 的页面经 daemon 转发加载时带着注入脚本（`packages/core/src/deck/t3/inject.ts`），它只和父窗口
 //! 用 postMessage 说话；原生壳里 T3 是顶层页面，[`T3_HOST_SHIM`] 给它补一个「父窗口」，把消息转成 IPC。
@@ -30,8 +30,9 @@ pub(super) enum RefTarget {
 
 pub(super) struct Picker {
     target: RefTarget,
-    /// 是不是敲 `%` 打开的（没选就关时要把 `%` 还回去）。
-    from_at: bool,
+    /// 敲分号打开时敲的那两个字符，要打分号本身时写回去（T3 的由注入脚本自己记着，这里是空串）。
+    /// 按钮和快捷键打开时为 `None`。
+    typed: Option<String>,
     /// 选中的引用；等选择器关掉、焦点回到原处后再写，T3 输入框才能接住。
     text: Option<String>,
     webview: Entity<WebView>,
@@ -96,7 +97,7 @@ pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
             let text = value.get("text")?.as_str()?;
             (!text.is_empty() && text.len() <= 4096).then(|| PartMessage::RefInsert(text.to_string()))
         }
-        "ref-close" => Some(PartMessage::RefClose),
+        "ref-close" => Some(PartMessage::RefClose { literal: value.get("literal").and_then(Value::as_bool).unwrap_or(false) }),
         "ref-open-terminal" => Some(PartMessage::RefOpenTerminal(u32::try_from(value.get("pane")?.as_u64()?).ok()?)),
         _ => None,
     }
@@ -305,6 +306,9 @@ pub(super) fn thread_src(frame_src: &str, t3_url: Option<&str>, thread: &str, al
     Some(format!("{frame_origin}{path}"))
 }
 
+/// 选择器关掉后等多久，它的网页视图才拆完。
+const PICKER_TEARDOWN: std::time::Duration = std::time::Duration::from_millis(120);
+
 impl Deck {
     // ---- 引用选择器 ----
 
@@ -313,7 +317,7 @@ impl Deck {
     }
 
     /// 打开选择器。T3 已经接上注入脚本时选中后直接填进输入框，否则只能复制到剪贴板。
-    pub(super) fn open_reference(&mut self, target: RefTarget, from_at: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_reference(&mut self, target: RefTarget, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some() {
             return;
         }
@@ -322,25 +326,25 @@ impl Deck {
             RefTarget::T3(tab) if self.t3_ready.contains(tab) => "t3-insert",
             RefTarget::T3(_) => "t3",
         };
-        let query = format!("part=ref&mode={mode}{}", if from_at { "&from=1" } else { "" });
+        let query = format!("part=ref&mode={mode}{}", if typed.is_some() { "&from=1" } else { "" });
         let url = self.part_url(&query);
         match super::t3::build_part_webview(&url, &self.web_origin, self.part_sender.clone(), true, window, cx) {
             Ok(webview) => {
                 webview.focus_handle(cx).focus(window, cx);
-                self.picker = Some(Picker { target, from_at, text: None, webview });
+                self.picker = Some(Picker { target, typed, text: None, webview });
             }
             Err(error) => self.show_toast(error, true, cx),
         }
         cx.notify();
     }
 
-    /// 选择器关掉：焦点回到终端或 T3，再写入选中的引用；敲 `%` 打开却没选时把 `%` 还回去。
-    fn close_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 选择器关掉：焦点回到终端或 T3，再写入选中的引用。分号只是唤起手势，没选就什么都不写；
+    /// `literal` 表示是真要打分号，这时把敲的两个写回去。
+    fn close_reference(&mut self, literal: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.take() else { return };
         let text = match picker.text {
             Some(text) => Some((text, false)),
-            None if picker.from_at => Some(("%".to_string(), true)),
-            None => None,
+            None => picker.typed.filter(|_| literal).map(|typed| (typed, true)),
         };
         match picker.target {
             RefTarget::Terminal(pane) => {
@@ -354,6 +358,14 @@ impl Deck {
             RefTarget::T3(tab) => {
                 if let Some(webview) = self.t3_panes.get(&tab).and_then(Pane::webview).cloned() {
                     webview.focus_handle(cx).focus(window, cx);
+                    // macOS 上只移 GPUI 焦点，键盘进不了网页，要让网页自己接过去。选择器的网页视图
+                    // 稍后才拆掉，拆的时候 GPUI 把所有网页视图摘下来重挂、键盘随之丢掉，所以等拆完再接。
+                    let page = webview.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(PICKER_TEARDOWN).await;
+                        let _ = page.update(cx, |page, _| page.focus());
+                    })
+                    .detach();
                     match text {
                         Some((text, false)) => self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:insert", "text": text }), cx),
                         Some((_, true)) => self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:passthrough" }), cx),
@@ -372,9 +384,9 @@ impl Deck {
                     picker.text = Some(text);
                 }
             }
-            PartMessage::RefClose => self.close_reference(window, cx),
+            PartMessage::RefClose { literal } => self.close_reference(literal, window, cx),
             PartMessage::RefOpenTerminal(pane) => {
-                self.close_reference(window, cx);
+                self.close_reference(false, window, cx);
                 self.open_local_pane(pane, window, cx);
             }
             PartMessage::T3 { tab, message } => self.handle_t3_message(tab, message, window, cx),
@@ -401,15 +413,15 @@ impl Deck {
     pub fn open_reference_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen_shown() {
             if let (Some(pane), None) = (self.tabs.active, self.session_device()) {
-                self.open_reference(RefTarget::Terminal(pane), false, window, cx);
+                self.open_reference(RefTarget::Terminal(pane), None, window, cx);
             }
         } else if self.page == Page::T3 {
             let tab = self.active_tab().id;
-            self.open_reference(RefTarget::T3(tab), false, window, cx);
+            self.open_reference(RefTarget::T3(tab), None, window, cx);
         }
     }
 
-    /// 终端里敲 `%` 只在本机、跑着 AI CLI 的会话里打开选择器（网页同样的条件）。
+    /// 终端里敲 `;;` 只在本机、跑着 AI CLI 的会话里打开选择器（网页同样的条件）。
     pub(super) fn sync_reference_keys(&mut self, cx: &mut Context<Self>) {
         let local = self.session_device().is_none();
         let agents: HashSet<u32> = self
@@ -434,7 +446,7 @@ impl Deck {
             T3Message::Open | T3Message::Shortcut => {
                 // 只理会正在显示的那个 T3。
                 if self.visible && self.page == Page::T3 && !self.screen_shown() && self.active_tab().id == tab {
-                    self.open_reference(RefTarget::T3(tab), message == T3Message::Open, window, cx);
+                    self.open_reference(RefTarget::T3(tab), (message == T3Message::Open).then(String::new), window, cx);
                 } else if message == T3Message::Open {
                     self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:passthrough" }), cx);
                 }
@@ -645,7 +657,8 @@ mod tests {
     fn parses_picker_and_t3_messages() {
         assert!(matches!(parse_ref_message(&json!({"type": "ref-insert", "text": "@/a.md "})), Some(PartMessage::RefInsert(text)) if text == "@/a.md "));
         assert!(parse_ref_message(&json!({"type": "ref-insert", "text": ""})).is_none());
-        assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose)));
+        assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose { literal: false })));
+        assert!(matches!(parse_ref_message(&json!({"type": "ref-close", "literal": true})), Some(PartMessage::RefClose { literal: true })));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-open-terminal", "pane": 7})), Some(PartMessage::RefOpenTerminal(7))));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:t3-ref:open"}})), Some(T3Message::Open));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "x"}})), None);

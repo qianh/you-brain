@@ -87,20 +87,25 @@ describe("终端的 WebKit 中文标点输入", () => {
 });
 
 describe("isReferenceTrigger", () => {
-  test("AI CLI 会话里单独敲的 % / ％ 打开引用选择器", () => {
-    expect(isReferenceTrigger("%", true, false)).toBe(true);
-    expect(isReferenceTrigger("％", true, false)).toBe(true);
-    expect(isReferenceTrigger("%", true, false, " ")).toBe(true);
-    expect(isReferenceTrigger("%", true, false, "看")).toBe(true);
+  test("AI CLI 会话里连敲的第二个分号打开引用选择器", () => {
+    expect(isReferenceTrigger(";", true, false, ";")).toBe(true);
+    expect(isReferenceTrigger("；", true, false, "；")).toBe(true);
+    expect(isReferenceTrigger("；", true, false, ";")).toBe(true);
+    expect(isReferenceTrigger(";", true, false, ";", 600)).toBe(true);
   });
-  test("@ 留给 CLI 自己；普通 Shell、50%、粘贴的整段文本、把 % 还给 CLI 时不拦截", () => {
-    expect(isReferenceTrigger("@", true, false)).toBe(false);
-    expect(isReferenceTrigger("＠", true, false)).toBe(false);
-    expect(isReferenceTrigger("%", false, false)).toBe(false);
-    expect(isReferenceTrigger("%", true, false, "0")).toBe(false);
-    expect(isReferenceTrigger("%", true, false, "x")).toBe(true);
-    expect(isReferenceTrigger("50%", true, false)).toBe(false);
-    expect(isReferenceTrigger("%", true, true)).toBe(false);
+  test("两个分号隔得久不算连敲", () => {
+    expect(isReferenceTrigger(";", true, false, ";", 601)).toBe(false);
+    expect(isReferenceTrigger("；", true, false, "；", 3000)).toBe(false);
+  });
+  test("单个分号、%、普通 Shell、粘贴的整段文本、把 ;; 还给 CLI 时不拦截", () => {
+    expect(isReferenceTrigger(";", true, false)).toBe(false);
+    expect(isReferenceTrigger(";", true, false, "a")).toBe(false);
+    expect(isReferenceTrigger(";", true, false, "a;")).toBe(false);
+    expect(isReferenceTrigger(";;", true, false)).toBe(false);
+    expect(isReferenceTrigger("%", true, false)).toBe(false);
+    expect(isReferenceTrigger("%", true, false, "%")).toBe(false);
+    expect(isReferenceTrigger(";", false, false, ";")).toBe(false);
+    expect(isReferenceTrigger(";", true, true, ";")).toBe(false);
   });
 });
 

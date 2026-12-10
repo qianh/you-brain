@@ -184,7 +184,7 @@ export function DshDeckPage() {
   const t3Frame = useRef<HTMLIFrameElement>(null);
   /** T3 经 daemon 转发加载、注入脚本已就绪：选中的引用直接填进 T3 输入框，否则只能复制到剪贴板。 */
   const [t3Injected, setT3Injected] = useState(false);
-  /** 选择器是不是在 T3 输入框里敲 % 打开的；是的话没选就关掉时把 % 还给 T3。 */
+  /** 选择器是不是在 T3 输入框里敲 ;; 打开的；是的话要打分号本身时把 ;; 写回 T3。 */
   const t3RefFromAt = useRef(false);
   const t3RefInserted = useRef(false);
   const postToT3 = useCallback((message: unknown): void => {
@@ -201,14 +201,14 @@ export function DshDeckPage() {
     t3RefInserted.current = false;
     setT3RefPickerOpen(true);
   }, []);
-  const closeT3Picker = (): void => {
+  const closeT3Picker = (literal: boolean): void => {
     setT3RefPickerOpen(false);
-    const giveBackAt = t3RefFromAt.current && !t3RefInserted.current;
+    const giveBack = literal && t3RefFromAt.current && !t3RefInserted.current;
     t3RefFromAt.current = false;
     requestAnimationFrame(() => {
       t3Frame.current?.focus();
-      // 敲 % 打开却没选（Esc、取消、再敲一个 %）：把 % 原样还给 T3。
-      if (giveBackAt) postToT3({ type: "u-brain:t3-ref:passthrough" });
+      // 分号只是唤起手势，关掉就不留；在选择器里又敲一个分号才是真要打分号。
+      if (giveBack) postToT3({ type: "u-brain:t3-ref:passthrough" });
     });
   };
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
@@ -317,7 +317,7 @@ export function DshDeckPage() {
     frame.current?.contentWindow?.postMessage(dshThemeMessage(theme), new URL(readyUrl).origin);
   }, [readyUrl, theme]);
 
-  // T3 注入脚本（经 daemon 转发加载时才有）：要主题、报告就绪、在输入框里敲 % 时请求打开引用选择器。
+  // T3 注入脚本（经 daemon 转发加载时才有）：要主题、报告就绪、在输入框里敲 ;; 时请求打开引用选择器。
   useEffect(() => {
     const receive = (event: MessageEvent): void => {
       const message = t3FrameMessage(event, t3Frame.current);
@@ -538,7 +538,7 @@ export function DshDeckPage() {
       <DeckReferencePicker
         open={t3RefPickerOpen}
         mode={t3Injected ? "t3-insert" : "t3"}
-        onClose={closeT3Picker}
+        onClose={() => closeT3Picker(false)}
         onInsert={(mentionText) => {
           t3RefInserted.current = true;
           requestAnimationFrame(() => {
@@ -549,7 +549,7 @@ export function DshDeckPage() {
         onCopied={() => {
           requestAnimationFrame(() => t3Frame.current?.focus());
         }}
-        {...(t3RefFromAt.current ? { onPassthrough: closeT3Picker } : {})}
+        {...(t3RefFromAt.current ? { onPassthrough: () => closeT3Picker(true) } : {})}
         onOpenTerminal={openLocalPane}
       />
     </Page>

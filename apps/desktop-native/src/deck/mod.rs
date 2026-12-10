@@ -261,7 +261,7 @@ pub struct Deck {
     pending_thread: Option<(String, String)>,
     /// 外壳当前主题（`system` / `light` / `dark` / `dopamine`），推给 T3 和嵌入的网页。
     theme_choice: String,
-    /// `%` 引用选择器。
+    /// `;;` 引用选择器。
     picker: Option<reference::Picker>,
     /// 打开了远程桌面的设备。
     rd_open: Vec<String>,
@@ -729,7 +729,7 @@ impl Deck {
                 }
                 cx.notify();
             }
-            TerminalEvent::ReferenceKey => this.open_reference(reference::RefTarget::Terminal(pane), true, window, cx),
+            TerminalEvent::ReferenceKey(typed) => this.open_reference(reference::RefTarget::Terminal(pane), Some(typed.clone()), window, cx),
         });
         (terminal, subscription)
     }

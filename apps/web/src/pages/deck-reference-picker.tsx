@@ -44,7 +44,7 @@ export function DeckReferencePicker({
   open: boolean;
   /** terminal / t3-insert：选中后直接填进去（onInsert）；t3：T3 没走转发时只能复制到剪贴板。 */
   mode: "terminal" | "t3" | "t3-insert";
-  /** 由终端或 T3 里敲 `%` 打开时提供：搜索框空着再敲一个 `%`，表示要输入 % 本身。 */
+  /** 由终端或 T3 里敲 `;;` 打开时提供：搜索框空着再敲一个分号，表示要输入 `;;` 本身。 */
   onPassthrough?: () => void;
   onClose: () => void;
   onInsert?: (mentionText: string, label: string) => void;

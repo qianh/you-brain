@@ -1,5 +1,7 @@
-//! 发给会话的字节：按键编码、粘贴、鼠标上报、`%` 引用、拖入文件。和网页终端（xterm.js，
+//! 发给会话的字节：按键编码、粘贴、鼠标上报、`;;` 引用、拖入文件。和网页终端（xterm.js，
 //! `macOptionIsMeta`）一致。可打印字符不在这里处理，交给输入法（insertText），避免和中文输入冲突。
+
+use std::time::Duration;
 
 pub struct KeyInput<'a> {
     pub key: &'a str,
@@ -102,8 +104,14 @@ pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
 }
 
 /// U-Brain 引用的操作符（网页 `deck-terminal-input.ts`）。不用 `@`：`@` 留给各 CLI 自己的文件菜单。
-pub fn is_reference_trigger(text: &str, enabled: bool, passthrough: bool, previous: &str) -> bool {
-    enabled && !passthrough && (text == "%" || text == "％") && !previous.ends_with(|c: char| c.is_ascii_digit())
+/// 要连敲两个分号：单个符号（以前是 `%`）平时打字会用到，容易误唤起。
+/// 两个分号间隔不超过这么久才算连敲。
+pub const REFERENCE_DOUBLE: Duration = Duration::from_millis(600);
+
+/// `text` 是不是连敲的第二个分号（半角或全角）；`previous` 是上一次敲给会话的字，`gap` 是距它多久。
+pub fn is_reference_trigger(text: &str, enabled: bool, passthrough: bool, previous: &str, gap: Duration) -> bool {
+    let semicolon = |value: &str| value == ";" || value == "；";
+    enabled && !passthrough && gap <= REFERENCE_DOUBLE && semicolon(text) && semicolon(previous)
 }
 
 /// 拖进终端的文件：粘贴原始路径，含空格等字符的加单引号，末尾补一个空格。
@@ -242,13 +250,16 @@ mod tests {
     }
 
     #[test]
-    fn percent_opens_the_reference_picker_unless_it_follows_a_digit() {
-        assert!(is_reference_trigger("%", true, false, ""));
-        assert!(is_reference_trigger("％", true, false, "a"));
-        assert!(!is_reference_trigger("%", true, false, "5"));
-        assert!(!is_reference_trigger("%", false, false, ""));
-        assert!(!is_reference_trigger("%", true, true, ""));
-        assert!(!is_reference_trigger("50%", true, false, ""));
+    fn double_semicolon_opens_the_reference_picker() {
+        let quick = Duration::from_millis(100);
+        assert!(is_reference_trigger(";", true, false, ";", quick));
+        assert!(is_reference_trigger("；", true, false, "；", REFERENCE_DOUBLE));
+        assert!(!is_reference_trigger(";", true, false, ";", Duration::from_millis(601)));
+        assert!(!is_reference_trigger(";", true, false, "", quick));
+        assert!(!is_reference_trigger(";", true, false, "a", quick));
+        assert!(!is_reference_trigger("%", true, false, "%", quick));
+        assert!(!is_reference_trigger(";", false, false, ";", quick));
+        assert!(!is_reference_trigger(";", true, true, ";", quick));
     }
 
     #[test]

@@ -54,7 +54,7 @@ export function DeckTty7Terminal({
   pendingPaste?: { seq: number; text: string; raw?: boolean } | null;
   onPasteHandled?: (seq: number) => void;
   /** 提供时，单独敲下的 `@` 不发给会话，改为打开 U-Brain 引用选择器（只给 AI CLI 会话）。 */
-  onReferenceKey?: (() => void) | undefined;
+  onReferenceKey?: ((typed: string) => void) | undefined;
 }) {
   const { client, t } = useDaemon();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -69,10 +69,11 @@ export function DeckTty7Terminal({
   const handledPasteRef = useRef(0);
   const onReferenceKeyRef = useRef(onReferenceKey);
   onReferenceKeyRef.current = onReferenceKey;
-  /** 正在把 @ 原样还给会话（用户取消了选择器），这一次不再拦截。 */
+  /** 正在把分号原样还给会话（用户取消了选择器），这一次不再拦截。 */
   const passthroughRef = useRef(false);
-  /** 上一次发给会话的输入的最后一个字符，用来判断 `%` 是不是紧跟在数字后面。 */
+  /** 上一次发给会话的输入，用来判断分号是不是连敲的第二个。 */
   const lastInputRef = useRef("");
+  const lastInputAtRef = useRef(0);
   const [revision, setRevision] = useState(0);
   /** 连续重连失败的次数，决定下次等多久；连上（ready）后清零。跨 revision 保留，所以放 ref。 */
   const reconnectAttemptsRef = useRef(0);
@@ -226,11 +227,18 @@ export function DeckTty7Terminal({
       socket.send(bytes);
     };
     const data = terminal.onData((text) => {
-      if (isReferenceTrigger(text, onReferenceKeyRef.current !== undefined, passthroughRef.current, lastInputRef.current)) {
-        onReferenceKeyRef.current?.();
+      const gap = performance.now() - lastInputAtRef.current;
+      if (isReferenceTrigger(text, onReferenceKeyRef.current !== undefined, passthroughRef.current, lastInputRef.current, gap)) {
+        // 第一个分号已经发给会话，退格删掉；没选引用时会把敲的两个一起还回去。
+        const typed = lastInputRef.current + text;
+        lastInputRef.current = "";
+        send(new TextEncoder().encode("\x7f"));
+        onReferenceKeyRef.current?.(typed);
         return;
       }
-      lastInputRef.current = text.slice(-1);
+      // 还回去的 `;;` 不能让下一个分号接着唤起。
+      lastInputRef.current = passthroughRef.current ? "" : text;
+      lastInputAtRef.current = performance.now();
       probe?.input();
       send(new TextEncoder().encode(text));
     });

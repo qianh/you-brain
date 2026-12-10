@@ -55,8 +55,8 @@ pub(super) enum PartMessage {
     RdBack(String),
     /// 引用选择器选中了一条（`@/path/...md `）。
     RefInsert(String),
-    /// 引用选择器关掉了。
-    RefClose,
+    /// 引用选择器关掉了。`literal`：在选择器里又敲了一个分号，是真要打分号。
+    RefClose { literal: bool },
     /// 引用选择器预览里点「打开终端」。
     RefOpenTerminal(u32),
     /// T3 注入脚本的消息（哪个标签的）。

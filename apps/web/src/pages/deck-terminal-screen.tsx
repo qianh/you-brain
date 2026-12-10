@@ -12,7 +12,6 @@ import { loadChunk } from "../lib/load-chunk.js";
 import { prefs } from "../lib/prefs.js";
 import { modLabel, shortcutMod } from "../lib/shortcuts.js";
 import { DeckReferencePicker } from "./deck-reference-picker.js";
-import { REFERENCE_TRIGGER } from "./deck-terminal-input.js";
 import { FONT_MAX, FONT_MIN, FONT_SIZE_KEY, resolveAppearance, stepFontSize } from "./deck-terminal-font.js";
 import { DeckTty7NewForm, DeckTty7SessionList, readGroupColors } from "./deck-tty7-list.js";
 import { baseName, sessionTitle, useSessionRename, type Session, type useTty7Sessions } from "./deck-tty7-sessions.js";
@@ -60,8 +59,8 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
   /** 下拉里的新建表单：null 为收起；label 为 null 表示不限项目。 */
   const [creating, setCreating] = useState<{ label: string | null } | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
-  /** 选择器是不是在终端里敲 `%` 打开的；是的话没选就关掉时要把 % 还给会话。 */
-  const refFromAtRef = useRef(false);
+  /** 在终端里敲分号打开选择器时敲的那两个字符；要打分号本身时写回会话。按钮和快捷键打开时为 null。 */
+  const refTypedRef = useRef<string | null>(null);
   const refInsertedRef = useRef(false);
   const pasteSeqRef = useRef(0);
   const [pendingPaste, setPendingPaste] = useState<{ pane: number; seq: number; text: string; raw?: boolean } | null>(null);
@@ -75,16 +74,17 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
     pasteSeqRef.current += 1;
     setPendingPaste({ pane, seq: pasteSeqRef.current, text, ...(raw ? { raw: true } : {}) });
   };
-  const openRefPicker = (fromAt: boolean): void => {
-    refFromAtRef.current = fromAt;
+  const openRefPicker = (typed: string | null): void => {
+    refTypedRef.current = typed;
     refInsertedRef.current = false;
     setRefPickerOpen(true);
   };
-  const closeRefPicker = (): void => {
+  const closeRefPicker = (literal: boolean): void => {
     setRefPickerOpen(false);
-    // 敲 % 打开却没选（Esc、取消、再敲一个 %）：把 % 原样还给会话。
-    if (refFromAtRef.current && !refInsertedRef.current && tabs.active !== null) queueInput(tabs.active, REFERENCE_TRIGGER, true);
-    refFromAtRef.current = false;
+    // 分号只是唤起手势，关掉就不留；在选择器里又敲一个分号才是真要打分号。
+    const typed = refTypedRef.current;
+    if (literal && typed !== null && !refInsertedRef.current && tabs.active !== null) queueInput(tabs.active, typed, true);
+    refTypedRef.current = null;
   };
   const handlePasteHandled = useCallback((seq: number) => {
     setPendingPaste((current) => (current?.seq === seq ? null : current));
@@ -132,7 +132,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
       event.preventDefault();
       event.stopPropagation();
       if (action === "back") onTabsChange(hideScreen(tabs));
-      else if (action === "reference") { if (deviceId === null) openRefPicker(false); }
+      else if (action === "reference") { if (deviceId === null) openRefPicker(null); }
       else if (action === "fontUp") setFontSize(stepFontSize(fontSize, 1));
       else if (action === "fontDown") setFontSize(stepFontSize(fontSize, -1));
       else if (action === "fontReset") resetFontSize();
@@ -345,7 +345,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
               className="deck-term-ref-btn"
               title={t("deckRefButtonTitle", { shortcut: `${modLabel(mod)}⇧2` })}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => openRefPicker(false)}
+              onClick={() => openRefPicker(null)}
             >
               {t("deckRefButton")}
             </button>
@@ -391,7 +391,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
               active={shown && pane === tabs.active}
               pendingPaste={pendingPaste?.pane === pane ? pendingPaste : null}
               onPasteHandled={handlePasteHandled}
-              onReferenceKey={deviceId === null && byPane.get(pane)?.agent ? () => openRefPicker(true) : undefined}
+              onReferenceKey={deviceId === null && byPane.get(pane)?.agent ? openRefPicker : undefined}
             />
           ))}
         </Suspense>
@@ -400,13 +400,13 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
         <DeckReferencePicker
           open={refPickerOpen}
           mode="terminal"
-          onClose={closeRefPicker}
+          onClose={() => closeRefPicker(false)}
           onInsert={(mentionText) => {
             if (tabs.active === null) return;
             refInsertedRef.current = true;
             queueInput(tabs.active, mentionText, false);
           }}
-          {...(refFromAtRef.current ? { onPassthrough: closeRefPicker } : {})}
+          {...(refTypedRef.current !== null ? { onPassthrough: () => closeRefPicker(true) } : {})}
           onOpenTerminal={(pane) => onTabsChange(openTab(tabs, pane))}
         />
       )}

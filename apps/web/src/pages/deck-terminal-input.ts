@@ -6,21 +6,22 @@
  */
 /**
  * U-Brain 引用的操作符。不用 `@`：`@` 留给 CLI / T3 自己的文件菜单。
- * `%` 在 Claude、Codex、Grok、Gemini、T3 里都不是快捷符号。
+ * 要连敲两个分号：单个符号（以前是 `%`）平时打字会用到，容易误唤起。
  */
-export const REFERENCE_TRIGGER = "%";
+/** 两个分号间隔不超过这么久才算连敲。 */
+export const REFERENCE_DOUBLE_MS = 600;
 
-/** 单独一个 `%` 或中文输入法的全角 `％`。 */
+/** 单独一个 `;` 或中文输入法的全角 `；`。 */
 export function isReferenceTriggerChar(text: string): boolean {
-  return text === REFERENCE_TRIGGER || text === "％";
+  return text === ";" || text === "；";
 }
 
 /**
- * AI CLI 会话里单独敲下的 `%` 改由 U-Brain 引用选择器接管；
- * 紧跟在数字后面（如 `50%`）、粘贴进来的整段文本、`passthrough`（用户取消选择器后把 % 还给 CLI）不拦截。
+ * AI CLI 会话里连敲的第二个分号改由 U-Brain 引用选择器接管
+ * （`previous` 是上一次发给会话的输入，`gapMs` 是距它多久）；单个分号、慢慢敲的两个分号、粘贴进来的整段文本、`passthrough`（用户取消选择器后把分号还给 CLI）不拦截。
  */
-export function isReferenceTrigger(text: string, enabled: boolean, passthrough: boolean, previous = ""): boolean {
-  return enabled && !passthrough && isReferenceTriggerChar(text) && !/[0-9]$/.test(previous);
+export function isReferenceTrigger(text: string, enabled: boolean, passthrough: boolean, previous = "", gapMs = 0): boolean {
+  return enabled && !passthrough && gapMs <= REFERENCE_DOUBLE_MS && isReferenceTriggerChar(text) && isReferenceTriggerChar(previous);
 }
 
 export function preserveTerminalImeInput(event: Pick<KeyboardEvent, "key" | "stopPropagation">): void {

@@ -3,10 +3,10 @@
  *
  * - 主题：开口要一次 U-Brain 当前主题，之后宿主切主题会推送；多巴胺时覆盖 T3 的颜色变量
  *   （只在 T3 是浅色时覆盖，T3 深色时文字是浅色，套亮底会看不清）。
- * - 引用：在 T3 输入框（ProseMirror，data-testid="composer-editor"）里单独敲下的 `%`（或全角 `％`）不进输入框，
- *   改为通知宿主弹 U-Brain 引用选择器；宿主选好后把 `@/路径.md ` 发回来，插到原来的光标处。
- *   `@` 不拦截，留给 T3 自己的文件菜单；紧跟数字的 `%`（如 `50%`）也不拦截。
- *   用户在选择器里按 Esc 或再敲一个 %，宿主发 passthrough，这里把 % 原样插回去。
+ * - 引用：在 T3 输入框（ProseMirror，data-testid="composer-editor"）里快速连敲 `;;`（或全角 `；；`，间隔不超过 0.6 秒）时，删掉这两个分号，
+ *   通知宿主弹 U-Brain 引用选择器；宿主选好后把 `@/路径.md ` 发回来，插到原来的光标处。
+ *   单个分号照常输入；`@` 不拦截，留给 T3 自己的文件菜单。
+ *   直接关掉选择器不留下分号；在选择器里又敲一个分号时宿主发 passthrough，这里把敲的那两个分号插回去。
  *
  * 只接受父窗口、且父窗口是本机地址（127.0.0.1 / localhost / tauri）的消息。
  */
@@ -103,17 +103,47 @@ export const T3_INJECT_SCRIPT = `(() => {
     post({ type: "u-brain:t3-ref:open" });
   }
   function isTrigger(value) {
-    return value === "%" || value === "\\uff05";
+    return value === ";" || value === "\\uff1b";
   }
-  // 光标前一个字符是数字（如 50%）时不拦截。
-  function afterWord() {
+  // 上一个分号进输入框的时间；之后又有别的输入就清掉。
+  var triggerAt = 0;
+  // 唤起时实际敲的两个字符（半角或全角），要打分号本身时插回去。
+  var typed = ";;";
+  // 光标前的两个字符。
+  function beforeCaret(editor) {
     var selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return false;
-    var range = selection.getRangeAt(0);
-    var node = range.startContainer;
-    if (node.nodeType !== 3 || range.startOffset === 0) return false;
-    return /[0-9]/.test(node.textContent.charAt(range.startOffset - 1));
+    if (!selection || selection.rangeCount === 0) return "";
+    var caret = selection.getRangeAt(0);
+    if (!caret.collapsed || !editor.contains(caret.startContainer)) return "";
+    var range = document.createRange();
+    range.setStart(editor, 0);
+    range.setEnd(caret.startContainer, caret.startOffset);
+    return range.toString().slice(-2);
   }
+  // 在字进了输入框之后判断：各家输入法发 keydown、beforeinput 的方式不一样，input 事件都有。
+  document.addEventListener("input", function (event) {
+    if (passthrough || event.isComposing || event.inputType === "deleteCompositionText") return;
+    var editor = editorOf(event.target);
+    if (!editor || !isTrigger(event.data)) {
+      triggerAt = 0;
+      return;
+    }
+    var now = Date.now();
+    var pair = beforeCaret(editor);
+    if (now - triggerAt > 600 || pair.length !== 2 || !isTrigger(pair[0]) || !isTrigger(pair[1])) {
+      triggerAt = now;
+      return;
+    }
+    triggerAt = 0;
+    typed = pair;
+    // 等编辑器处理完这次输入再删。
+    setTimeout(function () {
+      document.execCommand("delete");
+      document.execCommand("delete");
+      openPicker(editor);
+    }, 0);
+  }, true);
+
   // ⌘⇧2 / Ctrl+Shift+2：焦点在 T3 里时宿主收不到按键，转告宿主打开选择器（取消时不还 @）。
   var mac = /Mac|iPhone|iPad/.test(navigator.platform);
   document.addEventListener("keydown", function (event) {
@@ -127,23 +157,6 @@ export const T3_INJECT_SCRIPT = `(() => {
       savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
       post({ type: "u-brain:t3-ref:shortcut" });
     }
-  }, true);
-  document.addEventListener("keydown", function (event) {
-    if (passthrough || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || !isTrigger(event.key)) return;
-    var editor = editorOf(event.target);
-    if (!editor || afterWord()) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    openPicker(editor);
-  }, true);
-  // 输入法直接提交 % / ％ 时没有对应的 keydown，在 beforeinput 再拦一次。
-  document.addEventListener("beforeinput", function (event) {
-    if (passthrough || event.inputType !== "insertText" || !isTrigger(event.data)) return;
-    var editor = editorOf(event.target);
-    if (!editor || afterWord()) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    openPicker(editor);
   }, true);
 
   function insert(text) {
@@ -174,7 +187,7 @@ export const T3_INJECT_SCRIPT = `(() => {
     } else if (data.type === "u-brain:t3-ref:insert" && typeof data.text === "string" && data.text.length <= 4096) {
       insert(data.text);
     } else if (data.type === "u-brain:t3-ref:passthrough") {
-      insert("%");
+      insert(typed);
     }
   });
   post({ type: "u-brain:theme:request" });

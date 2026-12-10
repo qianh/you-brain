@@ -91,23 +91,23 @@ export function DeckPartPage() {
 
 /**
  * 引用选择器：网页透明，只画弹框和遮罩。选中的引用（`ref-insert`）由外壳写进终端或 T3；
- * 关掉（`ref-close`）后外壳收起这个网页，敲 `%` 打开却没选时由外壳把 `%` 还回去。
+ * 关掉（`ref-close`）后外壳收起这个网页；带 `literal` 表示是真要打分号，外壳把敲的 `;;` 写回去。
  */
 function DeckPartReference({ mode, fromAt }: { mode: DeckPartReferenceMode; fromAt: boolean }) {
   const [open, setOpen] = useState(true);
-  const close = (): void => {
+  const close = (literal: boolean): void => {
     setOpen(false);
-    postToShell({ type: "ref-close" });
+    postToShell({ type: "ref-close", literal });
   };
   return (
     <div className="deck-part-overlay">
       <DeckReferencePicker
         open={open}
         mode={mode}
-        onClose={close}
+        onClose={() => close(false)}
         onInsert={(text) => postToShell({ type: "ref-insert", text })}
         onOpenTerminal={(pane) => postToShell({ type: "ref-open-terminal", pane })}
-        {...(fromAt ? { onPassthrough: close } : {})}
+        {...(fromAt ? { onPassthrough: () => close(true) } : {})}
       />
     </div>
   );

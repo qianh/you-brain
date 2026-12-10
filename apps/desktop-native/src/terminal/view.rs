@@ -68,8 +68,8 @@ enum ImageSource {
 }
 
 pub enum TerminalEvent {
-    /// 单独敲下的 `%`：打开 U-Brain 引用选择器（只在 `reference_enabled` 时）。
-    ReferenceKey,
+    /// 连敲了两个分号：打开 U-Brain 引用选择器（只在 `reference_enabled` 时）。带着敲的那两个字符。
+    ReferenceKey(String),
     /// 用户调了字号（⌘= ⌘- ⌘0）；`None` 是恢复默认。指挥台据此同步其他标签和栏上的字号。
     FontChanged(Option<f32>),
 }
@@ -206,6 +206,7 @@ pub struct TerminalView {
     marked: Option<String>,
     scroll_accum: f32,
     last_input: String,
+    last_input_at: std::time::Instant,
     passthrough: bool,
     pub reference_enabled: bool,
     press: Option<Press>,
@@ -281,6 +282,7 @@ impl TerminalView {
             marked: None,
             scroll_accum: 0.0,
             last_input: String::new(),
+            last_input_at: std::time::Instant::now(),
             passthrough: false,
             reference_enabled: false,
             press: None,
@@ -678,6 +680,8 @@ impl TerminalView {
             return;
         }
         self.reclaim_lease_on_interact(cx);
+        // 退格、方向键、粘贴之后敲的分号不算连敲；敲字的路径在发送后再记。
+        self.last_input.clear();
         if self.engine.term.grid().display_offset() > 0 {
             self.engine.term.scroll_display(Scroll::Bottom);
         }
@@ -696,7 +700,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// 用户敲的字（输入法上屏、普通按键）：先看是不是 `%` 引用。
+    /// 用户敲的字（输入法上屏、普通按键）：先看是不是 `;;` 引用。
     fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         // 查找框、历史菜单开着时，打的字进它们的输入框。
         if let Some(find) = &mut self.find {
@@ -713,18 +717,24 @@ impl TerminalView {
         if self.menu.take().is_some() && debug_enabled() {
             eprintln!("u-brain-native: 打字 {text:?} 关掉了菜单");
         }
-        if input::is_reference_trigger(text, self.reference_enabled, self.passthrough, &self.last_input) {
-            cx.emit(TerminalEvent::ReferenceKey);
+        let gap = self.last_input_at.elapsed();
+        if input::is_reference_trigger(text, self.reference_enabled, self.passthrough, &self.last_input, gap) {
+            // 第一个分号已经发给会话，退格删掉；没选引用时会把敲的两个一起还回去。
+            let typed = format!("{}{text}", self.last_input);
+            self.send_input(vec![0x7f], cx);
+            cx.emit(TerminalEvent::ReferenceKey(typed));
             return;
-        }
-        if let Some(last) = text.chars().last() {
-            self.last_input = last.to_string();
         }
         self.engine.term.selection = None;
         self.send_input(text.as_bytes().to_vec(), cx);
+        // 还回去的 `;;` 不能让下一个分号接着唤起。
+        if !self.passthrough {
+            self.last_input = text.to_string();
+            self.last_input_at = std::time::Instant::now();
+        }
     }
 
-    /// 粘贴一段文字。`raw` 为 true 时当作用户亲手敲的字符发出（引用选择器取消后把 `%` 还给会话）。
+    /// 粘贴一段文字。`raw` 为 true 时当作用户亲手敲的字符发出（引用选择器取消后把 `;;` 还给会话）。
     pub fn paste_text(&mut self, text: &str, raw: bool, cx: &mut Context<Self>) {
         if self.find.is_some() || matches!(self.menu, Some(Menu { kind: MenuKind::History { .. }, .. })) {
             let first = text.lines().next().unwrap_or_default().to_string();
