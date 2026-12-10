@@ -8,6 +8,14 @@
 
 ## 打包安装（macOS）
 
+本机装的是原生壳（`apps/desktop-native`，2026-12-10 起）。改过原生壳要重装时：
+
+```bash
+bun run redeploy -- --full    # build:daemon + 打原生包 + 替换 /Applications/U-Brain.app
+```
+
+只改 daemon、网页时照旧用下面的 `install:app`。下面的完整流程打的是 Tauri 壳（`apps/desktop`），在本机跑会把原生壳换掉。
+
 依赖安装一律走 npmmirror，不要直接从 registry.npmjs.org 下载；`build:daemon` 已默认使用，不用手动设置。完整流程：
 
 ```bash
@@ -61,7 +69,7 @@ open -a /Applications/U-Brain.app
 
 ## 只换 daemon 时
 
-`bun run install:app` 只替换 daemon、`web`、`vendor`、`dsh`，不重建桌面外壳，且要先跑过 `build:daemon`（同样要设镜像）。它会先停掉整个 App（壳活着会用替换到一半的文件重新拉起 daemon），装完若原来开着就自动重新打开。改过 `apps/desktop` 必须走上面的完整流程。
+`bun run install:app` 只替换 daemon、`web`、`vendor`、`dsh`，不重建桌面外壳，且要先跑过 `build:daemon`（同样要设镜像）。它会先停掉整个 App（壳活着会用替换到一半的文件重新拉起 daemon），装完若原来开着就自动重新打开。改过 `apps/desktop` 或 `apps/desktop-native` 必须重打整个 App。
 
 ## 各设备拉取代码后一键重装部署（macOS / Linux VPS 通用）
 
@@ -69,7 +77,7 @@ open -a /Applications/U-Brain.app
 git pull --ff-only && bun run redeploy
 ```
 
-- **macOS**：自动 `bun install`（镜像优先）→ `build:daemon` → `install:app`（若改过 `apps/desktop` 加 `-- --full` 走完整 `.app` 打包）。
+- **macOS**：自动 `bun install`（镜像优先）→ `build:daemon` → `install:app`（若改过桌面外壳加 `-- --full` 走完整 `.app` 打包；装着原生壳就打原生壳，否则打 Tauri 壳）。
 - **Linux 服务器 / VPS**：自动 `bun install` → `build:server` → 执行产物 `install.sh`：
   1. 整体更新 `you-brain` 二进制、`web`、`vendor` 并自动重启 `you-brain` 用户服务；
   2. 若本机装有 `u-brain-relay`，**自动同步 `/opt/u-brain-relay/src`、注销旧 Telegram Webhook 并清空 `/etc/u-brain-relay.env` 中的 `BOT_TOKEN`（切为纯设备中枢模式）、按需检查 coturn 并重启 `u-brain-relay` 自检**，无需任何手工改配置。

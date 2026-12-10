@@ -3,7 +3,8 @@
  *
  * - macOS：
  *   - 默认（未传 `--full` 且 `/Applications/U-Brain.app` 已存在）：`build:daemon` + `install:app`（约 35 秒，热替换 daemon/web/vendor/dsh 并自动重启 App）。
- *   - 传 `--full` 或 `/Applications/U-Brain.app` 不存在：走完整 Tauri `.app` 打包并替换 `/Applications/U-Brain.app`。
+ *   - 传 `--full` 或 `/Applications/U-Brain.app` 不存在：走完整 `.app` 打包并替换 `/Applications/U-Brain.app`。
+ *     装着的是原生壳（Info.plist 有 `UBrainShell=native`）就打原生壳，否则打 Tauri 壳。
  * - Linux（VPS 主控 / 服务器）：
  *   - 执行 `build:server` 产出最新服务器包与 `relay/`；
  *   - 直接运行包内 `install.sh`：整体更新 `you-brain`（二进制、web、vendor），若本机装有 `u-brain-relay` 则自动同步中转源码、注销旧 Telegram Webhook、清空 `BOT_TOKEN`、检查 coturn 并重启 `u-brain-relay` 与 `you-brain` 服务。
@@ -27,6 +28,15 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+async function isNativeShell(app: string): Promise<boolean> {
+  const child = Bun.spawn(["plutil", "-extract", "UBrainShell", "raw", join(app, "Contents", "Info.plist")], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const value = await new Response(child.stdout).text();
+  return (await child.exited) === 0 && value.trim() === "native";
+}
+
 async function run(args: string[], cwd = root): Promise<void> {
   console.log(`$ ${args.join(" ")}`);
   const child = Bun.spawn(args, { cwd, stdout: "inherit", stderr: "inherit" });
@@ -42,7 +52,11 @@ if (process.platform === "darwin") {
   if (!fullBundle && (await exists(appPath))) {
     await run([bun, "run", "install:app", appPath]);
   } else {
-    await run([bun, "run", "--cwd", "apps/desktop", "bundle", "--bundles", "app"]);
+    if (await isNativeShell(appPath)) {
+      await run([bun, "apps/desktop-native/scripts/bundle.ts"]);
+    } else {
+      await run([bun, "run", "--cwd", "apps/desktop", "bundle", "--bundles", "app"]);
+    }
     await run(["osascript", "-e", 'quit app "U-Brain"']).catch(() => undefined);
     await run(["pkill", "-TERM", "-f", `${appPath}/Contents/MacOS/you-brain daemon`]).catch(() => undefined);
     await Bun.sleep(2_000);
