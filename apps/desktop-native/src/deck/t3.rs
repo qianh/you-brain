@@ -51,8 +51,6 @@ impl Tab {
 
 /// 嵌入的网页发给外壳的消息。
 pub(super) enum PartMessage {
-    /// 远程桌面里点「回到 T3」。
-    RdBack(String),
     /// 引用选择器选中了一条（`@/path/...md `）。
     RefInsert(String),
     /// 引用选择器关掉了。`literal`：在选择器里又敲了一个分号，是真要打分号。
@@ -321,17 +319,14 @@ impl Deck {
 
     /// 右侧终端会话跟着哪台设备：停在 T3 且选了在线、开了 T3 的远端设备时是它，否则本机。
     pub(super) fn tty7_device(&self) -> Option<String> {
+        // 终端窗口固定在打开它时的设备上，不跟主窗口切。
+        if self.terminal_window {
+            return self.session_device().map(str::to_string);
+        }
         if self.page != Page::T3 {
             return None;
         }
         self.active_tab().device().filter(|device| device.online && device.can_t3).map(|device| device.id.clone())
-    }
-
-    /// 正在显示远程桌面的设备。
-    fn rd_shown(&self) -> Option<String> {
-        let tab = self.active_tab();
-        let device = tab.device()?;
-        (device.online && device.can_rd && self.rd_open.contains(&device.id)).then(|| device.id.clone())
     }
 
     /// 当前应该露出来的网页视图（只露一个）。
@@ -339,10 +334,7 @@ impl Deck {
         match self.page {
             Page::Dsh => self.dsh.webview().cloned(),
             Page::Muse => self.parts.get("muse").cloned(),
-            Page::T3 => match self.rd_shown() {
-                Some(device) => self.parts.get(&format!("rd:{device}")).cloned(),
-                None => self.t3_panes.get(&self.active_tab().id).and_then(Pane::webview).cloned(),
-            },
+            Page::T3 => self.t3_panes.get(&self.active_tab().id).and_then(Pane::webview).cloned(),
         }
     }
 
@@ -395,6 +387,10 @@ impl Deck {
     }
 
     pub(super) fn resolve_startup_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 终端窗口不改全局当前设备。
+        if self.terminal_window {
+            return;
+        }
         if let Some(id) = self.active_device.clone() {
             let online = self.devices.iter().any(|device| device.id == id && device.online);
             if !online {
@@ -425,14 +421,7 @@ impl Deck {
         }
         self.active_device = id.clone();
         match id {
-            Some(id) => {
-                self.t3_active = device_tab_id(&id);
-                if let Some(device) = self.devices.iter().find(|device| device.id == id) {
-                    if !device.can_t3 && device.can_rd && device.online && !self.rd_open.contains(&id) {
-                        self.rd_open.push(id);
-                    }
-                }
-            }
+            Some(id) => self.t3_active = device_tab_id(&id),
             None if self.t3_active.starts_with(DEVICE_PREFIX) => self.t3_active = LOCAL_ID.to_string(),
             None => {}
         }
@@ -451,12 +440,9 @@ impl Deck {
             Kind::Device(device) => {
                 self.t3_active = tab.id.clone();
                 self.set_active_device(Some(device.id.clone()), cx);
+                // 只开了远程桌面的设备，点它就开远程桌面窗口。
                 if device.online && !device.can_t3 && device.can_rd {
-                    if !self.rd_open.contains(&device.id) {
-                        self.rd_open.push(device.id.clone());
-                    }
-                } else {
-                    self.close_rd(&device.id);
+                    cx.emit(DeckEvent::OpenRemote { device: device.id.clone(), name: device.name.clone() });
                 }
             }
             _ => {
@@ -468,33 +454,8 @@ impl Deck {
         self.after_t3_change(window, cx);
     }
 
-    fn open_or_toggle_rd(&mut self, tab: &Tab, device: &Device, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.t3_active == tab.id;
-        if current && self.rd_open.contains(&device.id) && device.can_t3 {
-            self.close_rd(&device.id);
-        } else {
-            self.t3_active = tab.id.clone();
-            self.set_active_device(Some(device.id.clone()), cx);
-            if !self.rd_open.contains(&device.id) {
-                self.rd_open.push(device.id.clone());
-            }
-        }
-        self.after_t3_change(window, cx);
-    }
-
-    fn close_rd(&mut self, device_id: &str) {
-        self.rd_open.retain(|id| id != device_id);
-        self.parts.remove(&format!("rd:{device_id}"));
-    }
-
     pub(super) fn handle_part_message(&mut self, message: PartMessage, window: &mut Window, cx: &mut Context<Self>) {
-        match message {
-            PartMessage::RdBack(device) => {
-                self.close_rd(&device);
-                self.after_t3_change(window, cx);
-            }
-            other => self.handle_ref_message(other, window, cx),
-        }
+        self.handle_ref_message(message, window, cx);
     }
 
     /// 换了端点或设备后：加载要显示的页面、右侧会话跟着换、更新网页视图。
@@ -510,18 +471,6 @@ impl Deck {
     /// T3 停在当前端点上时加载它的页面（第一次显示才加载，切走只隐藏，最多留两个）。
     pub(super) fn ensure_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab();
-        if let Some(device) = self.rd_shown() {
-            let name = tab.name.clone();
-            let can_t3 = tab.device().is_some_and(|device| device.can_t3);
-            let query = format!(
-                "part=rd&device={}&name={}&t3={}",
-                encode_query(&device),
-                encode_query(&name),
-                if can_t3 { "1" } else { "0" }
-            );
-            self.ensure_part(&format!("rd:{device}"), &query, window, cx);
-            return;
-        }
         if let Some(device) = tab.device() {
             if !device.online || !device.can_t3 {
                 return;
@@ -592,12 +541,8 @@ impl Deck {
         self.sync_webviews(window, cx);
     }
 
-    /// 工具栏的重新加载：远程桌面开着就重连它，否则重载当前端点的 T3。
+    /// 工具栏的重新加载：重载当前端点的 T3。
     pub(super) fn reload_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(device) = self.rd_shown() {
-            self.part_command(&format!("rd:{device}"), "reload", cx);
-            return;
-        }
         let id = self.active_tab().id;
         match self.t3_panes.get(&id) {
             Some(Pane::Ready { webview, .. }) => {
@@ -607,7 +552,7 @@ impl Deck {
         }
     }
 
-    // ---- 嵌入的网页（Muse、远程桌面） ----
+    // ---- 嵌入的网页（Muse） ----
 
     pub(super) fn part_url(&self, query: &str) -> String {
         format!("{}/deck-part?{query}&embedded=1", self.web_origin)
@@ -1112,18 +1057,14 @@ impl Deck {
         let palette = self.palette;
         let texts = self.t3_texts();
         let shown = self.active_tab().id;
-        let rd_device = self.rd_shown();
         let mut tabs = div().id("deck-t3-tabs").flex_shrink(1.0).min_w_0().flex().flex_row().items_center().gap(px(4.0)).overflow_x_scroll();
         for (index, tab) in self.t3_tabs().into_iter().enumerate() {
             let selected = tab.id == shown;
             let device = tab.device().cloned();
             let online = device.as_ref().is_none_or(|device| device.online);
-            let rd_open = device.as_ref().is_some_and(|device| rd_device.as_deref() == Some(device.id.as_str()));
             let grouped = device.as_ref().is_some_and(|device| device.online && (device.can_rd || device.can_browse));
-            let (border, bg, fg, weight) = if selected && !rd_open {
+            let (border, bg, fg, weight) = if selected {
                 (palette.accent, palette.accent_soft, palette.accent, FontWeight::SEMIBOLD)
-            } else if selected {
-                (ui::alpha(palette.accent, 0x73), palette.surface_2, palette.text, FontWeight::NORMAL)
             } else {
                 (palette.border, palette.surface, palette.text_2, FontWeight::NORMAL)
             };
@@ -1213,12 +1154,11 @@ impl Deck {
                 );
             }
             if device.can_rd {
-                let tab = tab.clone();
                 let target = device.clone();
                 group = group.child(
-                    side(SharedString::from(format!("rd-{}", device.id)), "screen-share", selected && rd_open)
+                    side(SharedString::from(format!("rd-{}", device.id)), "screen-share", false)
                         .tooltip_label(fill(texts.rd_open, &[("name", &device.name)]))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_or_toggle_rd(&tab, &target, window, cx))),
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() }))),
                 );
             }
             tabs = tabs.child(group);
@@ -1234,17 +1174,11 @@ impl Deck {
             .child(ui::icon_button("deck-t3-add", "plus", palette, false).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
     }
 
-    /// 当前端点的内容：T3 页面、远程桌面，或离线、没开 T3、连不上的提示。
+    /// 当前端点的内容：T3 页面，或离线、没开 T3、连不上的提示。
     pub(super) fn t3_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let texts = self.t3_texts();
         let tab = self.active_tab();
-        if let Some(device) = self.rd_shown() {
-            return match self.parts.get(&format!("rd:{device}")) {
-                Some(webview) => div().flex_1().min_h_0().child(webview.clone()).into_any_element(),
-                None => self.state(vec![(texts.connecting.to_string(), palette.text_2, 13.0)], cx).into_any_element(),
-            };
-        }
         let back = |cx: &mut Context<Self>| {
             ui::button("t3-back-local", texts.back_to_local, Variant::Ghost, true, palette).on_click(cx.listener(|this, _, window, cx| {
                 let local = this.t3_tabs().remove(0);
@@ -1262,9 +1196,8 @@ impl Deck {
                 let mut actions = div().flex().flex_row().gap(px(8.0));
                 if device.can_rd {
                     let target = device.clone();
-                    let rd_tab = tab.clone();
                     actions = actions.child(ui::button("t3-open-rd", fill(texts.rd_open, &[("name", &device.name)]), Variant::Secondary, true, palette).on_click(
-                        cx.listener(move |this, _, window, cx| this.open_or_toggle_rd(&rd_tab, &target, window, cx)),
+                        cx.listener(move |_, _, _, cx| cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() })),
                     ));
                 }
                 return self
@@ -1331,11 +1264,7 @@ pub(super) fn build_part_webview(
                 return;
             }
             let Ok(value) = serde_json::from_str::<Value>(request.body()) else { return };
-            if value.get("type").and_then(Value::as_str) == Some("rd-back") {
-                if let Some(device) = value.get("deviceId").and_then(Value::as_str) {
-                    let _ = sender.unbounded_send(PartMessage::RdBack(device.to_string()));
-                }
-            } else if let Some(message) = super::reference::parse_ref_message(&value) {
+            if let Some(message) = super::reference::parse_ref_message(&value) {
                 let _ = sender.unbounded_send(message);
             }
         })

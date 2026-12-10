@@ -23,7 +23,7 @@ import {
   type TunnelTarget,
 } from "@you-brain/protocol";
 
-import { validTerminalSize, type TerminalConnection, type TerminalSize, type Tty7TerminalEvents } from "../deck/tty7-terminal.js";
+import { validTerminalSize, type TerminalConnection, type TerminalSize, type TerminalOpenOptions, type Tty7TerminalEvents } from "../deck/tty7-terminal.js";
 import { writeFileAtomic } from "../domain/atomic.js";
 import { connectLan, LanLink, lanHello, parseLanOffer, TUNNEL_LAN_CAP, type LanOffer, type LanTiming } from "./lan.js";
 import type { CommandOutcome } from "./ledger.js";
@@ -404,7 +404,7 @@ export interface TunnelTty7Handler {
     pane: number,
     size: TerminalSize,
     events: Tty7TerminalEvents,
-    options?: { maxReplayBytes?: number },
+    options?: TerminalOpenOptions,
   ): TerminalConnection;
 }
 
@@ -1053,7 +1053,7 @@ export class TunnelHost {
           reject("请先发送终端连接参数");
           return;
         }
-        const request = JSON.parse(decoded.text) as { type?: unknown; pane?: unknown; size?: unknown; maxReplayBytes?: unknown };
+        const request = JSON.parse(decoded.text) as { type?: unknown; pane?: unknown; size?: unknown; maxReplayBytes?: unknown; reflow?: unknown };
         if (request.type !== "connect" || !Number.isSafeInteger(request.pane) || (request.pane as number) < 0 || !validTerminalSize(request.size)) {
           reject("终端会话或尺寸不正确");
           return;
@@ -1074,6 +1074,7 @@ export class TunnelHost {
             ready: () => sendControl({ type: "ready" }),
             replaySize: (size) => sendControl({ type: "replaySize", size }),
             replayEnd: () => sendControl({ type: "replayEnd" }),
+            focusable: () => sendControl({ type: "focusable" }),
             live: () => sendControl({ type: "live" }),
             output(bytes) {
               if (terminal.closed || session.closed || bytes.length === 0) return;
@@ -1103,7 +1104,7 @@ export class TunnelHost {
               sendFrame({ k: "ws-close", id, code: 1000, reason: "Terminal stream closed" });
             },
           },
-          maxReplayBytes === undefined ? undefined : { maxReplayBytes },
+          { maxReplayBytes, reflow: request.reflow === true },
         );
         return;
       }
@@ -1112,9 +1113,11 @@ export class TunnelHost {
         terminal.connection.input(decoded.bytes);
         return;
       }
-      const request = JSON.parse(decoded.text) as { type?: unknown; size?: unknown };
+      const request = JSON.parse(decoded.text) as { type?: unknown; size?: unknown; active?: unknown };
       if (request.type === "resize" && validTerminalSize(request.size)) {
         terminal.connection.resize(request.size);
+      } else if (request.type === "focus" && typeof request.active === "boolean") {
+        terminal.connection.focus?.(request.active);
       } else if (request.type === "pause") {
         terminal.peerPaused = true;
         terminal.connection.pause();

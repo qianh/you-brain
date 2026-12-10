@@ -45,8 +45,11 @@ pub enum LinkEvent {
     Output(Vec<u8>),
     /// tty7 那边的尺寸（cols, rows）。
     Size(u16, u16),
-    /// 尺寸租约归谁：true 是 U-Brain（或没人占）。
-    Lease(bool),
+    /// 接下来的回放是按这个尺寸生成的。
+    ReplaySize(u16, u16),
+    ReplayEnd,
+    /// 后台认得「这一端正在被使用」的消息（旧版后台收到会断开终端，所以要先等它说）。
+    Focusable,
     Warning(String),
     Exit,
     Error(String),
@@ -60,10 +63,13 @@ pub enum LinkCmd {
     Resize(Size),
     /// 已经处理（解析进终端状态）的字节数，daemon 据此解除背压。
     Ack(usize),
+    /// 这一端开始或停止被使用。
+    Focus(bool),
 }
 
 pub fn connect_frame(target: &Target, size: Size) -> String {
-    let mut frame = json!({ "type": "connect", "token": target.token, "pane": target.pane, "size": size.to_json() });
+    // reflow：这端会按自己的宽度重排，上报的尺寸只是窗口大小，会话归几列由后台按最宽的一端定。
+    let mut frame = json!({ "type": "connect", "token": target.token, "pane": target.pane, "size": size.to_json(), "reflow": true });
     if let Some(device) = &target.device_id {
         frame["deviceId"] = Value::from(device.as_str());
     }
@@ -73,18 +79,18 @@ pub fn connect_frame(target: &Target, size: Size) -> String {
 pub fn control_event(text: &str) -> Option<LinkEvent> {
     let value: Value = serde_json::from_str(text).ok()?;
     let message = || value.get("message").and_then(Value::as_str).map(str::to_string);
+    let dims = || {
+        let size = value.get("size")?;
+        let dim = |key: &str| size.get(key).and_then(Value::as_u64).and_then(|v| u16::try_from(v).ok());
+        Some((dim("cols")?, dim("rows")?))
+    };
     Some(match value.get("type")?.as_str()? {
         "ready" => LinkEvent::Ready,
         "live" => LinkEvent::Live,
-        "size" => {
-            let size = value.get("size")?;
-            let dim = |key: &str| size.get(key).and_then(Value::as_u64).and_then(|v| u16::try_from(v).ok());
-            LinkEvent::Size(dim("cols")?, dim("rows")?)
-        }
-        "lease" => {
-            let by = value.get("by");
-            LinkEvent::Lease(matches!(by, None | Some(Value::Null)) || by.and_then(Value::as_str) == Some("U-Brain"))
-        }
+        "size" => dims().map(|(cols, rows)| LinkEvent::Size(cols, rows))?,
+        "replaySize" => dims().map(|(cols, rows)| LinkEvent::ReplaySize(cols, rows))?,
+        "replayEnd" => LinkEvent::ReplayEnd,
+        "focusable" => LinkEvent::Focusable,
         "warning" => LinkEvent::Warning(message()?),
         "exit" => LinkEvent::Exit,
         "error" => LinkEvent::Error(message()?),
@@ -208,6 +214,7 @@ async fn run(
                     }
                     LinkCmd::Resize(size) => Message::text(json!({ "type": "resize", "size": size.to_json() }).to_string()),
                     LinkCmd::Ack(bytes) => Message::text(json!({ "type": "ack", "bytes": bytes }).to_string()),
+                    LinkCmd::Focus(active) => Message::text(json!({ "type": "focus", "active": active }).to_string()),
                 };
                 sink.send(message).await?;
             }
@@ -223,9 +230,11 @@ mod tests {
     fn parses_control_messages() {
         assert_eq!(control_event(r#"{"type":"live"}"#), Some(LinkEvent::Live));
         assert_eq!(control_event(r#"{"type":"size","size":{"cols":80,"rows":24}}"#), Some(LinkEvent::Size(80, 24)));
-        assert_eq!(control_event(r#"{"type":"lease","by":"tty7"}"#), Some(LinkEvent::Lease(false)));
-        assert_eq!(control_event(r#"{"type":"lease","by":"U-Brain"}"#), Some(LinkEvent::Lease(true)));
-        assert_eq!(control_event(r#"{"type":"lease","by":null}"#), Some(LinkEvent::Lease(true)));
+        assert_eq!(control_event(r#"{"type":"replaySize","size":{"cols":200,"rows":50}}"#), Some(LinkEvent::ReplaySize(200, 50)));
+        assert_eq!(control_event(r#"{"type":"replayEnd"}"#), Some(LinkEvent::ReplayEnd));
+        assert_eq!(control_event(r#"{"type":"focusable"}"#), Some(LinkEvent::Focusable));
+        // 谁在控制尺寸跟重排的客户端无关。
+        assert_eq!(control_event(r#"{"type":"lease","by":"tty7"}"#), None);
         assert_eq!(control_event(r#"{"type":"error","message":"x"}"#), Some(LinkEvent::Error("x".into())));
         assert_eq!(control_event(r#"{"type":"exit","code":0}"#), Some(LinkEvent::Exit));
         assert_eq!(control_event(r#"{"type":"unknown"}"#), None);
@@ -239,6 +248,7 @@ mod tests {
         let frame: Value = serde_json::from_str(&connect_frame(&target, size)).unwrap();
         assert_eq!((frame["type"].as_str(), frame["pane"].as_u64(), frame["size"]["cell_h"].as_u64()), (Some("connect"), Some(3), Some(14)));
         assert!(frame.get("deviceId").is_none());
+        assert_eq!(frame["reflow"], true);
         target.device_id = Some("mac-b".into());
         let frame: Value = serde_json::from_str(&connect_frame(&target, size)).unwrap();
         assert_eq!(frame["deviceId"], "mac-b");

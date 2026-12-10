@@ -138,7 +138,6 @@ enum PageMessage {
 pub enum EditCommand {
     Undo,
     Redo,
-    Minimize,
 }
 
 /// 顶栏快捷键（网页 `lib/shortcuts.ts` 的 ⌘K、⌘1–3、⌘,、⌘R）。
@@ -204,6 +203,8 @@ pub struct Shell {
     dev_terminal: Option<Entity<TerminalView>>,
     /// 原生指挥台：连上 daemon 后建好，路由在 `/deck` 时显示；主网页只承载别的页面，用到时才建。
     deck: Option<Entity<Deck>>,
+    /// 终端、远程桌面的独立窗口。
+    windows: crate::deck::windows::Windows,
     /// 原生 TODO 页：和原生指挥台同时建好，路由在 `/todos` 且设置里选了原生时显示。
     todos: Option<Entity<Todos>>,
     todos_native: bool,
@@ -331,6 +332,7 @@ impl Shell {
             quitting: false,
             dev_terminal: None,
             deck: None,
+            windows: Default::default(),
             todos: None,
             todos_native: dev_todos(),
             settings: None,
@@ -853,6 +855,7 @@ impl Shell {
         if let Some(deck) = &self.deck {
             deck.update(cx, |deck, cx| deck.set_language(language, cx));
         }
+        self.windows.set_language(language, cx);
         if let Some(todos) = &self.todos {
             todos.update(cx, |todos, cx| todos.set_language(language, cx));
         }
@@ -948,11 +951,14 @@ impl Shell {
         let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
         let (language, palette) = (self.language, self.palette());
         let origin = dev_web_origin().unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
+        // daemon 换了端口时指挥台要重建，开着的终端、远程桌面窗口连的是旧地址。
+        self.windows.close_all(cx);
         let deck = cx.new(|cx| Deck::new(endpoint, origin, language, palette, window, cx));
-        // 整屏终端开合要重画外壳（藏不藏顶栏）。
         cx.observe(&deck, |_, _, cx| cx.notify()).detach();
-        // 指挥台换了设备：TODO 分段上的设备名跟着变，网页 TODO 也换过去。
-        cx.subscribe(&deck, |this, _, event: &DeckEvent, cx| match event {
+        // 指挥台换了设备时 TODO 分段上的设备名跟着变，网页 TODO 也换过去；终端和远程桌面开独立窗口。
+        cx.subscribe(&deck, |this, deck, event: &DeckEvent, cx| match event {
+            DeckEvent::OpenTerminal { device, pane } => this.windows.open_terminal(&deck, device.clone(), *pane, cx),
+            DeckEvent::OpenRemote { device, name } => this.windows.open_remote(&deck, device, name, cx),
             DeckEvent::Device { id, name } => {
                 this.device = name.clone();
                 this.run_script(&page_event("you-brain:select-device", &serde_json::json!(id)), cx);
@@ -1135,7 +1141,6 @@ impl Shell {
         let script = match command {
             EditCommand::Undo => r#"document.execCommand("undo")"#,
             EditCommand::Redo => r#"document.execCommand("redo")"#,
-            EditCommand::Minimize => return,
         };
         self.run_script(script, cx);
     }
@@ -1381,6 +1386,7 @@ impl Shell {
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
         let choice = theme_value(self.theme_choice);
+        self.windows.set_palette(colors, cx);
         if let Some(deck) = &self.deck {
             deck.update(cx, |deck, cx| {
                 deck.set_palette(colors, cx);
@@ -1639,7 +1645,6 @@ impl Render for Shell {
         } else {
             content
         };
-        let screen = deck.is_some_and(|deck| deck.read(cx).screen_shown());
         let message =
             self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && status.is_none() && search.is_none() && settings.is_none() { self.link_text() } else { None });
         if let Some(message) = message {
@@ -1680,7 +1685,8 @@ impl Render for Shell {
             .bg(rgba(palette.bg))
             .text_color(rgba(palette.text))
             .relative()
-            .when(!screen, |root| root.child(bar).children(float))
+            .child(bar)
+            .children(float)
             .child(content)
             .when(self.palette_open, |root| {
                 // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。

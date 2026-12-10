@@ -4627,7 +4627,7 @@ export class YouBrainDaemon {
             tty7PasteImage: async (data, contentType) => ({
               path: await deck.tty7.saveImagePaste(data, contentType),
             }),
-            tty7Terminal: (pane, size, events) => deck.tty7.openTerminal(pane, size, events),
+            tty7Terminal: (pane, size, events, _deviceId, options) => deck.tty7.openTerminal(pane, size, events, options),
           };
         }),
       },
@@ -4803,7 +4803,7 @@ export class YouBrainDaemon {
         deck.dismissNotice(body);
         return { ok: true };
       },
-      tty7Terminal: (pane, size, events, deviceId) => deck.tty7Terminal(pane, size, events, deviceId),
+      tty7Terminal: (pane, size, events, deviceId, options) => deck.tty7Terminal(pane, size, events, deviceId, options),
       tty7Screen: (pane, lines, deviceId) => deck.tty7Screen(pane, lines, deviceId),
       tty7Send: async (body, deviceId) => {
         await deck.tty7Send(body, deviceId);

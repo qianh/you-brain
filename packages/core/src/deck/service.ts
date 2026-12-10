@@ -24,7 +24,7 @@ import { T3AssetCache } from "./t3/asset-cache.js";
 import { startT3Proxy, type T3Proxy } from "./t3/proxy.js";
 import { TelegramBridge, createLlmRouteJudge, type TelegramDispatchPort, type TelegramFetch } from "./telegram/index.js";
 import { Tty7, type Tty7ScreenView, type Tty7SendInput, type Tty7SessionsView, type Tty7StartInput, type Tty7StartResult } from "./tty7.js";
-import type { TerminalConnection, TerminalSize, Tty7TerminalEvents } from "./tty7-terminal.js";
+import type { TerminalConnection, TerminalSize, TerminalOpenOptions, Tty7TerminalEvents } from "./tty7-terminal.js";
 import { openRemoteTty7Terminal, remoteTty7Json, remoteTty7PasteImage } from "./tty7-tunnel.js";
 import {
   GUI_APPS,
@@ -432,9 +432,9 @@ export class DeckService {
     size: TerminalSize,
     events: Tty7TerminalEvents,
     deviceId?: string,
-    options?: { maxReplayBytes?: number },
+    options?: TerminalOpenOptions,
   ): TerminalConnection {
-    if (deviceId) return openRemoteTty7Terminal(this.#deviceTunnel(deviceId), pane, size, events);
+    if (deviceId) return openRemoteTty7Terminal(this.#deviceTunnel(deviceId), pane, size, events, options);
     return this.tty7.openTerminal(pane, size, events, options);
   }
 

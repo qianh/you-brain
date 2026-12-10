@@ -5,7 +5,7 @@
 use gpui_kit::Window;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSFont, NSScreen, NSStatusItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
+use objc2_app_kit::{NSEvent, NSFont, NSScreen, NSStatusItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use you_brain_desktop_core::geometry::{PxPoint, PxRect};
 
@@ -49,6 +49,14 @@ pub fn make_borderless(window: &Window) {
         }
     }
     ns.setHasShadow(false);
+}
+
+/// 现在在最前面的应用是不是 `bundle_id`。
+pub fn is_frontmost_app(bundle_id: &str) -> bool {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| id.to_string() == bundle_id)
 }
 
 /// 主屏高度：AppKit 的屏幕坐标以主屏左下角为原点、y 向上；这里统一换成左上角原点、y 向下。

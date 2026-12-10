@@ -1,5 +1,5 @@
-//! 整屏终端（对应 `apps/web/src/pages/deck-terminal-screen.tsx`）：盖住整个窗口，顶部一行是返回、
-//! 本次打开过的会话标签、全部会话下拉和字号；关标签和返回都只改显示，不会结束 tty7 里的会话。
+//! 终端窗口的画面（对应 `apps/web/src/pages/deck-terminal-screen.tsx`）：顶部一行是本次打开过的
+//! 会话标签、全部会话下拉和字号；关标签和关窗口都只改显示，不会结束 tty7 里的会话。
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -29,7 +29,7 @@ impl Deck {
             .size_full()
             .flex()
             .flex_col()
-            // 整屏终端只拦这几个键（网页 `terminalShortcut`）：⌘⇧D 返回，Ctrl+Tab / Ctrl+Shift+Tab 切标签；
+            // 只拦这几个键：⌘W 或 ⌘⇧D 关窗口，Ctrl+Tab / Ctrl+Shift+Tab 切标签；
             // 字号键由终端自己处理。其余按键原样交给终端。
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
@@ -45,8 +45,8 @@ impl Deck {
                     this.sync_terminals(window, cx);
                     cx.stop_propagation();
                     cx.notify();
-                } else if key == "d" && m.platform && m.shift && !m.control {
-                    this.hide_screen(window, cx);
+                } else if m.platform && !m.control && ((key == "w" && !m.shift) || (key == "d" && m.shift)) {
+                    window.remove_window();
                     cx.stop_propagation();
                 } else if super::is_reference_shortcut(event) {
                     // ⌘⇧2：引用写进当前终端（远端设备的会话不支持，和网页一样）。
@@ -62,25 +62,6 @@ impl Deck {
 
     fn screen_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let texts = self.texts();
-        let back = div()
-            .id("term-back")
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .h(px(26.0))
-            .pl(px(4.0))
-            .pr(px(8.0))
-            .rounded(px(8.0))
-            .text_size(px(12.0))
-            .cursor_pointer()
-            .hover(|button| button.bg(color(fg(10))))
-            .child(ui::icon("chevron-left", 16.0, TERM_FG))
-            .child(texts.back)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()))
-            .on_click(cx.listener(|this, _, window, cx| this.hide_screen(window, cx)));
-
         let mut tabs = div().id("term-tabs").flex_shrink(1.0).min_w_0().h(px(32.0)).flex().flex_row().items_stretch().gap(px(2.0)).overflow_x_scroll();
         for pane in self.tabs.open.clone() {
             tabs = tabs.child(self.screen_tab(pane, cx));
@@ -182,7 +163,6 @@ impl Deck {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, _| this.drag.press(event, window)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.release()))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| this.drag.moved(event, window)))
-            .child(back)
             .child(tabs)
             .child(trigger)
             .child(div().flex_1())
@@ -268,6 +248,10 @@ impl Deck {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()))
             // 双击标签改名（网页 `InlineRename`）。
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // 点 × 时标签自己也会收到这次点击（里层拦不住），已经关掉的标签别再打开。
+                if !this.tabs.open.contains(&pane) {
+                    return;
+                }
                 if event.click_count() >= 2 {
                     this.start_rename(pane, true, window, cx);
                 } else {

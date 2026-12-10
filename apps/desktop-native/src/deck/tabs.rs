@@ -1,5 +1,5 @@
 //! 整屏终端的标签（对应 `apps/web/src/pages/deck-terminal-tabs.ts`）：
-//! `open` 是本次运行里打开过的会话，`active` 是当前显示的那个；`active` 为空表示整屏终端被「返回」收起，标签还在。
+//! `open` 是终端窗口里打开的会话，`active` 是当前显示的那个；`active` 为空表示一个标签都没有。
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tabs {
@@ -23,11 +23,6 @@ impl Tabs {
         if self.active == Some(pane) {
             self.active = self.open.get(index).or_else(|| index.checked_sub(1).and_then(|left| self.open.get(left))).copied();
         }
-    }
-
-    /// 「返回」：收起整屏终端，标签保留。
-    pub fn hide(&mut self) {
-        self.active = None;
     }
 
     /// 去掉已经不存在的会话。
@@ -97,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    fn prunes_hides_and_cycles() {
+    fn prunes_and_cycles() {
         let mut state = tabs(&[1, 2, 3], Some(2));
         state.prune(&[1, 3]);
         assert_eq!(state, tabs(&[1, 3], Some(3)));
@@ -105,9 +100,6 @@ mod tests {
         assert_eq!(state.active, Some(1));
         state.cycle(false);
         assert_eq!(state.active, Some(3));
-        state.hide();
-        state.cycle(true);
-        assert_eq!(state, tabs(&[1, 3], None));
     }
 
     #[test]

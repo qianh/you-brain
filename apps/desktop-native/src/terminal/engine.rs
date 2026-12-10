@@ -13,10 +13,11 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler, Timeout as _};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, StdSyncHandler, Timeout as _};
 
 use super::colors;
 use super::marks;
+use super::reflow;
 use super::shell::{Mark, Scanner};
 
 #[derive(Clone, Default)]
@@ -202,6 +203,53 @@ impl Engine {
         self.term.resize(GridSize { cols: cols.max(2), rows: rows.max(1) });
     }
 
+    /// 会话比 `cols`×`rows` 的窗口大时，按窗口重排后的画面（`offset` 是从底部往上翻的行数）。
+    pub fn reflow(&self, cols: usize, rows: usize, offset: usize) -> reflow::Frame {
+        reflow::frame(&self.reflow_content(cols, rows), rows, offset, |line| self.source_row(line))
+    }
+
+    /// 重排画面里，要让第 `line` 行出现在最上面得往上翻几行。
+    pub fn reflow_offset_showing(&self, cols: usize, rows: usize, line: i32) -> usize {
+        reflow::offset_showing(&self.reflow_content(cols, rows), rows, line, |line| self.source_row(line))
+    }
+
+    fn reflow_content(&self, cols: usize, rows: usize) -> reflow::Content {
+        let cursor = self.term.grid().cursor.point;
+        let mut bottom = self.term.bottommost_line().0;
+        // 会话比窗口高时，光标下面的空行不占位置。
+        if self.term.screen_lines() > rows {
+            while bottom > cursor.line.0 && self.source_row(bottom).len == 0 {
+                bottom -= 1;
+            }
+        }
+        reflow::Content { top: self.term.topmost_line().0, bottom, width: cols, cursor: Some((cursor.line.0, cursor.column.0)) }
+    }
+
+    fn source_row(&self, line: i32) -> reflow::SourceRow {
+        let columns = self.term.columns();
+        let row = &self.term.grid()[Line(line)];
+        let mut cells = Vec::with_capacity(columns);
+        let mut len = 0;
+        for column in 0..columns {
+            let cell = &row[Column(column)];
+            // 宽字符放不下时留在行尾的占位格，接行时不算内容。
+            if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                break;
+            }
+            let c = match cell.c {
+                _ if cell.flags.contains(Flags::WIDE_CHAR_SPACER) => '\0',
+                '\0' | '\t' => ' ',
+                other => other,
+            };
+            cells.push(c);
+            // 行尾空白不算内容；带底色的空白（高亮条）要留着。
+            if c != ' ' || cell.flags.contains(Flags::INVERSE) || cell.bg != Color::Named(NamedColor::Background) {
+                len = column + 1;
+            }
+        }
+        reflow::SourceRow { cells, len, wrapped: row[Column(columns - 1)].flags.contains(Flags::WRAPLINE) }
+    }
+
     /// 同步输出（DEC 2026）还没结束。
     pub fn sync_pending(&mut self) -> bool {
         self.parser.sync_timeout().pending_timeout()
@@ -342,6 +390,43 @@ mod tests {
         assert_eq!(pick(8), "~/a-b/src/main.rs");
         assert_eq!(pick(25), "(x [y] z)");
         assert_eq!(pick(28), "[y]");
+    }
+
+    /// 重排画面上每一行的文字。
+    fn shown(engine: &Engine, frame: &reflow::Frame) -> Vec<String> {
+        frame
+            .rows
+            .iter()
+            .map(|line| {
+                let mut out = String::new();
+                for segment in &line.segments {
+                    while out.chars().count() < segment.display {
+                        out.push(' ');
+                    }
+                    for column in segment.start..segment.end {
+                        let cell = &engine.term.grid()[Line(segment.row)][Column(column)];
+                        if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                            out.push(cell.c);
+                        }
+                    }
+                }
+                out.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wide_session_reflows_into_a_narrow_window() {
+        let mut engine = Engine::new(100, 30);
+        engine.advance(format!("{}\r\n", "─".repeat(100)).as_bytes());
+        engine.advance(b"the quick brown fox jumps over the lazy dog\r\n> ");
+        let frame = engine.reflow(20, 10, 0);
+        assert_eq!(shown(&engine, &frame), ["─".repeat(20).as_str(), "the quick brown fox", "jumps over the lazy", "dog", ">"]);
+        assert_eq!(frame.locate(2, 2), Some((4, 2)));
+        // 窗口只有两行高时停在最底下，往上翻能看到前面的。
+        assert_eq!(shown(&engine, &engine.reflow(20, 2, 0)), ["dog", ">"]);
+        let offset = engine.reflow_offset_showing(20, 2, 0);
+        assert_eq!(shown(&engine, &engine.reflow(20, 2, offset))[0], "─".repeat(20));
     }
 
     #[test]

@@ -391,7 +391,6 @@ impl Deck {
             }
             PartMessage::T3 { tab, message } => self.handle_t3_message(tab, message, window, cx),
             PartMessage::Dsh { uri, message } => self.handle_dsh_message(&uri, message, window, cx),
-            PartMessage::RdBack(_) => {}
         }
     }
 

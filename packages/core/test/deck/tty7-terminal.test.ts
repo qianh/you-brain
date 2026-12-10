@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import {
-  compactTerminalReplay, openTty7Terminal, terminalFrame, TerminalFrames, tty7SocketPath,
+  compactTerminalReplay, LEASE_ELSEWHERE, openTty7Terminal, terminalFrame, TerminalFrames, tty7SocketPath,
   type TerminalSize, type Tty7TerminalEvents,
 } from "../../src/deck/tty7-terminal.js";
 
@@ -25,7 +25,10 @@ async function fixture(run: (h: {
   sizes: TerminalSize[];
   openings: number[];
   released: () => boolean;
-}) => Promise<void>, features = ["size-lease"]) {
+  /** 收到过几次「把尺寸还回去」。 */
+  releases: () => number;
+  push: (frame: Buffer) => void;
+}) => Promise<void>, features = ["size-lease"], history?: Buffer[]) {
   const directory = mkdtempSync(join(tmpdir(), "yb-tty-"));
   const path = join(directory, "test.sock");
   const sockets = new Set<Socket>();
@@ -34,6 +37,7 @@ async function fixture(run: (h: {
   const openings: number[] = [];
   let observed: Socket | undefined;
   let released = false;
+  let releases = 0;
   const server = createServer((socket) => {
     sockets.add(socket);
     let first = true;
@@ -45,14 +49,22 @@ async function fixture(run: (h: {
         socket.end(json(40, { protocol: 6, features }));
       } else if (kind === 54) {
         observed = socket;
+        if (history) {
+          socket.write(Buffer.concat(history));
+          return;
+        }
         socket.write(json(9, SIZE));
         const replay = terminalFrame(2, Buffer.from("\x1b[?1049h\x1b[32m原终端\x1b[0m"));
         // 刻意拆开 header 与 UTF-8 内容。
         for (let n = 0; n < replay.length; n += 3) socket.write(replay.subarray(n, n + 3));
       } else if (kind === 57) {
         const request = JSON.parse(payload.toString());
-        sizes.push(request.take.size);
-        socket.write(json(9, request.take.size));
+        if (request === "release") {
+          releases += 1;
+        } else {
+          sizes.push(request.take.size);
+          socket.write(json(9, request.take.size));
+        }
       } else if (kind === 55) {
         const [pane, bytes] = JSON.parse(payload.toString());
         const raw = Buffer.from(bytes);
@@ -67,7 +79,7 @@ async function fixture(run: (h: {
     });
   });
   await new Promise<void>((resolve) => server.listen(path, resolve));
-  try { await run({ path, inputs, sizes, openings, released: () => released }); }
+  try { await run({ path, inputs, sizes, openings, released: () => released, releases: () => releases, push: (frame) => { observed?.write(frame); } }); }
   finally {
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -147,6 +159,94 @@ describe("tty7 real terminal transport", () => {
     });
   });
 
+  it("reports a lease taken by another client as not ours", async () => {
+    await fixture(async (h) => {
+      const holders: Array<string | null> = [];
+      const connection = openTty7Terminal({ pane: 6, size: SIZE, socketPath: h.path,
+        events: events({ lease(by) { holders.push(by); } }),
+      });
+      try {
+        await until(() => h.sizes.length > 0);
+        // tty7：拿到尺寸控制权时发自己的名字，被别的客户端抢走时给原持有者发 null。
+        h.push(json(63, "U-Brain"));
+        h.push(json(63, null));
+        await until(() => holders.length === 2);
+        expect(holders).toEqual(["U-Brain", LEASE_ELSEWHERE]);
+      } finally { connection.close(); }
+      await until(h.released);
+    });
+  });
+
+  it("gives a session's size to the widest client that reflows, and passes it on when that one leaves", async () => {
+    await fixture(async (h) => {
+      const holders: Array<string | null> = [];
+      const open = (cols: number) => openTty7Terminal({ pane: 40, size: { ...SIZE, cols }, socketPath: h.path, reflow: true,
+        events: events({ lease(by) { holders.push(by); } }),
+      });
+      const taken = () => h.sizes.map((size) => size.cols);
+      const phone = open(45);
+      await until(() => h.sizes.length === 1);
+      const monitor = open(200);
+      await until(() => h.sizes.length === 2);
+      // 手机不是最宽的：它改大小、打开键盘都不动会话尺寸。
+      phone.resize({ ...SIZE, cols: 50 });
+      monitor.resize({ ...SIZE, cols: 180 });
+      await until(() => h.sizes.length === 3);
+      const laptop = open(120);
+      await Bun.sleep(60);
+      expect(taken()).toEqual([45, 200, 180]);
+      monitor.close();
+      await until(() => h.sizes.length === 4);
+      expect(taken().at(-1)).toBe(120);
+      // 能重排的客户端不需要知道谁在控制尺寸。
+      h.push(json(63, null));
+      await Bun.sleep(30);
+      expect(holders).toEqual([]);
+      laptop.close();
+      await until(() => h.sizes.length === 5);
+      expect(taken().at(-1)).toBe(50);
+      phone.close();
+    });
+  });
+
+  it("leaves the size to tty7's own window while it shows the session, since that window cannot reflow", async () => {
+    await fixture(async (h) => {
+      let desk = true;
+      const open = (cols: number) => openTty7Terminal({ pane: 41, size: { ...SIZE, cols }, socketPath: h.path, reflow: true,
+        events: events(), deskHolds: async () => desk, deskCheckMs: 10,
+      });
+      const phone = open(45);
+      const monitor = open(200);
+      await Bun.sleep(60);
+      monitor.resize({ ...SIZE, cols: 220 });
+      await Bun.sleep(40);
+      expect(h.sizes).toEqual([]);
+      // tty7 窗口关掉：最宽的一端接手。
+      desk = false;
+      await until(() => h.sizes.length === 1);
+      expect(h.sizes[0]!.cols).toBe(220);
+      expect(h.releases()).toBe(0);
+      // 窗口又打开：把尺寸还给它。
+      desk = true;
+      await until(() => h.releases() === 1);
+      expect(h.sizes).toHaveLength(1);
+      // 窗口开着，但人在用大屏这一端：按它铺满，改大小也跟着；离开去用 tty7 就还回去。
+      monitor.focus!(true);
+      await until(() => h.sizes.length === 2);
+      monitor.resize({ ...SIZE, cols: 230 });
+      await until(() => h.sizes.length === 3);
+      expect(h.sizes.map((size) => size.cols)).toEqual([220, 220, 230]);
+      monitor.focus!(false);
+      await until(() => h.releases() === 2);
+      // 在 tty7 里点过「Take Back」后回来，再用到这一端要能重新拿到。
+      monitor.focus!(true);
+      monitor.focus!(true);
+      await until(() => h.sizes.length === 5);
+      phone.close();
+      monitor.close();
+    });
+  });
+
   it("coalesces stale Observe size frames while reporting original replaySize before LeaseTake", async () => {
     await fixture(async (h) => {
       const fullScreen: TerminalSize = { cols: 320, rows: 78, cell_w: 9, cell_h: 18 };
@@ -172,6 +272,25 @@ describe("tty7 real terminal transport", () => {
       }
       await until(h.released);
     });
+  });
+
+  it("reports the widest size the replayed history was produced at", async () => {
+    const at = (cols: number) => json(9, { ...SIZE, cols });
+    const text = (value: string) => terminalFrame(2, Buffer.from(value));
+    await fixture(async (h) => {
+      const replaySizes: number[] = [];
+      let ended = false;
+      const connection = openTty7Terminal({ pane: 9, size: { ...SIZE, cols: 300 }, socketPath: h.path, reflow: true,
+        events: events({ replaySize(size) { replaySizes.push(size.cols); }, replayEnd() { ended = true; } }),
+      });
+      try {
+        await until(() => ended);
+        // 历史分三段产生；按窄的解析宽内容会折乱，按最宽的解析窄内容没事。之后改尺寸用的 300 不算。
+        expect(replaySizes).toEqual([200]);
+      } finally {
+        connection.close();
+      }
+    }, ["size-lease"], [at(120), text("a"), at(200), text("b"), at(80), text("c")]);
   });
 
   it("compacts multi-MB alternate-screen TUI replays while keeping DEC modes and final screen", () => {

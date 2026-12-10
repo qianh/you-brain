@@ -8,6 +8,7 @@ pub mod endpoints;
 mod panel;
 mod reference;
 mod screen;
+pub mod windows;
 pub mod sessions;
 mod t3;
 pub mod tabs;
@@ -63,6 +64,10 @@ mod keys {
 pub enum DeckEvent {
     /// 当前设备换了（None 为本机）：外壳更新 TODO 分段上的设备名，并让网页 TODO 跟着换。
     Device { id: Option<String>, name: Option<String> },
+    /// 在独立窗口里打开一个终端会话（`device` 为 None 是本机）。
+    OpenTerminal { device: Option<String>, pane: u32 },
+    /// 在独立窗口里打开一台设备的远程桌面。
+    OpenRemote { device: String, name: String },
 }
 
 /// 一台设备上整屏终端的标签和连接（切到别的设备时收起来，切回来接着用）。
@@ -143,7 +148,7 @@ pub struct Texts {
     pub other: &'static str,
     pub loading: &'static str,
     pub unavailable: &'static str,
-    pub back: &'static str,
+    pub terminal: &'static str,
     pub reference: &'static str,
     pub reference_title: &'static str,
     pub t3_settings: &'static str,
@@ -164,7 +169,7 @@ pub fn texts(language: Language) -> &'static Texts {
         other: "其他",
         loading: "正在加载终端会话…",
         unavailable: "tty7 不可用：",
-        back: "返回",
+        terminal: "终端",
         reference: "@ 引用",
         reference_title: "引用 U-Brain 会话、话题、知识库或终端快照（⌘⇧2）",
         t3_settings: "连接设置",
@@ -183,7 +188,7 @@ pub fn texts(language: Language) -> &'static Texts {
         other: "Other",
         loading: "Loading terminal sessions…",
         unavailable: "tty7 is unavailable: ",
-        back: "Back",
+        terminal: "Terminal",
         reference: "@ Reference",
         reference_title: "Reference U-Brain sessions, topics, knowledge base, or terminal snapshots (⌘⇧2)",
         t3_settings: "Connection settings",
@@ -263,9 +268,9 @@ pub struct Deck {
     theme_choice: String,
     /// `;;` 引用选择器。
     picker: Option<reference::Picker>,
-    /// 打开了远程桌面的设备。
-    rd_open: Vec<String>,
-    /// 嵌入的网页：`muse`、`rd:<设备>`。
+    /// 这个实例是独立的终端窗口（只画终端，固定在打开它时的设备上），不是主窗口里的指挥台。
+    terminal_window: bool,
+    /// 嵌入的网页：`muse`。
     parts: HashMap<String, Entity<WebView>>,
     part_sender: UnboundedSender<t3::PartMessage>,
     settings: Option<t3::Settings>,
@@ -350,7 +355,7 @@ impl Deck {
             pending_thread: None,
             theme_choice: "system".to_string(),
             picker: None,
-            rd_open: Vec::new(),
+            terminal_window: false,
             parts: HashMap::new(),
             part_sender,
             settings: None,
@@ -396,7 +401,7 @@ impl Deck {
         cx.notify();
     }
 
-    /// 整屏终端显示时，外壳不画自己的顶栏，让终端盖住整个窗口。
+    /// 终端画面在显示（只有独立终端窗口会）。
     pub fn screen_shown(&self) -> bool {
         self.visible && self.tabs.active.is_some()
     }
@@ -417,8 +422,12 @@ impl Deck {
         cx.notify();
     }
 
-    /// 打开某个会话的整屏终端（深链、提醒点进来时用）。
+    /// 打开某个会话的终端：主窗口里的指挥台请外壳开独立窗口，终端窗口里则加一个标签。
     pub fn open_pane(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_window {
+            cx.emit(DeckEvent::OpenTerminal { device: self.session_device().map(str::to_string), pane });
+            return;
+        }
         self.tabs.open(pane);
         tabs::touch_recent(&mut self.recent, pane, tabs::MOUNTED_MAX);
         self.menu_open = false;
@@ -736,22 +745,15 @@ impl Deck {
 
     fn close_tab(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.close(pane);
-        if self.tabs.active.is_none() {
-            self.focus.focus(window, cx);
+        // 最后一个标签关掉就关窗口。
+        if self.terminal_window && self.tabs.active.is_none() {
+            window.remove_window();
+            return;
         }
         self.recent.retain(|item| *item != pane);
         if let Some(active) = self.tabs.active {
             tabs::touch_recent(&mut self.recent, active, tabs::MOUNTED_MAX);
         }
-        self.sync_terminals(window, cx);
-        self.sync_webviews(window, cx);
-        cx.notify();
-    }
-
-    fn hide_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.hide();
-        self.menu_open = false;
-        self.focus.focus(window, cx);
         self.sync_terminals(window, cx);
         self.sync_webviews(window, cx);
         cx.notify();
@@ -798,7 +800,7 @@ impl Deck {
 
     /// 当前页面第一次显示时才加载（和网页一样懒加载）。
     fn ensure_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.visible || !self.prefs_loaded {
+        if !self.visible || !self.prefs_loaded || self.terminal_window {
             return;
         }
         match self.page {
@@ -926,7 +928,7 @@ impl Deck {
         }
     }
 
-    /// 只有正在显示的那个页面的 webview 露出来；整屏终端、别的菜单都要藏起来（原生视图会盖在 GPUI 画面上）。
+    /// 只有正在显示的那个页面的 webview 露出来；别的菜单上要藏起来（原生视图会盖在 GPUI 画面上）。
     /// 弹框开着时网页视图也要藏起来，不然会盖住弹框。
     fn sync_webviews(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.pending_delete.is_some() || self.settings.is_some() || self.device_rename.is_some();
@@ -1133,7 +1135,12 @@ impl Render for Deck {
         .flatten()
         .collect();
         if self.screen_shown() {
-            return self.screen(window, cx).track_focus(&self.focus).children(overlays).into_any_element();
+            return self.screen(window, cx).track_focus(&self.focus).font_family(".SystemUIFont").children(overlays).into_any_element();
+        }
+        if self.terminal_window {
+            // 最后一个标签关掉了，或会话都结束了：这个窗口没东西可显示。
+            window.defer(cx, |window, _| window.remove_window());
+            return div().into_any_element();
         }
         let main = div()
             .flex_1()

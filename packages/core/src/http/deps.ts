@@ -4,7 +4,7 @@ import type { QuotaView } from "../quota/types.js";
 import type { EventSink } from "./types.js";
 import type { MeetingImportHttpPort, TaskHttpPort } from "../tasks/types.js";
 import type { UiPrefs, UiPrefsPatch } from "../ui-prefs/store.js";
-import type { TerminalConnection, TerminalSize, Tty7TerminalEvents } from "../deck/tty7-terminal.js";
+import type { TerminalConnection, TerminalSize, TerminalOpenOptions, Tty7TerminalEvents } from "../deck/tty7-terminal.js";
 import type {
   CodingProposalView,
   PortraitCorrectionView,
@@ -274,7 +274,7 @@ export interface DeckHttpPort {
   tty7Send(body: DeckTty7SendBody, deviceId?: string): Promise<{ ok: true }>;
   tty7Start(body: DeckTty7StartBody, deviceId?: string): Promise<DeckTty7StartResponse>;
   tty7PasteImage(data: Uint8Array, contentType: string, deviceId?: string): Promise<DeckTty7PasteImageResponse>;
-  tty7Terminal?(pane: number, size: TerminalSize, events: Tty7TerminalEvents, deviceId?: string): TerminalConnection;
+  tty7Terminal?(pane: number, size: TerminalSize, events: Tty7TerminalEvents, deviceId?: string, options?: TerminalOpenOptions): TerminalConnection;
   /** Muse SDK 会话桥：可选，旧测试替身可不提供。 */
   museOverview?(): Promise<DeckMuseOverviewResponse>;
   museSession?(id?: string): Promise<DeckMuseSessionResponse | null>;

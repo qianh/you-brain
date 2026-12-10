@@ -217,7 +217,6 @@ export function DeckTty7Terminal({
       : null;
     const send = (bytes: Uint8Array): void => {
       if (!connected || socket.readyState !== WebSocket.OPEN) return;
-      reclaimLeaseOnInteract();
       if (socket.bufferedAmount + bytes.length > 1024 * 1024) {
         failed = true;
         setError("终端输入积压，连接已断开；未自动重发");
@@ -407,9 +406,14 @@ export function DeckTty7Terminal({
     const onPointerDown = (): void => {
       reclaimLeaseOnInteract();
     };
+    // 抢回尺寸只看用户操作。发送通道里还有 xterm 对程序查询的自动应答，放在那里会在别的设备接管后自己抢回来。
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) reclaimLeaseOnInteract();
+    };
     const onFocus = (): void => setFocused(true);
     const onBlur = (): void => setFocused(false);
     host.addEventListener("pointerdown", onPointerDown);
+    host.addEventListener("keydown", onKeyDown, true);
     host.addEventListener("focusin", onFocus);
     host.addEventListener("focusout", onBlur);
     const onPaste = (event: ClipboardEvent): void => {
@@ -463,6 +467,7 @@ export function DeckTty7Terminal({
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisible);
       host.removeEventListener("pointerdown", onPointerDown);
+      host.removeEventListener("keydown", onKeyDown, true);
       host.removeEventListener("focusin", onFocus);
       host.removeEventListener("focusout", onBlur);
       host.removeEventListener("keydown", preserveTerminalImeInput, true);

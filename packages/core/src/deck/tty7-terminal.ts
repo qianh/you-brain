@@ -2,6 +2,8 @@ import { createConnection, Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { joinSizeGroup, reclaimSize, type SizeSeat } from "./tty7-size.js";
+
 export interface TerminalSize {
   cols: number;
   rows: number;
@@ -12,8 +14,8 @@ export interface TerminalSize {
 export interface Tty7TerminalEvents {
   ready(): void;
   /**
-   * 历史回放（帧 2）生成时的原始终端尺寸（Observe 阶段第一条尺寸帧，区别于 LeaseTake 后的新尺寸），
-   * 客户端可据此判断回放是否来自不同宽度的设备，从而自适应裁剪/吸收 SIGWINCH 重绘。
+   * 解析历史回放（帧 2）该用的终端尺寸：tty7 的历史按尺寸分段（尺寸帧、内容、尺寸帧、内容……），
+   * 这里给产生过内容的最宽一段。窄内容放进宽终端没事，反过来会折乱。区别于回放之后会话现在的尺寸。
    */
   replaySize?(size: TerminalSize): void;
   /**
@@ -21,6 +23,8 @@ export interface Tty7TerminalEvents {
    * 客户端可据此 0 延迟结束首屏遮罩并停在最底部。
    */
   replayEnd?(): void;
+  /** 这个连接认得 `focus`（客户端收到后才可以发，旧版后台收到不认识的消息会断开终端）。 */
+  focusable?(): void;
   /**
    * 连接时的历史回放（帧 2）已经结束，此后是实时输出（帧 3）。在第一帧实时输出之前触发一次。
    * 回放里有程序当初发出的终端查询（DA、CPR、OSC 颜色等），浏览器要据此不再回答它们。
@@ -35,13 +39,29 @@ export interface Tty7TerminalEvents {
   close(): void;
 }
 
+/** 打开实时终端时客户端可以带的选项。 */
+export interface TerminalOpenOptions {
+  maxReplayBytes?: number | undefined;
+  /** 客户端能按自己的宽度重排内容。 */
+  reflow?: boolean | undefined;
+}
+
 export interface TerminalConnection {
   input(bytes: Uint8Array): void;
   resize(size: TerminalSize): void;
+  /** 这一端开始或停止被使用；只有发过 `focusable` 事件的连接认得。 */
+  focus?(active: boolean): void;
   pause(): void;
   resume(): void;
   close(): void;
 }
+
+/**
+ * tty7 在尺寸控制权被别的客户端抢走时，给原持有者发的是 null。网页、原生壳和安卓端都把 null
+ * 当成"归我控制"，会按自己的宽度画别人宽度的输出，再把尺寸抢回来，两端来回拉锯。换成一个名字，
+ * 它们就会跟着对方的尺寸显示，等用户点击或打字时才抢回。
+ */
+export const LEASE_ELSEWHERE = "另一端";
 
 const MAX_FRAME = 64 * 1024 * 1024;
 const MAX_INPUT = 1024 * 1024;
@@ -276,6 +296,11 @@ export function openTty7Terminal(options: {
   size: TerminalSize;
   events: Tty7TerminalEvents;
   maxReplayBytes?: number | undefined;
+  /** 客户端能按自己的宽度重排：它上报的尺寸只是屏幕大小，会话尺寸归最宽的一端（见 `tty7-size.ts`）。 */
+  reflow?: boolean | undefined;
+  /** tty7 自带的窗口是否开着这个会话；开着时重排客户端不占尺寸。 */
+  deskHolds?: (() => Promise<boolean>) | undefined;
+  deskCheckMs?: number | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   socketPath?: string;
 }): TerminalConnection {
@@ -283,7 +308,10 @@ export function openTty7Terminal(options: {
   if (!validTerminalSize(options.size)) throw new Error("终端尺寸不正确");
   const path = options.socketPath ?? tty7SocketPath(options.env);
   const { events, pane } = options;
+  const sizeKey = `${path}#${pane}`;
+  let seat: SizeSeat | undefined;
   let size = options.size;
+  let inUse = false;
   let closed = false;
   let ready = false;
   let warned = false;
@@ -291,6 +319,7 @@ export function openTty7Terminal(options: {
   let replayDone = false;
   let replayChunks: Buffer[] = [];
   let firstReplaySize: TerminalSize | null = null;
+  let widestReplaySize: TerminalSize | null = null;
   let pendingReplaySize: TerminalSize | null = null;
   let replayTimer: ReturnType<typeof setTimeout> | undefined;
   let writing = false;
@@ -308,11 +337,8 @@ export function openTty7Terminal(options: {
     replayDone = true;
     clearTimeout(replayTimer);
     replayTimer = undefined;
-    if (firstReplaySize !== null) {
-      const originSize = firstReplaySize;
-      firstReplaySize = null;
-      events.replaySize?.(originSize);
-    }
+    const originSize = widestReplaySize ?? firstReplaySize;
+    if (originSize !== null) events.replaySize?.(originSize);
     if (pendingReplaySize !== null) {
       const finalSize = pendingReplaySize;
       pendingReplaySize = null;
@@ -335,18 +361,27 @@ export function openTty7Terminal(options: {
   const close = (): void => {
     if (closed) return;
     closed = true;
+    const left = seat;
+    seat = undefined;
+    left?.leave();
     clearTimeout(handshake);
     clearTimeout(replayTimer);
     replayTimer = undefined;
     replayChunks = [];
-    firstReplaySize = null;
     pendingReplaySize = null;
     queue = [];
     writer?.destroy();
     versionSocket.destroy();
     // 断开 observer 会自动释放 lease；从不向原会话发送 Kill 或退出按键。
     observer.destroy();
+    if (!options.reflow && ready) reclaimSize(sizeKey);
     events.close();
+  };
+  const takeSize = (): void => {
+    if (!closed && ready) observer.write(jsonFrame(57, { take: { size, by: "U-Brain" } }));
+  };
+  const releaseSize = (): void => {
+    if (!closed && ready) observer.write(jsonFrame(57, "release"));
   };
   const fail = (message: string): void => {
     if (closed) return;
@@ -408,9 +443,17 @@ export function openTty7Terminal(options: {
     if (closed) return;
     clearTimeout(handshake);
     observer.write(jsonFrame(54, [pane, size]));
-    observer.write(jsonFrame(57, { take: { size, by: "U-Brain" } }));
     ready = true;
+    if (options.reflow) {
+      seat = joinSizeGroup(
+        sizeKey,
+        { cols: () => size.cols, claim: takeSize, release: releaseSize },
+        options.deskHolds && { holds: options.deskHolds, intervalMs: options.deskCheckMs },
+      );
+      if (inUse) seat.focus(true);
+    } else takeSize();
     events.ready();
+    if (options.reflow) events.focusable?.();
     armReplayFlush();
     flush();
   });
@@ -423,6 +466,7 @@ export function openTty7Terminal(options: {
             events.output(payload);
           } else {
             replayChunks.push(Buffer.from(payload));
+            if (pendingReplaySize !== null && pendingReplaySize.cols > (widestReplaySize?.cols ?? 0)) widestReplaySize = pendingReplaySize;
             armReplayFlush();
           }
         } else if (kind === 3) {
@@ -438,7 +482,7 @@ export function openTty7Terminal(options: {
             if (replayDone) {
               events.size(next);
             } else {
-              // 保留首条 Observe 原始尺寸（回放字节的真实排版宽度），同时聚合最新一条作为 LeaseTake 后的最终尺寸。
+              // 最新一条是回放之后会话现在的尺寸；每段内容的尺寸在收到内容时记下。
               if (firstReplaySize === null) firstReplaySize = next;
               pendingReplaySize = next;
               armReplayFlush();
@@ -447,7 +491,7 @@ export function openTty7Terminal(options: {
         } else if (kind === 63) {
           flushReplay();
           const by: unknown = JSON.parse(payload.toString());
-          if (by === null || typeof by === "string") events.lease(by);
+          if (!options.reflow && (by === null || typeof by === "string")) events.lease(by ?? LEASE_ELSEWHERE);
         } else if (kind === 6) {
           flushReplay();
           const code: unknown = JSON.parse(payload.toString());
@@ -477,7 +521,13 @@ export function openTty7Terminal(options: {
     resize(next) {
       if (closed || !validTerminalSize(next)) return;
       size = next;
-      if (ready) observer.write(jsonFrame(57, { take: { size, by: "U-Brain" } }));
+      if (seat) seat.changed();
+      else takeSize();
+    },
+    focus(active) {
+      if (closed) return;
+      inUse = active;
+      seat?.focus(active);
     },
     pause: () => { observer.pause(); },
     resume: () => { observer.resume(); },

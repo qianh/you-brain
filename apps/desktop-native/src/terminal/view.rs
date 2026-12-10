@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::grid::{Dimensions as _, Indexed, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
@@ -34,6 +34,7 @@ use super::latency::{self, Probe};
 use super::link::{self, Link, LinkCmd, LinkEvent, Size, Target};
 use super::links;
 use super::marks;
+use super::reflow;
 use super::tty7::{self, Notify, Prefs};
 use crate::topbar::Language;
 
@@ -41,14 +42,15 @@ use crate::topbar::Language;
 const REPLAY_QUIET: Duration = Duration::from_millis(150);
 /// 历史再长也最多藏这么久，之后边放边显示。
 const REPLAY_MAX: Duration = Duration::from_secs(2);
-/// live 之后隔这么久再核对一次 tty7 的尺寸（对端回显旧尺寸时以本窗口为准）。
-const SIZE_CHECK: Duration = Duration::from_millis(60);
 /// 同步输出（DEC 2026）最多等这么久就先画出来。
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// 光标闪烁半周期（xterm 600ms）。
 const BLINK: Duration = Duration::from_millis(600);
 /// 可视铃声闪多久。
 const BELL_FLASH: Duration = Duration::from_millis(120);
+/// 正在用本窗口时，多久看一次用户是不是切到 tty7 去了。
+const TTY7_CHECK: Duration = Duration::from_millis(500);
+const TTY7_APP: &str = "com.github.tty7";
 /// 终端内边距（网页 `.deck-tty7-xterm .xterm { padding: 4px 6px }`）。
 const PAD_X: f32 = 6.0;
 const PAD_Y: f32 = 4.0;
@@ -80,7 +82,6 @@ struct Texts {
     exited: &'static str,
     reconnect: &'static str,
     pasting: &'static str,
-    lease_lost: &'static str,
     drop_invalid: &'static str,
     remote_files: &'static str,
     backlog: &'static str,
@@ -98,7 +99,6 @@ fn texts(language: Language) -> Texts {
             exited: "终端会话已结束",
             reconnect: "重新连接",
             pasting: "正在保存图片…",
-            lease_lost: "终端尺寸已交回 tty7；关闭后重新打开可使用当前窗口尺寸。",
             drop_invalid: "文件路径含换行或其他控制字符，未粘贴。",
             remote_files: "这个会话在另一台设备上，本机文件只能粘贴图片。",
             backlog: "终端输入积压，连接已断开；未自动重发",
@@ -113,7 +113,6 @@ fn texts(language: Language) -> Texts {
             exited: "Terminal session ended",
             reconnect: "Reconnect",
             pasting: "Saving image…",
-            lease_lost: "The terminal size went back to tty7. Close and reopen to use the current window size.",
             drop_invalid: "A file path contains a line break or another control character. Nothing was pasted.",
             remote_files: "This session runs on another device; only image files can be pasted from here.",
             backlog: "Terminal input backed up, so the connection was closed. Nothing was resent.",
@@ -182,9 +181,20 @@ pub struct TerminalView {
     connected: bool,
     live: bool,
     revealed: bool,
-    has_lease: bool,
-    lease_lost: bool,
+    /// 会话现在的行列（tty7 说的）；终端按它解析。
     server_size: Option<(u16, u16)>,
+    /// 回放按它生成时的尺寸解析中，放完再换成会话现在的尺寸。
+    replay_sized: bool,
+    /// 最近一次告诉后台的本窗口行列。
+    reported: Option<(u16, u16)>,
+    /// 后台认得「正在被使用」的消息。
+    focusable: bool,
+    /// 有值表示已经告诉后台这一端在用；任务盯着用户切到 tty7，到时撤回。
+    in_use: Option<Task<()>>,
+    /// 会话比窗口大时按窗口宽度重排后的画面（上一次画的，鼠标坐标按它换算）；放得下时为 None。
+    reflow: Option<reflow::Frame>,
+    /// 重排画面从底部往上翻了几行。
+    lift: usize,
     failed: bool,
     retryable: bool,
     exited: bool,
@@ -196,7 +206,6 @@ pub struct TerminalView {
     reconnect: Option<Task<()>>,
     quiet: Option<Task<()>>,
     max_reveal: Option<Task<()>>,
-    size_check: Option<Task<()>>,
     sync_flush: Option<Task<()>>,
     cell: Option<Cell>,
     /// 本窗口能放下的行列。
@@ -260,9 +269,13 @@ impl TerminalView {
             connected: false,
             live: false,
             revealed: false,
-            has_lease: true,
-            lease_lost: false,
             server_size: None,
+            replay_sized: false,
+            reported: None,
+            focusable: false,
+            in_use: None,
+            reflow: None,
+            lift: 0,
             failed: false,
             retryable: false,
             exited: false,
@@ -274,7 +287,6 @@ impl TerminalView {
             reconnect: None,
             quiet: None,
             max_reveal: None,
-            size_check: None,
             sync_flush: None,
             cell: None,
             grid: (0, 0),
@@ -329,7 +341,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// 非当前标签时保持连接，只不显示；切回来时收回尺寸租约并聚焦。
+    /// 非当前标签时保持连接，只不显示；切回来时补报窗口尺寸并聚焦。
     #[allow(dead_code)] // 原生指挥台（Task 6）切标签、换字体时用。
     pub fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.active == active {
@@ -337,7 +349,7 @@ impl TerminalView {
         }
         self.active = active;
         if active {
-            self.relayout(true, cx);
+            self.report_size();
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -390,8 +402,12 @@ impl TerminalView {
         self.generation += 1;
         let generation = self.generation;
         let mut link = link::spawn(self.target.clone(), size);
+        self.reported = Some((size.cols, size.rows));
         let mut events = std::mem::replace(&mut link.events, futures::channel::mpsc::unbounded().1);
         self.link = Some(link);
+        // 新连接要重新听后台说认不认得，也要重新报在用。
+        self.focusable = false;
+        self.in_use = None;
         cx.spawn(async move |this, cx| {
             while let Some(first) = events.next().await {
                 let mut batch = vec![first];
@@ -431,9 +447,11 @@ impl TerminalView {
         self.connected = false;
         self.live = false;
         self.revealed = false;
-        self.has_lease = true;
-        self.lease_lost = false;
         self.server_size = None;
+        self.replay_sized = false;
+        self.reported = None;
+        self.reflow = None;
+        self.lift = 0;
         self.failed = false;
         self.retryable = false;
         self.exited = false;
@@ -442,7 +460,6 @@ impl TerminalView {
         self.pasting = false;
         self.quiet = None;
         self.max_reveal = None;
-        self.size_check = None;
         self.menu = None;
         self.completion = None;
         self.ghost = None;
@@ -472,7 +489,7 @@ impl TerminalView {
                     self.connected = true;
                     self.reconnect_attempts = 0;
                     self.status = Status::Ready;
-                    self.relayout(true, cx);
+                    self.report_size();
                     self.arm_quiet(cx);
                     self.max_reveal = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(REPLAY_MAX).await;
@@ -483,38 +500,31 @@ impl TerminalView {
                     eprintln!("u-brain-native: 终端 %{} 回放结束，实时输出", self.target.pane);
                     // 回放和这条消息可能同一批到：先把回放攒下的丢掉，免得当成实时的。
                     self.engine.end_replay();
+                    self.end_replay_size();
                     self.live = true;
                     if let Some(count) = latency::autotype_count().filter(|_| !std::mem::replace(&mut self.autotyped, true)) {
                         self.autotype(count, cx);
                     }
                     if self.revealed {
-                        if self.has_lease {
-                            self.relayout(false, cx);
-                        }
-                        self.engine.term.scroll_display(Scroll::Bottom);
+                        self.report_size();
+                        self.scroll_to_bottom();
                     } else {
                         self.reveal(cx);
                     }
-                    self.schedule_size_check(cx);
+                }
+                LinkEvent::ReplaySize(cols, rows) => {
+                    self.replay_sized = true;
+                    self.engine.resize(cols as usize, rows as usize);
+                }
+                LinkEvent::ReplayEnd => self.end_replay_size(),
+                LinkEvent::Focusable => {
+                    self.focusable = true;
+                    cx.notify();
                 }
                 LinkEvent::Size(cols, rows) => {
                     self.server_size = Some((cols, rows));
-                    if !self.has_lease {
+                    if !self.replay_sized {
                         self.engine.resize(cols as usize, rows as usize);
-                    } else if self.live {
-                        self.schedule_size_check(cx);
-                    }
-                }
-                LinkEvent::Lease(ours) => {
-                    self.has_lease = ours;
-                    self.lease_lost = !ours;
-                    self.size_check = None;
-                    if !ours {
-                        if let Some((cols, rows)) = self.server_size {
-                            self.engine.resize(cols as usize, rows as usize);
-                        }
-                    } else {
-                        self.relayout(false, cx);
                     }
                 }
                 LinkEvent::Warning(message) => self.warning = Some(message),
@@ -598,57 +608,56 @@ impl TerminalView {
         self.revealed = true;
         self.quiet = None;
         self.max_reveal = None;
-        if self.has_lease {
-            self.relayout(false, cx);
-        }
-        self.engine.term.scroll_display(Scroll::Bottom);
+        self.report_size();
+        self.scroll_to_bottom();
         cx.notify();
     }
 
-    fn schedule_size_check(&mut self, cx: &mut Context<Self>) {
-        self.size_check = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SIZE_CHECK).await;
-            let _ = this.update(cx, |this, cx| {
-                if !this.connected || !this.has_lease || !this.active || this.grid == (0, 0) {
+    fn end_replay_size(&mut self) {
+        if std::mem::take(&mut self.replay_sized) {
+            if let Some((cols, rows)) = self.server_size {
+                self.engine.resize(cols as usize, rows as usize);
+            }
+        }
+    }
+
+    /// 告诉后台本窗口能放下多少行列。终端本身不在这里改尺寸：会话归几列由后台按最宽的一端定，
+    /// 比本窗口大时画的时候重排。
+    fn report_size(&mut self) {
+        if !self.connected || !self.active || self.grid == (0, 0) {
+            return;
+        }
+        let size = self.current_size();
+        if self.reported != Some((size.cols, size.rows)) {
+            self.reported = Some((size.cols, size.rows));
+            self.send(LinkCmd::Resize(size));
+        }
+    }
+
+    /// 用户正在用这个窗口：会话也开在 tty7 里时，后台据此按本窗口的宽度铺满。切到 tty7 时撤回，
+    /// 让它恢复自己的宽度；切到别的应用不撤，回来时画面不跳。
+    fn claim_size(&mut self, cx: &mut Context<Self>) {
+        if !self.focusable || self.in_use.is_some() {
+            return;
+        }
+        self.send(LinkCmd::Focus(true));
+        self.in_use = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TTY7_CHECK).await;
+                if crate::mac::is_frontmost_app(TTY7_APP) {
+                    let _ = this.update(cx, |this, _| {
+                        this.send(LinkCmd::Focus(false));
+                        this.in_use = None;
+                    });
                     return;
                 }
-                let target = (this.grid.0 as u16, this.grid.1 as u16);
-                if this.server_size != Some(target) {
-                    this.relayout(false, cx);
-                }
-            });
+            }
         }));
     }
 
-    /// 按本窗口的行列排版；持有租约（或要主动收回）时同步给 tty7。
-    fn relayout(&mut self, claim_lease: bool, cx: &mut Context<Self>) {
-        if self.grid == (0, 0) {
-            return;
-        }
-        if claim_lease && !self.has_lease {
-            self.has_lease = true;
-            self.lease_lost = false;
-        }
-        if !self.has_lease {
-            return;
-        }
-        self.engine.resize(self.grid.0, self.grid.1);
-        if self.connected && self.active {
-            let size = self.current_size();
-            // tty7 那边已经是这个尺寸就不再发：daemon 每收到一次 resize 都会回 size 和 lease，
-            // 而收到 lease 又会走到这里，不拦就会来回不停。主动收回租约时照发。
-            if claim_lease || self.server_size != Some((size.cols, size.rows)) {
-                self.server_size = Some((size.cols, size.rows));
-                self.send(LinkCmd::Resize(size));
-            }
-        }
-        cx.notify();
-    }
-
-    fn reclaim_lease_on_interact(&mut self, cx: &mut Context<Self>) {
-        if !self.has_lease && self.connected && self.active {
-            self.relayout(true, cx);
-        }
+    fn scroll_to_bottom(&mut self) {
+        self.engine.term.scroll_display(Scroll::Bottom);
+        self.lift = 0;
     }
 
     fn send(&self, command: LinkCmd) {
@@ -679,11 +688,10 @@ impl TerminalView {
         if !self.connected || bytes.is_empty() {
             return;
         }
-        self.reclaim_lease_on_interact(cx);
         // 退格、方向键、粘贴之后敲的分号不算连敲；敲字的路径在发送后再记。
         self.last_input.clear();
-        if self.engine.term.grid().display_offset() > 0 {
-            self.engine.term.scroll_display(Scroll::Bottom);
+        if self.engine.term.grid().display_offset() > 0 || self.lift > 0 {
+            self.scroll_to_bottom();
         }
         if let Some(probe) = &mut self.probe {
             probe.input();
@@ -860,7 +868,6 @@ impl TerminalView {
         if self.target.device_id.is_some() || !self.connected || !self.active {
             return;
         }
-        self.reclaim_lease_on_interact(cx);
         let names: Vec<String> = paths.paths().iter().map(|path| path.to_string_lossy().into_owned()).collect();
         match input::dropped_paths(&names) {
             Some(text) => {
@@ -952,18 +959,14 @@ impl TerminalView {
             self.connect(size, cx);
             return;
         }
-        if self.active {
-            self.relayout(false, cx);
-        } else if self.has_lease {
-            self.engine.resize(cols, rows);
-        }
+        self.report_size();
+        cx.notify();
     }
 
     /// 窗口坐标对应的格子（视口内，行从 0 起）和落在格子的哪一半。
     fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize, Side)> {
         let cell = self.cell?;
-        let columns = self.engine.term.columns();
-        let lines = self.engine.term.screen_lines();
+        let (columns, lines) = self.view_size();
         let x = f32::from(position.x - self.bounds.origin.x).max(0.0);
         let y = f32::from(position.y - self.bounds.origin.y).max(0.0);
         let col_f = x / f32::from(cell.width);
@@ -973,8 +976,20 @@ impl TerminalView {
         Some((col, row, side))
     }
 
+    /// 画面现在是几列几行：重排时是窗口的，否则是会话的。
+    fn view_size(&self) -> (usize, usize) {
+        match self.reflow {
+            Some(_) => self.grid,
+            None => (self.engine.term.columns(), self.engine.term.screen_lines()),
+        }
+    }
+
+    /// 屏幕上的格子对应终端里的哪一格。
     fn grid_point(&self, col: usize, row: usize) -> GridPoint {
-        viewport_to_point(self.engine.term.grid().display_offset(), GridPoint::new(row, Column(col)))
+        match self.reflow.as_ref().and_then(|frame| frame.source(row, col)) {
+            Some((line, column)) => GridPoint::new(Line(line), Column(column.min(self.engine.term.columns() - 1))),
+            None => viewport_to_point(self.engine.term.grid().display_offset(), GridPoint::new(row, Column(col))),
+        }
     }
 
     /// 指定格子上的链接：网址（看整段自动换行续接的文字），`files` 时再认本机会话里的文件路径。
@@ -985,7 +1000,7 @@ impl TerminalView {
         // OSC 8 超链接（Claude Code 等输出的带标记链接）。
         if let Some(link) = grid[point].hyperlink() {
             let uri = link.uri().to_string();
-            let hover = Hover { row, cols: col..col + 1 };
+            let hover = Hover { row, cols: point.column.0..point.column.0 + 1 };
             return links::is_browser_url(&uri).then(|| Found { target: LinkTarget::Url(uri), hover, span: (point, point) });
         }
         let wraps = |line: Line| grid[line][Column(term.columns() - 1)].flags.contains(Flags::WRAPLINE);
@@ -1017,7 +1032,7 @@ impl TerminalView {
         let found = |start: usize, end: usize, target: LinkTarget| {
             let span = cells.get(start..end)?;
             let on_row: Vec<usize> = span.iter().filter(|cell| cell.line == point.line).map(|cell| cell.column.0).collect();
-            let cols = on_row.first().copied().unwrap_or(col)..on_row.last().copied().unwrap_or(col) + 1;
+            let cols = on_row.first().copied().unwrap_or(point.column.0)..on_row.last().copied().unwrap_or(point.column.0) + 1;
             Some(Found { target, hover: Hover { row, cols }, span: (*span.first()?, *span.last()?) })
         };
         if self.prefs.detect_urls {
@@ -1058,6 +1073,14 @@ impl TerminalView {
     fn report_mouse(&mut self, button: Option<ReportButton>, action: MouseAction, modifiers: &Modifiers, col: usize, row: usize, cx: &mut Context<Self>) {
         let mode = *self.engine.term.mode();
         let mods = MouseMods { shift: modifiers.shift, alt: modifiers.alt, control: modifiers.control };
+        // 程序认的是它自己画面里的坐标。
+        let (col, row) = match self.reflow {
+            Some(_) => {
+                let point = self.grid_point(col, row);
+                (point.column.0, point.line.0.max(0) as usize)
+            }
+            None => (col, row),
+        };
         if let Some(bytes) = input::encode_mouse(button, action, mods, col, row, mode.contains(TermMode::SGR_MOUSE), mode.contains(TermMode::UTF8_MOUSE)) {
             self.send_input(bytes, cx);
         }
@@ -1066,7 +1089,6 @@ impl TerminalView {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.menu = None;
-        self.reclaim_lease_on_interact(cx);
         let Some((col, row, side)) = self.cell_at(event.position) else { return };
         let button = match event.button {
             MouseButton::Left => ReportButton::Left,
@@ -1173,6 +1195,18 @@ impl TerminalView {
             return;
         }
         let mode = *self.engine.term.mode();
+        let mut lines = lines;
+        if let Some(max) = self.reflow.as_ref().map(|frame| frame.max_offset) {
+            // 重排后一屏放不下时先在本窗口翻；全屏程序翻到头再把剩下的滚动交给它。
+            let next = (self.lift as i64 + lines as i64).clamp(0, max as i64) as usize;
+            let used = next as i32 - self.lift as i32;
+            self.lift = next;
+            lines -= used;
+            if lines == 0 || !mode.intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN) {
+                cx.notify();
+                return;
+            }
+        }
         if mode.intersects(TermMode::MOUSE_MODE) {
             let Some((col, row, _)) = self.cell_at(event.position) else { return };
             let button = if lines > 0 { ReportButton::WheelUp } else { ReportButton::WheelDown };
@@ -1228,17 +1262,29 @@ impl TerminalView {
 
     /// ⌘↑ / ⌘↓：翻到上一条 / 下一条命令。
     fn jump_command(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let offset = self.engine.term.grid().display_offset();
+        let offset = self.viewport_offset();
         if let Some(target) = marks::jump_offset(&marks::commands(&self.engine.term), offset, delta) {
-            self.engine.term.scroll_display(Scroll::Delta(target as i32 - offset as i32));
+            match self.reflow {
+                Some(_) => self.lift = self.engine.reflow_offset_showing(self.grid.0, self.grid.1, -(target as i32)),
+                None => self.engine.term.scroll_display(Scroll::Delta(target as i32 - offset as i32)),
+            }
             cx.notify();
+        }
+    }
+
+    /// 画面最上面一行在滚动历史里多深（没进历史是 0）。
+    fn viewport_offset(&self) -> usize {
+        match &self.reflow {
+            Some(frame) => frame.rows.first().map_or(0, |line| (-line.row).max(0) as usize),
+            None => self.engine.term.grid().display_offset(),
         }
     }
 
     /// ⇧⌘A：选中一条命令的输出。
     fn select_output(&mut self, cx: &mut Context<Self>) {
+        let offset = self.viewport_offset();
         let term = &self.engine.term;
-        let Some((start, end)) = marks::output_to_select(term, &marks::commands(term), term.grid().display_offset()) else { return };
+        let Some((start, end)) = marks::output_to_select(term, &marks::commands(term), offset) else { return };
         let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(start, Column(0)), Side::Left);
         selection.update(GridPoint::new(end, term.last_column()), Side::Right);
         self.engine.term.selection = Some(selection);
@@ -1427,9 +1473,18 @@ impl TerminalView {
 
     /// 光标在视口里的行和列（菜单贴着它放）。
     fn cursor_anchor(&self) -> (usize, usize) {
+        let (row, col) = self.cursor_cell().unwrap_or((self.view_size().1 as i32 - 1, 0));
+        (row.max(0) as usize, col)
+    }
+
+    /// 光标画在屏幕的第几行第几列；重排画面里翻走了就没有。
+    fn cursor_cell(&self) -> Option<(i32, usize)> {
         let grid = self.engine.term.grid();
         let cursor = grid.cursor.point;
-        ((cursor.line.0 + grid.display_offset() as i32).max(0) as usize, cursor.column.0)
+        match &self.reflow {
+            Some(frame) => frame.locate(cursor.line.0, cursor.column.0).map(|(row, col)| (row as i32, col)),
+            None => Some((cursor.line.0 + grid.display_offset() as i32, cursor.column.0)),
+        }
     }
 
     fn right_arrow(&self) -> Vec<u8> {
@@ -1674,8 +1729,14 @@ impl TerminalView {
 
     fn reveal_match(&mut self) {
         let point = self.find.as_ref().and_then(|find| find.matches.get(find.current?)).map(|m| *m.start());
-        if let Some(point) = point {
-            self.engine.term.scroll_to_point(point);
+        let Some(point) = point else { return };
+        match &self.reflow {
+            Some(frame) => {
+                if frame.locate(point.line.0, point.column.0).is_none() {
+                    self.lift = self.engine.reflow_offset_showing(self.grid.0, self.grid.1, point.line.0);
+                }
+            }
+            None => self.engine.term.scroll_to_point(point),
         }
     }
 
@@ -1692,9 +1753,25 @@ impl TerminalView {
             }
         }
         self.window_active = window.is_window_active();
+        if self.window_active && self.active {
+            self.claim_size(cx);
+        }
         let focused = self.focus.is_focused(window);
         let ghost = if focused { self.ghost_suffix() } else { None };
         self.refresh_find();
+        let (cols, rows) = self.grid;
+        let too_big = cols > 0 && (self.engine.term.columns() > cols || self.engine.term.screen_lines() > rows);
+        self.reflow = too_big.then(|| self.engine.reflow(cols, rows, self.lift));
+        self.lift = self.reflow.as_ref().map_or(0, |frame| frame.offset);
+        if self.reflow.is_some() {
+            self.scroll_lag = 0.0;
+            self.paint_grid(ghost, 0.0, window, cx);
+            self.paint_scrollbar(window);
+            if self.bell.is_some() {
+                window.paint_quad(fill(bounds, rgba(0xffffff26)));
+            }
+            return;
+        }
         let position = self.scroll_position(window);
         let offset = self.engine.term.grid().display_offset() as i32;
         // 缓动中画的是中间位置：临时翻到那里，画完翻回来。
@@ -1719,7 +1796,9 @@ impl TerminalView {
         let Some(cell) = self.cell else { return };
         let (cw, lh) = (cell.width, cell.height);
         let focused = self.focus.is_focused(window);
-        let columns = self.engine.term.columns();
+        let columns = self.view_size().0;
+        let cursor_cell = self.cursor_cell();
+        let reflow = self.reflow.as_ref();
         // ⌘F 的匹配（视口内），当前那个另画。
         let found: Vec<(GridPoint, GridPoint, bool)> = self
             .find
@@ -1732,7 +1811,7 @@ impl TerminalView {
         let hover = self.hover_link.clone();
         let blink_on = self.blink_on;
         let marked = self.marked.clone();
-        let rows = self.engine.term.screen_lines() as i32;
+        let rows = self.view_size().1 as i32;
         let content = self.engine.term.renderable_content();
         let overrides = content.colors;
         let offset = content.display_offset as i32;
@@ -1741,8 +1820,7 @@ impl TerminalView {
         let cell_origin = |row: i32, col: usize| point(origin.x + cw * col as f32, origin.y + lh * row as f32);
 
         let cursor = content.cursor;
-        let cursor_row = cursor.point.line.0 + offset;
-        let cursor_col = cursor.point.column.0;
+        let (cursor_row, cursor_col) = cursor_cell.unwrap_or((-1, 0));
         let cursor_shown = cursor.shape != CursorShape::Hidden && (0..rows).contains(&cursor_row) && marked.is_none();
         // 聚焦时实心块（闪烁），块里的字换成 cursorAccent；失焦时空心框（同 xterm 的 inactive outline）。
         let solid_block = cursor_shown && focused && blink_on && matches!(cursor.shape, CursorShape::Block);
@@ -1765,8 +1843,23 @@ impl TerminalView {
         let extra = (shift > 0.0 && offset > 0).then(|| (0..columns).map(move |column| Indexed { point: GridPoint::new(below, Column(column)), cell: &grid[below][Column(column)] }));
         let last_row = if extra.is_some() { rows } else { rows - 1 };
 
-        for indexed in content.display_iter.chain(extra.into_iter().flatten()) {
-            let row = indexed.point.line.0 + offset;
+        // 每一格和它在屏幕上的行列。重排时按对照表取，否则就是终端的视口。
+        let placed: Box<dyn Iterator<Item = (i32, usize, Indexed<&TermCell>)> + '_> = match reflow {
+            Some(frame) => Box::new(frame.rows.iter().enumerate().flat_map(move |(row, line)| {
+                line.segments.iter().flat_map(move |segment| {
+                    (segment.start..segment.end).map(move |column| {
+                        let point = GridPoint::new(Line(segment.row), Column(column));
+                        (row as i32, segment.display + column - segment.start, Indexed { point, cell: &grid[point] })
+                    })
+                })
+            })),
+            None => Box::new(
+                content.display_iter.chain(extra.into_iter().flatten()).map(move |indexed| (indexed.point.line.0 + offset, indexed.point.column.0, indexed)),
+            ),
+        };
+        let mut matched: Vec<(Bounds<Pixels>, bool)> = Vec::new();
+
+        for (row, col, indexed) in placed {
             if row < 0 || row > last_row {
                 continue;
             }
@@ -1775,7 +1868,6 @@ impl TerminalView {
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let col = indexed.point.column.0;
             let fg_color: Color = if flags.contains(Flags::BOLD) { colors::bold_bright(cell.fg) } else { cell.fg };
             let mut fg = colors::resolve(fg_color, overrides);
             let mut bg = colors::resolve(cell.bg, overrides);
@@ -1794,6 +1886,11 @@ impl TerminalView {
             if selection.is_some_and(|range| range.contains(indexed.point)) {
                 selected.push(Bounds::new(at, size(cw * width, lh)));
             }
+            if reflow.is_some() {
+                if let Some((_, _, current)) = found.iter().find(|(start, end, _)| indexed.point >= *start && indexed.point <= *end) {
+                    matched.push((Bounds::new(at, size(cw * width, lh)), *current));
+                }
+            }
             let under_cursor = solid_block && row == cursor_row && col == cursor_col;
             if under_cursor {
                 fg = colors::theme().cursor_accent;
@@ -1807,7 +1904,7 @@ impl TerminalView {
                 run_font.style = FontStyle::Italic;
             }
             let color = if flags.contains(Flags::DIM) && !under_cursor { hsla(fg).opacity(colors::DIM_OPACITY) } else { hsla(fg) };
-            let hovered = hover.as_ref().is_some_and(|hover| hover.row as i32 == row && hover.cols.contains(&col));
+            let hovered = hover.as_ref().is_some_and(|hover| hover.row as i32 == row && hover.cols.contains(&indexed.point.column.0));
             let run = TextRun {
                 len: c.len_utf8(),
                 font: run_font,
@@ -1841,8 +1938,12 @@ impl TerminalView {
         for rect in selected {
             window.paint_quad(fill(rect, hsla(selection_rgb).opacity(selection_alpha)));
         }
-        for (start, end, current) in found {
-            let color = if current { rgba(0xf59e0bb3) } else { rgba(0xfacc154d) };
+        let match_color = |current: bool| if current { rgba(0xf59e0bb3) } else { rgba(0xfacc154d) };
+        for (rect, current) in matched {
+            window.paint_quad(fill(rect, match_color(current)));
+        }
+        for (start, end, current) in found.into_iter().filter(|_| reflow.is_none()) {
+            let color = match_color(current);
             let mut line = start.line;
             while line <= end.line {
                 let row = line.0 + offset;
@@ -1882,7 +1983,7 @@ impl TerminalView {
         }
 
         // 灰字历史建议，从光标处开始，放不下就接到下一行。
-        if let Some(suffix) = ghost.filter(|_| offset == 0 && (0..rows).contains(&cursor_row)) {
+        if let Some(suffix) = ghost.filter(|_| (reflow.is_some() || offset == 0) && (0..rows).contains(&cursor_row)) {
             let color = hsla(colors::theme().foreground).opacity(0.38);
             for (down, col, text) in assist::ghost_rows(&suffix, cursor_col, columns) {
                 let row = cursor_row + down as i32;
@@ -1917,9 +2018,11 @@ impl TerminalView {
 
     /// 往上翻看历史时，右边画一条细滚动条（xterm 的覆盖式滚动条）。
     fn paint_scrollbar(&self, window: &mut Window) {
-        let rows = self.engine.term.screen_lines();
-        let history = self.engine.term.grid().history_size();
-        let display_offset = self.engine.term.grid().display_offset();
+        let rows = self.view_size().1;
+        let (history, display_offset) = match &self.reflow {
+            Some(frame) => (frame.max_offset, frame.offset),
+            None => (self.engine.term.grid().history_size(), self.engine.term.grid().display_offset()),
+        };
         if history > 0 && display_offset > 0 {
             let total = (history + rows as usize) as f32;
             let height = self.bounds.size.height;
@@ -1933,11 +2036,9 @@ impl TerminalView {
 
     fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
         let cell = self.cell?;
-        let grid = self.engine.term.grid();
-        let cursor = grid.cursor.point;
-        let row = cursor.line.0 + grid.display_offset() as i32;
+        let (row, col) = self.cursor_cell()?;
         Some(Bounds::new(
-            point(self.bounds.origin.x + cell.width * cursor.column.0 as f32, self.bounds.origin.y + cell.height * row as f32),
+            point(self.bounds.origin.x + cell.width * col as f32, self.bounds.origin.y + cell.height * row as f32),
             size(cell.width, cell.height),
         ))
     }
@@ -1995,9 +2096,6 @@ impl TerminalView {
         }
         if let Some(warning) = &self.warning {
             items.push(item(warning.clone().into(), colors::theme().foreground).into_any_element());
-        }
-        if self.lease_lost {
-            items.push(item(t.lease_lost.into(), colors::theme().foreground).into_any_element());
         }
         if items.is_empty() {
             return None;
@@ -2130,7 +2228,7 @@ impl TerminalView {
         let window = menu.window();
         let name_cells = menu.items[window.clone()].iter().map(|item| item.text.chars().map(assist::char_width).sum::<usize>()).max().unwrap_or(0).min(40);
         let (row, _) = menu.anchor;
-        let screen_rows = self.engine.term.screen_lines();
+        let screen_rows = self.view_size().1;
         let height = lh * window.len() as f32;
         let below = px(PAD_Y) + lh * (row + 1) as f32;
         let fits_below = row + 1 + window.len() <= screen_rows;

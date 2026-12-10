@@ -143,20 +143,23 @@ fn main() {
             cx.new(|cx| Shell::new(window, cx, link, initial))
         })
         .expect("打开主窗口失败");
-        // 菜单里的撤销、重做、最小化走 GPUI 动作，转给主窗口。
+        // 菜单里的撤销、重做走 GPUI 动作，转给主窗口；最小化作用在当前窗口上（终端、远程桌面也是独立窗口）。
         let edit = std::rc::Rc::new({
             let shell = shell.clone();
             move |command: EditCommand, cx: &mut App| {
-                let _ = handle.update(cx, |_, window, cx| match command {
-                    EditCommand::Minimize => window.minimize_window(),
-                    command => shell.update(cx, |shell, cx| shell.edit(command, cx)),
-                });
+                let _ = handle.update(cx, |_, _, cx| shell.update(cx, |shell, cx| shell.edit(command, cx)));
             }
         });
-        let (undo, redo, minimize) = (edit.clone(), edit.clone(), edit);
+        let (undo, redo) = (edit.clone(), edit);
         cx.on_action(move |_: &Undo, cx| undo(EditCommand::Undo, cx));
         cx.on_action(move |_: &Redo, cx| redo(EditCommand::Redo, cx));
-        cx.on_action(move |_: &Minimize, cx| minimize(EditCommand::Minimize, cx));
+        cx.on_action(|_: &Minimize, cx| {
+            cx.defer(|cx| {
+                if let Some(active) = cx.active_window() {
+                    let _ = active.update(cx, |_, window, _| window.minimize_window());
+                }
+            });
+        });
         // 退出先让网页把没写完的编辑写完（同 Tauri 壳）。
         let quitting = shell.clone();
         cx.on_action(move |_: &Quit, cx| quitting.update(cx, |shell, cx| shell.quit(cx)));

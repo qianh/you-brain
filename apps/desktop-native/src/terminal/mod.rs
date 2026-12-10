@@ -13,6 +13,7 @@ pub mod latency;
 pub mod link;
 pub mod links;
 pub mod marks;
+pub mod reflow;
 pub mod shell;
 pub mod tty7;
 pub mod view;

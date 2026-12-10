@@ -22,7 +22,7 @@ import {
   type DeckTty7StartResponse,
   type DeckTty7ViewingBody,
 } from "../http/types.js";
-import { validTerminalSize, type TerminalConnection, type TerminalSize, type Tty7TerminalEvents } from "./tty7-terminal.js";
+import { LEASE_ELSEWHERE, validTerminalSize, type TerminalConnection, type TerminalOpenOptions, type TerminalSize, type Tty7TerminalEvents } from "./tty7-terminal.js";
 
 const PASTE_IMAGE_LIMIT = 10 * 1024 * 1024;
 const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
@@ -43,7 +43,7 @@ export interface Tty7HostPort {
     size: TerminalSize,
     events: Tty7TerminalEvents,
     deviceId?: string,
-    options?: { maxReplayBytes?: number },
+    options?: TerminalOpenOptions,
   ): TerminalConnection;
 }
 
@@ -219,6 +219,7 @@ export function openRemoteTty7Terminal(
   pane: number,
   size: TerminalSize,
   events: Tty7TerminalEvents,
+  options?: TerminalOpenOptions,
 ): TerminalConnection {
   if (!Number.isSafeInteger(pane) || pane < 0) throw new Error("会话编号不正确");
   if (!validTerminalSize(size)) throw new Error("终端尺寸不正确");
@@ -271,7 +272,7 @@ export function openRemoteTty7Terminal(
           return;
         }
         opened = true;
-        sendControl(ws, { type: "connect", pane, size: lastSize ?? size, maxReplayBytes: REMOTE_MAX_REPLAY_BYTES });
+        sendControl(ws, { type: "connect", pane, size: lastSize ?? size, maxReplayBytes: REMOTE_MAX_REPLAY_BYTES, reflow: options?.reflow === true });
         lastSize = null;
         if (pendingPause !== null) {
           sendControl(ws, { type: pendingPause ? "pause" : "resume" });
@@ -302,8 +303,12 @@ export function openRemoteTty7Terminal(
         }
         if (message.type === "ready") events.ready();
         else if (message.type === "live") events.live();
+        else if (message.type === "replaySize" && validTerminalSize(message.size)) events.replaySize?.(message.size);
+        else if (message.type === "replayEnd") events.replayEnd?.();
+        else if (message.type === "focusable") events.focusable?.();
         else if (message.type === "size" && validTerminalSize(message.size)) events.size(message.size);
-        else if (message.type === "lease" && (message.by === null || typeof message.by === "string")) events.lease(message.by);
+        // 对端 daemon 没更新时仍会转来 null，在这里一起换掉。
+        else if (message.type === "lease" && (message.by === null || typeof message.by === "string")) events.lease(message.by ?? LEASE_ELSEWHERE);
         else if (message.type === "warning" && typeof message.message === "string") events.warning(message.message);
         else if (message.type === "exit") events.exit(typeof message.code === "number" ? message.code : null);
         else if (message.type === "error" && typeof message.message === "string") events.error(message.message);
@@ -331,6 +336,10 @@ export function openRemoteTty7Terminal(
       if (closed || !validTerminalSize(next)) return;
       if (opened && socket) sendControl(socket, { type: "resize", size: next });
       else lastSize = next;
+    },
+    focus(active) {
+      // 对端发过 focusable 才会走到这里，那时连接已经建好。
+      if (!closed && opened && socket) sendControl(socket, { type: "focus", active });
     },
     pause() {
       if (closed) return;

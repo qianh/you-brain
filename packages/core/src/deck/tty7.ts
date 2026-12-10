@@ -4,7 +4,7 @@ import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { openTty7Terminal, type TerminalSize, type Tty7TerminalEvents, type TerminalConnection } from "./tty7-terminal.js";
+import { openTty7Terminal, type TerminalOpenOptions, type TerminalSize, type Tty7TerminalEvents, type TerminalConnection } from "./tty7-terminal.js";
 
 /**
  * tty7 会话桥（ADR-0004）：指挥台列出 tty7 里的终端会话、往指定会话发指令、在某个目录新开会话并启动 AI CLI。
@@ -325,9 +325,27 @@ export class Tty7 {
     pane: number,
     size: TerminalSize,
     events: Tty7TerminalEvents,
-    options?: { maxReplayBytes?: number },
+    options?: TerminalOpenOptions,
   ): TerminalConnection {
-    return openTty7Terminal({ pane, size, events, maxReplayBytes: options?.maxReplayBytes, env: this.#options.env });
+    return openTty7Terminal({
+      pane,
+      size,
+      events,
+      maxReplayBytes: options?.maxReplayBytes,
+      reflow: options?.reflow,
+      deskHolds: () => this.#deskHolds(pane),
+      env: this.#options.env,
+    });
+  }
+
+  /** 这个会话所在的工作区现在是否开在某个 tty7 窗口里（窗口关掉或退出后 tty7 会清掉这个标记）。 */
+  async #deskHolds(pane: number): Promise<boolean> {
+    const [workspaces, panes] = await Promise.all([
+      this.#workspaces(),
+      this.#run(["pane", "ls", "--json"]).then((out) => parse<{ panes: RawPane[] }>(out).panes),
+    ]);
+    const owner = panes.find((item) => item.pane === pane)?.workspace;
+    return workspaces.some((workspace) => workspace.id === owner && workspace.attached);
   }
 
   /**

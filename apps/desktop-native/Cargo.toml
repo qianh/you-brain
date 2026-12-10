@@ -31,4 +31,4 @@ notify-rust = "=4.17.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Tauri 壳已有的依赖：收起窗口（orderOut）、置顶不抢焦点（orderFrontRegardless）、托盘标题字号。
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSControl", "NSButton", "NSStatusItem", "NSStatusBarButton", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSControl", "NSButton", "NSStatusItem", "NSStatusBarButton", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent", "NSWorkspace", "NSRunningApplication"] }

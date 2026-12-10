@@ -61,6 +61,9 @@ export function terminalWebSocket(token: string, deps: HttpDeps) {
             ws.data.authenticated = true;
             ws.data.connection = open(request.pane, request.size, {
               ready: () => control(ws, { type: "ready" }),
+              replaySize: (size) => control(ws, { type: "replaySize", size }),
+              replayEnd: () => control(ws, { type: "replayEnd" }),
+              focusable: () => control(ws, { type: "focusable" }),
               live: () => control(ws, { type: "live" }),
               output(bytes) {
                 // 浏览器解析完成才 ACK，避免快速输出把渲染队列撑满。
@@ -74,12 +77,13 @@ export function terminalWebSocket(token: string, deps: HttpDeps) {
               exit: (code) => control(ws, { type: "exit", code }),
               error: (message) => control(ws, { type: "error", message }),
               close: () => ws.close(1000, "Terminal stream closed"),
-            }, deviceId);
+            }, deviceId, { reflow: request.reflow === true });
           } else if (typeof message !== "string") {
             ws.data.connection?.input(message);
           } else {
             const request = JSON.parse(message);
             if (request.type === "resize" && validTerminalSize(request.size)) ws.data.connection?.resize(request.size);
+            else if (request.type === "focus" && typeof request.active === "boolean") ws.data.connection?.focus?.(request.active);
             else if (request.type === "ack" && Number.isSafeInteger(request.bytes) && request.bytes >= 0 && request.bytes <= ws.data.inFlight) {
               ws.data.inFlight -= request.bytes;
               if (ws.data.inFlight < 64 * 1024) ws.data.connection?.resume();
