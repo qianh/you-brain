@@ -15,7 +15,7 @@ use you_brain_desktop_core::daemon::DaemonEndpoint;
 use crate::assets;
 use crate::theme::{Palette, Resolved};
 use crate::topbar::Language;
-use items::{Glyph, Hit, Item, ListKey, Run, Topic};
+use items::{Glyph, Hit, Item, ListKey, Page, Run, Topic};
 
 actions!(command_palette, [SelectUp, SelectDown, SelectFirst, SelectLast, Dismiss]);
 
@@ -44,6 +44,7 @@ pub struct CommandPalette {
     input: Entity<InputState>,
     query: String,
     hits: Vec<Hit>,
+    pages: Vec<Page>,
     topics: Vec<Topic>,
     active: usize,
     language: Language,
@@ -51,6 +52,7 @@ pub struct CommandPalette {
     theme: Resolved,
     endpoint: Option<DaemonEndpoint>,
     search: Option<Task<()>>,
+    page_search: Option<Task<()>>,
     scroll: ScrollHandle,
     _subscription: Subscription,
 }
@@ -69,6 +71,7 @@ impl CommandPalette {
             input,
             query: String::new(),
             hits: Vec::new(),
+            pages: Vec::new(),
             topics: Vec::new(),
             active: 0,
             language: Language::Zh,
@@ -76,6 +79,7 @@ impl CommandPalette {
             theme,
             endpoint: None,
             search: None,
+            page_search: None,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
         }
@@ -137,13 +141,32 @@ impl CommandPalette {
         self.query = query;
         self.active = 0;
         self.search = None;
+        self.page_search = None;
         let Some(text) = items::search_query(&self.query).map(str::to_string) else {
             self.hits.clear();
+            self.pages.clear();
             cx.notify();
             return;
         };
         let Some(client) = self.client() else { return };
-        let path = format!("/api/search?q={}&limit={}", items::encode_component(&text), items::SEARCH_LIMIT);
+        let encoded = items::encode_component(&text);
+        let path = format!("/api/search?q={encoded}&limit={}", items::SEARCH_LIMIT);
+        let page_path = format!("/api/notion/search?q={encoded}&limit={}", items::GROUP_LIMIT);
+        let page_client = self.client();
+        // 知识库和会话分开搜，谁先回来先显示。
+        self.page_search = page_client.map(|client| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+                let read = cx.background_executor().spawn(async move { client.get_json(&page_path).ok() });
+                let body = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    // 没接知识库时这个接口会报错，那一组不出现就行。
+                    this.pages = body.as_ref().map(items::parse_pages).unwrap_or_default();
+                    this.active = 0;
+                    cx.notify();
+                });
+            })
+        });
         self.search = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             let read = cx.background_executor().spawn(async move { client.get_json(&path).ok() });
@@ -161,7 +184,7 @@ impl CommandPalette {
     fn items(&self) -> Vec<Item> {
         let language = self.language;
         let now = crate::app::now_ms();
-        items::items(&self.query, &self.hits, &self.topics, language, &|iso| {
+        items::items(&self.query, &self.hits, &self.pages, &self.topics, language, &|iso| {
             items::format_relative(iso, language, now, &items::local_parts)
         })
     }
@@ -365,6 +388,7 @@ impl Render for CommandPalette {
         }
         let mut last_group = "";
         for (index, item) in list.iter().enumerate() {
+            // 第一行"查看全部会话"的分组名是空的，不画标题。
             let header = (item.group != last_group).then_some(item.group);
             last_group = item.group;
             let active = index == self.active;

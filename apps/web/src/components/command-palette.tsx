@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import type { SearchHit } from "@you-brain/core/http/types.js";
+import type { NotionSearchHitView, SearchHit } from "@you-brain/core/http/types.js";
 
 import { useDaemon } from "../daemon-context.js";
 import { formatRelative } from "../lib/format.js";
 import { nextIndex, type ListKey } from "../lib/list-nav.js";
+import { PALETTE_GROUP_LIMIT, matchTopics, oneLine } from "../lib/palette.js";
 import { searchHref, settingsHref, topicHref } from "../lib/route.js";
 import { useRoute } from "../router.js";
 import { useTheme } from "../theme-context.js";
@@ -60,6 +61,7 @@ export function CommandPalette({
   const { push } = useToast();
   const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [pages, setPages] = useState<NotionSearchHitView[]>([]);
   const [active, setActive] = useState(0);
 
   useEffect(() => {
@@ -67,6 +69,7 @@ export function CommandPalette({
     const q = query.trim();
     if (q.length < 2) {
       setHits([]);
+      setPages([]);
       return;
     }
     let cancelled = false;
@@ -78,6 +81,15 @@ export function CommandPalette({
         })
         .catch(() => {
           if (!cancelled) setHits([]);
+        });
+      void client
+        .notionSearch(q, PALETTE_GROUP_LIMIT)
+        .then((response) => {
+          if (!cancelled) setPages(response.hits.slice(0, PALETTE_GROUP_LIMIT));
+        })
+        .catch(() => {
+          // 没接知识库时这个接口会报错，那一组不出现就行。
+          if (!cancelled) setPages([]);
         });
     }, 200);
     return () => {
@@ -96,14 +108,34 @@ export function CommandPalette({
     const q = query.trim();
     if (q.length >= 2) {
       // First row on purpose: Enter after typing should show the full result page, not
-      // open whichever session happened to rank first.
+      // open whichever result happened to rank first. No group header above it.
       list.push({
         id: "search-all",
-        group: t("cmdSessions"),
+        group: "",
         title: t("cmdSearchAll", { query: q }),
         icon: <Icon name="search" />,
         run: () => go(searchHref(q)),
       });
+      for (const page of pages) {
+        list.push({
+          id: `page-${page.pageId}`,
+          group: t("cmdKnowledge"),
+          title: page.title.trim() || t("cmdUntitled"),
+          hint: oneLine(page.excerpt),
+          icon: <Icon name="book-open" />,
+          run: () => go(`/knowledge?id=${encodeURIComponent(page.pageId)}`),
+        });
+      }
+      for (const topic of matchTopics(topics, q)) {
+        list.push({
+          id: `topic-${topic.topicId}`,
+          group: t("cmdTopics"),
+          title: topic.name,
+          hint: topic.summary,
+          icon: <Icon name="book" />,
+          run: () => go(topicHref(topic.zone, topic.topicId)),
+        });
+      }
       for (const hit of hits) {
         list.push({
           id: `hit-${hit.conversationId}`,
@@ -189,11 +221,11 @@ export function CommandPalette({
     return list;
     // go closes over navigate; listed below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, hits, topics, t, language, timeZone, client, navigate, onClose, push, setChoice]);
+  }, [query, hits, pages, topics, t, language, timeZone, client, navigate, onClose, push, setChoice]);
 
   useEffect(() => {
     setActive(0);
-  }, [query, hits]);
+  }, [query, hits, pages]);
 
   // 面板关掉再打开时，上次的词还在：全选它，直接输入就是换词，不会接在后面。
   useEffect(() => {

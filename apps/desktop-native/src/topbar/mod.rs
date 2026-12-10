@@ -302,8 +302,8 @@ fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
         (palette.surface_2, 0x00000000, palette.text_3)
     };
     let text = match view.language {
-        Language::Zh => "搜索会话…",
-        Language::En => "Search sessions…",
+        Language::Zh => "搜索…",
+        Language::En => "Search…",
     };
     let trigger = div()
         .id("search")

@@ -150,7 +150,7 @@ pub fn render(view: Overlay<'_>) -> Option<AnyElement> {
             }
             (list.into_any_element(), true)
         }
-        Float::Search => (tooltip(tip("搜索会话…", "Search sessions…"), "⌘K", palette).into_any_element(), false),
+        Float::Search => (tooltip(tip("搜索…", "Search…"), "⌘K", palette).into_any_element(), false),
         Float::Refresh => (tooltip(tip("刷新", "Reload"), "⌘R", palette).into_any_element(), false),
         Float::Settings => (tooltip(tip("设置", "Settings"), "⌘,", palette).into_any_element(), false),
     };
