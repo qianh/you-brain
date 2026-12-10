@@ -160,6 +160,8 @@ pub struct Board {
     pub connection_error: Option<String>,
     /// 钉钉听记收件箱（只有本机的任务板有）。
     pub inbox: Option<super::meeting::Inbox>,
+    /// 钉钉聊天里识别出的待办（只有本机的任务板有）。
+    pub chat: Option<super::meeting::ChatInbox>,
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -240,6 +242,7 @@ pub fn parse_board(body: &Value) -> Board {
         tasks: items(body, "tasks").filter_map(parse_task).collect(),
         connection_error: text(body, "connectionError").filter(|error| !error.is_empty()),
         inbox: body.get("dingtalkInbox").filter(|inbox| inbox.is_object()).map(super::meeting::parse_inbox),
+        chat: body.get("dingtalkChat").filter(|chat| chat.is_object()).map(super::meeting::parse_chat),
     }
 }
 
@@ -323,6 +326,11 @@ pub enum Action {
     InboxLogin,
     InboxConfirm { task_uuid: String, ids: Vec<String> },
     InboxIgnore { task_uuid: String, ids: Vec<String> },
+    ChatEnable { consent_key: String },
+    ChatDisable,
+    ChatSync,
+    ChatConfirm { conversation_id: String, ids: Vec<String> },
+    ChatIgnore { conversation_id: String, ids: Vec<String> },
 }
 
 impl Action {
@@ -340,6 +348,11 @@ impl Action {
             Self::InboxLogin => json!({ "action": "dingtalk-login" }),
             Self::InboxConfirm { task_uuid, ids } => json!({ "action": "dingtalk-confirm", "taskUuid": task_uuid, "ids": ids }),
             Self::InboxIgnore { task_uuid, ids } => json!({ "action": "dingtalk-ignore", "taskUuid": task_uuid, "ids": ids }),
+            Self::ChatEnable { consent_key } => json!({ "action": "chat-enable", "consentKey": consent_key }),
+            Self::ChatDisable => json!({ "action": "chat-disable" }),
+            Self::ChatSync => json!({ "action": "chat-sync" }),
+            Self::ChatConfirm { conversation_id, ids } => json!({ "action": "chat-confirm", "conversationId": conversation_id, "ids": ids }),
+            Self::ChatIgnore { conversation_id, ids } => json!({ "action": "chat-ignore", "conversationId": conversation_id, "ids": ids }),
         }
     }
 }

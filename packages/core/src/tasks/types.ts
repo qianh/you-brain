@@ -41,6 +41,39 @@ export interface DingTalkInboxView {
   setup: { step: "install" | "login"; loginUrl?: string | undefined } | null;
 }
 
+/** 钉钉群聊或单聊；单聊的 title 是对方名字。 */
+export interface DingTalkChatSource {
+  conversationId: string;
+  title: string;
+  single: boolean;
+}
+
+/** 模型从聊天里识别出的可能待办；ask=别人请我做，promise=我答应做，follow=需要我推动。 */
+export interface DingTalkChatItem {
+  id: string;
+  kind: "ask" | "promise" | "follow";
+  title: string;
+  description: string;
+  /** 依据的那条消息原文（截断到 300 字）。 */
+  quote: string;
+  sender: string;
+  mine: boolean;
+  at: string;
+}
+
+export interface DingTalkChatView {
+  /** 用户已开启识别（同意把新消息发给当前模型）。 */
+  enabled: boolean;
+  /** 开启时同意的模型和现在的不一样：识别已暂停，要重新开启。 */
+  paused: boolean;
+  model: { name: string; consentKey: string | null } | null;
+  conversations: Array<{ source: DingTalkChatSource; items: DingTalkChatItem[] }>;
+  lastSyncedAt: string | null;
+  error: string | null;
+  errorCode: DingTalkInboxView["errorCode"];
+  syncing: boolean;
+}
+
 export function dingTalkMinutesUrl(taskUuid: string): string {
   return `https://shanji.dingtalk.com/app/transcribes/${encodeURIComponent(taskUuid)}`;
 }
@@ -180,6 +213,8 @@ export interface DevelopmentTask {
   title: string;
   description: string;
   dingtalk?: DingTalkMinutesSource | undefined;
+  /** 从钉钉聊天识别后入队的任务（和 dingtalk 一样先进计划模式）。 */
+  chat?: Pick<DingTalkChatSource, "conversationId" | "title"> | undefined;
   images?: TaskImage[] | undefined;
   projectId: string | null;
   relatedProjectIds?: string[] | undefined;
@@ -200,6 +235,7 @@ export interface TaskBoard {
   tasks: DevelopmentTask[];
   connectionError: string | null;
   dingtalkInbox?: DingTalkInboxView | undefined;
+  dingtalkChat?: DingTalkChatView | undefined;
 }
 
 /** 保存 TODO 时顺带在 T3 登记的新项目：有 cwd 时登记本机已有文件夹，否则由 T3 新建空仓库。 */
@@ -237,6 +273,11 @@ export type TaskActionInput =
   | { action: "dingtalk-login" }
   | { action: "dingtalk-confirm"; taskUuid: string; ids: string[] }
   | { action: "dingtalk-ignore"; taskUuid: string; ids: string[] }
+  | { action: "chat-enable"; consentKey: string }
+  | { action: "chat-disable" }
+  | { action: "chat-sync" }
+  | { action: "chat-confirm"; conversationId: string; ids: string[] }
+  | { action: "chat-ignore"; conversationId: string; ids: string[] }
   | { action: "start"; id: string }
   | { action: "complete"; id: string }
   | { action: "retry"; id: string }

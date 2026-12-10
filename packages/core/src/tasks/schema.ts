@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DINGTALK_CHAT_MAX_ITEMS, DingTalkChatInboxSchema, dingTalkChatConversationId, dingTalkChatKey } from "./dingtalk-chat.js";
 import { DingTalkInboxSchema } from "./dingtalk-inbox.js";
 import { dingTalkTaskId } from "./dingtalk-minutes.js";
 import { dingTalkActionKey, dingTalkMinutesSource, MEETING_IMPORT_MAX_ITEMS, StoredMeetingImportSchema } from "./meeting-import.js";
@@ -46,6 +47,7 @@ export const TaskUpdateSchema = z.object({
 }).strict().refine(validProjectSelection, projectSelectionMessage);
 
 const dingtalkSelection = { taskUuid: dingTalkTaskId, ids: z.array(dingTalkActionKey).min(1).max(MEETING_IMPORT_MAX_ITEMS) };
+const chatSelection = { conversationId: dingTalkChatConversationId, ids: z.array(dingTalkChatKey).min(1).max(DINGTALK_CHAT_MAX_ITEMS) };
 export const TaskActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("project"), projectId: id, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("dingtalk-confirm"), ...dingtalkSelection }).strict(),
@@ -53,6 +55,11 @@ export const TaskActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("dingtalk-sync") }).strict(),
   z.object({ action: z.literal("dingtalk-install") }).strict(),
   z.object({ action: z.literal("dingtalk-login") }).strict(),
+  z.object({ action: z.literal("chat-enable"), consentKey: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),
+  z.object({ action: z.literal("chat-disable") }).strict(),
+  z.object({ action: z.literal("chat-sync") }).strict(),
+  z.object({ action: z.literal("chat-confirm"), ...chatSelection }).strict(),
+  z.object({ action: z.literal("chat-ignore"), ...chatSelection }).strict(),
   z.object({ action: z.literal("start"), id }).strict(),
   z.object({ action: z.literal("complete"), id }).strict(),
   z.object({ action: z.literal("retry"), id }).strict(),
@@ -83,6 +90,7 @@ const batch = z.object({
 export const TaskRecordSchema = z.object({
   id, title, description, projectId, priority,
   dingtalk: dingTalkMinutesSource.optional(),
+  chat: z.object({ conversationId: dingTalkChatConversationId, title: z.string().max(255) }).optional(),
   relatedProjectIds,
   images: z.array(taskImage).max(TASK_IMAGE_MAX_COUNT).optional(),
   status: z.enum(["queued", "preparing", "planning", "running", "review", "merging", "done", "failed"]),
@@ -104,6 +112,7 @@ export const TaskStateSchema = z.object({
   meetingImport: StoredMeetingImportSchema.optional(),
   importedDingTalkActions: z.array(dingTalkActionKey).optional(),
   dingtalkInbox: DingTalkInboxSchema.optional(),
+  dingtalkChat: DingTalkChatInboxSchema.optional(),
   lastMeetingImport: z.object({ id: z.uuid(), revision: z.number().int().nonnegative(), count: z.number().int().positive() }).optional(),
 });
 

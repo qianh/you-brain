@@ -9,7 +9,11 @@ pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 
 /// 线稿内容，取自 `icons.tsx` 的 `MARKUP`。
-const ICONS: [(&str, &str); 43] = [
+const ICONS: [(&str, &str); 46] = [
+    // 需求来源对话框：聊天气泡、群聊、听记。
+    ("message", r#"<path d="M3.6 3h8.8a1.2 1.2 0 0 1 1.2 1.2v5.4a1.2 1.2 0 0 1-1.2 1.2H7.2L4.4 13v-2.2h-.8a1.2 1.2 0 0 1-1.2-1.2V4.2A1.2 1.2 0 0 1 3.6 3z"/>"#),
+    ("users", r#"<circle cx="6" cy="5.6" r="2"/><path d="M2.4 12.8a3.6 3.6 0 0 1 7.2 0"/><path d="M10.2 3.8a2 2 0 0 1 0 3.8"/><path d="M11.4 9.4a3.6 3.6 0 0 1 2.2 3.4"/>"#),
+    ("mic", r#"<rect x="6" y="2.4" width="4" height="7" rx="2"/><path d="M3.8 8a4.2 4.2 0 0 0 8.4 0"/><path d="M8 12.2v1.6"/>"#),
     ("external-link", r#"<path d="M6.2 3.4H3.6v9h9V9.8"/><path d="M8.4 3.4H12.6V7.6"/><path d="M12.4 3.6 7.2 8.8"/>"#),
     ("chevron-up", r#"<path d="m3.5 10 4.5-4.5L12.5 10"/>"#),
     ("copy", r#"<rect x="5.2" y="5.2" width="7.4" height="7.4" rx="1.2"/><path d="M10.8 5.2V3.8A1.2 1.2 0 0 0 9.6 2.6H3.8A1.2 1.2 0 0 0 2.6 3.8v5.8a1.2 1.2 0 0 0 1.2 1.2h1.4"/>"#),

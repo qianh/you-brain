@@ -59,9 +59,10 @@ impl Todos {
         });
         let refresh = button_with_icon("todos-refresh", "refresh", self.text("reload"), Variant::Ghost, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let create = button_with_icon("todos-new", "plus", self.text("tasksNew"), Variant::Primary, false, p);
-        let pending = self.board().and_then(|board| board.inbox.as_ref()).map_or(0, |inbox| inbox.pending());
+        // 需求来源的角标：听记和聊天里待确认的事项合计。
+        let pending = self.board().map_or(0, |board| board.inbox.as_ref().map_or(0, |inbox| inbox.pending()) + board.chat.as_ref().map_or(0, |chat| chat.pending()));
         let import = self.device.is_none().then(|| {
-            let mut import = button_with_icon("todos-import", "file", self.text("tasksMeetingImport"), Variant::Secondary, false, p);
+            let mut import = button_with_icon("todos-import", "inbox", self.text("tasksSources"), Variant::Secondary, false, p);
             if pending > 0 {
                 import = import.child(div().min_w(px(18.0)).h(px(18.0)).px(px(5.0)).flex().items_center().justify_center().rounded_full().bg(color(p.accent)).text_color(color(0xffffffff)).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).child(pending.to_string()));
             }
@@ -353,7 +354,9 @@ impl Todos {
             .child(div().mt(px(2.0)).child(icon("info", 13.0, p.text_3)))
             .child(div().flex_1().min_w_0().child(self.text("tasksQueueHint")));
 
-        let queue = div().min_w_0().flex().flex_col().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(body).child(note);
+        // 只有任务行滚动：卡片随剩余高度收缩，筛选栏和底部说明固定。
+        let rows = div().id("todos-list").min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(body);
+        let queue = div().min_w_0().min_h_0().flex().flex_col().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(rows).child(note);
         let flow = div()
             .flex()
             .flex_row()
@@ -374,7 +377,7 @@ impl Todos {
                     .child("T3 → develop"),
             )
             .child(self.text("tasksWorkflow"));
-        div().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, cx)).child(queue)
+        div().min_h_0().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, cx)).child(queue)
     }
 
     fn task_row(&self, task: &Task, last: bool, cx: &mut Context<Self>) -> Div {
@@ -899,7 +902,8 @@ impl Render for Todos {
         } else if self.tab == Tab::Projects {
             page.child(self.projects_view(window, cx))
         } else {
-            page.child(self.tasks_view(cx))
+            // 任务页占满一屏，列表自己滚动；窗口太矮时退回整页滚动。
+            page.h_full().min_h(px(520.0)).child(self.tasks_view(cx))
         };
         div()
             .relative()

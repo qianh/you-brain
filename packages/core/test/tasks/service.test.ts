@@ -268,6 +268,34 @@ describe("T3 TODO parallel queue", () => {
     expect(running.worktreeBlock).toBeUndefined();
   }));
 
+  test("a dirty worktree is rechecked automatically and enters review once cleaned", () => fixture(async (f) => {
+    await f.service.create({ title: "task", projectId: "one" });
+    await enable(f.service);
+    const review = f.options.git.review;
+    const counts = { uncommitted: 0, untracked: 1 };
+    f.options.git.review = async () => { throw new TaskDirtyWorktreeError(counts); };
+    const blocked = await f.ready();
+    expect(blocked).toMatchObject({ status: "failed", worktreeBlock: counts });
+
+    // 现场没变时不重复写盘。
+    const write = f.options.store.write;
+    let writes = 0;
+    f.options.store.write = async (state) => { writes += 1; await write(state); };
+    await f.service.tick();
+    expect(writes).toBe(0);
+
+    const fewer = { uncommitted: 1, untracked: 0 };
+    f.options.git.review = async () => { throw new TaskDirtyWorktreeError(fewer); };
+    await f.service.tick();
+    expect((await f.board()).tasks[0]).toMatchObject({ status: "failed", worktreeBlock: fewer });
+
+    f.options.git.review = review;
+    await f.service.tick();
+    const task = (await f.board()).tasks[0]!;
+    expect(task).toMatchObject({ status: "review", error: null, run: { error: null, reviewSha: SHA } });
+    expect(task.worktreeBlock).toBeUndefined();
+  }));
+
   test("a merge blocked by develop history leaves the task reviewable until it is fixed and reapproved", () => fixture(async (f) => {
     await f.service.create({ title: "first", projectId: "one" });
     await f.service.create({ title: "second", projectId: "one" });

@@ -1,5 +1,6 @@
-//! 导入会议纪要对话框和钉钉收件箱（网页 `MeetingImportDialog`、`DingTalkInbox`）。数据和请求体在 `meeting.rs`。
-//! 只有本机的任务板有这个功能；项目选择用单选下拉（网页的选择器还能多选关联项目，这里保留草稿里已有的关联项目）。
+//! 「需求来源」对话框：左边是来源（会议：钉钉听记、本地文件；群聊与对话：钉钉消息），右边是该来源的待确认事项。
+//! 会议部分对应网页 `MeetingImportDialog`、`DingTalkInbox`；钉钉消息由 daemon 定时读新消息、交给模型识别待办。
+//! 数据和请求体在 `meeting.rs`。只有本机的任务板有这个功能；项目选择用单选下拉（网页的选择器还能多选关联项目，这里保留草稿里已有的关联项目）。
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -10,12 +11,12 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::logic::{self, PRIORITY_KEYS};
-use super::meeting::{self, DraftItem, Empty, ImportAction, ImportView, InboxErrorCode, MinutesPage};
+use super::meeting::{self, ChatKind, DraftItem, Empty, ImportAction, ImportView, InboxErrorCode, MinutesPage};
 use super::model::Action;
 use super::render::local_offset;
 use super::view::{Tab, Todos};
 use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
-use crate::deck::ui::{self, DialogParts, Variant, button, button_with_icon, color, field, field_label, icon};
+use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, field, field_label, icon};
 use crate::theme::Palette;
 
 const QUICK_WAIT: Duration = Duration::from_secs(60);
@@ -29,6 +30,8 @@ const QUERY_MAX: usize = 200;
 pub(super) enum Source {
     DingTalk,
     File,
+    /// 钉钉群聊和单聊里识别出的待办。
+    Chat,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -422,9 +425,13 @@ impl Todos {
 
     // ---- 画面 ----
 
+    /// 没选过来源时：有草稿回到草稿；否则听记有待确认的先看听记，再是聊天。
     fn current_source(&self, meeting: &Meeting, has_inbox: bool) -> Source {
         let draft_source = meeting.view.as_ref().and_then(|view| view.draft.as_ref()).map(|draft| if draft.dingtalk.is_some() { Source::DingTalk } else { Source::File });
-        meeting.source.or(draft_source).unwrap_or(if has_inbox { Source::DingTalk } else { Source::File })
+        let minutes = self.board().and_then(|board| board.inbox.as_ref()).map_or(0, |inbox| inbox.pending());
+        let chats = self.board().and_then(|board| board.chat.as_ref()).map_or(0, |chat| chat.pending());
+        let fallback = if minutes == 0 && chats > 0 { Source::Chat } else if has_inbox { Source::DingTalk } else { Source::File };
+        meeting.source.or(draft_source).unwrap_or(fallback)
     }
 
     fn muted(&self, text: impl Into<SharedString>) -> Div {
@@ -471,39 +478,53 @@ impl Todos {
         list
     }
 
-    fn inbox_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    /// 安装、登录钉钉连接组件的按钮（听记和聊天共用同一个 dws）。
+    fn setup_button(&self, code: InboxErrorCode, cx: &mut Context<Self>) -> AnyElement {
+        let (id, key, action): (&'static str, &str, fn() -> Action) = match code {
+            InboxErrorCode::NotInstalled => ("todos-inbox-install", "tasksDingTalkInstall", || Action::InboxInstall),
+            InboxErrorCode::AuthRequired => ("todos-inbox-login", "tasksDingTalkLogin", || Action::InboxLogin),
+        };
+        let setup = button(id, self.text(key), Variant::Primary, true, self.palette);
+        (if self.busy { disabled(setup) } else { setup.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(action, None, cx))) }).into_any_element()
+    }
+
+    /// 正在安装/登录，或未安装/未登录时的提示（提示里直接给处理按钮）；都不是返回 None。
+    fn setup_banner(&self, inbox: &meeting::Inbox, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette;
-        let meeting = self.meeting.as_ref()?;
-        let inbox = self.board()?.inbox.as_ref()?;
-        let busy = self.busy;
-        let entity = cx.entity();
-        let pending = self.text_with("tasksDingTalkPending", &[("count", &inbox.pending().to_string())]);
-        let tabs = [(false, pending), (true, self.text("tasksDingTalkRecent"))];
-        let switch = segmented("todos-inbox-tab", &tabs, &meeting.show_recent, p, move |recent, window, cx| entity.update(cx, |this, cx| this.show_recent(recent, window, cx)));
-        let sync = button_with_icon("todos-inbox-sync", "refresh", self.text("tasksDingTalkSyncNow"), Variant::Ghost, true, p);
-        let sync = if busy || inbox.needs_setup() || inbox.setup.is_some() || inbox.syncing { disabled(sync) } else { sync.on_click(cx.listener(|this, _, _, cx| this.inbox_act(|| Action::InboxSync, None, cx))) };
-        let when = inbox.last_synced_at.as_deref().map(|at| logic::format_relative(Some(at), self.language, local_offset, crate::app::now_ms()));
-        let toolbar = div().flex().flex_row().items_center().justify_between().gap(px(12.0)).child(switch).child(
-            div().flex().flex_row().items_center().gap(px(8.0)).when_some(when, |row, when| row.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text_with("tasksDingTalkLastChecked", &[("when", &when)])))).child(sync),
-        );
-        let mut panel = div().flex().flex_col().gap(px(12.0)).child(toolbar);
-        // 未安装/未登录时，提示里直接给处理按钮。
-        let setup_button = inbox.error_code.map(|code| {
-            let (id, key, action): (&'static str, &str, fn() -> Action) = match code {
-                InboxErrorCode::NotInstalled => ("todos-inbox-install", "tasksDingTalkInstall", || Action::InboxInstall),
-                InboxErrorCode::AuthRequired => ("todos-inbox-login", "tasksDingTalkLogin", || Action::InboxLogin),
-            };
-            let setup = button(id, self.text(key), Variant::Primary, true, p);
-            (if busy { disabled(setup) } else { setup.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(action, None, cx))) }).into_any_element()
-        });
         if let Some(setup) = &inbox.setup {
             let key = if setup.installing { "tasksDingTalkInstalling" } else if setup.login_url.is_some() { "tasksDingTalkLoggingIn" } else { "tasksDingTalkPreparingLogin" };
             let link = setup.login_url.clone().map(|url| {
                 div().id("todos-login-link").text_size(px(12.0)).text_color(color(p.accent)).cursor_pointer().on_click(move |_, _, cx| cx.open_url(&url)).child(self.text("tasksDingTalkLoginLink")).into_any_element()
             });
-            panel = panel.child(banner(Tone::Info, self.text(key), link, p));
-        } else if let Some(error) = inbox.error.as_ref().filter(|_| !inbox.syncing || setup_button.is_some()) {
-            panel = panel.child(banner(Tone::Warn, error.clone(), setup_button, p));
+            return Some(banner(Tone::Info, self.text(key), link, p));
+        }
+        let code = inbox.error_code?;
+        let error = inbox.error.clone()?;
+        Some(banner(Tone::Warn, error, Some(self.setup_button(code, cx)), p))
+    }
+
+    /// 来源标题右侧：上次检查的时间和「立即同步」。
+    fn minutes_status(&self, inbox: &meeting::Inbox, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let sync = button_with_icon("todos-inbox-sync", "refresh", self.text("tasksDingTalkSyncNow"), Variant::Ghost, true, p);
+        let sync = if self.busy || inbox.needs_setup() || inbox.setup.is_some() || inbox.syncing { disabled(sync) } else { sync.on_click(cx.listener(|this, _, _, cx| this.inbox_act(|| Action::InboxSync, None, cx))) };
+        let when = inbox.last_synced_at.as_deref().map(|at| logic::format_relative(Some(at), self.language, local_offset, crate::app::now_ms()));
+        div().flex().flex_row().items_center().gap(px(8.0)).when_some(when, |row, when| row.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text_with("tasksDingTalkLastChecked", &[("when", &when)])))).child(sync)
+    }
+
+    fn inbox_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let meeting = self.meeting.as_ref()?;
+        let inbox = self.board()?.inbox.as_ref()?;
+        let entity = cx.entity();
+        let pending = self.text_with("tasksDingTalkPending", &[("count", &inbox.pending().to_string())]);
+        let tabs = [(false, pending), (true, self.text("tasksDingTalkRecent"))];
+        let switch = segmented("todos-inbox-tab", &tabs, &meeting.show_recent, p, move |recent, window, cx| entity.update(cx, |this, cx| this.show_recent(recent, window, cx)));
+        let mut panel = div().flex().flex_col().gap(px(12.0)).child(div().flex().child(switch));
+        if let Some(setup) = self.setup_banner(inbox, cx) {
+            panel = panel.child(setup);
+        } else if let Some(error) = inbox.error.as_ref().filter(|_| !inbox.syncing) {
+            panel = panel.child(banner(Tone::Warn, error.clone(), None, p));
         }
         if !meeting.show_recent {
             if inbox.meetings.is_empty() && inbox.error.is_none() && !inbox.syncing && inbox.setup.is_none() {
@@ -693,8 +714,9 @@ impl Todos {
         let locked = busy.is_some() || meeting.discarding;
         let draft_source = meeting.view.as_ref().and_then(|view| view.draft.as_ref()).map(|draft| if draft.dingtalk.is_some() { Source::DingTalk } else { Source::File });
         let source = self.current_source(meeting, has_inbox);
-        let other_draft = draft_source.is_some_and(|draft| draft != source);
-        let draft = if other_draft { None } else { meeting.view.as_ref().and_then(|view| view.draft.as_ref()) };
+        // 聊天来源和纪要草稿无关，不提示「先处理已有草稿」。
+        let other_draft = source != Source::Chat && draft_source.is_some_and(|draft| draft != source);
+        let draft = if other_draft || source == Source::Chat { None } else { meeting.view.as_ref().and_then(|view| view.draft.as_ref()) };
         let consent = meeting.view.as_ref().and_then(|view| view.model.as_ref()).and_then(|model| model.consent_key.clone());
         let model_name = meeting.view.as_ref().and_then(|view| view.model.as_ref()).map(|model| model.name.clone());
         let model_line = match (&consent, &model_name) {
@@ -706,26 +728,15 @@ impl Todos {
         let projects = self.board().map(|board| board.projects.clone()).unwrap_or_default();
 
         let mut body = div().flex().flex_col().gap(px(16.0));
-        // 来源切换
-        let sources = [(Source::DingTalk, self.text("tasksDingTalk")), (Source::File, self.text("tasksMeetingSourceFile"))];
-        let switch_entity = entity.clone();
-        body = body.child(div().flex().child(segmented("todos-meeting-source", &sources, &source, p, move |next, _, cx| {
-            switch_entity.update(cx, |this, cx| {
-                if let Some(meeting) = this.meeting.as_mut().filter(|meeting| meeting.busy.is_none() && !meeting.discarding) {
-                    meeting.error = None;
-                    meeting.empty = None;
-                    meeting.popup = None;
-                    meeting.source = Some(next);
-                }
-                cx.notify();
-            })
-        })));
         if source == Source::DingTalk {
             if let Some(panel) = self.inbox_panel(window, cx) {
                 body = body.child(panel);
             }
         }
-        if let Some(error) = &meeting.error {
+        if source == Source::Chat {
+            body = body.child(self.chat_panel(cx));
+        }
+        if let Some(error) = meeting.error.as_ref().filter(|_| source != Source::Chat) {
             let retry = meeting.view.is_none().then(|| {
                 button("todos-meeting-retry", self.text("retry"), Variant::Secondary, true, p)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -738,10 +749,10 @@ impl Todos {
             });
             body = body.child(banner(Tone::Danger, error.clone(), retry, p));
         }
-        if meeting.view.is_none() && meeting.error.is_none() {
+        if meeting.view.is_none() && meeting.error.is_none() && source != Source::Chat {
             body = body.child(div().py(px(24.0)).flex().justify_center().child(self.muted(self.text("loading"))));
         }
-        if meeting.view.is_some() {
+        if meeting.view.is_some() && source != Source::Chat {
             if other_draft {
                 let resume = button("todos-meeting-resume", self.text("tasksMeetingResumeDraft"), Variant::Secondary, true, p).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(meeting) = this.meeting.as_mut() {
@@ -881,14 +892,349 @@ impl Todos {
             }
         }
         footer = footer.child(actions);
+        // 左边来源、右边内容；高度固定，切换来源时对话框不跳动，右边单独滚动。
+        let height = (f32::from(window.viewport_size().height) - 250.0).clamp(320.0, 600.0);
+        let pane = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(self.pane_header(source, cx))
+            .child(div().id("todos-sources-pane").flex_1().min_h_0().overflow_y_scroll().pr(px(6.0)).child(body));
+        let layout = div().flex().flex_row().h(px(height)).child(self.sources_rail(source, cx)).child(div().flex_none().w(px(1.0)).mx(px(20.0)).bg(color(p.border))).child(pane);
         Some(ui::modal_sized(
             "todos-meeting",
             window,
             p,
-            DialogParts { title: self.text("tasksMeetingImport").into(), description: None, body: Some(body.into_any_element()), footer, wide: true },
+            DialogParts { title: self.text("tasksSources").into(), description: Some(self.text("tasksSourcesLead").into()), body: Some(layout.into_any_element()), footer, wide: true },
             1000.0,
             move |_, cx| entity_close.update(cx, |this, cx| this.close_meeting(cx)),
         ))
+    }
+
+    // ---- 来源栏 ----
+
+    fn pick_source(&mut self, next: Source, cx: &mut Context<Self>) {
+        if let Some(meeting) = self.meeting.as_mut().filter(|meeting| meeting.busy.is_none() && !meeting.discarding) {
+            meeting.error = None;
+            meeting.empty = None;
+            meeting.popup = None;
+            meeting.source = Some(next);
+        }
+        cx.notify();
+    }
+
+    fn sources_rail(&self, source: Source, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let minutes = self.board().and_then(|board| board.inbox.as_ref()).map_or(0, |inbox| inbox.pending());
+        let chats = self.board().and_then(|board| board.chat.as_ref()).map_or(0, |chat| chat.pending());
+        let heading = |text: String| div().px(px(10.0)).pb(px(6.0)).text_size(px(11.0)).font_weight(FontWeight::MEDIUM).text_color(color(p.text_3)).child(text);
+        div()
+            .flex_none()
+            .w(px(184.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(heading(self.text("tasksSourcesMeetings")))
+            .child(self.rail_item(Source::DingTalk, "mic", self.text("tasksDingTalk"), minutes, source, cx))
+            .child(self.rail_item(Source::File, "file", self.text("tasksMeetingSourceFile"), 0, source, cx))
+            .child(heading(self.text("tasksSourcesChats")).mt(px(18.0)))
+            .child(self.rail_item(Source::Chat, "message", self.text("tasksChatSource"), chats, source, cx))
+    }
+
+    fn rail_item(&self, item: Source, icon_name: &str, label: String, count: usize, current: Source, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let selected = item == current;
+        let id = match item {
+            Source::DingTalk => "todos-source-minutes",
+            Source::File => "todos-source-file",
+            Source::Chat => "todos-source-chat",
+        };
+        let row = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(34.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .text_size(px(13.0))
+            .text_color(color(if selected { p.text } else { p.text_2 }))
+            .when(selected, |row| row.bg(color(p.surface_2)).font_weight(FontWeight::MEDIUM))
+            .when(!selected, |row| row.hover(move |row| row.bg(color(p.hover)).text_color(color(p.text))))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_source(item, cx)))
+            .child(icon(icon_name, 15.0, if selected { p.accent } else { p.text_3 }))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label));
+        row.when(count > 0, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .min_w(px(20.0))
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(color(if selected { p.accent_solid } else { p.accent_soft }))
+                    .text_color(color(if selected { 0xffffffff } else { p.accent }))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(count.to_string()),
+            )
+        })
+    }
+
+    /// 右边的标题：来源名、一句说明，右侧是同步状态和操作。
+    fn pane_header(&self, source: Source, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let (title, lead) = match source {
+            Source::DingTalk => ("tasksDingTalk", "tasksSourcesMinutesLead"),
+            Source::File => ("tasksMeetingSourceFile", "tasksSourcesFileLead"),
+            Source::Chat => ("tasksChatTitle", "tasksChatLead"),
+        };
+        let board = self.board();
+        let status = match source {
+            Source::DingTalk => board.and_then(|board| board.inbox.as_ref()).map(|inbox| self.minutes_status(inbox, cx)),
+            Source::Chat => board.and_then(|board| board.chat.as_ref()).filter(|chat| chat.enabled && !chat.paused).map(|chat| self.chat_status(chat, cx)),
+            Source::File => None,
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap(px(16.0))
+            .pb(px(14.0))
+            .mb(px(16.0))
+            .border_b_1()
+            .border_color(color(p.border))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(div().text_size(px(15.0)).line_height(px(21.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(self.text(title)))
+                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text(lead))),
+            )
+            .when_some(status, |row, status| row.child(status.flex_none()))
+    }
+
+    // ---- 钉钉消息 ----
+
+    fn chat_status(&self, chat: &meeting::ChatInbox, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let scan = button_with_icon("todos-chat-sync", "refresh", self.text("tasksChatSyncNow"), Variant::Ghost, true, p);
+        let scan = if self.busy || chat.syncing { disabled(scan) } else { scan.on_click(cx.listener(|this, _, _, cx| this.inbox_act(|| Action::ChatSync, None, cx))) };
+        let when = chat.last_synced_at.as_deref().map(|at| logic::format_relative(Some(at), self.language, local_offset, crate::app::now_ms()));
+        div().flex().flex_row().items_center().gap(px(8.0)).when_some(when, |row, when| row.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text_with("tasksChatLastScan", &[("when", &when)])))).child(scan)
+    }
+
+    fn chat_panel(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let mut panel = div().flex().flex_col().gap(px(16.0));
+        let Some(chat) = self.board().and_then(|board| board.chat.as_ref()) else {
+            return panel.child(self.muted(self.text("tasksChatUnsupported")));
+        };
+        // 钉钉没装或没登录：和听记一样，在这里直接给处理按钮。
+        let setup = self.board().and_then(|board| board.inbox.as_ref()).and_then(|inbox| self.setup_banner(inbox, cx));
+        let has_setup = setup.is_some();
+        if let Some(setup) = setup {
+            panel = panel.child(setup);
+        }
+        if !chat.enabled {
+            return panel.child(self.chat_intro(chat, cx));
+        }
+        if chat.paused {
+            let model = chat.model.as_ref().map(|model| model.name.clone()).unwrap_or_default();
+            let resume = chat.model.as_ref().and_then(|model| model.consent_key.clone()).map(|consent_key| {
+                let resume = button("todos-chat-resume", self.text("tasksChatResume"), Variant::Primary, true, p);
+                (if self.busy { disabled(resume) } else { resume.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(|| Action::ChatEnable { consent_key: consent_key.clone() }, None, cx))) }).into_any_element()
+            });
+            panel = panel.child(banner(Tone::Warn, self.text_with("tasksChatPaused", &[("model", &model)]), resume, p));
+        } else if let Some(error) = chat.error.as_ref().filter(|_| !chat.syncing) {
+            if !(has_setup && chat.error_code.is_some()) {
+                let action = chat.error_code.map(|code| self.setup_button(code, cx));
+                panel = panel.child(banner(Tone::Warn, error.clone(), action, p));
+            }
+        }
+        if chat.syncing {
+            let key = if chat.last_synced_at.is_none() && chat.groups.is_empty() { "tasksChatFirstScan" } else { "tasksChatScanning" };
+            panel = panel.child(div().flex().flex_row().items_center().gap(px(8.0)).text_size(px(12.0)).text_color(color(p.text_2)).child(icon("sparkles", 14.0, p.accent)).child(self.text(key)));
+        }
+        if chat.groups.is_empty() {
+            if !chat.syncing && !chat.paused {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.0))
+                        .py(px(48.0))
+                        .child(div().size(px(40.0)).flex().items_center().justify_center().rounded_full().bg(color(p.success_soft)).child(icon("check", 20.0, p.success)))
+                        .child(div().mt(px(4.0)).text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(color(p.text)).child(self.text("tasksChatEmpty")))
+                        .child(div().text_size(px(12.0)).text_color(color(p.text_3)).child(self.text("tasksChatEmptyHint"))),
+                );
+            }
+        } else {
+            for group in &chat.groups {
+                panel = panel.child(self.chat_group(group, cx));
+            }
+        }
+        // 底部一行：用的哪个模型，随时可以关掉。
+        let model = chat.model.as_ref().map(|model| model.name.clone()).unwrap_or_default();
+        let off = div()
+            .id("todos-chat-disable")
+            .text_size(px(11.0))
+            .text_color(color(p.text_3))
+            .cursor_pointer()
+            .hover(move |link| link.text_color(color(p.danger)))
+            .child(self.text("tasksChatDisable"));
+        let off = if self.busy { off.opacity(0.5) } else { off.on_click(cx.listener(|this, _, _, cx| this.inbox_act(|| Action::ChatDisable, None, cx))) };
+        panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .pt(px(4.0))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text_with("tasksChatEnabledWith", &[("model", &model)])))
+                .child(off),
+        )
+    }
+
+    /// 还没开启：说明会读什么、发给谁，一个按钮开启。
+    fn chat_intro(&self, chat: &meeting::ChatInbox, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let consent = chat.model.as_ref().and_then(|model| model.consent_key.clone());
+        let model = chat.model.as_ref().map(|model| model.name.clone()).unwrap_or_default();
+        let enable = button_with_icon("todos-chat-enable", "sparkles", self.text("tasksChatEnable"), Variant::Primary, false, p);
+        let enable = match consent {
+            Some(consent_key) if !self.busy => enable.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(|| Action::ChatEnable { consent_key: consent_key.clone() }, None, cx))),
+            _ => disabled(enable),
+        };
+        let kinds = div().flex().flex_row().gap(px(8.0)).child(self.kind_chip(ChatKind::Ask)).child(self.kind_chip(ChatKind::Promise)).child(self.kind_chip(ChatKind::Follow));
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.0))
+            .mt(px(8.0))
+            .py(px(36.0))
+            .px(px(40.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(color(p.border))
+            .bg(color(alpha(p.accent, 0x08)))
+            .child(div().size(px(48.0)).flex().items_center().justify_center().rounded(px(14.0)).bg(color(p.accent_soft)).child(icon("sparkles", 24.0, p.accent)))
+            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(self.text("tasksChatIntroTitle")))
+            .child(div().max_w(px(480.0)).text_center().text_size(px(13.0)).line_height(px(21.0)).text_color(color(p.text_2)).child(self.text_with("tasksChatIntro", &[("model", &model)])))
+            .child(kinds)
+            .child(div().mt(px(6.0)).child(enable));
+        if chat.model.as_ref().and_then(|model| model.consent_key.as_ref()).is_none() {
+            card = card.child(div().max_w(px(480.0)).text_center().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.warn_text)).child(self.text("tasksChatNoModel")));
+        }
+        card.child(div().max_w(px(480.0)).text_center().text_size(px(11.0)).line_height(px(17.0)).text_color(color(p.text_3)).child(self.text("tasksChatIntroNote")))
+    }
+
+    fn kind_chip(&self, kind: ChatKind) -> Div {
+        let p = self.palette;
+        let (key, bg, fg) = match kind {
+            ChatKind::Ask => ("tasksChatKindAsk", p.accent_soft, p.accent),
+            ChatKind::Promise => ("tasksChatKindPromise", p.warn_soft, p.warn_text),
+            ChatKind::Follow => ("tasksChatKindFollow", p.surface_3, p.text_2),
+        };
+        div().flex_none().flex().items_center().h(px(20.0)).px(px(8.0)).rounded(px(6.0)).bg(color(bg)).text_color(color(fg)).text_size(px(11.0)).font_weight(FontWeight::MEDIUM).child(self.text(key))
+    }
+
+    /// 一个会话：头像、会话名、群聊/单聊，下面是这个会话里识别出的事项。
+    fn chat_group(&self, group: &meeting::ChatGroup, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_none().size(px(26.0)).flex().items_center().justify_center().rounded_full().bg(color(p.surface_2)).child(icon(if group.single { "user" } else { "users" }, 14.0, p.text_2)))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(group.title.clone()))
+            .child(div().flex_none().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text(if group.single { "tasksChatDirect" } else { "tasksChatGroup" })))
+            .child(div().flex_1())
+            .child(div().flex_none().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text_with("tasksCount", &[("count", &group.items.len().to_string())])));
+        let mut items = div().flex().flex_col().gap(px(8.0)).pl(px(36.0));
+        for item in &group.items {
+            items = items.child(self.chat_card(group, item, cx));
+        }
+        div().flex().flex_col().gap(px(10.0)).child(head).child(items)
+    }
+
+    fn chat_card(&self, group: &meeting::ChatGroup, item: &meeting::ChatItem, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let key = format!("{}-{}", group.conversation_id, item.id);
+        let ignore = button_with_icon(SharedString::from(format!("todos-chat-ignore-{key}")), "x", self.text("tasksChatIgnore"), Variant::Ghost, true, p);
+        let add = button_with_icon(SharedString::from(format!("todos-chat-add-{key}")), "plus", self.text("tasksChatAdd"), Variant::Secondary, true, p);
+        let (ignore, add) = if self.busy {
+            (disabled(ignore), disabled(add))
+        } else {
+            let (conversation_a, id_a) = (group.conversation_id.clone(), item.id.clone());
+            let (conversation_b, id_b) = (group.conversation_id.clone(), item.id.clone());
+            (
+                ignore.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(|| Action::ChatIgnore { conversation_id: conversation_a.clone(), ids: vec![id_a.clone()] }, None, cx))),
+                add.on_click(cx.listener(move |this, _, _, cx| this.inbox_act(|| Action::ChatConfirm { conversation_id: conversation_b.clone(), ids: vec![id_b.clone()] }, Some(1), cx))),
+            )
+        };
+        let who = if item.mine { self.text("tasksChatMe") } else { item.sender.clone() };
+        let when = logic::format_relative(Some(&item.at), self.language, local_offset, crate::app::now_ms());
+        let meta = if who.is_empty() { when } else { format!("{who} · {when}") };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(14.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(color(p.border))
+            .bg(color(p.surface))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(self.kind_chip(item.kind))
+                    .child(div().flex_1().min_w_0().text_size(px(13.0)).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(item.title.clone())),
+            );
+        if !item.description.trim().is_empty() {
+            card = card.child(div().text_size(px(12.0)).line_height(px(19.0)).text_color(color(p.text_2)).child(item.description.clone()));
+        }
+        if !item.quote.trim().is_empty() {
+            card = card.child(
+                div()
+                    .pl(px(10.0))
+                    .border_l_2()
+                    .border_color(color(p.border_strong))
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(color(p.text_3))
+                    .line_clamp(3)
+                    .child(item.quote.clone()),
+            );
+        }
+        card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .pt(px(2.0))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).text_color(color(p.text_3)).child(meta))
+                .child(div().flex_none().flex().flex_row().gap(px(6.0)).child(ignore).child(add)),
+        )
     }
 
     /// 分析完的草稿：左边是待确认的条目，文件来源的右边是澄清问题和给 AI 的调整意见。

@@ -66,6 +66,14 @@ impl Inbox {
     }
 }
 
+fn error_code(value: &Value) -> Option<InboxErrorCode> {
+    match text(value, "errorCode").as_deref() {
+        Some("DINGTALK_NOT_INSTALLED") => Some(InboxErrorCode::NotInstalled),
+        Some("DINGTALK_AUTH_REQUIRED") => Some(InboxErrorCode::AuthRequired),
+        _ => None,
+    }
+}
+
 pub fn parse_inbox(value: &Value) -> Inbox {
     Inbox {
         meetings: items(value, "meetings")
@@ -80,16 +88,108 @@ pub fn parse_inbox(value: &Value) -> Inbox {
             .collect(),
         last_synced_at: text(value, "lastSyncedAt"),
         error: text(value, "error").filter(|error| !error.is_empty()),
-        error_code: match text(value, "errorCode").as_deref() {
-            Some("DINGTALK_NOT_INSTALLED") => Some(InboxErrorCode::NotInstalled),
-            Some("DINGTALK_AUTH_REQUIRED") => Some(InboxErrorCode::AuthRequired),
-            _ => None,
-        },
+        error_code: error_code(value),
         syncing: value.get("syncing").and_then(Value::as_bool).unwrap_or(false),
         setup: value.get("setup").filter(|setup| setup.is_object()).map(|setup| InboxSetup {
             installing: text(setup, "step").as_deref() == Some("install"),
             login_url: text(setup, "loginUrl").filter(|url| !url.is_empty()),
         }),
+    }
+}
+
+// ---- 钉钉聊天识别出的待办（`DingTalkChatView`）----
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChatKind {
+    /// 别人请我做。
+    Ask,
+    /// 我答应做。
+    Promise,
+    /// 需要我推动。
+    Follow,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatItem {
+    pub id: String,
+    pub kind: ChatKind,
+    pub title: String,
+    pub description: String,
+    pub quote: String,
+    pub sender: String,
+    pub mine: bool,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatGroup {
+    pub conversation_id: String,
+    pub title: String,
+    pub single: bool,
+    pub items: Vec<ChatItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatInbox {
+    pub enabled: bool,
+    /// 模型换了，识别暂停，等用户确认用新模型。
+    pub paused: bool,
+    pub model: Option<ImportModel>,
+    pub groups: Vec<ChatGroup>,
+    pub last_synced_at: Option<String>,
+    pub error: Option<String>,
+    pub error_code: Option<InboxErrorCode>,
+    pub syncing: bool,
+}
+
+impl ChatInbox {
+    pub fn pending(&self) -> usize {
+        self.groups.iter().map(|group| group.items.len()).sum()
+    }
+}
+
+pub fn parse_chat(value: &Value) -> ChatInbox {
+    ChatInbox {
+        enabled: value.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        paused: value.get("paused").and_then(Value::as_bool).unwrap_or(false),
+        model: value.get("model").filter(|model| model.is_object()).map(|model| ImportModel {
+            name: text(model, "name").unwrap_or_default(),
+            consent_key: text(model, "consentKey").filter(|key| !key.is_empty()),
+        }),
+        groups: items(value, "conversations")
+            .filter_map(|group| {
+                let source = group.get("source")?;
+                Some(ChatGroup {
+                    conversation_id: text(source, "conversationId")?,
+                    title: text(source, "title").unwrap_or_default(),
+                    single: source.get("single").and_then(Value::as_bool).unwrap_or(false),
+                    items: items(group, "items")
+                        .filter_map(|item| {
+                            Some(ChatItem {
+                                id: text(item, "id")?,
+                                kind: match text(item, "kind")?.as_str() {
+                                    "ask" => ChatKind::Ask,
+                                    "promise" => ChatKind::Promise,
+                                    "follow" => ChatKind::Follow,
+                                    _ => return None,
+                                },
+                                title: text(item, "title")?,
+                                description: text(item, "description").unwrap_or_default(),
+                                quote: text(item, "quote").unwrap_or_default(),
+                                sender: text(item, "sender").unwrap_or_default(),
+                                mine: item.get("mine").and_then(Value::as_bool).unwrap_or(false),
+                                at: text(item, "at").unwrap_or_default(),
+                            })
+                        })
+                        .collect(),
+                })
+            })
+            .filter(|group| !group.items.is_empty())
+            .collect(),
+        last_synced_at: text(value, "lastSyncedAt"),
+        error: text(value, "error").filter(|error| !error.is_empty()),
+        error_code: error_code(value),
+        syncing: value.get("syncing").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -348,6 +448,27 @@ mod tests {
         assert_eq!(inbox.setup, Some(InboxSetup { installing: false, login_url: Some("https://login".into()) }));
         let quiet = parse_inbox(&json!({ "meetings": [], "lastSyncedAt": null, "error": null, "errorCode": null, "syncing": true, "setup": null }));
         assert!(!quiet.needs_setup() && quiet.syncing && quiet.setup.is_none() && quiet.error.is_none());
+    }
+
+    #[test]
+    fn parses_chat_todos_and_skips_unknown_kinds() {
+        let chat = parse_chat(&json!({
+            "enabled": true, "paused": false, "model": { "name": "Magpie / gpt", "consentKey": "k" },
+            "conversations": [
+                { "source": { "conversationId": "g1", "title": "项目群", "single": false }, "items": [
+                    { "id": "a", "kind": "ask", "title": "发方案", "description": "", "quote": "把方案发我", "sender": "张三", "mine": false, "at": "2026-12-10T01:00:00.000Z" },
+                    { "id": "b", "kind": "other", "title": "x" }
+                ] },
+                { "source": { "conversationId": "g2", "title": "空" }, "items": [] }
+            ],
+            "lastSyncedAt": null, "error": null, "errorCode": "DINGTALK_AUTH_REQUIRED", "syncing": true
+        }));
+        assert!(chat.enabled && !chat.paused && chat.syncing);
+        assert_eq!(chat.groups.len(), 1, "没有条目的会话不显示");
+        assert_eq!(chat.pending(), 1);
+        assert_eq!(chat.groups[0].items[0].kind, ChatKind::Ask);
+        assert_eq!(chat.error_code, Some(InboxErrorCode::AuthRequired));
+        assert_eq!(chat.model.as_ref().and_then(|model| model.consent_key.as_deref()), Some("k"));
     }
 
     #[test]

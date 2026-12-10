@@ -97,7 +97,7 @@ export async function resolveDws(env: NodeJS.ProcessEnv, homeDir: string): Promi
   throw new DingTalkMinutesError("DINGTALK_NOT_INSTALLED");
 }
 
-function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: string, signal?: AbortSignal): Promise<unknown> {
+export function runDws(bin: string, args: string[], env: NodeJS.ProcessEnv, homeDir: string, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = execFile(bin, [...args, "--format", "json", "--timeout", "20"], {
       cwd: homeDir, env: { ...env, NO_COLOR: "1" }, timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, ...(signal ? { signal } : {}),

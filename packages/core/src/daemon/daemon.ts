@@ -256,6 +256,7 @@ import { DEFAULT_T3_URL, normalizeT3Url } from "../deck/t3/index.js";
 import { T3Automation } from "../deck/t3/automation.js";
 import { T3ThreadWatcher } from "../deck/t3/watch.js";
 import { createLlmTaskClassifier } from "../tasks/classify.js";
+import { createDingTalkChat } from "../tasks/dingtalk-chat.js";
 import { createDingTalkMinutes } from "../tasks/dingtalk-minutes.js";
 import { createDingTalkSetup } from "../tasks/dingtalk-setup.js";
 import { TaskGit } from "../tasks/git.js";
@@ -4446,6 +4447,7 @@ export class YouBrainDaemon {
         git: new TaskGit({ dataDir: paths.dataDir, env: this.#env }),
         meetingModel: () => this.#llm,
         dingtalkMinutes: createDingTalkMinutes({ env: this.#env, homeDir: this.#homeDir }),
+        dingtalkChat: createDingTalkChat({ env: this.#env, homeDir: this.#homeDir }),
         dingtalkSetup: createDingTalkSetup({ env: this.#env, homeDir: this.#homeDir }),
         now: () => this.#clock.now(),
         onChange: () => this.changes.publish("deck", this.#clock.now().toISOString()),
