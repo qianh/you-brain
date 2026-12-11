@@ -12,6 +12,9 @@ use crate::theme::Palette;
 
 const MONO: &str = "Menlo";
 const PAGE_PAD: f32 = 20.0;
+/// 窗口至少这么宽时任务页左边加一栏项目，右边是视图卡片和任务列表。
+const SIDEBAR_FROM: f32 = 1180.0;
+const SIDEBAR_WIDTH: f32 = 200.0;
 
 /// 显示时区相对 UTC 的偏移（秒），取系统当前时区。
 pub(crate) fn local_offset(utc_secs: i64) -> i64 {
@@ -176,15 +179,17 @@ impl Todos {
         out
     }
 
-    fn metrics(&self, counts: Counts, cx: &mut Context<Self>) -> Div {
+    /// 按状态分的视图卡片，点一下筛选、再点回到全部。`failed` 是当前项目里失败的任务数。
+    fn metrics(&self, counts: Counts, failed: usize, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let pending = self.board().is_none();
         let cells = [
-            ("all", "tasksAll", counts.all, p.text),
-            ("queued", "tasksQueued", counts.queued, p.text),
-            ("active", "tasksActive", counts.active, p.text),
             ("review", "tasksReview", counts.review, p.warn_text),
+            ("active", "tasksActive", counts.active, p.text),
+            ("queued", "tasksQueued", counts.queued, p.text),
+            ("failed", "tasksFailed", failed, p.danger_text),
             ("done", "tasksDone", counts.done, p.success_text),
+            ("all", "tasksAll", counts.all, p.text),
         ];
         let mut row = div().flex().flex_row().gap(px(12.0));
         for (key, label, value, tint) in cells {
@@ -279,13 +284,15 @@ impl Todos {
         wrapper
     }
 
-    fn tasks_view(&self, cx: &mut Context<Self>) -> Div {
+    fn tasks_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let wide = f32::from(window.viewport_size().width) >= SIDEBAR_FROM;
         let empty = Vec::new();
         let tasks = self.board().map_or(&empty, |board| &board.tasks);
         let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
         let filtered = logic::visible_tasks(tasks, &self.project, &self.status);
         let counts = logic::task_counts(tasks, &self.project);
+        let failed = logic::visible_tasks(tasks, &self.project, Status::Failed.as_str()).len();
         let pending = self.board().is_none();
         let shown = if pending { "—".to_string() } else { filtered.len().to_string() };
 
@@ -308,7 +315,7 @@ impl Todos {
             .text_size(px(12.0))
             .text_color(color(p.text_2))
             .child(self.text_with("tasksCount", &[("count", &shown)]))
-            .child(
+            .when(!wide, |toolbar| toolbar.child(
                 div()
                     .flex()
                     .flex_row()
@@ -317,7 +324,7 @@ impl Todos {
                     .max_w_full()
                     .child(div().w(px(170.0)).child(self.filter_select(Menu::Project, project_options, &self.project.clone(), "tasksProjectFilter", cx)))
                     .child(div().w(px(170.0)).child(self.filter_select(Menu::Status, status_options, &self.status.clone(), "tasksStatusFilter", cx))),
-            );
+            ));
 
         let body = if pending && self.loading {
             div().flex().items_center().justify_center().min_h(px(150.0)).p(px(20.0)).text_size(px(12.0)).text_color(color(p.text_2)).child(self.text("tasksLoadingBoard"))
@@ -377,21 +384,66 @@ impl Todos {
                     .child("T3 → develop"),
             )
             .child(self.text("tasksWorkflow"));
-        div().min_h_0().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, cx)).child(queue)
+        if wide {
+            let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().gap(px(16.0)).child(self.metrics(counts, failed, cx)).child(queue);
+            return div().flex_1().min_h_0().flex().flex_row().gap(px(16.0)).child(self.sidebar(tasks, projects, cx)).child(main);
+        }
+        div().min_h_0().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, failed, cx)).child(queue)
     }
 
+    /// 宽窗口的左栏：按项目筛选。
+    fn sidebar(&self, tasks: &[Task], projects: &[super::model::Project], cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let pending = self.board().is_none();
+        let heading = |text: String| div().px(px(10.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(text);
+        let entry = |id: SharedString, label: String, count: Option<usize>, glyph: &'static str, selected: bool| {
+            let tint = if selected { p.accent } else { p.text_2 };
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .text_color(color(if selected { p.accent } else { p.text }))
+                .when(selected, |entry| entry.bg(color(p.accent_soft)))
+                .when(!selected, |entry| entry.hover(|entry| entry.bg(color(p.hover))))
+                .child(icon(glyph, 14.0, tint))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                .children(count.map(|count| div().font_family(MONO).text_size(px(11.0)).text_color(color(p.text_3)).child(count.to_string())))
+        };
+        let mut column = div().flex().flex_col().child(heading(self.text("tasksTabProjects")).pt(px(4.0)));
+        let mut options: Vec<(String, String)> = vec![("all".to_string(), self.text("tasksAllProjects")), ("unassigned".to_string(), self.text("tasksUnassigned"))];
+        options.extend(projects.iter().map(|project| (project.id.clone(), project.name.clone())));
+        for (index, (id, name)) in options.into_iter().enumerate() {
+            let selected = self.project == id;
+            let count = logic::task_counts(tasks, &id).all;
+            column = column.child(
+                entry(SharedString::from(format!("todos-project-{index}")), name, (!pending).then_some(count), if index < 2 { "check-circle" } else { "folder" }, selected).on_click(cx.listener(move |this, _, _, cx| {
+                    this.project = id.clone();
+                    cx.notify();
+                })),
+            );
+        }
+        div()
+            .id("todos-sidebar")
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(column)
+    }
+
+    /// 一行任务：操作按钮在行右侧，点一下在行下方展开详情。
     fn task_row(&self, task: &Task, last: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let board = self.board();
-        let projects = board.map_or(&[][..], |board| board.projects.as_slice());
         let expanded = self.expanded.contains(&task.id);
-        let linked = task.project_ids();
-        let project_name = |id: &str| projects.iter().find(|project| project.id == id).map(|project| project.name.clone()).unwrap_or_else(|| self.text("tasksUnknownProject"));
-        let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
         let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
-        let task_error = task.error.clone().or_else(|| task.run.as_ref().and_then(|run| run.error.clone())).filter(|error| !error.is_empty());
-        let connection_error = board.is_some_and(|board| board.connection_error.is_some());
-        let can_write = self.can_write();
 
         let (prio_bg, prio_fg) = match task.priority {
             0 => (p.danger_soft, p.danger_text),
@@ -453,7 +505,36 @@ impl Todos {
                     .child(self.text(logic::task_status_key(task))),
             );
 
-        let mut actions = div().flex().flex_row().flex_wrap().items_center().justify_end().gap(px(8.0)).ml_auto().py(px(4.0));
+        let mut item = div()
+            .flex()
+            .flex_col()
+            .when(!last, |item| item.border_b_1().border_color(color(p.border)))
+            .when(task.status == Status::Review, |item| item.bg(color(alpha(p.warn_soft, ((p.warn_soft & 0xff) * 35 / 100) as u8))))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(8.0))
+                    .px(px(16.0))
+                    .child(summary)
+                    .child(self.task_actions(task, cx).justify_end().ml_auto()),
+            );
+        if expanded {
+            item = item.child(self.task_detail(task, 16.0 + 42.0 + 16.0));
+        }
+        item
+    }
+
+    /// 任务能做的操作：开始、附件、编辑、核对、重试、标记完成、在 T3 中打开。
+    fn task_actions(&self, task: &Task, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let board = self.board();
+        let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
+        let connection_error = board.is_some_and(|board| board.connection_error.is_some());
+        let can_write = self.can_write();
+        let mut actions = div().flex().flex_row().flex_wrap().items_center().gap(px(8.0)).py(px(4.0));
         if task.status == Status::Queued {
             let id = task.id.clone();
             let launching = self.launching.as_deref() == Some(task.id.as_str());
@@ -530,15 +611,21 @@ impl Todos {
             );
         }
 
-        let mut item = div()
-            .flex()
-            .flex_col()
-            .when(!last, |item| item.border_b_1().border_color(color(p.border)))
-            .when(task.status == Status::Review, |item| item.bg(color(alpha(p.warn_soft, ((p.warn_soft & 0xff) * 35 / 100) as u8))))
-            .child(div().flex().flex_row().flex_wrap().items_center().gap_x(px(8.0)).px(px(16.0)).child(summary).child(actions));
+        actions
+    }
 
-        if expanded {
-            let mut detail = div().min_w_0().flex().flex_col().pr(px(16.0)).pb(px(12.0)).pl(px(16.0 + 42.0 + 16.0));
+    /// 任务详情：说明、钉钉来源、项目和分支、各仓库进度、错误。`pad_left` 是左边留白（就地展开时和标题对齐）。
+    fn task_detail(&self, task: &Task, pad_left: f32) -> Div {
+        let p = self.palette;
+        let board = self.board();
+        let projects = board.map_or(&[][..], |board| board.projects.as_slice());
+        let linked = task.project_ids();
+        let project_name = |id: &str| projects.iter().find(|project| project.id == id).map(|project| project.name.clone()).unwrap_or_else(|| self.text("tasksUnknownProject"));
+        let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
+        let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
+        let task_error = task.error.clone().or_else(|| task.run.as_ref().and_then(|run| run.error.clone())).filter(|error| !error.is_empty());
+        {
+            let mut detail = div().min_w_0().flex().flex_col().pr(px(16.0)).pb(px(12.0)).pl(px(pad_left));
             if !task.description.is_empty() {
                 detail = detail.child(div().mt(px(8.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(task.description.clone()));
             }
@@ -602,9 +689,8 @@ impl Todos {
             } else if let Some(error) = task_error {
                 detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.danger_text)).child(error));
             }
-            item = item.child(detail);
+            detail
         }
-        item
     }
 
     fn projects_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -903,7 +989,7 @@ impl Render for Todos {
             page.child(self.projects_view(window, cx))
         } else {
             // 任务页占满一屏，列表自己滚动；窗口太矮时退回整页滚动。
-            page.h_full().min_h(px(520.0)).child(self.tasks_view(cx))
+            page.h_full().min_h(px(520.0)).child(self.tasks_view(window, cx))
         };
         div()
             .relative()
