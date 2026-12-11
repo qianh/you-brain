@@ -26,7 +26,7 @@ fn shadow(palette: Palette) -> Vec<BoxShadow> {
     }]
 }
 
-fn tooltip(label: &'static str, shortcut: &'static str, palette: Palette) -> Div {
+fn tooltip(label: impl Into<SharedString>, shortcut: Option<&'static str>, palette: Palette) -> Div {
     div()
         .flex()
         .flex_row()
@@ -42,8 +42,8 @@ fn tooltip(label: &'static str, shortcut: &'static str, palette: Palette) -> Div
         .text_size(px(11.0))
         .whitespace_nowrap()
         .shadow(shadow(palette))
-        .child(label)
-        .child(kbd(shortcut, palette))
+        .child(label.into())
+        .children(shortcut.map(|shortcut| kbd(shortcut, palette)))
 }
 
 fn row() -> Div {
@@ -113,6 +113,8 @@ pub struct Overlay<'a> {
     pub language: Language,
     pub now_ms: i64,
     pub window_height: f32,
+    /// 运行状态的说明（状态按钮的提示）。
+    pub status_label: String,
 }
 
 /// 开着的浮层；还没量到控件位置时不画。
@@ -150,13 +152,19 @@ pub fn render(view: Overlay<'_>) -> Option<AnyElement> {
             }
             (list.into_any_element(), true)
         }
-        Float::Search => (tooltip(tip("搜索…", "Search…"), "⌘K", palette).into_any_element(), false),
-        Float::Refresh => (tooltip(tip("刷新", "Reload"), "⌘R", palette).into_any_element(), false),
-        Float::Settings => (tooltip(tip("设置", "Settings"), "⌘,", palette).into_any_element(), false),
+        Float::Search => (tooltip(tip("搜索…", "Search…"), Some("⌘K"), palette).into_any_element(), false),
+        Float::Refresh => (tooltip(tip("刷新", "Reload"), Some("⌘R"), palette).into_any_element(), false),
+        Float::Settings => (tooltip(tip("设置", "Settings"), Some("⌘,"), palette).into_any_element(), false),
+        Float::Status => (tooltip(view.status_label.clone(), None, palette).into_any_element(), false),
     };
     let measured = view.measured.clone();
-    // 用量明细和控件左对齐；提示在控件正下方居中。
-    let (x, corner) = if quota { (anchor.left(), Anchor::TopLeft) } else { (anchor.center().x, Anchor::TopCenter) };
+    // 导航栏里的控件：浮层开在右边（用量明细顶端对齐，提示竖直居中）；标题栏里的：提示在正下方居中。
+    let position = if view.float.in_rail() {
+        let x = anchor.right() + px(GAP);
+        if quota { (point(x, anchor.top()), Anchor::TopLeft) } else { (point(x, anchor.center().y), Anchor::LeftCenter) }
+    } else {
+        (point(anchor.center().x, anchor.bottom() + px(GAP)), Anchor::TopCenter)
+    };
     let wrapper = div()
         .on_children_prepainted(move |bounds, _, _| {
             if quota {
@@ -167,8 +175,8 @@ pub fn render(view: Overlay<'_>) -> Option<AnyElement> {
     Some(
         deferred(
             anchored()
-                .position(point(x, anchor.bottom() + px(GAP)))
-                .anchor(corner)
+                .position(position.0)
+                .anchor(position.1)
                 .snap_to_window_with_margin(px(MARGIN))
                 .child(wrapper),
         )

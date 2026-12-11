@@ -1000,8 +1000,15 @@ impl TerminalView {
         // OSC 8 超链接（Claude Code 等输出的带标记链接）。
         if let Some(link) = grid[point].hyperlink() {
             let uri = link.uri().to_string();
+            let target = if links::is_browser_url(&uri) {
+                LinkTarget::Url(uri)
+            } else if files && self.target.device_id.is_none() {
+                LinkTarget::File(links::file_uri(&uri)?)
+            } else {
+                return None;
+            };
             let hover = Hover { row, cols: point.column.0..point.column.0 + 1 };
-            return links::is_browser_url(&uri).then(|| Found { target: LinkTarget::Url(uri), hover, span: (point, point) });
+            return Some(Found { target, hover, span: (point, point) });
         }
         let wraps = |line: Line| grid[line][Column(term.columns() - 1)].flags.contains(Flags::WRAPLINE);
         let mut first = point.line;

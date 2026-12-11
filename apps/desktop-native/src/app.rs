@@ -23,7 +23,7 @@ use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
-use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, slide::Slide, Language};
+use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, Language};
 use crate::terminal::{self, TerminalView};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::today::{Today, TodayEvent};
@@ -47,6 +47,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// 内容卡片的圆角。
+const CARD_RADIUS: f32 = 12.0;
+/// 内容卡片离窗口右边、下边的距离。
+const CARD_INSET: f32 = 8.0;
+
 /// 界面轮询后台通道的间隔：daemon 状态、网页发来的消息。
 const POLL: Duration = Duration::from_millis(100);
 /// 状态胶囊多久重读一次 `/api/status`。
@@ -54,8 +59,6 @@ const STATUS_POLL: Duration = Duration::from_secs(5);
 /// 用量、界面偏好（主题、用量勾选）、语言多久重读一次；用量还没读到时 4 秒一次（同网页 `useQuota`）。
 const FULL_POLL: Duration = Duration::from_secs(30);
 const FULL_POLL_UNTIL_QUOTA: Duration = Duration::from_secs(4);
-/// 用量条每个模型停留多久（网页 `QUOTA_ROTATE_MS`）。
-const QUOTA_ROTATE: Duration = Duration::from_secs(5);
 /// 按下后移动超过这么多才算拖窗口，免得手抖把点击吞掉。
 
 /// 网页发给外壳的消息：路由变化（导航高亮跟着走）、指挥台选中的设备（TODO 分段显示设备名）。
@@ -175,13 +178,8 @@ pub struct Shell {
     quota: Option<Value>,
     quota_pref: Option<String>,
     quota_cards: Vec<quota::Card>,
-    quota_index: usize,
-    quota_held: bool,
     /// 顶栏浮层（用量明细、按钮提示）。
     pub(crate) floats: Floats,
-    /// 分段导航的选中底块和上一帧量到的各段位置。
-    tab_slide: Slide,
-    tab_spans: Rc<RefCell<Vec<(f32, f32)>>>,
     page_scrolled: bool,
     device: Option<String>,
     /// 指挥台由网页画（设置里的兜底开关 `you-brain.deck.renderer`）。
@@ -259,12 +257,11 @@ impl Shell {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let (mut since_status, mut since_full, mut since_rotate) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            let (mut since_status, mut since_full) = (Duration::ZERO, Duration::ZERO);
             loop {
                 cx.background_executor().timer(POLL).await;
                 since_status += POLL;
                 since_full += POLL;
-                since_rotate += POLL;
                 let mut events = Vec::new();
                 loop {
                     match link.try_recv() {
@@ -286,10 +283,6 @@ impl Shell {
                     } else if since_status >= STATUS_POLL {
                         since_status = Duration::ZERO;
                         this.reload(false, cx).detach();
-                    }
-                    if since_rotate >= QUOTA_ROTATE {
-                        since_rotate = Duration::ZERO;
-                        this.rotate_quota(cx);
                     }
                 });
                 if alive.is_err() {
@@ -313,11 +306,7 @@ impl Shell {
             quota: None,
             quota_pref: None,
             quota_cards: Vec::new(),
-            quota_index: 0,
-            quota_held: false,
             floats: Floats::default(),
-            tab_slide: Slide::default(),
-            tab_spans: Default::default(),
             page_scrolled: false,
             device: None,
             web_device_synced: false,
@@ -486,6 +475,8 @@ impl Shell {
             });
         match WebView::build(builder, window, cx) {
             Ok(webview) => {
+                // 内容卡片是圆角的，网页视图是盖在上面的原生视图，要自己切圆角（卡片 12，减去 1px 边线）。
+                crate::mac::round_webview(webview.raw(), CARD_RADIUS as f64 - 1.0);
                 let webview = cx.new(|_| webview);
                 webview.focus_handle(cx).focus(window, cx);
                 self.webview = Some(webview);
@@ -1145,6 +1136,15 @@ impl Shell {
         self.run_script(script, cx);
     }
 
+    /// 点左侧导航栏：前三项和 ⌘1–3 一样回到各自上次的地址；「记忆」去今日。
+    pub fn open_rail(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < nav::TABS.len() {
+            self.open_tab(index, window, cx);
+        } else if let Some(tab) = nav::RAIL.get(index) {
+            self.navigate(tab.path, window, cx);
+        }
+    }
+
     pub fn open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.last_by_tab.target(index);
         self.navigate(&target, window, cx);
@@ -1345,18 +1345,6 @@ impl Shell {
 
     fn quota_loaded(&self) -> bool {
         self.quota.as_ref().and_then(|quota| quota.get("readAt")).is_some_and(|read_at| !read_at.is_null())
-    }
-
-    fn rotate_quota(&mut self, cx: &mut Context<Self>) {
-        if self.quota_held || self.floats.open() == Some(Float::Quota) || self.quota_cards.len() < 2 {
-            return;
-        }
-        self.quota_index = (self.quota_index + 1) % self.quota_cards.len();
-        cx.notify();
-    }
-
-    pub fn hold_quota(&mut self, held: bool) {
-        self.quota_held = held;
     }
 
     pub fn press_on_control(&mut self) {
@@ -1582,28 +1570,28 @@ impl Render for Shell {
         let palette = self.palette();
         let capsule_kind = capsule::kind(self.status.as_ref());
         let count = self.status.as_ref().map(capsule::warning_count).unwrap_or(0);
-        let deck_shown = self.native_deck().is_some() && nav::is_deck(&self.path);
-        let now = std::time::Instant::now();
-        let thumb = self.tab_slide.update(nav::active_tab(&self.path), &self.tab_spans.borrow(), now);
-        if self.tab_slide.animating(now) {
-            window.request_animation_frame();
-        }
+        let capsule_label = capsule::label(capsule_kind, count, self.language);
+        let deck_shown = self.native_deck().filter(|_| nav::is_deck(&self.path) && self.dev_terminal.is_none()).cloned();
+        // 指挥台的页面切换、设备、引用、终端开关放进标题栏；按钮的事件仍由指挥台自己处理。
+        let (title_left, title_right) = match &deck_shown {
+            Some(deck) => deck.update(cx, |deck, cx| (Some(deck.title_left(window, cx)), Some(deck.title_right(window, cx)))),
+            None => (None, None),
+        };
+        let waiting = self.deck.as_ref().map(|deck| deck.read(cx).waiting()).unwrap_or(0);
         let view = topbar::View {
             palette,
             width: f32::from(window.viewport_size().width),
             path: &self.path,
             language: self.language,
-            device: self.device.as_deref(),
-            quota: self.quota_cards.get(self.quota_index % self.quota_cards.len().max(1)),
+            quota: quota::worst_tone(&self.quota_cards),
             capsule: capsule_kind,
-            capsule_label: capsule::label(capsule_kind, count, self.language),
             refreshing: self.refreshing,
-            scrolled: self.page_scrolled && !deck_shown && self.dev_terminal.is_none(),
-            thumb,
-            tab_spans: self.tab_spans.clone(),
+            waiting,
+            deck: deck_shown.is_some(),
             measured: self.floats.measured.clone(),
         };
-        let bar = topbar::render(view, cx);
+        let bar = topbar::title_bar(&view, title_left, title_right, cx);
+        let rail = topbar::rail(&view, cx);
         let float = self.floats.open().and_then(|float| {
             popups::render(popups::Overlay {
                 float,
@@ -1613,10 +1601,23 @@ impl Render for Shell {
                 language: self.language,
                 now_ms: now_ms(),
                 window_height: f32::from(window.viewport_size().height),
+                status_label: capsule_label.clone(),
             })
         });
 
-        let mut content = div().relative().flex_1().min_h_0().bg(rgba(palette.bg));
+        // 内容卡片：比外框浅一档、圆角、细边线，和导航栏、标题栏分开。
+        let mut content = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .mr(px(CARD_INSET))
+            .mb(px(CARD_INSET))
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(rgba(palette.border))
+            .overflow_hidden()
+            .bg(rgba(palette.bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
         let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
         let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path));
@@ -1682,12 +1683,12 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .font_family(".SystemUIFont")
-            .bg(rgba(palette.bg))
+            .bg(rgba(palette.chrome))
             .text_color(rgba(palette.text))
             .relative()
             .child(bar)
+            .child(div().flex_1().min_h_0().flex().flex_row().child(rail).child(content))
             .children(float)
-            .child(content)
             .when(self.palette_open, |root| {
                 // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。
                 root.child(deferred(self.command_palette.clone()).with_priority(1))

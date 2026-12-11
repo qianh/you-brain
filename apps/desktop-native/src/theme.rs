@@ -42,6 +42,8 @@ pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
 /// 颜色都是 0xRRGGBBAA，名字对应 `tokens.css` 里的变量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
+    /// 窗口外框（左侧导航栏、标题栏）的底色，比内容卡片深一档，把层次分开。
+    pub chrome: u32,
     pub bg: u32,
     pub surface: u32,
     pub surface_2: u32,
@@ -77,6 +79,7 @@ pub struct Palette {
 pub fn palette(theme: Resolved) -> Palette {
     match theme {
         Resolved::Light => Palette {
+            chrome: 0xe9e9edff,
             bg: 0xf4f4f6ff,
             surface: 0xffffffff,
             surface_2: 0xefeff2ff,
@@ -87,7 +90,8 @@ pub fn palette(theme: Resolved) -> Palette {
             border_strong: 0x00000029,
             text: 0x17171bff,
             text_2: 0x555560ff,
-            text_3: 0x8a8a94ff,
+            // 比网页的 #8a8a94 深一档：白底上的对比度要够 4.5:1。
+            text_3: 0x6b6b75ff,
             accent: 0x5046e5ff,
             accent_soft: 0x5046e51a,
             success: 0x16a34aff,
@@ -105,6 +109,7 @@ pub fn palette(theme: Resolved) -> Palette {
             shadow_pop: 0x0000001f,
         },
         Resolved::Dopamine => Palette {
+            chrome: 0xf6e1d3ff,
             bg: 0xfcefe4ff,
             surface: 0xfff9f4ff,
             surface_2: 0xfbe7ecff,
@@ -133,6 +138,7 @@ pub fn palette(theme: Resolved) -> Palette {
             shadow_pop: 0x6e285024,
         },
         Resolved::Dark => Palette {
+            chrome: 0x0f0f12ff,
             bg: 0x16161aff,
             surface: 0x1e1e23ff,
             surface_2: 0x26262cff,
@@ -190,5 +196,15 @@ mod tests {
         assert_eq!(palette(Resolved::Dopamine).surface, 0xfff9f4ff);
         assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
         assert!(!palette(Resolved::Dark).raised);
+    }
+
+    /// 外框要比内容卡片暗（深色）或深（浅色、多巴胺），层次才分得开。
+    #[test]
+    fn chrome_sits_behind_the_content_card() {
+        let luma = |value: u32| ((value >> 24) & 0xff) * 299 + ((value >> 16) & 0xff) * 587 + ((value >> 8) & 0xff) * 114;
+        for theme in [Resolved::Light, Resolved::Dark, Resolved::Dopamine] {
+            let colors = palette(theme);
+            assert!(luma(colors.chrome) < luma(colors.bg), "{theme:?}");
+        }
     }
 }

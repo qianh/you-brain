@@ -55,6 +55,20 @@ pub struct Card {
     pub tokens: Option<[f64; 3]>,
 }
 
+/// 导航栏额度图标的颜色：所有格子里最紧张的那个窗口；没有格子时为 `None`（不显示图标）。
+pub fn worst_tone(cards: &[Card]) -> Option<Tone> {
+    if cards.is_empty() {
+        return None;
+    }
+    let rank = |tone: Tone| match tone {
+        Tone::Ok => 0,
+        Tone::Warn => 1,
+        Tone::Danger => 2,
+    };
+    let worst = cards.iter().flat_map(|card| card.details.iter().map(|detail| detail.tone)).max_by_key(|tone| rank(*tone));
+    Some(worst.unwrap_or(Tone::Ok))
+}
+
 /// 一个额度窗口。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
@@ -179,7 +193,7 @@ pub fn selection(stored: Option<&str>, captures: Option<&Value>, now_ms: i64) ->
         .collect()
 }
 
-/// 顶栏要轮播的格子，和网页 `quotaCards` 一致：勾了但 magpie 没数字的也给一格，表示勾选生效了。
+/// 用量明细里的格子，和网页 `quotaCards` 一致：勾了但 magpie 没数字的也给一格，表示勾选生效了。
 pub fn cards(quota: &Value, selected: &HashSet<String>) -> Vec<Card> {
     let tokens = quota.get("tokens").and_then(Value::as_object);
     let mut cards = Vec::new();
@@ -344,6 +358,24 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn icon_takes_the_tightest_window() {
+        let detail = |used: f64| Detail { name: "5 hours".into(), used, tone: tone(used), resets_at: None };
+        let card = |details: Vec<Detail>| Card {
+            label: "Claude Code".into(),
+            stale: false,
+            windows: Vec::new(),
+            plan: None,
+            read_at: None,
+            details,
+            tokens: None,
+        };
+        assert_eq!(worst_tone(&[]), None);
+        assert_eq!(worst_tone(&[card(Vec::new())]), Some(Tone::Ok));
+        assert_eq!(worst_tone(&[card(vec![detail(12.0)]), card(vec![detail(85.0), detail(3.0)])]), Some(Tone::Warn));
+        assert_eq!(worst_tone(&[card(vec![detail(96.0)]), card(vec![detail(85.0)])]), Some(Tone::Danger));
+    }
 
     #[test]
     fn shortens_window_names_like_the_web() {

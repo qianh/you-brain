@@ -9,7 +9,7 @@ pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 
 /// 线稿内容，取自 `icons.tsx` 的 `MARKUP`。
-const ICONS: [(&str, &str); 46] = [
+const ICONS: [(&str, &str); 47] = [
     // 需求来源对话框：聊天气泡、群聊、听记。
     ("message", r#"<path d="M3.6 3h8.8a1.2 1.2 0 0 1 1.2 1.2v5.4a1.2 1.2 0 0 1-1.2 1.2H7.2L4.4 13v-2.2h-.8a1.2 1.2 0 0 1-1.2-1.2V4.2A1.2 1.2 0 0 1 3.6 3z"/>"#),
     ("users", r#"<circle cx="6" cy="5.6" r="2"/><path d="M2.4 12.8a3.6 3.6 0 0 1 7.2 0"/><path d="M10.2 3.8a2 2 0 0 1 0 3.8"/><path d="M11.4 9.4a3.6 3.6 0 0 1 2.2 3.4"/>"#),
@@ -57,6 +57,8 @@ const ICONS: [(&str, &str); 46] = [
     ("alert", r#"<path d="M8 2.4 14.2 13.4H1.8z"/><path d="M8 6.4v3.2"/><path d="M8 11.4h.01"/>"#),
     ("alert-circle", r#"<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3.3"/><path d="M8 10.8h.01"/>"#),
     ("sparkles", r#"<path d="M8 1.8 8.8 5 12 5.8 8.8 6.6 8 9.8 7.2 6.6 4 5.8 7.2 5z"/><path d="M12.2 9.2 12.6 10.6 14 11l-1.4.4-.4 1.4-.4-1.4L10.4 11l1.4-.4z"/>"#),
+    // 导航栏的额度：半圆仪表盘。
+    ("gauge", r#"<path d="M2.6 11.4a5.6 5.6 0 1 1 10.8 0"/><path d="M8 9.6 10.6 6.4"/><path d="M8 9.6h.01" stroke-width="2.2"/>"#),
 ];
 
 /// 会话来源图标块里的线稿（网页 `components/tile.tsx` 的 `Glyph`），线宽 1.6。

@@ -129,7 +129,6 @@ pub(super) struct T3Texts {
     pub rename_ok: &'static str,
     pub rename_failed: &'static str,
     pub rename_unsupported: &'static str,
-    pub rename_hint: &'static str,
     pub muse_settings: &'static str,
     pub muse_reconnect: &'static str,
     pub reference_missing: &'static str,
@@ -179,7 +178,6 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_ok: "已改名为「{name}」，所有设备同步生效",
         rename_failed: "改名失败：{reason}",
         rename_unsupported: "本机还没连上中转，暂时不能改名",
-        rename_hint: "双击重命名",
         muse_settings: "配对设置",
         muse_reconnect: "重新连接 Muse",
         reference_missing: "引用的原终端会话已关闭或已更换，请重新选择会话。",
@@ -227,7 +225,6 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_ok: "Renamed to {name} on all devices",
         rename_failed: "Rename failed: {reason}",
         rename_unsupported: "Not connected to the relay yet, so renaming isn’t available",
-        rename_hint: "Double-click to rename",
         muse_settings: "Pairing & settings",
         muse_reconnect: "Reconnect Muse",
         reference_missing: "The referenced terminal session has closed or changed. Select the session again.",
@@ -565,6 +562,7 @@ impl Deck {
         let url = self.part_url(query);
         match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), false, window, cx) {
             Ok(webview) => {
+                crate::mac::round_webview(webview.read(cx).raw(), super::WEBVIEW_RADIUS);
                 self.parts.insert(key.to_string(), webview);
             }
             Err(error) => self.show_toast(error, true, cx),
@@ -1052,126 +1050,213 @@ impl Deck {
 
     // ---- 画面 ----
 
-    /// 设备标签栏（`.deck-t3-bar`）。
-    pub(super) fn t3_bar(&self, cx: &mut Context<Self>) -> Div {
+    /// 标题栏里的设备下拉：当前设备（图标、在线点、名字），点开列出本机、手动端点和同账号设备。
+    pub(super) fn device_picker(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let texts = self.t3_texts();
-        let shown = self.active_tab().id;
-        let mut tabs = div().id("deck-t3-tabs").flex_shrink(1.0).min_w_0().flex().flex_row().items_center().gap(px(4.0)).overflow_x_scroll();
-        for (index, tab) in self.t3_tabs().into_iter().enumerate() {
-            let selected = tab.id == shown;
-            let device = tab.device().cloned();
-            let online = device.as_ref().is_none_or(|device| device.online);
-            let grouped = device.as_ref().is_some_and(|device| device.online && (device.can_rd || device.can_browse));
-            let (border, bg, fg, weight) = if selected {
-                (palette.accent, palette.accent_soft, palette.accent, FontWeight::SEMIBOLD)
-            } else {
-                (palette.border, palette.surface, palette.text_2, FontWeight::NORMAL)
-            };
-            let icon = match tab.kind {
-                Kind::Local => "laptop",
-                Kind::Manual => "server",
-                Kind::Device(_) => "monitor",
-            };
-            let click_tab = tab.clone();
-            let mut button = div()
-                .id(("deck-t3-tab", index))
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(24.0))
-                .max_w(px(180.0))
-                .px(px(10.0))
-                .border_1()
-                .border_color(color(border))
-                .rounded(px(8.0))
-                .when(grouped, |button| button.rounded_r(px(0.0)))
-                .bg(color(bg))
-                .text_color(color(fg))
-                .text_size(px(12.0))
-                .font_weight(weight)
-                .cursor_pointer()
-                .when(!online, |button| button.opacity(0.72))
-                .when(!selected, |button| button.hover(|button| button.bg(color(palette.hover)).text_color(color(palette.text))))
-                .child(ui::icon(icon, 14.0, fg))
-                .when(device.is_some(), |button| {
-                    button.child(div().size(px(6.0)).rounded_full().flex_none().bg(color(if online { palette.success } else { palette.text_3 })))
-                })
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tab.name.clone()))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
-                        if let Kind::Device(device) = &click_tab.kind {
-                            this.start_device_rename(device, window, cx);
-                            return;
-                        }
-                    }
-                    this.select_tab(click_tab.clone(), window, cx);
-                }));
-            if device.is_some() {
-                button = button.tooltip_label(format!("{} · {}", tab.name, texts.rename_hint));
-            }
-            let Some(device) = device.filter(|_| grouped) else {
-                tabs = tabs.child(button);
-                continue;
-            };
-            let side = |id: SharedString, name: &str, active: bool| {
-                div()
-                    .id(id)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(28.0))
-                    .h(px(24.0))
-                    .ml(px(-1.0))
-                    .border_1()
-                    .border_color(color(if active {
-                        palette.accent
-                    } else if selected {
-                        ui::alpha(palette.accent, 0x73)
-                    } else {
-                        palette.border
-                    }))
-                    .rounded_r(px(8.0))
-                    .bg(color(if active { palette.accent } else { palette.surface }))
-                    .cursor_pointer()
-                    .when(!active, |button| button.hover(|button| button.bg(color(palette.hover))))
-                    .child(ui::icon(name, 13.0, if active { 0xffffffff } else { palette.text_3 }))
-            };
-            let mut group = div().flex_none().flex().flex_row().items_center().child(button);
-            if device.can_browse {
-                let opening = self.browser_opening.as_deref() == Some(device.id.as_str());
-                let target = device.clone();
-                let tip = fill(if opening { texts.browse_opening } else { texts.browse_open }, &[("name", &device.name)]);
-                group = group.child(
-                    side(SharedString::from(format!("browse-{}", device.id)), "globe", false)
-                        .when(device.can_rd, |button| button.rounded_r(px(0.0)))
-                        .when(self.browser_opening.is_some(), |button| button.opacity(0.5))
-                        .tooltip_label(tip)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_browser(&target, cx))),
-                );
-            }
-            if device.can_rd {
-                let target = device.clone();
-                group = group.child(
-                    side(SharedString::from(format!("rd-{}", device.id)), "screen-share", false)
-                        .tooltip_label(fill(texts.rd_open, &[("name", &device.name)]))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() }))),
-                );
-            }
-            tabs = tabs.child(group);
-        }
-        div()
+        let tab = self.active_tab();
+        let device = tab.device().cloned();
+        let online = device.as_ref().is_none_or(|device| device.online);
+        let button = div()
+            .id("deck-device")
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
-            .min_h(px(28.0))
-            .child(tabs)
-            .child(ui::icon_button("deck-t3-add", "plus", palette, false).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
+            .gap(px(6.0))
+            .h(px(30.0))
+            .max_w(px(220.0))
+            .pl(px(10.0))
+            .pr(px(8.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(color(if self.device_menu { palette.accent } else { palette.border }))
+            .bg(color(palette.surface))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color(palette.text))
+            .cursor_pointer()
+            .hover(|button| button.border_color(color(palette.border_strong)))
+            .child(ui::icon(kind_icon(&tab.kind), 14.0, palette.text_2))
+            .child(div().size(px(7.0)).rounded_full().flex_none().bg(color(if online { palette.success } else { palette.text_3 })))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tab.name.clone()))
+            .child(ui::icon("chevron-down", 14.0, palette.text_3))
+            .on_click(cx.listener(|this, _, _, cx| {
+                // 菜单开着时按下按钮，先由菜单的「点到外面」收起；这次点击不要再把它打开。
+                if this.device_menu_closed.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300)) {
+                    return;
+                }
+                this.device_menu = !this.device_menu;
+                cx.notify();
+            }));
+        let mut wrapper = div().flex_none().flex().flex_col().child(button);
+        if self.device_menu {
+            // 画在覆盖层上，盖在 T3 网页视图上方；从按钮下方 6px 处展开。
+            let menu = anchored()
+                .position_mode(AnchoredPositionMode::Local)
+                .position(point(px(0.0), px(36.0)))
+                .snap_to_window_with_margin(px(8.0))
+                .child(self.device_menu_view(cx));
+            wrapper = wrapper.child(deferred(menu).with_priority(3));
+        }
+        wrapper
+    }
+
+    fn close_device_menu(&mut self, cx: &mut Context<Self>) {
+        self.device_menu = false;
+        self.device_menu_closed = Some(std::time::Instant::now());
+        cx.notify();
+    }
+
+    fn device_menu_view(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
+        let texts = self.t3_texts();
+        let zh = self.language == Language::Zh;
+        let shown = self.active_tab().id;
+        let mut menu = div()
+            .id("deck-device-menu")
+            .occlude()
+            .w(px(320.0))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(color(palette.border_strong))
+            .bg(color(palette.surface))
+            .text_size(px(12.0))
+            .text_color(color(palette.text))
+            .shadow(vec![BoxShadow {
+                color: color(palette.shadow_pop).into(),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(30.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_device_menu(cx)))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .pt(px(6.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(color(palette.text_3))
+                    .child(if zh { "切换设备（右侧终端会话跟着切）" } else { "Switch device (terminal sessions follow)" }),
+            );
+        for (index, tab) in self.t3_tabs().into_iter().enumerate() {
+            let selected = tab.id == shown;
+            let device = tab.device().cloned();
+            let online = device.as_ref().is_none_or(|device| device.online);
+            let status = match (&tab.kind, &device) {
+                (Kind::Local, _) => if zh { "本机" } else { "This Mac" },
+                (Kind::Manual, _) => if zh { "端点" } else { "Endpoint" },
+                (_, Some(device)) if !device.online => if zh { "离线" } else { "Offline" },
+                (_, Some(device)) if !device.can_t3 => if zh { "未开 T3" } else { "No T3" },
+                _ => if zh { "在线" } else { "Online" },
+            };
+            let click_tab = tab.clone();
+            let mut row = div()
+                .id(("deck-device-row", index))
+                .group(SharedString::from(format!("deck-device-row-{index}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(36.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .when(selected, |row| row.bg(color(palette.accent_soft)))
+                .when(!selected, |row| row.hover(|row| row.bg(color(palette.hover))))
+                .when(!online, |row| row.opacity(0.7))
+                .child(ui::icon(kind_icon(&tab.kind), 16.0, if selected { palette.accent } else { palette.text_2 }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .child(tab.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(color(palette.text_3))
+                        .when(device.is_some(), |line| {
+                            line.child(div().size(px(6.0)).rounded_full().bg(color(if online { palette.success } else { palette.text_3 })))
+                        })
+                        .child(status),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_device_menu(cx);
+                    this.select_tab(click_tab.clone(), window, cx);
+                }));
+            if let Some(device) = device {
+                if device.online && device.can_browse {
+                    let target = device.clone();
+                    let opening = self.browser_opening.as_deref() == Some(device.id.as_str());
+                    let tip = fill(if opening { texts.browse_opening } else { texts.browse_open }, &[("name", &device.name)]);
+                    row = row.child(
+                        ui::tool_button(SharedString::from(format!("menu-browse-{}", device.id)), "globe", palette, palette.accent, palette.accent_soft)
+                            .tooltip_label(tip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_device_menu(cx);
+                                this.open_browser(&target, cx);
+                            })),
+                    );
+                }
+                if device.online && device.can_rd {
+                    let target = device.clone();
+                    row = row.child(
+                        ui::tool_button(SharedString::from(format!("menu-rd-{}", device.id)), "screen-share", palette, palette.accent, palette.accent_soft)
+                            .tooltip_label(fill(texts.rd_open, &[("name", &device.name)]))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_device_menu(cx);
+                                cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() });
+                            })),
+                    );
+                }
+                let target = device.clone();
+                row = row.child(
+                    ui::tool_button(SharedString::from(format!("menu-rename-{}", device.id)), "pencil", palette, palette.accent, palette.accent_soft)
+                        .tooltip_label(texts.rename_title)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_device_menu(cx);
+                            this.start_device_rename(&target, window, cx);
+                        })),
+                );
+            }
+            menu = menu.child(row);
+        }
+        menu.child(div().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(palette.border))).child(
+            div()
+                .id("deck-device-settings")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(34.0))
+                .px(px(8.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_color(color(palette.text_2))
+                .hover(|row| row.bg(color(palette.hover)).text_color(color(palette.text)))
+                .child(ui::icon("plus", 16.0, palette.text_2))
+                .child(if zh { "添加端点、连接设置…" } else { "Add endpoint, connection settings…" })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_device_menu(cx);
+                    this.open_settings(window, cx);
+                })),
+        )
     }
 
     /// 当前端点的内容：T3 页面，或离线、没开 T3、连不上的提示。
@@ -1229,6 +1314,14 @@ impl Deck {
             }
             _ => self.state(vec![(texts.connecting.to_string(), palette.text_2, 13.0)], cx).into_any_element(),
         }
+    }
+}
+
+fn kind_icon(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Local => "laptop",
+        Kind::Manual => "server",
+        Kind::Device(_) => "monitor",
     }
 }
 

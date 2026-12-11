@@ -12,6 +12,8 @@ mod drag;
 mod mac;
 mod nav;
 mod notify;
+#[cfg(target_os = "macos")]
+mod page_keys;
 mod palette;
 mod popup;
 mod shortcut;
@@ -114,6 +116,8 @@ fn main() {
     });
     application.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        page_keys::install();
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None)]);
         cx.bind_keys(app::key_bindings());

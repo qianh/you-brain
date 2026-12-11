@@ -19,9 +19,15 @@ pub enum Float {
     Search,
     Refresh,
     Settings,
+    Status,
 }
 
 impl Float {
+    /// 放在左侧导航栏里的控件：浮层开在它右边，不在下面。
+    pub fn in_rail(self) -> bool {
+        matches!(self, Self::Quota | Self::Settings | Self::Status)
+    }
+
     fn open_delay(self) -> Duration {
         Duration::from_millis(if self == Self::Quota { 200 } else { 400 })
     }
@@ -34,7 +40,7 @@ impl Float {
 /// 上一帧量到的控件和浮层位置。
 #[derive(Default)]
 pub struct Measured {
-    anchors: [Option<Bounds<Pixels>>; 4],
+    anchors: [Option<Bounds<Pixels>>; 5],
     pub popup: Option<Bounds<Pixels>>,
 }
 

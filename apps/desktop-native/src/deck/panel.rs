@@ -11,6 +11,19 @@ use super::{Deck, keys};
 
 /// 组色板：和网页 `GROUP_PALETTE` 一样。
 const GROUP_PALETTE: [&str; 8] = ["#e5534b", "#de7d38", "#daaa3f", "#4cb782", "#39c5cf", "#539bf5", "#b083f0", "#ee5bc0"];
+/// 右侧会话面板宽度。
+const PANEL_WIDTH: f32 = 340.0;
+/// 等你回复卡片里最多显示几行终端说的话。
+const ASK_LINES: usize = 3;
+
+/// 会话面板的三档筛选。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Needs,
+    Active,
+    All,
+}
+
 /// 目录太长时只留末尾（网页用 `direction: rtl` 从左边省略）。
 const CWD_TAIL: usize = 52;
 
@@ -65,7 +78,7 @@ impl Deck {
         let mut aside = div()
             .id("deck-panel")
             .flex_none()
-            .w(px(400.0))
+            .w(px(PANEL_WIDTH))
             .min_h_0()
             .flex()
             .flex_col()
@@ -116,26 +129,59 @@ impl Deck {
             .rounded(px(8.0))
             .bg(color(palette.surface_2))
             .child(Input::new(&self.filter).appearance(false).px_0().text_size(px(12.0)).text_color(color(palette.text)));
-        let active_only = self.active_only;
-        let toggle_row = div()
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(12.0))
-            .text_color(color(palette.text_2))
-            .child(ui::toggle(if compact { "deck-active-only-menu" } else { "deck-active-only" }, active_only, palette).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.active_only = !active_only;
-                    this.save_pref(keys::ACTIVE_ONLY, Some(if this.active_only { "1" } else { "0" }.to_string()), cx);
-                    cx.notify();
-                }),
-            ))
-            .child(texts.active_only);
+        let current = if self.needs_only { Filter::Needs } else if self.active_only { Filter::Active } else { Filter::All };
+        let waiting = sessions::waiting_count(sessions);
+        let zh = self.language == crate::topbar::Language::Zh;
+        let mut segments = div().flex_none().flex().flex_row().items_center().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(color(palette.surface_2));
+        for (index, (filter, label)) in [
+            (Filter::Needs, if zh { "需要我" } else { "Needs me" }),
+            (Filter::Active, if zh { "活跃" } else { "Active" }),
+            (Filter::All, if zh { "全部" } else { "All" }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = filter == current;
+            let count = (filter == Filter::Needs && waiting > 0).then(|| {
+                div()
+                    .min_w(px(16.0))
+                    .h(px(16.0))
+                    .px(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(color(palette.warn))
+                    .text_color(color(0xffffffff))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(16.0))
+                    .flex()
+                    .justify_center()
+                    .child(waiting.to_string())
+            });
+            segments = segments.child(
+                div()
+                    .id((if compact { "deck-filter-menu" } else { "deck-filter" }, index))
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .text_size(px(12.0))
+                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(color(if selected { palette.text } else { palette.text_2 }))
+                    .cursor_pointer()
+                    .when(selected, |item| item.bg(color(if palette.raised { palette.surface } else { palette.surface_3 })))
+                    .when(!selected, |item| item.hover(|item| item.text_color(color(palette.text))))
+                    .child(label)
+                    .children(count)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx))),
+            );
+        }
 
         let filtering = !self.filter_text.trim().is_empty();
-        let groups = sessions::visible_groups(sessions, &self.order, &self.filter_text, self.active_only);
+        let groups = if self.needs_only { Vec::new() } else { sessions::visible_groups(sessions, &self.order, &self.filter_text, self.active_only) };
         let mut list = div()
             .id(if compact { "deck-session-list-menu" } else { "deck-session-list" })
             .flex_1()
@@ -143,7 +189,28 @@ impl Deck {
             .flex()
             .flex_col()
             .overflow_y_scroll();
-        let empty = groups.is_empty();
+        // 等你回复的会话放在最前面，带终端最后说的话，点开就能回复。
+        let needle = self.filter_text.trim().to_lowercase();
+        let asking: Vec<&Session> = sessions
+            .iter()
+            .filter(|session| session.status == Some(Status::Waiting))
+            .filter(|session| needle.is_empty() || sessions::session_title(session).to_lowercase().contains(&needle) || session.cwd.to_lowercase().contains(&needle))
+            .collect();
+        if !asking.is_empty() {
+            let mut block = div().flex_none().flex().flex_col().gap(px(6.0)).mb(px(10.0)).child(
+                div()
+                    .px(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(palette.warn_text))
+                    .child(format!("{} · {}", if zh { "等你回复" } else { "Needs you" }, asking.len())),
+            );
+            for session in &asking {
+                block = block.child(self.ask_card(session, compact, cx));
+            }
+            list = list.child(block);
+        }
+        let empty = groups.is_empty() && asking.is_empty();
         for (index, (group, items)) in groups.into_iter().enumerate() {
             let label = if group.is_empty() { texts.other.to_string() } else { group.clone() };
             let open = filtering || self.expanded.contains(&label);
@@ -165,9 +232,10 @@ impl Deck {
             list = list.child(block);
         }
         if empty {
-            list = list.child(div().py(px(12.0)).px(px(8.0)).text_color(color(palette.text_3)).child(texts.empty));
+            let message = if self.needs_only { if zh { "没有等你回复的会话" } else { "Nothing needs you right now" } } else { texts.empty };
+            list = list.child(div().py(px(12.0)).px(px(8.0)).text_size(px(12.0)).text_color(color(palette.text_3)).child(message));
         }
-        let column = div().flex().flex_col().gap(px(8.0)).min_h_0().child(filter).child(toggle_row).child(list);
+        let column = div().flex().flex_col().gap(px(8.0)).min_h_0().child(segments).child(filter).child(list);
         if compact { column.w(px(360.0)).max_h(px(480.0)) } else { column.flex_1() }
     }
 
@@ -191,7 +259,7 @@ impl Deck {
         let dot = div()
             .id(SharedString::from(format!("{id_base}-dot-{label}")))
             .flex_none()
-            .size(px(10.0))
+            .size(px(8.0))
             .rounded_full()
             .border_1()
             .border_color(color(dot_color.map(|tint| alpha(tint, 0x8c)).unwrap_or(palette.border_strong)))
@@ -206,10 +274,8 @@ impl Deck {
                     cx.notify();
                 }
             }));
-        let (bg, hover) = match tint {
-            Some(tint) => (alpha(tint, 0x24), alpha(tint, 0x3d)),
-            None => (palette.surface_2, palette.surface_3),
-        };
+        // 组色只用在色点上，标题本身不铺底色，列表更安静。
+        let hover = palette.hover;
         let button = div()
             .id(SharedString::from(format!("{id_base}-{label}")))
             .flex_1()
@@ -221,7 +287,6 @@ impl Deck {
             .py(px(5.0))
             .px(px(8.0))
             .rounded(px(6.0))
-            .bg(color(bg))
             .text_color(color(palette.text_2))
             .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -365,16 +430,124 @@ impl Deck {
                 }
             }));
         let target = Target { group: group.to_string(), session: Some(sessions::session_key(session)) };
+        // 改名、删除平时藏着，指针移到这一行才出现。
+        let hover_group: SharedString = format!("session-row-{pane}").into();
+        let tools = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .opacity(0.0)
+            .group_hover(hover_group.clone(), |tools| tools.opacity(1.0))
+            .child(rename)
+            .child(delete);
         let row = div()
+            .group(hover_group)
             .flex()
             .flex_row()
             .items_center()
             .gap(px(2.0))
             .child(ui::icon("grip", 16.0, palette.text_3).mx(px(1.0)))
             .child(body)
-            .when(!compact, |row| row.child(rename).child(delete));
+            .when(!compact, |row| row.child(tools));
         let row = self.drop_zone(row, target.clone(), cx).id(SharedString::from(format!("{}-drag-{pane}", if compact { "menu" } else { "list" })));
         self.draggable(row, target, title)
+    }
+
+    /// 等你回复的会话卡片：标题、终端最后几行（它在问什么）、目录；点卡片或按钮打开终端回复。
+    fn ask_card(&self, session: &Session, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
+        let pane = session.pane;
+        let zh = self.language == crate::topbar::Language::Zh;
+        let label = sessions::group_key(session);
+        let tint = self.colors.get(if label.is_empty() { self.texts().other } else { label }).and_then(|value| hex(value));
+        let question = session.status_message.as_deref().map(ask_excerpt).filter(|text| !text.is_empty());
+        let mut card = div()
+            .id((if compact { "ask-menu" } else { "ask" }, pane as usize))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(color(alpha(palette.warn, 0x59)))
+            .bg(color(palette.warn_soft))
+            .cursor_pointer()
+            .hover(|card| card.border_color(color(palette.warn)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(div().flex_none().size(px(8.0)).rounded_full().bg(color(tint.unwrap_or(palette.warn))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(sessions::session_title(session)),
+                    )
+                    .children(session.agent.clone().map(|agent| ui::chip(agent, palette))),
+            );
+        if let Some(question) = question {
+            card = card.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(color(palette.surface))
+                    .font_family("Menlo")
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .text_color(color(palette.text_2))
+                    .child(question),
+            );
+        }
+        card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(11.0)).text_color(color(palette.text_3)).child(tail(&session.cwd, 36)))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.0))
+                        .bg(color(palette.accent_solid))
+                        .text_color(color(0xffffffff))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if zh { "打开回复" } else { "Reply" }),
+                ),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.open_pane(pane, window, cx)))
+    }
+
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        let needs = filter == Filter::Needs;
+        if needs != self.needs_only {
+            self.needs_only = needs;
+            self.save_pref(keys::NEEDS_ONLY, Some(if needs { "1" } else { "0" }.to_string()), cx);
+        }
+        if !needs {
+            let active = filter == Filter::Active;
+            if active != self.active_only {
+                self.active_only = active;
+                self.save_pref(keys::ACTIVE_ONLY, Some(if active { "1" } else { "0" }.to_string()), cx);
+            }
+        }
+        cx.notify();
     }
 
     fn toggle_group(&mut self, label: &str, cx: &mut Context<Self>) {
@@ -401,9 +574,27 @@ impl Deck {
     }
 }
 
+/// 终端最后说的话：去掉空行，只留最后几行，每行太长就截断。
+fn ask_excerpt(message: &str) -> String {
+    let lines: Vec<&str> = message.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(ASK_LINES);
+    lines[start..]
+        .iter()
+        .map(|line| if line.chars().count() > 60 { format!("{}…", line.chars().take(59).collect::<String>()) } else { line.to_string() })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tail;
+    use super::{ask_excerpt, tail};
+
+    #[test]
+    fn keeps_the_last_lines_of_the_question() {
+        assert_eq!(ask_excerpt("\n要执行吗？\n\n1. 执行\n2. 先给我看\n3. 取消\n"), "1. 执行\n2. 先给我看\n3. 取消");
+        assert_eq!(ask_excerpt("   "), "");
+        assert_eq!(ask_excerpt(&"长".repeat(80)).chars().count(), 60);
+    }
 
     #[test]
     fn keeps_the_end_of_long_paths() {

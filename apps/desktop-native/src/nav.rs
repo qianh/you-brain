@@ -1,5 +1,7 @@
-//! 顶栏导航：和网页顶栏（`apps/web/src/shell.tsx` 的 `TABS`，`lib/route.ts`）同一套入口和规则。
+//! 导航：左侧导航栏的入口和标题栏的页面标题。前三项和网页顶栏（`apps/web/src/shell.tsx` 的 `TABS`，
+//! `lib/route.ts`）同一套入口和规则，⌘1–3 对应它们。
 
+#[derive(Clone, Copy)]
 pub struct Tab {
     pub label_zh: &'static str,
     pub label_en: &'static str,
@@ -7,17 +9,23 @@ pub struct Tab {
     pub icon: &'static str,
 }
 
-/// 中间的分段导航。记忆已经移进设置，网页顶栏也只有这三项。
+/// ⌘1–3 对应的三个主入口（和网页顶栏一样）。
 pub const TABS: [Tab; 3] = [
     Tab { label_zh: "指挥台", label_en: "Command Deck", path: "/deck", icon: "command" },
     Tab { label_zh: "TODO", label_en: "TODO", path: "/todos", icon: "check-circle" },
     Tab { label_zh: "知识库", label_en: "Knowledge", path: "/knowledge", icon: "book-open" },
 ];
 
+/// 左侧导航栏：三个主入口加「记忆」（今日、话题册、历史）。
+pub const RAIL: [Tab; 4] = [
+    TABS[0],
+    TABS[1],
+    TABS[2],
+    Tab { label_zh: "记忆", label_en: "Memory", path: "/today", icon: "sparkles" },
+];
+
 /// 打开窗口时默认的页面。
 pub const HOME: &str = "/deck";
-/// 点品牌去的页面（网页一样去今日）。
-pub const BRAND_TARGET: &str = "/today";
 /// 设置按钮去的页面（网页的 `settingsHref("account")`）。
 pub const SETTINGS_TARGET: &str = "/settings?section=account";
 pub const STATUS_TARGET: &str = "/status";
@@ -62,9 +70,31 @@ pub fn is_todos(path: &str) -> bool {
     pathname(path) == "/todos"
 }
 
-/// 设置按钮高亮：设置页，以及移进设置的记忆（今日、话题册、历史）。
+/// 设置按钮高亮：只有设置页（记忆在导航栏里有自己的入口）。
 pub fn settings_active(path: &str) -> bool {
-    matches!(pathname(path), "/settings" | "/today" | "/topics" | "/topics/history")
+    pathname(path) == "/settings"
+}
+
+/// 导航栏哪一项高亮：主入口按路径名完全一致；今日、话题册、历史都算「记忆」。
+pub fn rail_active(path: &str) -> Option<usize> {
+    active_tab(path).or_else(|| matches!(pathname(path), "/today" | "/topics" | "/topics/history").then_some(3))
+}
+
+/// 标题栏左边的页面名。
+pub fn page_title(path: &str, zh: bool) -> &'static str {
+    let pick = |zh_text: &'static str, en_text: &'static str| if zh { zh_text } else { en_text };
+    match pathname(path) {
+        "/deck" => pick("指挥台", "Command Deck"),
+        "/todos" => pick("TODO", "TODO"),
+        "/today" => pick("今日", "Today"),
+        "/topics" => pick("话题册", "Topics"),
+        "/topics/history" => pick("话题历史", "Topic history"),
+        "/status" => pick("运行状态", "Status"),
+        "/search" => pick("搜索", "Search"),
+        "/settings" => pick("设置", "Settings"),
+        bare if bare.starts_with("/knowledge") => pick("知识库", "Knowledge"),
+        _ => "U-Brain",
+    }
 }
 
 /// 搜索页没有自己的分段，由搜索框显示"在这里"。
@@ -112,10 +142,19 @@ mod tests {
         assert_eq!(active_tab("/settings?section=account"), None);
         assert_eq!(active_tab("/decks"), None);
         assert!(settings_active("/settings?section=account#model"));
-        assert!(settings_active("/today"));
-        assert!(settings_active("/topics/history"));
+        assert!(!settings_active("/today"));
         assert!(!settings_active("/status"));
         assert!(search_active("/search?q=x"));
+    }
+
+    #[test]
+    fn memory_pages_light_up_the_memory_entry() {
+        assert_eq!(rail_active("/deck?pane=3"), Some(0));
+        assert_eq!(rail_active("/today"), Some(3));
+        assert_eq!(rail_active("/topics/history"), Some(3));
+        assert_eq!(rail_active("/settings?section=memory"), None);
+        assert_eq!(page_title("/knowledge/page-1", true), "知识库");
+        assert_eq!(page_title("/status", false), "Status");
     }
 
     #[test]

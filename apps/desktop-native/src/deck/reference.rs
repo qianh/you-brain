@@ -187,7 +187,13 @@ fn build_hosted_webview(
             }
             wry::NewWindowResponse::Deny
         });
-    WebView::build(builder, window, cx).map(|webview| cx.new(|_| webview)).map_err(|error| format!("网页视图创建失败：{error}"))
+    // T3、DSH 放在指挥台内容区里，切成和它一样的圆角。
+    WebView::build(builder, window, cx)
+        .map(|webview| {
+            crate::mac::round_webview(webview.raw(), super::WEBVIEW_RADIUS);
+            cx.new(|_| webview)
+        })
+        .map_err(|error| format!("网页视图创建失败：{error}"))
 }
 
 /// 装 T3 的 webview：带 [`T3_HOST_SHIM`]，注入脚本的消息记在这个标签名下。

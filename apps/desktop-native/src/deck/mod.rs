@@ -40,8 +40,8 @@ const REMOTE_POLL_MAX: Duration = Duration::from_secs(60);
 const DSH_POLL: Duration = Duration::from_secs(1);
 const DSH_CHECK: Duration = Duration::from_secs(3);
 const DEFAULT_T3_URL: &str = "http://127.0.0.1:3773/";
-/// DSH 外框圆角（同网页 `.dsh-frame` 的 `--radius-md`）。
-const DSH_RADIUS: f64 = 10.0;
+/// 指挥台里 T3、DSH、Muse 网页视图的圆角。
+pub(super) const WEBVIEW_RADIUS: f64 = 8.0;
 
 /// 和网页 `lib/prefs.ts`、`deck-view.ts`、`deck-tty7-*.ts` 里的键一致。
 mod keys {
@@ -52,6 +52,8 @@ mod keys {
     pub const T3_URL: &str = "you-brain.deck.t3-url";
     pub const ORDER: &str = "you-brain.deck.tty7-order";
     pub const ACTIVE_ONLY: &str = "you-brain.deck.tty7-active-only";
+    /// 会话面板只看等你回复的（原生新加的，网页没有这一档）。
+    pub const NEEDS_ONLY: &str = "you-brain.deck.tty7-needs-only";
     pub const EXPANDED: &str = "you-brain.deck.tty7-expanded";
     pub const COLORS: &str = "you-brain.deck.tty7-group-colors";
     pub const T3_ENDPOINTS: &str = "you-brain.deck.t3-endpoints";
@@ -143,7 +145,6 @@ pub struct Texts {
     pub new: &'static str,
     pub cancel: &'static str,
     pub filter: &'static str,
-    pub active_only: &'static str,
     pub empty: &'static str,
     pub other: &'static str,
     pub loading: &'static str,
@@ -164,7 +165,6 @@ pub fn texts(language: Language) -> &'static Texts {
         new: "新建",
         cancel: "取消",
         filter: "筛选会话",
-        active_only: "只看活跃",
         empty: "没有会话",
         other: "其他",
         loading: "正在加载终端会话…",
@@ -183,7 +183,6 @@ pub fn texts(language: Language) -> &'static Texts {
         new: "New",
         cancel: "Cancel",
         filter: "Filter sessions",
-        active_only: "Active only",
         empty: "No sessions",
         other: "Other",
         loading: "Loading terminal sessions…",
@@ -246,6 +245,12 @@ pub struct Deck {
     font_override: Option<f32>,
     /// 整屏终端顶栏的「全部会话」下拉。
     menu_open: bool,
+    /// 标题栏的设备下拉开着。
+    device_menu: bool,
+    /// 设备下拉刚被「点到外面」收起的时间：按的正好是下拉按钮时，这次点击不要再打开。
+    device_menu_closed: Option<Instant>,
+    /// 终端会话面板只看等你回复的。
+    needs_only: bool,
     dsh: Pane,
     /// 手动添加的 T3 端点。
     endpoints: Vec<endpoints::Endpoint>,
@@ -342,6 +347,9 @@ impl Deck {
             terminals: HashMap::new(),
             font_override: None,
             menu_open: false,
+            device_menu: false,
+            device_menu_closed: None,
+            needs_only: false,
             dsh: Pane::Idle,
             endpoints: Vec::new(),
             devices: Vec::new(),
@@ -500,6 +508,7 @@ impl Deck {
         }
         self.panel_open = self.pref(keys::PANEL_OPEN) != Some("0");
         self.active_only = self.pref(keys::ACTIVE_ONLY) != Some("0");
+        self.needs_only = self.pref(keys::NEEDS_ONLY) == Some("1");
         let mut order = sessions::read_order(self.pref(keys::ORDER));
         if let Some(view) = self.view.as_ref().filter(|view| view.available) {
             order = sessions::reconcile(&order, &view.sessions);
@@ -910,7 +919,6 @@ impl Deck {
                 if let Err(error) = crate::app::prune_dsh_cookies(webview.read(cx).raw(), &url) {
                     eprintln!("u-brain-native: {error}");
                 }
-                crate::mac::round_webview(webview.read(cx).raw(), DSH_RADIUS - 1.0);
                 Pane::Ready { url, webview }
             }
             Err(error) => Pane::Failed(error),
@@ -950,11 +958,18 @@ impl Deck {
 
     // ---- 画面 ----
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+    /// 等你回复的终端会话数（导航栏角标、终端开关角标）。
+    pub fn waiting(&self) -> usize {
+        self.view.as_ref().map(|view| sessions::waiting_count(&view.sessions)).unwrap_or(0)
+    }
+
+    /// 标题栏左边（页面名之后）：T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
+    pub fn title_left(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let pages = self.enabled_pages();
-        let left: AnyElement = if pages.len() > 1 {
-            let mut tabs = div().flex().flex_row().items_center().gap(px(2.0)).p(px(2.0)).rounded(px(10.0)).bg(color(palette.surface_2));
+        let mut row = div().flex().flex_row().items_center().gap(px(8.0));
+        if pages.len() > 1 {
+            let mut tabs = div().flex().flex_row().items_center().gap(px(2.0)).p(px(2.0)).rounded(px(9.0)).bg(color(palette.surface_3));
             for page in pages {
                 let selected = page == self.page;
                 let mut item = div()
@@ -962,106 +977,125 @@ impl Deck {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(28.0))
+                    .h(px(26.0))
                     .px(px(12.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(transparent_black())
+                    .rounded(px(7.0))
                     .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .cursor_pointer()
                     .text_color(color(if selected { palette.text } else { palette.text_2 }))
                     .hover(|item| item.text_color(color(palette.text)))
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
                 if selected {
-                    item = if palette.raised {
-                        item.bg(color(palette.surface)).border_color(color(palette.border)).shadow(vec![BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.06),
-                            offset: point(px(0.0), px(1.0)),
-                            blur_radius: px(2.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
-                    } else {
-                        item.bg(color(palette.surface_3))
-                    };
+                    item = item.bg(color(if palette.raised { palette.surface } else { palette.surface_2 })).shadow(vec![BoxShadow {
+                        color: hsla(0.0, 0.0, 0.0, 0.08),
+                        offset: point(px(0.0), px(1.0)),
+                        blur_radius: px(2.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }]);
                 }
                 tabs = tabs.child(item);
             }
-            tabs.into_any_element()
-        } else {
-            div().into_any_element()
-        };
+            row = row.child(tabs);
+        }
+        if self.page == Page::T3 {
+            row = row.child(self.device_picker(cx));
+        }
+        row.into_any_element()
+    }
+
+    /// 标题栏右边（搜索框之前）：当前页面的操作，最后是终端会话面板开关（带等你回复的角标）。
+    pub fn title_right(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
         let texts = self.texts();
-        let mut actions = div().flex().flex_row().items_center().gap(px(8.0));
+        let mut actions = div().flex().flex_row().items_center().gap(px(4.0));
+        let reload_tip = if self.page == Page::Muse { self.t3_texts().muse_reconnect } else { if self.language == Language::Zh { "刷新当前页面" } else { "Reload this page" } };
         if self.page == Page::T3 {
             let shortcut = texts.reference_title;
             actions = actions
                 .child(
-                    ui::button("deck-t3-ref", texts.reference, Variant::Secondary, true, palette)
+                    div()
+                        .id("deck-t3-ref")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h(px(30.0))
+                        .pl(px(10.0))
+                        .pr(px(6.0))
+                        .rounded(px(8.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(palette.text_2))
+                        .cursor_pointer()
+                        .hover(|button| button.bg(color(palette.hover)).text_color(color(palette.text)))
+                        .child(texts.reference)
+                        .child(crate::topbar::kbd("⌘⇧2", palette))
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcut).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.open_reference_here(window, cx))),
                 )
                 .child(
-                    ui::button_with_icon("deck-t3-settings", "settings", texts.t3_settings, Variant::Ghost, true, palette)
+                    ui::icon_button("deck-t3-settings", "plug", palette, false)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(texts.t3_settings).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-                )
-                .child(
-                    ui::icon_button("deck-reload", "refresh", palette, false)
-                        .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
                 );
         } else if self.page == Page::Muse {
             let t3_texts = self.t3_texts();
-            actions = actions
-                .child(
-                    ui::button_with_icon("deck-muse-settings", "settings", t3_texts.muse_settings, Variant::Ghost, true, palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.part_command("muse", "muse-settings", cx))),
-                )
-                .child(
-                    ui::icon_button("deck-reload", "refresh", palette, false)
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t3_texts.muse_reconnect).build(window, cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
-                );
-        } else if self.page == Page::Dsh {
             actions = actions.child(
-                ui::icon_button("deck-reload", "refresh", palette, false)
-                    .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
+                ui::icon_button("deck-muse-settings", "settings", palette, false)
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t3_texts.muse_settings).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.part_command("muse", "muse-settings", cx))),
             );
         }
-        let waiting = self.view.as_ref().map(|view| sessions::waiting_count(&view.sessions)).unwrap_or(0);
-        let mut toggle = ui::icon_button("deck-panel-toggle", "terminal", palette, false)
+        actions = actions.child(
+            ui::icon_button("deck-reload", "refresh", palette, false)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reload_tip).build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
+        );
+        let waiting = self.waiting();
+        let open = self.panel_open;
+        let toggle = div()
+            .id("deck-panel-toggle")
             .relative()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)));
-        if !self.panel_open && waiting > 0 {
-            toggle = toggle.child(
-                div()
-                    .absolute()
-                    .top(px(-4.0))
-                    .right(px(-4.0))
-                    .min_w(px(16.0))
-                    .h(px(16.0))
-                    .px(px(4.0))
-                    .rounded(px(8.0))
-                    .bg(color(palette.warn))
-                    .text_color(color(0xffffffff))
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
-                    .flex()
-                    .justify_center()
-                    .child(if waiting > 9 { "9+".to_string() } else { waiting.to_string() }),
-            );
-        }
-        div()
-            .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .min_h(px(32.0))
-            .child(left)
-            .child(actions.child(toggle))
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .ml(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(color(if open { ui::alpha(palette.accent, 0x52) } else { palette.border }))
+            .bg(color(if open { palette.accent_soft } else { palette.surface }))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color(if open { palette.accent } else { palette.text_2 }))
+            .cursor_pointer()
+            .hover(|button| button.border_color(color(palette.border_strong)))
+            .child(ui::icon("terminal", 15.0, if open { palette.accent } else { palette.text_2 }))
+            .child(texts.terminal)
+            .when(waiting > 0, |button| {
+                button.child(
+                    div()
+                        .min_w(px(18.0))
+                        .h(px(18.0))
+                        .px(px(5.0))
+                        .rounded(px(9.0))
+                        .bg(color(palette.warn))
+                        .text_color(color(0xffffffff))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(18.0))
+                        .flex()
+                        .justify_center()
+                        .child(if waiting > 9 { "9+".to_string() } else { waiting.to_string() }),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)));
+        actions.child(toggle).into_any_element()
     }
 
     /// 内容区没有页面时的提示（`.dsh-deck-state`）。
@@ -1079,7 +1113,7 @@ impl Deck {
         let texts = self.texts();
         let view = div().flex_1().min_h_0().flex().flex_col();
         match self.page {
-            Page::T3 => view.gap(px(8.0)).child(self.t3_bar(cx)).child(self.t3_body(cx)),
+            Page::T3 => view.child(self.t3_body(cx)),
             Page::Dsh => {
                 let body: AnyElement = match &self.dsh {
                     // DSH 页面和指挥台同色，加一圈边线把它和周围分开。
@@ -1088,7 +1122,7 @@ impl Deck {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .rounded(px(DSH_RADIUS as f32))
+                        .rounded(px(WEBVIEW_RADIUS as f32 + 1.0))
                         .border_1()
                         .border_color(color(palette.border))
                         .child(div().flex_1().min_h_0().child(webview.clone()))
@@ -1142,25 +1176,15 @@ impl Render for Deck {
             window.defer(cx, |window, _| window.remove_window());
             return div().into_any_element();
         }
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(self.toolbar(cx))
-            .child(self.content(cx));
+        // 页面切换、设备、引用、终端开关都在外壳的标题栏里（`title_left`、`title_right`），这里只画内容。
+        let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.content(cx));
         div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_row()
-            .gap(px(12.0))
-            // `.main-deck`：上 8、下 12、左右 20。
-            .pt(px(8.0))
-            .pb(px(12.0))
-            .px(px(20.0))
+            .gap(px(8.0))
+            .p(px(8.0))
             .child(main)
             .when(self.panel_open, |row| row.child(self.panel(window, cx)))
             .children(overlays)

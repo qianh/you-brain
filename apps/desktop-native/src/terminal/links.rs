@@ -2,6 +2,8 @@
 //! 多出来的右括号，自动折到下一行的长网址仍按一个链接处理。同 tty7，按住 ⌘ 点击才打开。
 //! 文件路径只认磁盘上确实存在的，可以带 `:行:列`。
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -121,6 +123,39 @@ pub fn file_at(chars: &[char], index: usize, cwd: Option<&str>, home: Option<&st
     let line = number();
     let column = line.and_then(|_| number());
     found(length, path, line, column)
+}
+
+/// OSC 8 超链接里的 `file://` 地址（Claude Code、Antigravity 等这样标文件）。路径是百分号编码的，
+/// 可以带 `#L行`、`#L起-L止`；磁盘上没有就不算链接。
+pub fn file_uri(uri: &str) -> Option<FileLink> {
+    let rest = uri.strip_prefix("file://")?;
+    // `file://主机名/路径`：主机名不看。
+    let rest = &rest[rest.find('/')?..];
+    let (encoded, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let path = PathBuf::from(OsString::from_vec(percent_decode(encoded)));
+    let line = fragment.strip_prefix('L').and_then(|text| text.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+    path.exists().then_some(FileLink { start: 0, end: 0, path, line, column: None })
+}
+
+/// `%XX` 还原成字节；不成对的 `%` 原样保留。
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|&b| (b as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match (bytes[index], hex(index + 1), hex(index + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    out
 }
 
 /// 点开一个文件路径时怎么办。
@@ -248,6 +283,22 @@ mod tests {
         assert_eq!(at("src/missing.rs", "missing"), None);
         assert_eq!(at("https://a.io/src", "a.io"), None);
         assert_eq!(at("cd ..", ".."), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reads_file_hyperlinks() {
+        let root = std::env::temp_dir().join(format!("u-brain-file-uri-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a b")).unwrap();
+        let file = root.join("a b/中.html");
+        std::fs::write(&file, "x").unwrap();
+        let base = format!("{}/a%20b/%E4%B8%AD.html", root.display());
+        let read = |uri: String| file_uri(&uri).map(|link| (link.path, link.line));
+        assert_eq!(read(format!("file://{base}")), Some((file.clone(), None)));
+        assert_eq!(read(format!("file://localhost{base}#L44-L48")), Some((file.clone(), Some(44))));
+        assert_eq!(read(format!("file://{base}#section")), Some((file, None)));
+        assert_eq!(read(format!("file://{}/missing", root.display())), None);
+        assert_eq!(read("mailto:a@b.c".into()), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
