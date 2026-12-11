@@ -1,6 +1,7 @@
 package ai.youbrain.mobile
 
 import ai.youbrain.mobile.ui.NormPoint
+import ai.youbrain.mobile.ui.PanScrollSplit
 import ai.youbrain.mobile.ui.RdTwoFingerGesture
 import ai.youbrain.mobile.ui.RemoteDesktopMath
 import org.junit.Assert.assertEquals
@@ -100,6 +101,27 @@ class RemoteDesktopMathTest {
 
         // 光标已在可见区中部：不动
         assertEquals(10f to -20f, RemoteDesktopMath.followCursorPan(NormPoint(0.5f, 0.5f), cw, ch, box, 2f, 10f, -20f))
+    }
+
+    @Test
+    fun panThenScrollPansZoomedViewBeforeScrollingRemote() {
+        val cw = 1000f
+        val ch = 800f
+        // 未放大：全部交给远端滚动
+        assertEquals(
+            PanScrollSplit(0f, 0f, 30f, -40f),
+            RemoteDesktopMath.panThenScroll(30f, -40f, 0f, 0f, cw, ch, 1f),
+        )
+        // 2 倍放大（可平移 ±500, ±400）：位移全部用于平移，不滚远端
+        assertEquals(
+            PanScrollSplit(130f, -140f, 0f, 0f),
+            RemoteDesktopMath.panThenScroll(30f, -40f, 100f, -100f, cw, ch, 2f),
+        )
+        // 横向到边：剩下的横向位移滚远端，纵向仍平移
+        assertEquals(
+            PanScrollSplit(500f, -10f, 30f, 0f),
+            RemoteDesktopMath.panThenScroll(50f, -10f, 480f, 0f, cw, ch, 2f),
+        )
     }
 
     @Test

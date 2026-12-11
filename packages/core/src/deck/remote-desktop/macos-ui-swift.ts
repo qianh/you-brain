@@ -291,9 +291,21 @@ final class DesktopUiBridge {
         ownPasteboardChangeCount = pb.changeCount
     }
 
+    /** 连续输入期间保存的用户剪贴板；为 nil 表示当前没有待恢复的内容。 */
+    private var pasteSaved: [[NSPasteboard.PasteboardType: Data]]?
+    private var pasteRestore: DispatchWorkItem?
+
+    /**
+     * 输入法场景的文字粘贴。连续打字时只在第一句前保存一次用户剪贴板、最后一句之后统一恢复一次：
+     * 每句都保存/恢复要在主线程反复读写剪贴板里的大图等富数据，打字明显卡顿；
+     * 而且上一句还没恢复时再保存，拿到的是上一句文字，最后会把它当成用户剪贴板“恢复”回去。
+     */
     private func pasteText(_ text: String) {
         let pb = NSPasteboard.general
-        let saved = snapshotPasteboard(pb)
+        // 别人在两句之间改过剪贴板（用户复制了新内容），以新内容为准重新保存。
+        if pasteSaved == nil || pb.changeCount != ownPasteboardChangeCount {
+            pasteSaved = snapshotPasteboard(pb)
+        }
         pb.clearContents()
         pb.setString(text, forType: .string)
         let ours = pb.changeCount
@@ -305,20 +317,34 @@ final class DesktopUiBridge {
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
         }
-        // 给目标应用留出读取剪贴板的时间，之后恢复用户原来的剪贴板内容。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        // 给目标应用留出读取剪贴板的时间；期间又有新的一句就顺延，最后一句之后再恢复用户原来的剪贴板。
+        pasteRestore?.cancel()
+        let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if pb.changeCount == ours {
+            let saved = self.pasteSaved
+            self.pasteSaved = nil
+            self.pasteRestore = nil
+            if let saved, pb.changeCount == ours {
                 self.restorePasteboard(pb, saved)
             }
         }
+        pasteRestore = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
     func readClipboard() -> String {
         return NSPasteboard.general.string(forType: .string) ?? ""
     }
 
+    /** 控制端主动写剪贴板后，以它为准：不再把输入前的旧内容恢复回去。 */
+    private func discardPendingPasteRestore() {
+        pasteRestore?.cancel()
+        pasteRestore = nil
+        pasteSaved = nil
+    }
+
     func writeClipboard(_ text: String) {
+        discardPendingPasteRestore()
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
@@ -328,6 +354,7 @@ final class DesktopUiBridge {
     /** 写入任意格式图片（PNG/JPEG/GIF/HEIC 等），统一转成 PNG + TIFF，各类应用都能粘贴。 */
     func writeClipboardImage(_ data: Data) {
         guard let png = DesktopUiBridge.pngData(from: data) else { return }
+        discardPendingPasteRestore()
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(png, forType: .png)

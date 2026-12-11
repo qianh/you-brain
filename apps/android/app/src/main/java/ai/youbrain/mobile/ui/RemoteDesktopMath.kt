@@ -24,6 +24,14 @@ data class NormPoint(
     val y: Float,
 )
 
+/** 放大后双指拖动的拆分结果：新的平移量，以及剩下要交给远端滚动的位移（像素）。 */
+data class PanScrollSplit(
+    val panX: Float,
+    val panY: Float,
+    val scrollDx: Float,
+    val scrollDy: Float,
+)
+
 object RemoteDesktopMath {
     /**
      * 计算 `object-fit: contain` 视频在容器中的真实显示矩形（排除上下或左右黑边）。
@@ -135,6 +143,24 @@ object RemoteDesktopMath {
         val maxX = containerWidth * (scale - 1f) * 0.5f
         val maxY = containerHeight * (scale - 1f) * 0.5f
         return panX.coerceIn(-maxX, maxX) to panY.coerceIn(-maxY, maxY)
+    }
+
+    /**
+     * 放大后双指拖动：先平移画面（手指往哪拖，画面跟着往哪走），平移到边缘后剩下的位移交给远端滚动。
+     * 返回 (新 panX, 新 panY, 未被平移消化的 dx, dy)；未放大时全部位移都交给远端滚动。
+     */
+    fun panThenScroll(
+        dx: Float,
+        dy: Float,
+        panX: Float,
+        panY: Float,
+        containerWidth: Float,
+        containerHeight: Float,
+        scale: Float,
+    ): PanScrollSplit {
+        if (scale <= 1.001f) return PanScrollSplit(0f, 0f, dx, dy)
+        val (nextX, nextY) = clampPan(panX + dx, panY + dy, containerWidth, containerHeight, scale)
+        return PanScrollSplit(nextX, nextY, dx - (nextX - panX), dy - (nextY - panY))
     }
 
     /**

@@ -6,6 +6,8 @@ import {
   BinaryVideoFrameDecoder,
   buildFlexfecPayload,
   flexfecPayloadTypeOf,
+  highProfileFmtpInOffer,
+  isH264HighProfile,
   recoverFlexfecPacket,
   computePipelineStats,
   extractAvccNalus,
@@ -1289,16 +1291,110 @@ describe("LossBasedBitrateController 排队时延感知", () => {
   });
 });
 
+describe("H.264 High 档协商", () => {
+  const H264 = (profile: string) =>
+    new RTCRtpCodecParameters({
+      mimeType: "video/H264",
+      clockRate: 90_000,
+      parameters: `level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=${profile}`,
+    });
+
+  test("识别 offer 里的 High 档 fmtp，优先 Constrained High，忽略 packetization-mode=0", () => {
+    expect(isH264HighProfile("packetization-mode=1;profile-level-id=640c1f")).toBe(true);
+    expect(isH264HighProfile("profile-level-id=64001F;packetization-mode=1")).toBe(true);
+    expect(isH264HighProfile("packetization-mode=1;profile-level-id=42e01f")).toBe(false);
+    expect(isH264HighProfile(undefined)).toBe(false);
+
+    const sdp = [
+      "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100",
+      "a=rtpmap:96 H264/90000",
+      "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+      "a=rtpmap:97 H264/90000",
+      "a=fmtp:97 level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=640c1f",
+      "a=rtpmap:98 H264/90000",
+      "a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f",
+      "a=rtpmap:99 H264/90000",
+      "a=fmtp:99 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f",
+      "a=rtpmap:100 rtx/90000",
+      "a=fmtp:100 apt=99",
+      "",
+    ].join("\r\n");
+    expect(highProfileFmtpInOffer(sdp)).toBe("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f");
+    expect(highProfileFmtpInOffer(sdp.replace(/^a=fmtp:99 .*$/m, "a=fmtp:99 x=1"))).toBe(
+      "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f",
+    );
+    expect(highProfileFmtpInOffer(sdp.replace(/profile-level-id=64/g, "profile-level-id=42"))).toBeNull();
+  });
+
+  async function negotiate(clientCodecs: RTCRtpCodecParameters[]) {
+    const profiles: Array<{ maxDimension: number; fps: number; bitrateBps: number; h264High?: boolean }> = [];
+    const snapshot: HostStateSnapshot = {
+      displays: [{ id: 1, name: "Main", width: 1512, height: 982, scaleFactor: 2, primary: true }],
+      activeDisplayId: 1,
+      permissions: { screenRecording: true, accessibility: true },
+    };
+    const bridge: RemoteDesktopHostBridge = {
+      async ensureStarted() {
+        return snapshot;
+      },
+      async configure() {
+        return snapshot;
+      },
+      getStateSnapshot: () => snapshot,
+      requestKeyframe() {},
+      requestPermissionsPrompt() {},
+      handleFastInput() {},
+      handleControlInput() {},
+      releaseInputs() {},
+      setStreamProfile(profile) {
+        profiles.push(profile);
+      },
+      subscribeVideo: () => () => {},
+      subscribeState: () => () => {},
+      subscribeClipboard: () => () => {},
+      subscribeError: () => () => {},
+      async close() {},
+    };
+    const manager = new RemoteDesktopHostManager({ supported: true, bridge, getIceServers: () => [], helperIdleGraceMs: 0 });
+    const clientPc = new RTCPeerConnection({ codecs: { video: clientCodecs } });
+    clientPc.addTransceiver("video", { direction: "recvonly" });
+    clientPc.createDataChannel("control", { ordered: true });
+    const offer = await clientPc.createOffer();
+    await clientPc.setLocalDescription(offer);
+    try {
+      const res = await manager.openSession("peer-high", { offerSdp: offer.sdp, quality: "hd" });
+      await clientPc.setRemoteDescription({ type: "answer", sdp: res.answerSdp });
+      return { answerSdp: res.answerSdp, profiles };
+    } finally {
+      await manager.closeAll();
+      await clientPc.close();
+    }
+  }
+
+  test("控制端能解 High 时 answer 首选 High，并让助手按 High 编码", async () => {
+    const { answerSdp, profiles } = await negotiate([H264("42e01f"), H264("640c1f")]);
+    const firstPt = /^m=video \d+ \S+ (\d+)/m.exec(answerSdp)?.[1];
+    expect(answerSdp).toMatch(new RegExp(`^a=fmtp:${firstPt} .*profile-level-id=640c1f`, "m"));
+    expect(profiles[0]?.h264High).toBe(true);
+  });
+
+  test("控制端只声明 Baseline 时保持 Baseline", async () => {
+    const { answerSdp, profiles } = await negotiate([H264("42e01f")]);
+    expect(answerSdp).not.toContain("profile-level-id=64");
+    expect(profiles[0]?.h264High).toBe(false);
+  });
+});
+
 describe("中继链路降帧率与分辨率档位", () => {
-  test("直连用画质预设；中继收紧到 1440/30；码率很低再降到 1152/24，且不超过所选画质", () => {
-    const hd = { maxDimension: 1920, fps: 60 };
+  test("直连用画质预设；中继收紧到 1920/30；码率很低再降到 1440/24，且不超过所选画质", () => {
+    const hd = { maxDimension: 2560, fps: 60 };
     const smooth = { maxDimension: 1600, fps: 60 };
-    expect(streamProfileFor("direct", hd)).toEqual({ maxDimension: 1920, fps: 60 });
-    expect(streamProfileFor("relay", hd)).toEqual({ maxDimension: 1440, fps: 30 });
-    expect(streamProfileFor("relay-low", hd)).toEqual({ maxDimension: 1152, fps: 24 });
+    expect(streamProfileFor("direct", hd)).toEqual({ maxDimension: 2560, fps: 60 });
+    expect(streamProfileFor("relay", hd)).toEqual({ maxDimension: 1920, fps: 30 });
+    expect(streamProfileFor("relay-low", hd)).toEqual({ maxDimension: 1440, fps: 24 });
     // 所选画质本身更低时不会被放大
     expect(streamProfileFor("relay", { maxDimension: 1280, fps: 25 })).toEqual({ maxDimension: 1280, fps: 25 });
-    expect(streamProfileFor("relay", smooth)).toEqual({ maxDimension: 1440, fps: 30 });
+    expect(streamProfileFor("relay", smooth)).toEqual({ maxDimension: 1600, fps: 30 });
   });
 
   test("档位切换：直连/中继立即切换；中继内的高低档有回差和最短停留时间", () => {
@@ -1338,11 +1434,24 @@ describe("中继链路降帧率与分辨率档位", () => {
 
     // 回差：RTT 80~150、码率 1.2M~2M 之间保持 relay-fast
     expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 1_500_000, rttMs: 120 })).toBe("relay-fast");
-    expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 3_000_000, rttMs: 180 })).toBe("relay");
+    expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 2_000_000, rttMs: 180 })).toBe("relay");
     expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 1_100_000, rttMs: 35 })).toBe("relay");
     expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 800_000, rttMs: 35 })).toBe("relay-low");
     // 切回直连立即生效
     expect(nextStreamTier({ ...base, current: "relay-fast", relay: false, targetBps: 800_000 })).toBe("direct");
+  });
+
+  test("跨境中继 RTT 偏高但码率很充足时同样放开到画质预设，带宽掉下来再收紧", () => {
+    const base = { nowMs: 100_000, changedAtMs: 0, relay: true };
+    // RTT 200ms：码率 3M 不够，4M 以上放开
+    expect(nextStreamTier({ ...base, current: "relay", targetBps: 3_000_000, rttMs: 200 })).toBe("relay");
+    expect(nextStreamTier({ ...base, current: "relay", targetBps: 4_200_000, rttMs: 200 })).toBe("relay-fast");
+    // RTT 超过 220ms 不进入
+    expect(nextStreamTier({ ...base, current: "relay", targetBps: 6_000_000, rttMs: 260 })).toBe("relay");
+    // 已在 relay-fast：RTT 200ms、码率 3M 仍保持（回差）；降到 2.5M 以下或 RTT 超过 300ms 退出
+    expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 3_000_000, rttMs: 200 })).toBe("relay-fast");
+    expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 2_400_000, rttMs: 200 })).toBe("relay");
+    expect(nextStreamTier({ ...base, current: "relay-fast", targetBps: 6_000_000, rttMs: 320 })).toBe("relay");
   });
 
   test("码率控制器给出窗口内的基线 RTT", () => {

@@ -6,7 +6,9 @@
  * - 关键帧只在开流、切换、丢包（PLI/FIR）时按需产生，长 GOP 避免每 2 秒一次的大 IDR 突发卡顿；
  * - 编码积压超过 2 帧直接丢弃新帧，永不排队累积延迟；
  * - 码率可在会话中无关键帧地动态调整（弱网自适应）；
- * - 控制端本地渲染光标时光标不进画面，鼠标移动不再触发整帧编码。
+ * - 控制端本地渲染光标时光标不进画面，鼠标移动不再触发整帧编码；
+ * - 控制端能解 High 档时用 Constrained High（CABAC + 8×8 变换，仍无 B 帧），同码率下文字明显更清晰；
+ * - 画面停下后用最后一帧补编几次：低延迟码控对运动帧给的码率偏紧，静止后补编能让文字逐步变清楚。
  */
 export const MACOS_VIDEO_PIPELINE_SWIFT = `import AppKit
 import CoreGraphics
@@ -43,6 +45,7 @@ final class HardwareH264Encoder {
     private var height: Int32 = 0
     private var bitrateBps: Int = 8_500_000
     private var fps: Int = 60
+    private var highProfile = false
     private var forceNextKeyframe = true
     private var inFlight = 0
     private let queue = DispatchQueue(label: "app.you-brain.rd.encoder", qos: .userInteractive)
@@ -65,11 +68,11 @@ final class HardwareH264Encoder {
         countersLock.unlock()
     }
 
-    func configure(width: Int32, height: Int32, fps: Int, bitrateBps: Int) {
+    func configure(width: Int32, height: Int32, fps: Int, bitrateBps: Int, highProfile: Bool) {
         queue.sync {
             let evenW = max(64, width & ~1)
             let evenH = max(64, height & ~1)
-            if self.session != nil && self.width == evenW && self.height == evenH {
+            if self.session != nil && self.width == evenW && self.height == evenH && self.highProfile == highProfile {
                 if self.bitrateBps != bitrateBps || self.fps != fps {
                     self.bitrateBps = bitrateBps
                     self.fps = fps
@@ -83,6 +86,7 @@ final class HardwareH264Encoder {
             self.height = evenH
             self.fps = fps
             self.bitrateBps = bitrateBps
+            self.highProfile = highProfile
             self.createSessionLocked()
         }
     }
@@ -170,8 +174,14 @@ final class HardwareH264Encoder {
         guard status == noErr, let session = created else { return }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CAVLC)
+        if highProfile {
+            // Constrained High：不含 B 帧，与 AllowFrameReordering=false 一致；控制端在 SDP 里声明能解才会启用。
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
+        } else {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CAVLC)
+        }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         // 长 GOP：关键帧由 PLI/FIR、开流与切换按需触发，30 秒兜底一次，避免周期性大 IDR 突发。
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (fps * 30) as CFNumber)
@@ -274,12 +284,19 @@ final class ScreenCapturePipeline: NSObject, SCStreamOutput, SCStreamDelegate {
     private var maxDimension: Int = 1920
     private var fps: Int = 60
     private var bitrateBps: Int = 8_500_000
+    private var highProfile = false
     private var showsCursor = true
     private var latestPixelBuffer: CVPixelBuffer?
     private var lastPts: CMTime = .invalid
     private let bufferLock = NSLock()
     /** 诊断计数（累计）：ScreenCaptureKit 交付的完整帧（画面不变时不交付）。 */
     private var capturedCount = 0
+    /**
+     * 静止补编：每来一帧新画面代数加一，之前排下的补编作废；画面停下后按这些时刻（毫秒）用最后一帧再编几次。
+     * 不限 QP：实测强压 QP 会让 VideoToolbox 的码率上限把随后的运动帧连续丢掉，反而卡顿。
+     */
+    private var refineGeneration = 0
+    private static let refineDelaysMs = [120, 450, 1_000]
 
     /** 视频管线累计计数，供宿主按时间差换算成每秒帧数。 */
     func counters() -> [String: Int] {
@@ -355,10 +372,12 @@ final class ScreenCapturePipeline: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func startOrUpdate(displayId: CGDirectDisplayID?, maxDimension: Int, fps: Int, bitrateBps: Int, completion: @escaping (CGDirectDisplayID, [DisplayDescriptor]) -> Void) {
+    /** - Parameter highProfile: nil 表示沿用当前编码档。 */
+    func startOrUpdate(displayId: CGDirectDisplayID?, maxDimension: Int, fps: Int, bitrateBps: Int, highProfile: Bool? = nil, completion: @escaping (CGDirectDisplayID, [DisplayDescriptor]) -> Void) {
         self.maxDimension = maxDimension
         self.fps = fps
         self.bitrateBps = bitrateBps
+        if let highProfile { self.highProfile = highProfile }
 
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
             guard let self else { return }
@@ -394,7 +413,7 @@ final class ScreenCapturePipeline: NSObject, SCStreamOutput, SCStreamDelegate {
             let targetW = max(128, Int((nativeW * ratio).rounded()) & ~1)
             let targetH = max(128, Int((nativeH * ratio).rounded()) & ~1)
 
-            self.encoder.configure(width: Int32(targetW), height: Int32(targetH), fps: fps, bitrateBps: bitrateBps)
+            self.encoder.configure(width: Int32(targetW), height: Int32(targetH), fps: fps, bitrateBps: bitrateBps, highProfile: self.highProfile)
 
             let config = SCStreamConfiguration()
             config.width = targetW
@@ -437,21 +456,38 @@ final class ScreenCapturePipeline: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /** 立即输出关键帧：静止画面也能用缓存的最后一帧即时重编，不必等下一次屏幕变化。 */
     func requestKeyframe() {
-        bufferLock.lock()
-        let cached = latestPixelBuffer
-        let prev = lastPts
-        bufferLock.unlock()
-        if let cached {
-            var nowPts = CMClockGetTime(CMClockGetHostTimeClock())
-            if prev.isValid && CMTimeCompare(nowPts, prev) <= 0 {
-                nowPts = CMTimeAdd(prev, CMTime(value: 1, timescale: 1_000_000))
-            }
-            bufferLock.lock()
-            lastPts = nowPts
-            bufferLock.unlock()
-            encoder.encode(pixelBuffer: cached, pts: nowPts, force: true)
-        } else {
+        if !reencodeLatest(force: true) {
             encoder.requestKeyframe()
+        }
+    }
+
+    /** 用缓存的最后一帧重编一次（时间戳取当前时钟并保证递增）；没有缓存帧时返回 false。 */
+    @discardableResult
+    private func reencodeLatest(force: Bool) -> Bool {
+        bufferLock.lock()
+        guard let cached = latestPixelBuffer else {
+            bufferLock.unlock()
+            return false
+        }
+        var nowPts = CMClockGetTime(CMClockGetHostTimeClock())
+        if lastPts.isValid && CMTimeCompare(nowPts, lastPts) <= 0 {
+            nowPts = CMTimeAdd(lastPts, CMTime(value: 1, timescale: 1_000_000))
+        }
+        lastPts = nowPts
+        bufferLock.unlock()
+        encoder.encode(pixelBuffer: cached, pts: nowPts, force: force)
+        return true
+    }
+
+    /** 在采集队列上调用：新画面到达后重排静止补编。 */
+    private func scheduleRefineLocked() {
+        refineGeneration &+= 1
+        let generation = refineGeneration
+        for delay in Self.refineDelaysMs {
+            sampleQueue.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
+                guard let self, self.stream != nil, self.refineGeneration == generation else { return }
+                self.reencodeLatest(force: false)
+            }
         }
     }
 
@@ -487,6 +523,7 @@ final class ScreenCapturePipeline: NSObject, SCStreamOutput, SCStreamDelegate {
         capturedCount += 1
         bufferLock.unlock()
         encoder.encode(pixelBuffer: pixelBuffer, pts: pts)
+        scheduleRefineLocked()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

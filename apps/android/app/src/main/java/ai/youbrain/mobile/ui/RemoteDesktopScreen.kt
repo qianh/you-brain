@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,7 +86,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -114,6 +115,7 @@ import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.ui.components.IosIcons
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
@@ -280,7 +282,6 @@ fun RemoteDesktopScreen(
 
     var hudExpanded by remember { mutableStateOf(true) }
     var imeBarOpen by remember { mutableStateOf(false) }
-    var imeDraft by remember { mutableStateOf("") }
     val imeFocusRequester = remember { FocusRequester() }
     var forceLandscape by remember { mutableStateOf(false) }
 
@@ -297,6 +298,8 @@ fun RemoteDesktopScreen(
     var scale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+    // 只关心是否放大过（复位按钮），避免捏合时每帧重组整个页面
+    val zoomedIn by remember { derivedStateOf { scale > 1.02f } }
 
     // 触控板虚拟光标位置（归一化 0..1）与按住状态
     var cursor by remember { mutableStateOf(NormPoint(0.5f, 0.5f)) }
@@ -377,6 +380,26 @@ fun RemoteDesktopScreen(
         val escaped = json.encodeToString(payloadJson)
         val fn = if (channel == "f") "window.__rdFast" else "window.__rdCtrl"
         wv.evaluateJavascript("$fn($escaped);", null)
+    }
+
+    fun sendViewTransform(s: Float, x: Float, y: Float) {
+        val body = String.format(Locale.US, "%.4f,%.1f,%.1f", s, x, y)
+        val port = fastPortRef
+        if (port != null) {
+            runCatching {
+                port.postMessage(WebMessage("v|$body"))
+                return
+            }
+        }
+        webViewRef?.evaluateJavascript("window.__rdView && window.__rdView('$body');", null)
+    }
+
+    // 画面缩放平移变化时同步给 WebView；端口重建后重新下发当前值
+    LaunchedEffect(webViewRef, fastPortRef) {
+        if (webViewRef == null) return@LaunchedEffect
+        snapshotFlow { Triple(scale, panX, panY) }
+            .distinctUntilChanged()
+            .collect { (s, x, y) -> sendViewTransform(s, x, y) }
     }
 
     fun closeAppPicker() {
@@ -1201,9 +1224,32 @@ fun RemoteDesktopScreen(
 
                                 when (twoFinger) {
                                     RdTwoFingerGesture.SCROLL -> {
-                                        // 双指滑动 → macOS 原生平滑滚轮
-                                        val dxDp = with(density) { pan.x.toDp().value }
-                                        val dyDp = with(density) { pan.y.toDp().value }
+                                        // 放大后双指拖动先平移画面查看别处，平移到边缘后剩下的位移再滚动远端；
+                                        // 未放大时双指滑动 → macOS 原生平滑滚轮
+                                        val split = RemoteDesktopMath.panThenScroll(
+                                            dx = pan.x,
+                                            dy = pan.y,
+                                            panX = panX,
+                                            panY = panY,
+                                            containerWidth = latestStageW,
+                                            containerHeight = latestStageH,
+                                            scale = scale,
+                                        )
+                                        if (split.panX != panX || split.panY != panY) {
+                                            // 光标随画面一起走，停在屏幕上原来的位置：平移完单指一动不会把画面拽回去，轻点也点在眼前
+                                            val (sx, sy) = RemoteDesktopMath.normalizedToScreen(
+                                                cursor.x, cursor.y, latestStageW, latestStageH,
+                                                latestVideoBox, scale, panX, panY,
+                                            )
+                                            cursor = RemoteDesktopMath.screenToNormalizedDirect(
+                                                sx, sy, latestStageW, latestStageH,
+                                                latestVideoBox, scale, split.panX, split.panY,
+                                            )
+                                            panX = split.panX
+                                            panY = split.panY
+                                        }
+                                        val dxDp = with(density) { split.scrollDx.toDp().value }
+                                        val dyDp = with(density) { split.scrollDy.toDp().value }
                                         val (sx, sy) = RemoteDesktopMath.toMacScrollPixels(dxDp, dyDp)
                                         if (sx != 0 || sy != 0) sendFastWheel(cursor, sx, sy)
                                     }
@@ -1299,15 +1345,10 @@ fun RemoteDesktopScreen(
         ) {
             val currentWv = webViewRef
             if (currentWv != null) {
+                // 缩放平移交给 WebView 里的 <video>（见 __rdView）：直接按解码原始帧缩放，放大后依然清晰；
+                // 对整个 WebView 做 graphicsLayer 缩放只是把屏幕分辨率的位图拉大，会糊。
                 AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = panX
-                            translationY = panY
-                        },
+                    modifier = Modifier.fillMaxSize(),
                     factory = { currentWv },
                     update = { _ -> },
                 )
@@ -1316,17 +1357,18 @@ fun RemoteDesktopScreen(
             // 远端光标：有形状时按远端真实形状绘制，否则画默认箭头
             val shape = cursorShape
             if (status == MobileRdStatus.Ready) {
-                val (cx, cy) = RemoteDesktopMath.normalizedToScreen(
-                    normX = cursor.x,
-                    normY = cursor.y,
-                    containerWidth = stageWidthPx,
-                    containerHeight = stageHeightPx,
-                    box = videoBox,
-                    scale = scale,
-                    panX = panX,
-                    panY = panY,
-                )
+                // 光标位置、缩放与平移只在绘制阶段读取：光标每次移动只重绘这一层，不重组整个页面
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val (cx, cy) = RemoteDesktopMath.normalizedToScreen(
+                        normX = cursor.x,
+                        normY = cursor.y,
+                        containerWidth = stageWidthPx,
+                        containerHeight = stageHeightPx,
+                        box = videoBox,
+                        scale = scale,
+                        panX = panX,
+                        panY = panY,
+                    )
                     val s = density.density
                     val arrow = Path().apply {
                         moveTo(cx, cy)
@@ -1495,7 +1537,7 @@ fun RemoteDesktopScreen(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
 
-                    if (scale > 1.02f) {
+                    if (zoomedIn) {
                         HudChip(
                             text = "1× 复位",
                             active = false,
@@ -1625,67 +1667,12 @@ fun RemoteDesktopScreen(
                     LaunchedEffect(Unit) {
                         runCatching { imeFocusRequester.requestFocus() }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xEB141821))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        BasicTextField(
-                            value = imeDraft,
-                            onValueChange = { imeDraft = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                            cursorBrush = SolidColor(Color(0xFF60A5FA)),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (imeDraft.isNotEmpty()) {
-                                        sendTextCommit(imeDraft)
-                                        imeDraft = ""
-                                    } else {
-                                        sendKeyTap("Enter")
-                                    }
-                                },
-                            ),
-                            decorationBox = { inner ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    if (imeDraft.isEmpty()) {
-                                        Text(
-                                            text = "输入中英文或配合 ⌘/⌃ 发送快捷键…",
-                                            color = Color.White.copy(alpha = 0.42f),
-                                            fontSize = 13.sp,
-                                        )
-                                    }
-                                    inner()
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(imeFocusRequester),
-                        )
-                        HudChip(
-                            text = "发送",
-                            active = true,
-                            onClick = {
-                                if (imeDraft.isNotEmpty()) {
-                                    sendTextCommit(imeDraft)
-                                    imeDraft = ""
-                                } else {
-                                    sendKeyTap("Enter")
-                                }
-                            },
-                        )
-                        HudChip(
-                            text = "关闭",
-                            active = false,
-                            onClick = { imeBarOpen = false },
-                        )
-                    }
+                    RdImeBar(
+                        focusRequester = imeFocusRequester,
+                        onCommit = { sendTextCommit(it) },
+                        onEnter = { sendKeyTap("Enter") },
+                        onClose = { imeBarOpen = false },
+                    )
                 }
 
                 if (remoteFiles.isNotEmpty() || transferItems.isNotEmpty()) {
@@ -1903,6 +1890,64 @@ private fun RdTransfersPanel(
     }
 }
 
+/**
+ * 文字输入栏。草稿状态放在这里：输入法每次更新拼音都只重组输入栏，不会牵动整个远程桌面页面，打中文不卡。
+ */
+@Composable
+private fun RdImeBar(
+    focusRequester: FocusRequester,
+    onCommit: (String) -> Unit,
+    onEnter: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    fun send() {
+        if (draft.isNotEmpty()) {
+            onCommit(draft)
+            draft = ""
+        } else {
+            onEnter()
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xEB141821))
+            .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            singleLine = true,
+            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+            cursorBrush = SolidColor(Color(0xFF60A5FA)),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { send() }),
+            decorationBox = { inner ->
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "输入中英文或配合 ⌘/⌃ 发送快捷键…",
+                            color = Color.White.copy(alpha = 0.42f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                    inner()
+                }
+            },
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester),
+        )
+        HudChip(text = "发送", active = true, onClick = { send() })
+        HudChip(text = "关闭", active = false, onClick = onClose)
+    }
+}
+
 @Composable
 private fun HudChip(
     text: String,
@@ -1951,6 +1996,7 @@ private const val RD_WEBVIEW_HTML = """
     object-fit: contain;
     background: #090b10;
     pointer-events: none;
+    transform-origin: 50% 50%;
   }
 </style>
 </head>
@@ -2124,6 +2170,19 @@ private const val RD_WEBVIEW_HTML = """
     }
   };
 
+  // 画面缩放平移：参数为物理像素（与原生 graphicsLayer 语义相同：先绕中心缩放，再平移）
+  window.__rdView = function(body) {
+    var p = String(body || '').split(',');
+    var s = parseFloat(p[0]);
+    var x = parseFloat(p[1]);
+    var y = parseFloat(p[2]);
+    if (!(s > 0) || !isFinite(x) || !isFinite(y)) return;
+    var dpr = window.devicePixelRatio || 1;
+    video.style.transform = (s > 1.0001 || x !== 0 || y !== 0)
+      ? 'translate(' + (x / dpr) + 'px,' + (y / dpr) + 'px) scale(' + s + ')'
+      : '';
+  };
+
   window.__rdCtrl = function(raw) {
     if (ctrlDc && ctrlDc.readyState === 'open') {
       try { ctrlDc.send(raw); } catch (e) {}
@@ -2139,6 +2198,7 @@ private const val RD_WEBVIEW_HTML = """
           var ch = s.charAt(0);
           var body = s.slice(2);
           if (ch === 'f') window.__rdFast(body);
+          else if (ch === 'v') window.__rdView(body);
           else window.__rdCtrl(body);
         }
       };

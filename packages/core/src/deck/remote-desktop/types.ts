@@ -7,24 +7,29 @@ export interface QualityPreset {
   bitrateBps: number;
 }
 
+/**
+ * 画质预设。分辨率按采集画面长边封顶（不放大）：Retina Mac 原生长边约 2880～3456，
+ * 1920 会把文字缩到 0.6 倍左右，在 Retina 控制端或放大查看时明显发糊，所以高清起步就用 2560。
+ * 原画为 3840，基本等于 Mac 内建屏原生分辨率，需要控制端能硬解 4K 60fps。
+ */
 export const QUALITY_PRESETS: Record<RdQuality, QualityPreset> = {
   smooth: {
     quality: "smooth",
-    maxDimension: 1600,
+    maxDimension: 1920,
     fps: 60,
-    bitrateBps: 4_000_000,
+    bitrateBps: 5_000_000,
   },
   hd: {
     quality: "hd",
-    maxDimension: 1920,
+    maxDimension: 2560,
     fps: 60,
-    bitrateBps: 8_500_000,
+    bitrateBps: 10_000_000,
   },
   ultra: {
     quality: "ultra",
-    maxDimension: 2560,
+    maxDimension: 3840,
     fps: 60,
-    bitrateBps: 16_000_000,
+    bitrateBps: 20_000_000,
   },
 };
 

@@ -366,6 +366,36 @@ export function computeAnchoredZoomScroll(params: {
 }
 
 /**
+ * 放大后光标贴边自动平移（同 macOS 缩放「指针到达边缘时」）：光标进入视口边缘带后，
+ * 视口朝该方向滚动，越靠近边缘越快（二次曲线，刚进入时很慢便于在边缘附近精确点击），
+ * 拖拽时光标出了视口按最快速度。返回每秒滚动像素（正值表示 scrollLeft/scrollTop 增大）。
+ */
+export function computeEdgePanVelocity(
+  x: number,
+  y: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { vx: number; vy: number } {
+  if (!(viewportWidth > 0 && viewportHeight > 0)) return { vx: 0, vy: 0 };
+  const band = Math.max(24, Math.min(72, Math.min(viewportWidth, viewportHeight) * 0.08));
+  const maxSpeed = Math.max(900, Math.max(viewportWidth, viewportHeight) * 1.4);
+  const axis = (pos: number, size: number): number => {
+    const toStart = pos;
+    const toEnd = size - pos;
+    if (toStart < band && toStart <= toEnd) {
+      const t = Math.min(1, (band - toStart) / band);
+      return -maxSpeed * t * t;
+    }
+    if (toEnd < band) {
+      const t = Math.min(1, (band - toEnd) / band);
+      return maxSpeed * t * t;
+    }
+    return 0;
+  };
+  return { vx: axis(x, viewportWidth), vy: axis(y, viewportHeight) };
+}
+
+/**
  * 高频输入节流：间隔内只保留最新值，结束时补发尾帧，保证最终位置准确。
  */
 export class TrailingThrottle<T> {

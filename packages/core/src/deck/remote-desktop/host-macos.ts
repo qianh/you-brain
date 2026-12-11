@@ -59,8 +59,11 @@ export interface RemoteDesktopHostBridge {
   setStreamOptions?(options: HostStreamOptions): void;
   /** 动态调整编码码率（不触发关键帧）。 */
   setBitrate?(bps: number): void;
-  /** 按链路收紧采集分辨率上限与帧率（分辨率变化会重建编码会话并出关键帧），同时保持给定码率。 */
-  setStreamProfile?(profile: { maxDimension: number; fps: number; bitrateBps: number }): void;
+  /**
+   * 按链路收紧采集分辨率上限与帧率（分辨率变化会重建编码会话并出关键帧），同时保持给定码率。
+   * `h264High` 切换 Constrained High / Baseline 编码（同样重建编码会话）；不给时沿用当前编码档。
+   */
+  setStreamProfile?(profile: { maxDimension: number; fps: number; bitrateBps: number; h264High?: boolean }): void;
   /**
    * 请求助手上报视频管线累计计数，返回上一次收到的值（首次或旧版助手为 null）。
    * 按统计周期轮询，结果滞后一个周期，诊断用足够。
@@ -550,14 +553,15 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
     this.#sendCtrl({ op: "br", bps: Math.round(bps) });
   }
 
-  setStreamProfile(profile: { maxDimension: number; fps: number; bitrateBps: number }): void {
+  setStreamProfile(profile: { maxDimension: number; fps: number; bitrateBps: number; h264High?: boolean }): void {
     if (!(profile.maxDimension > 0) || !(profile.fps > 0) || !(profile.bitrateBps > 0)) return;
-    // 复用助手的 configure：不带 displayId 时保持当前显示器，帧率在线更新，分辨率变化才重建编码会话。
+    // 复用助手的 configure：不带 displayId 时保持当前显示器，帧率在线更新，分辨率或编码档变化才重建编码会话。
     this.#sendCtrl({
       op: "configure",
       maxDimension: Math.round(profile.maxDimension),
       fps: Math.round(profile.fps),
       bitrateBps: Math.round(profile.bitrateBps),
+      ...(profile.h264High !== undefined ? { h264High: profile.h264High } : {}),
       prompt: false,
     });
   }

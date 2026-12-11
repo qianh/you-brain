@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -50,6 +51,7 @@ import {
   chunkText,
   clampZoom,
   computeAnchoredZoomScroll,
+  computeEdgePanVelocity,
   computeVideoContentBox,
   computeZoomedSurfaceSize,
   expandKeyCombo,
@@ -295,6 +297,34 @@ export interface DeckRemoteDesktopPaneProps {
   onBackToT3?: () => void;
 }
 
+/**
+ * 输入法组字预览。组字内容放在自己的状态里：每输入一个拼音字母只重渲染这个小组件，
+ * 不牵动整个远程桌面页面（视频、工具栏、统计等），打中文不卡。
+ */
+function ImeCompositionPreview({
+  bind,
+  anchor,
+  label,
+}: {
+  bind: MutableRefObject<((value: string | null) => void) | null>;
+  anchor: { x: number; y: number };
+  label: string;
+}) {
+  const [composition, setComposition] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    bind.current = setComposition;
+    return () => {
+      bind.current = null;
+    };
+  }, [bind]);
+  if (!composition) return null;
+  return (
+    <div className="deck-rd-ime-preview" style={{ left: anchor.x, top: anchor.y }} aria-label={label}>
+      <u>{composition}</u>
+    </div>
+  );
+}
+
 export function DeckRemoteDesktopPane({
   deviceId,
   deviceName,
@@ -350,7 +380,8 @@ export function DeckRemoteDesktopPane({
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [remoteFiles, setRemoteFiles] = useState<HostClipboardFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const [composition, setComposition] = useState<string | null>(null);
+  const setCompositionRef = useRef<((value: string | null) => void) | null>(null);
+  const setComposition = (value: string | null) => setCompositionRef.current?.(value);
   const [imeAnchor, setImeAnchor] = useState<{ x: number; y: number }>({ x: 24, y: 24 });
   const [videoSize, setVideoSizeState] = useState<{ w: number; h: number } | null>(null);
   const setVideoSize = useCallback((next: { w: number; h: number } | null) => {
@@ -1477,7 +1508,77 @@ export function DeckRemoteDesktopPane({
       moved: boolean;
     } | null = null;
 
+    // 放大后光标贴近视口边缘时自动平移（不用开平移模式）：每帧按贴边深度滚动视口，
+    // 并把光标下的新位置发给远端，让远端指针始终停在本地指针下面。
+    let edgePointer: { x: number; y: number } | null = null;
+    let edgeRaf = 0;
+    let edgeLastTs = 0;
+    let edgeCarryX = 0;
+    let edgeCarryY = 0;
+    const stopEdgePan = () => {
+      if (edgeRaf) cancelAnimationFrame(edgeRaf);
+      edgeRaf = 0;
+      edgeLastTs = 0;
+      edgeCarryX = 0;
+      edgeCarryY = 0;
+    };
+    const edgePanTick = (now: number) => {
+      edgeRaf = 0;
+      const viewport = viewportRef.current;
+      if (!viewport || !edgePointer || !zoomOverflowsRef.current || panModeRef.current || panState?.moved) {
+        stopEdgePan();
+        return;
+      }
+      const rect = viewport.getBoundingClientRect();
+      const { vx, vy } = computeEdgePanVelocity(
+        edgePointer.x - rect.left,
+        edgePointer.y - rect.top,
+        rect.width,
+        rect.height,
+      );
+      if (vx === 0 && vy === 0) {
+        stopEdgePan();
+        return;
+      }
+      const dt = edgeLastTs > 0 ? Math.min(0.05, Math.max(0, (now - edgeLastTs) / 1000)) : 1 / 60;
+      edgeLastTs = now;
+      const beforeLeft = viewport.scrollLeft;
+      const beforeTop = viewport.scrollTop;
+      const wantDx = vx * dt + edgeCarryX;
+      const wantDy = vy * dt + edgeCarryY;
+      viewport.scrollLeft = beforeLeft + wantDx;
+      viewport.scrollTop = beforeTop + wantDy;
+      const gotDx = viewport.scrollLeft - beforeLeft;
+      const gotDy = viewport.scrollTop - beforeTop;
+      // 浏览器可能把滚动位置取整：没走完的小数留到下一帧，慢速贴边时也能连续移动
+      edgeCarryX = Math.max(-1, Math.min(1, wantDx - gotDx));
+      edgeCarryY = Math.max(-1, Math.min(1, wantDy - gotDy));
+      if (gotDx !== 0 || gotDy !== 0) {
+        syncSurfaceRect();
+        if (ready()) moveThrottle.push(pointFromClient(edgePointer.x, edgePointer.y));
+      } else if (Math.abs(wantDx) >= 1 || Math.abs(wantDy) >= 1) {
+        // 想走一整个像素却没动：已经到画面尽头，停下等光标下次移动再判断
+        stopEdgePan();
+        return;
+      }
+      edgeRaf = requestAnimationFrame(edgePanTick);
+    };
+    const trackEdgePan = (event: PointerEvent) => {
+      edgePointer = { x: event.clientX, y: event.clientY };
+      if (!edgeRaf && zoomOverflowsRef.current && !panModeRef.current) {
+        edgeRaf = requestAnimationFrame(edgePanTick);
+      }
+    };
+    const onLeave = (event: PointerEvent) => {
+      // 拖拽时有指针捕获，出界仍会收到移动事件，继续按最快速度平移；没按键时离开画面就停
+      if (event.buttons === 0) {
+        edgePointer = null;
+        stopEdgePan();
+      }
+    };
+
     const onMove = (event: PointerEvent) => {
+      if (!panState?.moved) trackEdgePan(event);
       if (panState && event.pointerId === panState.pointerId) {
         const dx = event.clientX - panState.startX;
         const dy = event.clientY - panState.startY;
@@ -1724,6 +1825,7 @@ export function DeckRemoteDesktopPane({
     surface.addEventListener("pointerup", onUp);
     surface.addEventListener("pointercancel", onCancel);
     surface.addEventListener("lostpointercapture", onCancel);
+    surface.addEventListener("pointerleave", onLeave);
     surface.addEventListener("wheel", onWheel, { passive: false });
     surface.addEventListener("gesturestart", onGestureStart, { passive: false } as AddEventListenerOptions);
     surface.addEventListener("gesturechange", onGestureChange, { passive: false } as AddEventListenerOptions);
@@ -1731,6 +1833,7 @@ export function DeckRemoteDesktopPane({
     surface.addEventListener("contextmenu", onContextMenu);
     return () => {
       moveThrottle.cancel();
+      stopEdgePan();
       if (moveThrottleRef.current === moveThrottle) moveThrottleRef.current = null;
       if (wheelTimer !== null) clearTimeout(wheelTimer);
       clearWheelTail();
@@ -1742,6 +1845,7 @@ export function DeckRemoteDesktopPane({
       surface.removeEventListener("pointerup", onUp);
       surface.removeEventListener("pointercancel", onCancel);
       surface.removeEventListener("lostpointercapture", onCancel);
+      surface.removeEventListener("pointerleave", onLeave);
       surface.removeEventListener("wheel", onWheel);
       surface.removeEventListener("gesturestart", onGestureStart);
       surface.removeEventListener("gesturechange", onGestureChange);
@@ -2418,11 +2522,7 @@ export function DeckRemoteDesktopPane({
             flushImeText();
           }}
         />
-        {composition ? (
-          <div className="deck-rd-ime-preview" style={{ left: imeAnchor.x, top: imeAnchor.y }} aria-label={t("deckRdImeComposing")}>
-            <u>{composition}</u>
-          </div>
-        ) : null}
+        <ImeCompositionPreview bind={setCompositionRef} anchor={imeAnchor} label={t("deckRdImeComposing")} />
 
         {showStats && status.kind === "ready" ? (
           <dl className="deck-rd-stats">

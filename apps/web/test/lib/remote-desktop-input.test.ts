@@ -10,6 +10,7 @@ import {
   chunkText,
   clampZoom,
   computeAnchoredZoomScroll,
+  computeEdgePanVelocity,
   computeZoomedSurfaceSize,
   expandKeyCombo,
   isBlockedBrowserIceCandidate,
@@ -25,6 +26,22 @@ import {
 import { RemoteFileClient, type FileChannelLike } from "../../src/lib/remote-desktop-files.js";
 
 describe("远程桌面输入工具", () => {
+  test("computeEdgePanVelocity 光标贴边才平移，越靠边越快，出界按最快", () => {
+    // 1000×800 视口：边缘带 64px，最快 1400px/s
+    expect(computeEdgePanVelocity(500, 400, 1000, 800)).toEqual({ vx: 0, vy: 0 });
+    expect(computeEdgePanVelocity(70, 400, 1000, 800)).toEqual({ vx: 0, vy: 0 });
+    const slow = computeEdgePanVelocity(990, 400, 1000, 800);
+    const fast = computeEdgePanVelocity(999, 400, 1000, 800);
+    expect(slow.vx).toBeGreaterThan(0);
+    expect(fast.vx).toBeGreaterThan(slow.vx);
+    expect(slow.vy).toBe(0);
+    const corner = computeEdgePanVelocity(-50, -50, 1000, 800);
+    expect(corner.vx).toBeCloseTo(-1400);
+    expect(corner.vy).toBeCloseTo(-1400);
+    expect(computeEdgePanVelocity(1200, 400, 1000, 800).vx).toBeCloseTo(1400);
+    expect(computeEdgePanVelocity(10, 10, 0, 0)).toEqual({ vx: 0, vy: 0 });
+  });
+
   test("ClickCounter 按间隔与位移统计连击，最多三击", () => {
     const counter = new ClickCounter();
     expect(counter.register(0, 10, 10, 0, 500)).toBe(1);

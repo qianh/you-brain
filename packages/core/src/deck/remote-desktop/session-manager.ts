@@ -264,6 +264,8 @@ interface ActiveRdSession {
   lastMoveSeq: number;
   /** 当前选中的候选对是否经 TURN 中继。 */
   relay: boolean;
+  /** 协商出的是 H.264 High 档（控制端能解），宿主按 Constrained High 编码。 */
+  h264High: boolean;
   mdnsCache: Map<string, Promise<string | null>>;
   blockedIps: ReadonlySet<string>;
   /** 串行投递远端候选，保证结束标记不会越过尚在 mDNS 解析中的真实候选。 */
@@ -339,13 +341,43 @@ export function addFlexfecSsrcToSdp(sdp: string, mediaSsrc: number, fecSsrc: num
   return out.join(eol);
 }
 
-function buildH264Codecs(withFlexfec = false): RTCRtpCodecParameters[] {
+/** fmtp 里的 profile-level-id 是否为 H.264 High 系（profile_idc = 0x64，含 Constrained High）。 */
+export function isH264HighProfile(fmtp: string | undefined): boolean {
+  const match = /(?:^|;)\s*profile-level-id=([0-9a-f]{6})/i.exec(fmtp ?? "");
+  return match !== null && match[1]!.slice(0, 2).toLowerCase() === "64";
+}
+
+/**
+ * 控制端 offer 里可解码的 H.264 High 档（packetization-mode=1）的 fmtp，原样返回以便按同一格式配对；
+ * 优先 Constrained High（640c**，无 B 帧，与宿主编码一致）。不带 High 时返回 null，继续只用 Baseline。
+ */
+export function highProfileFmtpInOffer(sdp: string): string | null {
+  const h264Pts = new Set<string>();
+  for (const match of sdp.matchAll(/^a=rtpmap:(\d+) H264\/90000/gim)) h264Pts.add(match[1]!);
+  const candidates: string[] = [];
+  for (const match of sdp.matchAll(/^a=fmtp:(\d+) (.+?)\s*$/gim)) {
+    const params = match[2]!;
+    if (!h264Pts.has(match[1]!) || !isH264HighProfile(params)) continue;
+    if (!/(?:^|;)\s*packetization-mode=1(?:;|$)/i.test(params)) continue;
+    candidates.push(params);
+  }
+  return candidates.find((params) => /profile-level-id=640c/i.test(params)) ?? candidates[0] ?? null;
+}
+
+/**
+ * @param highFmtp 控制端 offer 里的 High 档 fmtp（见 {@link highProfileFmtpInOffer}）。给出时排在最前：
+ *   同码率下 CABAC 与 8×8 变换让文字明显更清晰；协商出哪一档由发送端实际选中的编码决定。
+ */
+function buildH264Codecs(withFlexfec = false, highFmtp: string | null = null): RTCRtpCodecParameters[] {
   const feedback = [
     { type: "nack" },
     { type: "nack", parameter: "pli" },
     { type: "ccm", parameter: "fir" },
   ];
   return [
+    ...(highFmtp
+      ? [new RTCRtpCodecParameters({ mimeType: "video/H264", clockRate: 90_000, parameters: highFmtp, rtcpFeedback: feedback })]
+      : []),
     new RTCRtpCodecParameters({
       mimeType: "video/H264",
       clockRate: 90_000,
@@ -405,6 +437,8 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   #streamTierAt = 0;
   /** 已下发给助手的分辨率上限×帧率；null 表示助手当前为某个画质预设，需要重新比对。 */
   #appliedProfileKey: string | null = null;
+  /** 已下发给助手的编码档（High / Baseline）；null 表示未知（助手可能沿用上个会话），需要重新下发。 */
+  #appliedH264High: boolean | null = null;
 
   constructor(options?: RemoteDesktopHostManagerOptions) {
     this.supported = options?.supported ?? process.platform === "darwin";
@@ -481,6 +515,8 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     this.#appliedBitrate = null;
     // ensureStarted 按该画质预设配置了助手，档位需重新比对下发。
     this.#appliedProfileKey = profileKey(QUALITY_PRESETS[quality]);
+    this.#appliedH264High = null;
+    const highFmtp = highProfileFmtpInOffer(rewrittenOfferSdp);
 
     const hasIceServers = iceEntries.length > 0;
     const preferredHostAddresses = !hasIceServers
@@ -498,7 +534,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
         !isBlockedWeriftCandidate(pair.localCandidate, localIce.blockedIps) &&
         !isBlockedWeriftCandidate(pair.remoteCandidate, localIce.blockedIps),
       iceStunGatherTimeout: this.#iceStunGatherTimeoutSec,
-      codecs: { video: buildH264Codecs(offerHasFlexfec(rewrittenOfferSdp)) },
+      codecs: { video: buildH264Codecs(offerHasFlexfec(rewrittenOfferSdp), highFmtp) },
       pendingRtp: { enabled: true, maxLength: 96 },
     });
 
@@ -583,6 +619,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       clipboardInbound: null,
       lastMoveSeq: -1,
       relay: false,
+      h264High: false,
       mdnsCache,
       blockedIps: localIce.blockedIps,
       remoteIceChain: Promise.resolve(),
@@ -680,8 +717,12 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
         enableFlexfec(flexfecPt);
       }
       const answerSdp = stripBlockedIceCandidatesFromSdp(rawAnswerSdp, session.blockedIps);
+      session.h264High =
+        sender.codec?.mimeType.toLowerCase() === "video/h264" && isH264HighProfile(sender.codec.parameters);
       this.#sessions.set(session.sessionId, session);
       this.#applyStreamOptions();
+      // 立即按协商结果切换编码档，不等第一次统计。
+      this.#applyStreamProfile();
       this.#ensureIdleSweep();
       this.#keyframes.force();
       return {
@@ -766,6 +807,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     this.#appliedStreamOptions = null;
     this.#appliedBitrate = null;
     this.#appliedProfileKey = null;
+    this.#appliedH264High = null;
     this.#streamTier = "direct";
     this.#keyframes.close();
     this.#lastCursor = null;
@@ -1229,10 +1271,13 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       maxDimension: Math.min(...live.map((item) => QUALITY_PRESETS[item.quality].maxDimension)),
       fps: Math.min(...live.map((item) => QUALITY_PRESETS[item.quality].fps)),
     });
+    // 共用一路编码：所有会话都能解 High 才用 High。
+    const h264High = live.every((item) => item.h264High);
     const key = profileKey(profile);
-    if (key === this.#appliedProfileKey) return;
+    if (key === this.#appliedProfileKey && h264High === this.#appliedH264High) return;
     this.#appliedProfileKey = key;
-    this.#bridge.setStreamProfile({ ...profile, bitrateBps: this.#appliedBitrate ?? targetBps });
+    this.#appliedH264High = h264High;
+    this.#bridge.setStreamProfile({ ...profile, bitrateBps: this.#appliedBitrate ?? targetBps, h264High });
   }
 
   /** 当前下发给编码的分辨率上限与帧率（尚未按链路收紧时为画质预设）。 */

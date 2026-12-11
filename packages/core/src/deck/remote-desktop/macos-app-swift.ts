@@ -354,6 +354,7 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
             let maxDimension = (cmd["maxDimension"] as? Int) ?? 1920
             let fps = (cmd["fps"] as? Int) ?? 60
             let bitrateBps = (cmd["bitrateBps"] as? Int) ?? 8_500_000
+            let h264High = cmd["h264High"] as? Bool
             let prompt = (cmd["prompt"] as? Bool) ?? false
             DispatchQueue.main.async {
                 self.wakeGuard.engage()
@@ -363,7 +364,8 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
                     displayId: reqDisplay,
                     maxDimension: maxDimension,
                     fps: fps,
-                    bitrateBps: bitrateBps
+                    bitrateBps: bitrateBps,
+                    highProfile: h264High
                 ) { activeId, displays in
                     if let matched = displays.first(where: { $0.id == activeId }) {
                         self.currentBounds = matched.frame
