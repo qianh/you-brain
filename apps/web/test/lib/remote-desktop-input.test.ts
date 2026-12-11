@@ -14,6 +14,7 @@ import {
   computeZoomedSurfaceSize,
   expandKeyCombo,
   isBlockedBrowserIceCandidate,
+  isCommitKeyAfterCompositionEnd,
   isImeKeyEvent,
   isMacPlatform,
   mapKeyForRemote,
@@ -94,6 +95,14 @@ describe("远程桌面输入工具", () => {
     expect(isMacPlatform({ platform: "MacIntel" })).toBe(true);
     expect(isMacPlatform({ platform: "Win32", userAgent: "Windows NT" })).toBe(false);
     expect(isMacPlatform(undefined)).toBe(false);
+  });
+
+  test("isCommitKeyAfterCompositionEnd 只拦 compositionend 前后极短时间内的空格/回车", () => {
+    expect(isCommitKeyAfterCompositionEnd({ code: "Space", timeStamp: 1002 }, 1000)).toBe(true);
+    expect(isCommitKeyAfterCompositionEnd({ code: "Enter", timeStamp: 1001 }, 1000)).toBe(true);
+    expect(isCommitKeyAfterCompositionEnd({ code: "Space", timeStamp: 1200 }, 1000)).toBe(false);
+    expect(isCommitKeyAfterCompositionEnd({ code: "KeyA", timeStamp: 1001 }, 1000)).toBe(false);
+    expect(isCommitKeyAfterCompositionEnd({ code: "Space", timeStamp: 5 }, Number.NEGATIVE_INFINITY)).toBe(false);
   });
 
   test("expandKeyCombo 依次按下、逆序抬起并带上修饰键状态", () => {

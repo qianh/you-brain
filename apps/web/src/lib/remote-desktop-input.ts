@@ -145,6 +145,21 @@ export function isImeKeyEvent(event: { isComposing?: boolean; keyCode?: number; 
   return Boolean(event.isComposing) || event.keyCode === 229 || event.key === "Process";
 }
 
+/**
+ * Safari / WKWebView 在 compositionend 之后才补发「提交候选」那一下按键（空格、回车）的 keydown，
+ * 此时 isComposing 已为 false，不能当物理按键转发，否则会把这次提交吞掉或多打一个空格。
+ * 只在 compositionend 之后极短时间内、且是空格/回车时判定。
+ */
+export function isCommitKeyAfterCompositionEnd(
+  event: { code?: string; timeStamp: number },
+  compositionEndedAt: number,
+  windowMs = 50,
+): boolean {
+  if (event.code !== "Space" && event.code !== "Enter" && event.code !== "NumpadEnter") return false;
+  const delta = event.timeStamp - compositionEndedAt;
+  return delta >= -windowMs && delta <= windowMs;
+}
+
 /** 控制端是否为 Mac（决定 ⌘ 与 Ctrl 的默认映射）。 */
 export function isMacPlatform(nav: { platform?: string; userAgent?: string } | undefined): boolean {
   if (!nav) return false;

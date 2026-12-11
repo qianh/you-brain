@@ -58,6 +58,7 @@ import {
   extractModifiers,
   formatBitrate,
   isBlockedBrowserIceCandidate,
+  isCommitKeyAfterCompositionEnd,
   isImeKeyEvent,
   isMacPlatform,
   mapDomMouseButton,
@@ -408,6 +409,9 @@ export function DeckRemoteDesktopPane({
   const pressedButtonsRef = useRef(new Set<0 | 1 | 2>());
   const pressedKeysRef = useRef(new Set<string>());
   const composingRef = useRef(false);
+  const compositionEndedAtRef = useRef(Number.NEGATIVE_INFINITY);
+  /** compositionend 已直接发出的提交文本，避免随后从输入框再读一遍重复发送。 */
+  const sentCommitRef = useRef<{ text: string; at: number } | null>(null);
   /** 缓存 surface 几何矩形：避免在 250~1000Hz pointerrawupdate 热路径上触发同步回流（getBoundingClientRect）。 */
   const surfaceRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
     left: 0,
@@ -1873,6 +1877,12 @@ export function DeckRemoteDesktopPane({
     if (!ime || composingRef.current) return;
     const value = ime.value;
     if (!value) return;
+    const sent = sentCommitRef.current;
+    if (sent && value === sent.text && performance.now() - sent.at < 500) {
+      sentCommitRef.current = null;
+      ime.value = "";
+      return;
+    }
     ime.value = "";
     if (statusRef.current.kind === "ready") sendControl({ t: "txt", text: value });
   };
@@ -1882,6 +1892,8 @@ export function DeckRemoteDesktopPane({
     if (composingRef.current || isImeKeyEvent(native)) return;
     const code = event.code;
     if (!code) return;
+    // 刚提交候选的那下空格/回车，不是用户要发给远端的按键。
+    if (isCommitKeyAfterCompositionEnd(native, compositionEndedAtRef.current)) return;
 
     // 本地画面缩放快捷键（macOS: ⌥⌘+ / ⌥⌘- / ⌥⌘0；Windows/Linux: Ctrl+Alt++ / - / 0），不占用远端常用的 ⌘+/⌘-。
     if (event.altKey && localPrimary(event) && !event.shiftKey) {
@@ -2510,10 +2522,19 @@ export function DeckRemoteDesktopPane({
             setComposition("");
           }}
           onCompositionUpdate={(event) => setComposition(event.data ?? "")}
-          onCompositionEnd={() => {
+          onCompositionEnd={(event) => {
             composingRef.current = false;
+            compositionEndedAtRef.current = event.nativeEvent.timeStamp;
             setComposition(null);
-            // 部分浏览器在 compositionend 之后才写入最终文字，延后一拍再读。
+            // 提交文字直接取 event.data：不依赖输入框何时写入、也不怕紧接着开始下一段组字。
+            const committed = event.data;
+            if (committed && statusRef.current.kind === "ready") {
+              sendControl({ t: "txt", text: committed });
+              sentCommitRef.current = { text: committed, at: performance.now() };
+              if (imeRef.current) imeRef.current.value = "";
+              return;
+            }
+            // 取不到 data 时退回读输入框，延后一拍等浏览器写入最终文字。
             setTimeout(flushImeText, 0);
           }}
           onInput={(event) => {
