@@ -417,6 +417,126 @@ object IosIcons {
         }
     }
 
+    // ── 以下图标取自改版设计稿（同 viewBox 24） ──
+
+    /** 收件箱：M3 13h5l1.5 3h5L16 13h5 / M5.5 5h13L21 13v6H3v-6z */
+    val Inbox: ImageVector by lazy {
+        strokeIcon("Inbox", strokeWidth = 1.9f) {
+            moveTo(3f, 13f)
+            lineTo(8f, 13f)
+            lineTo(9.5f, 16f)
+            lineTo(14.5f, 16f)
+            lineTo(16f, 13f)
+            lineTo(21f, 13f)
+            moveTo(5.5f, 5f)
+            lineTo(18.5f, 5f)
+            lineTo(21f, 13f)
+            lineTo(21f, 19f)
+            lineTo(3f, 19f)
+            lineTo(3f, 13f)
+            close()
+        }
+    }
+
+    /** 主控：大小两颗星。 */
+    val Sparkles: ImageVector by lazy {
+        strokeIcon("Sparkles", strokeWidth = 1.9f) {
+            moveTo(12f, 3f)
+            lineTo(13.8f, 7.6f)
+            lineTo(18.5f, 9f)
+            lineTo(13.8f, 10.4f)
+            lineTo(12f, 15f)
+            lineTo(10.2f, 10.4f)
+            lineTo(5.5f, 9f)
+            lineTo(10.2f, 7.6f)
+            close()
+            moveTo(18f, 15f)
+            lineTo(18.9f, 17.1f)
+            lineTo(21f, 18f)
+            lineTo(18.9f, 18.9f)
+            lineTo(18f, 21f)
+            lineTo(17.1f, 18.9f)
+            lineTo(15f, 18f)
+            lineTo(17.1f, 17.1f)
+            close()
+        }
+    }
+
+    /** TODO：圆圈里一个对勾。 */
+    val CheckCircle: ImageVector by lazy {
+        strokeIcon("CheckCircle", strokeWidth = 1.9f) {
+            moveTo(21f, 12f)
+            arcTo(9f, 9f, 0f, true, true, 3f, 12f)
+            arcTo(9f, 9f, 0f, true, true, 21f, 12f)
+            close()
+            moveTo(8.5f, 12f)
+            lineTo(11f, 14.5f)
+            lineTo(15.5f, 9.5f)
+        }
+    }
+
+    /** 返回：‹ */
+    val ChevronLeft: ImageVector by lazy {
+        strokeIcon("ChevronLeft", strokeWidth = 2.2f) {
+            moveTo(15f, 6f)
+            lineTo(9f, 12f)
+            lineTo(15f, 18f)
+        }
+    }
+
+    /** 更多：横排三点（用短线画点，保持描边风格）。 */
+    val More: ImageVector by lazy {
+        strokeIcon("More", strokeWidth = 3.4f) {
+            moveTo(5f, 12f)
+            lineTo(5.01f, 12f)
+            moveTo(12f, 12f)
+            lineTo(12.01f, 12f)
+            moveTo(19f, 12f)
+            lineTo(19.01f, 12f)
+        }
+    }
+
+    /** 发送到终端：回车箭头。 */
+    val Enter: ImageVector by lazy {
+        strokeIcon("Enter", strokeWidth = 2.2f) {
+            moveTo(9f, 10f)
+            lineTo(4f, 15f)
+            lineTo(9f, 20f)
+            moveTo(20f, 4f)
+            lineTo(20f, 11f)
+            curveTo(20f, 13.2f, 18.2f, 15f, 16f, 15f)
+            lineTo(4f, 15f)
+        }
+    }
+
+    /** 全宽：两个对角箭头。 */
+    val Expand: ImageVector by lazy {
+        strokeIcon("Expand", strokeWidth = 2f) {
+            moveTo(4f, 9f)
+            lineTo(4f, 4f)
+            lineTo(9f, 4f)
+            moveTo(20f, 15f)
+            lineTo(20f, 20f)
+            lineTo(15f, 20f)
+            moveTo(4f, 4f)
+            lineTo(10f, 10f)
+            moveTo(20f, 20f)
+            lineTo(14f, 14f)
+        }
+    }
+
+    /** 搜索放大镜。 */
+    val Search: ImageVector by lazy {
+        strokeIcon("Search", strokeWidth = 2f) {
+            moveTo(18f, 11f)
+            arcTo(7f, 7f, 0f, true, true, 4f, 11f)
+            arcTo(7f, 7f, 0f, true, true, 18f, 11f)
+            close()
+            moveTo(20f, 20f)
+            lineTo(16.5f, 16.5f)
+        }
+    }
+
     private inline fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.8f,

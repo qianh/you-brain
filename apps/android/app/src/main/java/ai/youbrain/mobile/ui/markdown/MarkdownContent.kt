@@ -107,9 +107,9 @@ private fun MarkdownBlocksColumn(
         MarkdownStyleTokens(
             textColor = c.label,
             secondaryText = c.secondaryLabel,
-            linkColor = c.blue,
-            inlineCodeText = if (c.isDark) Color(0xFFE5E5EA) else Color(0xFF1C1C1E),
-            inlineCodeBg = if (c.isDark) Color(0xFF2C2C2E) else Color(0xFFEFEFF4),
+            linkColor = c.accentText,
+            inlineCodeText = c.label,
+            inlineCodeBg = c.s2,
         )
     }
 
@@ -233,8 +233,8 @@ private fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
         }
     }
 
-    val containerBg = if (c.isDark) Color(0xFF141416) else Color(0xFFF5F5F7)
-    val headerBg = if (c.isDark) Color(0xFF1D1D20) else Color(0xFFECECF0)
+    val containerBg = c.groupedBg
+    val headerBg = c.s2
     val borderColor = c.separator.copy(alpha = if (c.isDark) 0.65f else 0.55f)
     val shape = RoundedCornerShape(10.dp)
 
@@ -301,7 +301,7 @@ private fun MarkdownBlockQuote(
     listDepth: Int,
 ) {
     val c = IosTheme.colors
-    val quoteBg = if (c.isDark) Color(0xFF252528) else Color(0xFFF7F7FA)
+    val quoteBg = c.groupedBg
     val barColor = c.blue.copy(alpha = 0.55f)
     val innerWidth = (maxContentWidth - 22.dp).coerceAtLeast(160.dp)
 
@@ -419,9 +419,9 @@ private fun MarkdownTable(
 
     val c = IosTheme.colors
     val shape = RoundedCornerShape(10.dp)
-    val tableBg = if (c.isDark) Color(0xFF1C1C1E) else Color.White
-    val headerBg = if (c.isDark) Color(0xFF2C2C2E) else Color(0xFFF5F5F8)
-    val evenRowBg = if (c.isDark) Color(0xFF232326) else Color(0xFFFAFAFC)
+    val tableBg = c.cardBg
+    val headerBg = c.s2
+    val evenRowBg = c.groupedBg
     val borderColor = c.separator.copy(alpha = if (c.isDark) 0.65f else 0.55f)
     val colDividerColor = c.separator.copy(alpha = if (c.isDark) 0.45f else 0.35f)
     val totalRows = 1 + table.rows.size

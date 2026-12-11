@@ -38,6 +38,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +92,12 @@ fun TerminalDeckScreen(
     preferredFilterSeq: Long,
     onOpenTerminal: (ActiveTerminalTarget) -> Unit,
     onOpenRemoteDesktop: (RelayDevice) -> Unit,
+    /** 由「会话」页顶部的设备弹层统一选设备时为 true：不再显示本页的设备胶囊栏。 */
+    useExternalFilter: Boolean = false,
+    /** useExternalFilter 时生效；null 表示全部设备。 */
+    externalFilterDeviceId: String? = null,
+    /** 折叠屏展开时右侧正在看的会话，用于高亮。 */
+    highlightTarget: ActiveTerminalTarget? = null,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -95,7 +105,12 @@ fun TerminalDeckScreen(
     val devices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
         repository.managedDevices()
     }
-    var filterDeviceId by remember { mutableStateOf(ALL_DEVICES_FILTER) }
+    var internalFilterDeviceId by remember { mutableStateOf(ALL_DEVICES_FILTER) }
+    val filterDeviceId = if (useExternalFilter) {
+        externalFilterDeviceId?.takeIf { id -> devices.any { it.id == id } } ?: ALL_DEVICES_FILTER
+    } else {
+        internalFilterDeviceId
+    }
     var searchQuery by remember { mutableStateOf("") }
     var activeOnly by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -108,13 +123,13 @@ fun TerminalDeckScreen(
 
     LaunchedEffect(preferredFilterSeq) {
         if (preferredFilterSeq > 0L && !preferredFilterDeviceId.isNullOrBlank()) {
-            filterDeviceId = preferredFilterDeviceId
+            internalFilterDeviceId = preferredFilterDeviceId
         }
     }
 
     LaunchedEffect(devices) {
-        if (filterDeviceId != ALL_DEVICES_FILTER && devices.none { it.id == filterDeviceId }) {
-            filterDeviceId = ALL_DEVICES_FILTER
+        if (internalFilterDeviceId != ALL_DEVICES_FILTER && devices.none { it.id == internalFilterDeviceId }) {
+            internalFilterDeviceId = ALL_DEVICES_FILTER
         }
     }
 
@@ -199,8 +214,8 @@ fun TerminalDeckScreen(
             .background(c.groupedBg),
     ) {
         // 顶部设备胶囊栏（全部 + 各设备）+ 右侧固定新建与刷新按钮
-        Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
-            Row(
+        Column(modifier = Modifier.fillMaxWidth().background(if (useExternalFilter) c.groupedBg else c.chromeBg)) {
+            if (!useExternalFilter) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp)
@@ -221,7 +236,7 @@ fun TerminalDeckScreen(
                             .height(28.dp)
                             .clip(CircleShape)
                             .background(if (isAllMode) c.blue else c.tertiaryFill)
-                            .clickable { filterDeviceId = ALL_DEVICES_FILTER }
+                            .clickable { internalFilterDeviceId = ALL_DEVICES_FILTER }
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -277,7 +292,7 @@ fun TerminalDeckScreen(
                                         if (isSelected) {
                                             renameDevice = dev
                                         } else {
-                                            filterDeviceId = dev.id
+                                            internalFilterDeviceId = dev.id
                                             repository.selectDevice(dev.id)
                                         }
                                     }
@@ -394,14 +409,14 @@ fun TerminalDeckScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = if (useExternalFilter) 4.dp else 0.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 IosTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = "搜索设备、项目、会话或 Agent…",
+                    placeholder = if (useExternalFilter) "搜索项目、会话或 Agent" else "搜索设备、项目、会话或 Agent…",
                     singleLine = true,
                     showClear = true,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
@@ -424,8 +439,24 @@ fun TerminalDeckScreen(
                         softWrap = false,
                     )
                 }
+                if (useExternalFilter) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.tertiaryFill)
+                            .clickable(enabled = !refreshing) { triggerRefresh() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (refreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = c.blue)
+                        } else {
+                            Icon(imageVector = IosIcons.Refresh, contentDescription = "刷新终端会话", tint = c.blue, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
             }
-            IosHairline()
+            if (!useExternalFilter) IosHairline()
         }
 
         // 操作反馈提示条
@@ -514,6 +545,7 @@ fun TerminalDeckScreen(
                             session = item.session,
                             deviceDisplayName = item.deviceDisplayName,
                             showDeviceBadge = true,
+                            highlight = highlightTarget?.deviceId == item.device.id && highlightTarget.pane == item.session.pane,
                             onClick = {
                                 onOpenTerminal(
                                     ActiveTerminalTarget(
@@ -542,6 +574,13 @@ fun TerminalDeckScreen(
                                 color = c.secondaryLabel,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                             )
+                        }
+                    }
+                    if (onlineViewDevices.isNotEmpty()) {
+                        item(key = "create-session") {
+                            NewSessionDashedButton(label = "＋ 新建终端会话") {
+                                createDialogDefaults = onlineViewDevices.first().id to ""
+                            }
                         }
                     }
                 }
@@ -648,6 +687,7 @@ fun TerminalDeckScreen(
                                         session = session,
                                         deviceDisplayName = devName,
                                         showDeviceBadge = false,
+                                        highlight = highlightTarget?.deviceId == dev.id && highlightTarget.pane == session.pane,
                                         onClick = {
                                             onOpenTerminal(
                                                 ActiveTerminalTarget(
@@ -661,6 +701,11 @@ fun TerminalDeckScreen(
                                         onDelete = { deleteSessionTarget = SessionActionTarget(dev, session) },
                                     )
                                 }
+                            }
+                        }
+                        item(key = "create-session") {
+                            NewSessionDashedButton(label = "＋ 在${devName}上新建终端会话") {
+                                createDialogDefaults = dev.id to ""
                             }
                         }
                     }
@@ -802,6 +847,7 @@ private fun TerminalSessionCard(
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    highlight: Boolean = false,
 ) {
     val c = IosTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
@@ -823,11 +869,13 @@ private fun TerminalSessionCard(
             .clip(RoundedCornerShape(14.dp))
             .background(c.cardBg)
             .border(
-                width = if (!session.hibernated && session.status == "waiting") 1.dp else 0.5.dp,
-                color = if (!session.hibernated && session.status == "waiting") {
-                    c.orange.copy(alpha = 0.6f)
+                width = if (highlight) 2.dp else if (!session.hibernated && session.status == "waiting") 1.dp else 1.dp,
+                color = if (highlight) {
+                    c.accent
+                } else if (!session.hibernated && session.status == "waiting") {
+                    c.warnBorder
                 } else {
-                    c.separator.copy(alpha = 0.4f)
+                    c.border
                 },
                 shape = RoundedCornerShape(14.dp),
             )
@@ -1173,5 +1221,32 @@ private fun CreateTerminalSessionDialog(
                 }
             }
         }
+    }
+}
+
+/** 列表末尾的虚线「新建终端会话」按钮。 */
+@Composable
+private fun NewSessionDashedButton(label: String, onClick: () -> Unit) {
+    val c = IosTheme.colors
+    val stroke = c.secondaryLabel
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .drawBehind {
+                drawRoundRect(
+                    color = stroke,
+                    cornerRadius = CornerRadius(14.dp.toPx()),
+                    style = Stroke(
+                        width = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
+                    ),
+                )
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

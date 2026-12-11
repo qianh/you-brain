@@ -66,6 +66,13 @@ class AppStore(context: Context) {
         prefs.edit().putBoolean("keep_alive", enabled).apply()
     }
 
+    /** 主题选择（system / light / dark / dopamine），退出入网也保留。 */
+    fun getThemeMode(): String = prefs.getString("theme_mode", null) ?: "system"
+
+    fun setThemeMode(mode: String) {
+        prefs.edit().putString("theme_mode", mode).apply()
+    }
+
     @Synchronized
     fun getDeviceAliases(): Map<String, String> {
         val raw = prefs.getString("device_aliases", null) ?: return emptyMap()

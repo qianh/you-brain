@@ -83,6 +83,7 @@ import ai.youbrain.mobile.ui.components.IosSegmentedControl
 import ai.youbrain.mobile.ui.components.IosSwitch
 import ai.youbrain.mobile.ui.components.IosTextField
 import ai.youbrain.mobile.ui.theme.IosColors
+import ai.youbrain.mobile.ui.components.foldListWidth
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,6 +103,11 @@ fun TodoScreen(
     repository: UBrainRepository,
     isVisibleTab: Boolean,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
+    /** 折叠屏展开：左侧任务列表，右侧选中任务的详情（待核对的任务直接显示核对与合并）。 */
+    wide: Boolean = false,
+    /** 宽屏选中的任务，格式「设备ID:任务ID」，由外层保存以便展开/合上时保留。 */
+    selectedTaskKey: String? = null,
+    onSelectTaskKey: (String?) -> Unit = {},
 ) {
     val c = IosTheme.colors
     val context = LocalContext.current
@@ -177,10 +183,66 @@ fun TodoScreen(
 
     val canViewT3 = activeDevice?.dispatch?.viewT3 == true
 
+    fun openAttachment(devId: String, task: DevelopmentTask, image: TaskImage) {
+        scope.launch {
+            downloadingAttachmentId = image.id
+            try {
+                val res = repository.downloadTodoAttachment(devId, task.id, image)
+                res.fold(
+                    onSuccess = { file ->
+                        val opened = openTodoAttachmentFile(context, file, image.mimeType)
+                        if (!opened) {
+                            showBanner("没有可打开「${image.name}」的应用", isError = true)
+                        }
+                    },
+                    onFailure = { err ->
+                        showBanner(err.message ?: "下载附件失败", isError = true)
+                    },
+                )
+            } finally {
+                if (downloadingAttachmentId == image.id) downloadingAttachmentId = null
+            }
+        }
+    }
+
+    fun startTask(devId: String, task: DevelopmentTask) {
+        scope.launch {
+            launchingTaskId = task.id
+            try {
+                val res = repository.startTodo(devId, task.id)
+                res.fold(
+                    onSuccess = { showBanner("已启动「${task.title}」") },
+                    onFailure = { showBanner(it.message ?: "启动失败", isError = true) },
+                )
+            } finally {
+                launchingTaskId = null
+            }
+        }
+    }
+
+    fun retryTask(devId: String, task: DevelopmentTask) {
+        scope.launch {
+            launchingTaskId = task.id
+            try {
+                val res = repository.retryTodo(devId, task.id)
+                res.fold(
+                    onSuccess = { showBanner("已重新检查「${task.title}」") },
+                    onFailure = { showBanner(it.message ?: "重试失败", isError = true) },
+                )
+            } finally {
+                launchingTaskId = null
+            }
+        }
+    }
+
+    val selectedTaskId = selectedTaskKey
+        ?.takeIf { activeDeviceId != null && it.startsWith("$activeDeviceId:") }
+        ?.substringAfter(':')
+    val selectedTask = selectedTaskId?.let { id -> board?.tasks?.firstOrNull { it.id == id } }
+
+    Row(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.groupedBg),
+        modifier = if (wide) Modifier.width(foldListWidth()).fillMaxHeight() else Modifier.fillMaxSize(),
     ) {
         // 顶部设备胶囊切换栏 + 刷新 + 新建按钮
         Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
@@ -439,6 +501,10 @@ fun TodoScreen(
                         onSelectStatus = { statusFilter = it },
                         onSelectProject = { projectFilter = it },
                         onToggleExpand = { id ->
+                            if (wide) {
+                                onSelectTaskKey("$activeDeviceId:$id")
+                                return@TasksTabContent
+                            }
                             expandedTaskIds = if (expandedTaskIds.contains(id)) {
                                 expandedTaskIds - id
                             } else {
@@ -447,56 +513,13 @@ fun TodoScreen(
                         },
                         onCreateNew = { editorTarget = Pair(true, null) },
                         onEdit = { task -> editorTarget = Pair(false, task) },
-                        onOpenAttachment = { task, image ->
-                            scope.launch {
-                                downloadingAttachmentId = image.id
-                                try {
-                                    val res = repository.downloadTodoAttachment(activeDeviceId, task.id, image)
-                                    res.fold(
-                                        onSuccess = { file ->
-                                            val opened = openTodoAttachmentFile(context, file, image.mimeType)
-                                            if (!opened) {
-                                                showBanner("没有可打开「${image.name}」的应用", isError = true)
-                                            }
-                                        },
-                                        onFailure = { err ->
-                                            showBanner(err.message ?: "下载附件失败", isError = true)
-                                        },
-                                    )
-                                } finally {
-                                    if (downloadingAttachmentId == image.id) downloadingAttachmentId = null
-                                }
-                            }
+                        onOpenAttachment = { task, image -> openAttachment(activeDeviceId, task, image) },
+                        onStart = { task -> startTask(activeDeviceId, task) },
+                        onRetry = { task -> retryTask(activeDeviceId, task) },
+                        onReview = { task ->
+                            if (wide) onSelectTaskKey("$activeDeviceId:${task.id}") else reviewingTask = task
                         },
-                        onStart = { task ->
-                            scope.launch {
-                                launchingTaskId = task.id
-                                try {
-                                    val res = repository.startTodo(activeDeviceId, task.id)
-                                    res.fold(
-                                        onSuccess = { showBanner("已启动「${task.title}」") },
-                                        onFailure = { showBanner(it.message ?: "启动失败", isError = true) },
-                                    )
-                                } finally {
-                                    launchingTaskId = null
-                                }
-                            }
-                        },
-                        onRetry = { task ->
-                            scope.launch {
-                                launchingTaskId = task.id
-                                try {
-                                    val res = repository.retryTodo(activeDeviceId, task.id)
-                                    res.fold(
-                                        onSuccess = { showBanner("已重新检查「${task.title}」") },
-                                        onFailure = { showBanner(it.message ?: "重试失败", isError = true) },
-                                    )
-                                } finally {
-                                    launchingTaskId = null
-                                }
-                            }
-                        },
-                        onReview = { task -> reviewingTask = task },
+                        highlightTaskId = if (wide) selectedTaskId else null,
                         onComplete = { task -> completingTask = task },
                         onOpenT3 = { threadUrl -> onOpenDeviceT3(activeDeviceId, threadUrl) },
                     )
@@ -526,6 +549,75 @@ fun TodoScreen(
                 }
             }
         }
+    }
+    if (wide) {
+        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
+        Box(modifier = Modifier.weight(1f).fillMaxHeight().background(c.cardBg).navigationBarsPadding()) {
+            val devId = activeDeviceId
+            val task = selectedTask
+            if (devId == null || task == null) {
+                DetailPlaceholder(
+                    title = "在左侧选一个 TODO",
+                    body = "待核对的任务会在这里显示变更，核对后可直接合并或退回。",
+                )
+            } else if (task.status == "review") {
+                androidx.compose.runtime.key(task.id) {
+                    TodoReviewDialog(
+                        deviceId = devId,
+                        deviceName = activeDeviceName,
+                        task = task,
+                        repository = repository,
+                        canWrite = canWrite,
+                        canViewT3 = canViewT3,
+                        onOpenT3 = { url -> onOpenDeviceT3(devId, url) },
+                        onApproved = { nextBoard ->
+                            val updated = nextBoard.tasks.firstOrNull { it.id == task.id }
+                            if (updated != null && updated.status != "done") {
+                                showBanner("develop 已有新提交，与任务有冲突，已交回 T3 解决；完成后需要重新核对。")
+                            } else {
+                                showBanner("任务已合并并推送 develop。")
+                            }
+                        },
+                        onRejected = { showBanner("已将反馈交给 T3，修改后需要重新核对。") },
+                        onDismiss = { onSelectTaskKey(null) },
+                        inline = true,
+                    )
+                }
+            } else {
+                val project = task.projectId?.let { pid -> board?.projects?.firstOrNull { it.id == pid } }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("TODO 详情", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.label)
+                    TodoTaskCard(
+                        task = task,
+                        projectName = when {
+                            task.projectId == null -> "未关联项目"
+                            project != null -> project.name
+                            else -> "项目暂不可用"
+                        },
+                        expanded = true,
+                        launching = launchingTaskId == task.id,
+                        downloadingAttachmentId = downloadingAttachmentId,
+                        canWrite = canWrite,
+                        canViewT3 = canViewT3,
+                        onToggleExpand = {},
+                        onOpenAttachment = { image -> openAttachment(devId, task, image) },
+                        onStart = { startTask(devId, task) },
+                        onEdit = { editorTarget = Pair(false, task) },
+                        onReview = {},
+                        onRetry = { retryTask(devId, task) },
+                        onComplete = { completingTask = task },
+                        onOpenT3 = { url -> onOpenDeviceT3(devId, url) },
+                    )
+                }
+            }
+        }
+    }
     }
 
     // 重命名设备弹窗
@@ -820,6 +912,7 @@ private fun TasksTabContent(
     onReview: (DevelopmentTask) -> Unit,
     onComplete: (DevelopmentTask) -> Unit,
     onOpenT3: (String) -> Unit,
+    highlightTaskId: String? = null,
 ) {
     val c = IosTheme.colors
 
@@ -936,6 +1029,7 @@ private fun TasksTabContent(
                         onRetry = { onRetry(task) },
                         onComplete = { onComplete(task) },
                         onOpenT3 = onOpenT3,
+                        highlight = task.id == highlightTaskId,
                     )
                 }
             }
@@ -961,6 +1055,7 @@ private fun TodoTaskCard(
     onRetry: () -> Unit,
     onComplete: () -> Unit,
     onOpenT3: (String) -> Unit,
+    highlight: Boolean = false,
 ) {
     val c = IosTheme.colors
     val priorityColor = priorityColor(task.priority, c)
@@ -974,6 +1069,7 @@ private fun TodoTaskCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .background(c.cardBg)
+            .then(if (highlight) Modifier.border(2.dp, c.accent, RoundedCornerShape(13.dp)) else Modifier)
             .clickable(onClick = onToggleExpand)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1797,6 +1893,8 @@ private fun TodoReviewDialog(
     onApproved: (TaskBoard) -> Unit,
     onRejected: () -> Unit,
     onDismiss: () -> Unit,
+    /** 折叠屏展开时直接嵌在右侧详情里，不弹窗。 */
+    inline: Boolean = false,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -1826,31 +1924,7 @@ private fun TodoReviewDialog(
         )
     }
 
-    Dialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (c.isDark) Color(0xFF1C1C1E) else Color(0xFFF9F9FB),
-                tonalElevation = 0.dp,
-                shadowElevation = 12.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.88f)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) {
+    val body: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 标题栏
                 Row(
@@ -2206,7 +2280,38 @@ private fun TodoReviewDialog(
                     }
                 }
             }
-        }
+    }
+    if (inline) {
+        Box(modifier = Modifier.fillMaxSize().imePadding()) { body() }
+        return
+    }
+    Dialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = c.cardBg,
+                tonalElevation = 0.dp,
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                body()
+            }
         }
     }
 }

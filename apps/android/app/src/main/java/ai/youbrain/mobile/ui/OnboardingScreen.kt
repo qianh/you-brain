@@ -117,7 +117,7 @@ fun OnboardingScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(Color(0xFF0A84FF), Color(0xFF5856D6)),
+                                colors = listOf(c.accent, c.indigo),
                             ),
                         ),
                     contentAlignment = Alignment.Center,

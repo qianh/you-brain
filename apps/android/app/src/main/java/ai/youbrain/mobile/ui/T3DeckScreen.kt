@@ -29,11 +29,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -65,6 +68,7 @@ import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.ui.components.IosHairline
 import ai.youbrain.mobile.ui.components.IosIconBadge
 import ai.youbrain.mobile.ui.components.IosIcons
+import ai.youbrain.mobile.ui.components.UMenuItem
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -89,6 +93,14 @@ fun T3DeckScreen(
     onFileChooser: (ValueCallback<Array<Uri>>, Intent) -> Unit,
     onJumpSettings: () -> Unit,
     onOpenRemoteDesktop: (RelayDevice) -> Unit = {},
+    modifier: Modifier = Modifier,
+    /** 全屏 T3 的细栏「返回」；为 null 时不显示返回。 */
+    onBack: (() -> Unit)? = null,
+    /** 更多菜单「打开这台设备的终端」。 */
+    onOpenDeviceTerminal: ((String) -> Unit)? = null,
+    /** 折叠屏展开时「并排终端」开关；为 null 时不显示。 */
+    splitTerminal: Boolean = false,
+    onToggleSplitTerminal: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val c = IosTheme.colors
@@ -101,6 +113,8 @@ fun T3DeckScreen(
         TodoLogic.resolveActiveDeviceId(state.selectedDeviceId, devices, state.agent.masterDeviceId)
     }
     var renameDevice by remember { mutableStateOf<RelayDevice?>(null) }
+    var showDeviceSheet by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     val proxyUrls = remember { mutableStateMapOf<String, String>() }
     val loadingIds = remember { mutableStateMapOf<String, Boolean>() }
     val refreshingIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -240,139 +254,125 @@ fun T3DeckScreen(
     val activeProgress = activeId?.let { progressByDevice[it] } ?: 100
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .background(c.groupedBg),
+            .then(if (isVisibleTab) Modifier.background(c.groupedBg) else Modifier),
     ) {
-        // 纤薄 iOS 设备切换胶囊栏（右侧固定强制刷新按钮，绝不被长名称挤压）
+        // 原生壳只留一条细栏：返回、设备（点开切换）、更多
         if (isVisibleTab) {
-            Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
+            Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg).statusBarsPadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
-                        .padding(horizontal = 12.dp),
+                        .height(48.dp)
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (devices.isEmpty()) {
-                        Text(
-                            text = "暂无开放 T3 的设备",
-                            fontSize = 13.sp,
-                            color = c.secondaryLabel,
-                            modifier = Modifier.weight(1f),
-                        )
+                    if (onBack != null) {
+                        Box(
+                            modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(IosIcons.ChevronLeft, contentDescription = "返回", tint = c.label, modifier = Modifier.size(22.dp))
+                        }
                     } else {
+                        Spacer(modifier = Modifier.width(44.dp))
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .height(34.dp)
+                                .widthIn(max = 260.dp)
+                                .clip(CircleShape)
+                                .background(c.s2)
+                                .clickable(enabled = devices.isNotEmpty()) { showDeviceSheet = true }
+                                .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            devices.forEach { dev ->
-                                val isSelected = dev.id == activeId
-                                val pillBg = if (isSelected) c.blue else c.tertiaryFill
-                                val textColor = if (isSelected) Color.White else c.label
-                                val dotColor = when {
-                                    isSelected && dev.online -> Color(0xFF9DF7B2)
-                                    isSelected -> Color.White.copy(alpha = 0.65f)
-                                    dev.online -> c.green
-                                    else -> c.secondaryLabel
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .height(28.dp)
-                                            .widthIn(max = 172.dp)
-                                            .clip(CircleShape)
-                                            .background(pillBg)
-                                            .clickable {
-                                                if (isSelected) renameDevice = dev else repository.selectDevice(dev.id)
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(dotColor),
-                                        )
-                                        Text(
-                                            text = state.displayName(dev),
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = textColor,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = IosIcons.Pencil,
-                                                contentDescription = "改名",
-                                                tint = Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(11.dp),
-                                            )
-                                        }
-                                    }
-                                    if (dev.online && dev.dispatch?.remoteDesktop == true) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isSelected) c.blue.copy(alpha = 0.16f) else c.tertiaryFill,
-                                                )
-                                                .clickable {
-                                                    repository.selectDevice(dev.id)
-                                                    onOpenRemoteDesktop(dev)
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = IosIcons.ScreenShare,
-                                                contentDescription = "桌面画面协同：${state.displayName(dev)}",
-                                                tint = c.blue,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (activeId != null && activeHasViewT3) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(c.tertiaryFill)
-                                    .clickable(enabled = !isActiveRefreshing) {
-                                        triggerHardRefresh(activeId)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isActiveRefreshing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = c.blue,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = IosIcons.Refresh,
-                                        contentDescription = "强制刷新",
-                                        tint = c.blue,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                                    .background(if (activeDevice?.online == true) c.success else c.secondaryLabel),
+                            )
+                            Text(
+                                text = if (activeDevice != null) "T3 · ${state.displayName(activeDevice)}" else "暂无开放 T3 的设备",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (devices.isNotEmpty()) {
+                                Icon(IosIcons.ChevronDown, contentDescription = "切换设备", tint = c.text2, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                    if (onToggleSplitTerminal != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (splitTerminal) c.accentSoft else c.s2)
+                                .clickable(onClick = onToggleSplitTerminal)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (splitTerminal) "收起终端" else "并排终端",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (splitTerminal) c.accentText else c.label,
+                            )
+                        }
+                    }
+                    Box {
+                        Box(
+                            modifier = Modifier.size(44.dp).clip(CircleShape).clickable { showMoreMenu = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isActiveRefreshing) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = c.accent)
+                            } else {
+                                Icon(IosIcons.More, contentDescription = "更多", tint = c.label, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = c.cardBg,
+                        ) {
+                            if (activeId != null && activeHasViewT3) {
+                                UMenuItem(label = "刷新", onClick = {
+                                    showMoreMenu = false
+                                    val wv = webViews[activeId]
+                                    if (wv != null && errorByDevice[activeId] == null) wv.reload() else triggerHardRefresh(activeId)
+                                })
+                                UMenuItem(label = "强制刷新（重建隧道、清缓存）", enabled = !isActiveRefreshing, onClick = {
+                                    showMoreMenu = false
+                                    triggerHardRefresh(activeId)
+                                })
+                            }
+                            if (activeId != null && onOpenDeviceTerminal != null && activeHasViewT3) {
+                                UMenuItem(label = "打开这台设备的终端", onClick = {
+                                    showMoreMenu = false
+                                    onOpenDeviceTerminal(activeId)
+                                })
+                            }
+                            if (activeDevice != null && activeDevice.online && activeHasRd) {
+                                UMenuItem(label = "进入桌面画面协同", onClick = {
+                                    showMoreMenu = false
+                                    onOpenRemoteDesktop(activeDevice)
+                                })
+                            }
+                            if (activeDevice != null) {
+                                UMenuItem(label = "给这台设备改名", onClick = {
+                                    showMoreMenu = false
+                                    renameDevice = activeDevice
+                                })
                             }
                         }
                     }
@@ -381,14 +381,14 @@ fun T3DeckScreen(
                     if (isActiveRefreshing && activeProgress < 20) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = c.blue,
+                            color = c.accent,
                             trackColor = Color.Transparent,
                         )
                     } else {
                         LinearProgressIndicator(
                             progress = { (activeProgress / 100f).coerceIn(0.08f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = c.blue,
+                            color = c.accent,
                             trackColor = Color.Transparent,
                         )
                     }
@@ -740,6 +740,34 @@ fun T3DeckScreen(
                 }
             }
         }
+    }
+
+    if (isVisibleTab && showDeviceSheet) {
+        DevicePickerSheet(
+            title = "切换 T3 设备",
+            subtitle = "最多同时保留 $MAX_WEBVIEW_POOL 台设备的页面，切回来不用重新加载",
+            state = state,
+            devices = devices,
+            selectedId = activeId,
+            subtitleOf = { dev ->
+                when {
+                    !dev.online -> "离线"
+                    dev.dispatch?.viewT3 != true && dev.dispatch?.remoteDesktop == true -> "仅桌面画面协同"
+                    dev.dispatch?.viewT3 != true -> "未开放 T3 查看"
+                    webViews.containsKey(dev.id) -> "已加载"
+                    else -> "在线"
+                }
+            },
+            onPick = { id ->
+                showDeviceSheet = false
+                if (id != null) repository.selectDevice(id)
+            },
+            onRename = { dev ->
+                showDeviceSheet = false
+                renameDevice = dev
+            },
+            onDismiss = { showDeviceSheet = false },
+        )
     }
 
     if (isVisibleTab) {

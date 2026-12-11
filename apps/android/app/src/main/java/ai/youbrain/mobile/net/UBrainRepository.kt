@@ -148,6 +148,8 @@ data class AppUiState(
     val pushes: List<MobilePushItem> = emptyList(),
     val unreadPushCount: Int = 0,
     val backgroundKeepAlive: Boolean = true,
+    /** 主题选择：system / light / dark / dopamine。 */
+    val themeMode: String = "system",
     val pinnedPeers: Map<String, String> = emptyMap(),
     val agent: AgentUiState = AgentUiState(),
     /** 设备 T3 与设备 TODO 共用的当前选中设备 ID。 */
@@ -320,6 +322,7 @@ class UBrainRepository(context: Context) {
             deviceAliases = appStore.getDeviceAliases(),
             pushes = cachedPushes,
             backgroundKeepAlive = appStore.isBackgroundKeepAliveEnabled(),
+            themeMode = appStore.getThemeMode(),
             pinnedPeers = pinStore.listPins(),
             agent = hydratedAgentState(initialMasterId),
             selectedDeviceId = initialSelectedDeviceId,
@@ -561,6 +564,11 @@ class UBrainRepository(context: Context) {
     fun setBackgroundKeepAlive(enabled: Boolean) {
         appStore.setBackgroundKeepAliveEnabled(enabled)
         _uiState.update { it.copy(backgroundKeepAlive = enabled) }
+    }
+
+    fun setThemeMode(mode: String) {
+        appStore.setThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
     }
 
     fun forgetPeerPin(deviceId: String) {

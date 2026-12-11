@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -79,6 +80,7 @@ import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.IosModalSheet
 import ai.youbrain.mobile.ui.components.IosTextField
 import ai.youbrain.mobile.ui.markdown.MarkdownContent
+import ai.youbrain.mobile.ui.components.foldListWidth
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -89,6 +91,7 @@ fun AgentScreen(
     state: AppUiState,
     repository: UBrainRepository,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
+    wide: Boolean = false,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -146,10 +149,36 @@ fun AgentScreen(
         }
     }
 
+    // 派活看板：手机上可折叠在对话上方，折叠屏展开时固定在右栏
+    val kanbanPanel: @Composable (Boolean) -> Unit = { fillHeight ->
+        OutboxKanbanPanel(
+            entries = agent.outbox,
+            displayNameOf = { id, raw -> state.displayName(id, raw) },
+            onRefresh = { entry ->
+                scope.launch {
+                    actionFeedback = repository.refreshDispatch(entry.dispatchId).fold(
+                        onSuccess = { "✓ 已同步：${entry.title}" },
+                        onFailure = { "刷新失败：${it.message}" },
+                    )
+                }
+            },
+            onFollowup = { entry -> followupTarget = entry },
+            onOpenT3 = { entry -> onOpenDeviceT3(entry.to, entry.threadUrl) },
+            onRefreshAll = {
+                scope.launch {
+                    actionFeedback = repository.refreshOutboxListResult().fold(
+                        onSuccess = { count -> "✓ 派活列表已刷新（共 $count 项）" },
+                        onFailure = { "刷新失败：${it.message}" },
+                    )
+                }
+            },
+            fillHeight = fillHeight,
+        )
+    }
+
+    Row(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.groupedBg),
+        modifier = if (wide) Modifier.width(foldListWidth()).fillMaxHeight() else Modifier.fillMaxSize(),
     ) {
         // 顶部精简控制条：左侧主控+会话合并胶囊（弹性截断），右侧固定动作组
         Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
@@ -461,30 +490,9 @@ fun AgentScreen(
         }
 
         // 可折叠派活看板
-        AnimatedVisibility(visible = showKanban) {
+        AnimatedVisibility(visible = showKanban && !wide) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                OutboxKanbanPanel(
-                    entries = agent.outbox,
-                    displayNameOf = { id, raw -> state.displayName(id, raw) },
-                    onRefresh = { entry ->
-                        scope.launch {
-                            actionFeedback = repository.refreshDispatch(entry.dispatchId).fold(
-                                onSuccess = { "✓ 已同步：${entry.title}" },
-                                onFailure = { "刷新失败：${it.message}" },
-                            )
-                        }
-                    },
-                    onFollowup = { entry -> followupTarget = entry },
-                    onOpenT3 = { entry -> onOpenDeviceT3(entry.to, entry.threadUrl) },
-                    onRefreshAll = {
-                        scope.launch {
-                            actionFeedback = repository.refreshOutboxListResult().fold(
-                                onSuccess = { count -> "✓ 派活列表已刷新（共 $count 项）" },
-                                onFailure = { "刷新失败：${it.message}" },
-                            )
-                        }
-                    },
-                )
+                kanbanPanel(false)
                 IosHairline()
             }
         }
@@ -720,6 +728,13 @@ fun AgentScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+        if (wide) {
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                kanbanPanel(true)
             }
         }
     }
@@ -998,11 +1013,13 @@ private fun OutboxKanbanPanel(
     onFollowup: (OutboxEntry) -> Unit,
     onOpenT3: (OutboxEntry) -> Unit,
     onRefreshAll: () -> Unit,
+    fillHeight: Boolean = false,
 ) {
     val c = IosTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
             .background(c.groupedBg)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1033,7 +1050,7 @@ private fun OutboxKanbanPanel(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(210.dp),
+                modifier = if (fillHeight) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(210.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(entries, key = { it.dispatchId }) { item ->

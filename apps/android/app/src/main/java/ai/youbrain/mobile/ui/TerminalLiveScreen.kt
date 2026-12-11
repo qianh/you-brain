@@ -1,6 +1,5 @@
 package ai.youbrain.mobile.ui
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -14,13 +13,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,10 +32,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -42,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,19 +59,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -72,6 +82,7 @@ import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.IosModalSheet
+import ai.youbrain.mobile.ui.components.UMenuItem
 import ai.youbrain.mobile.ui.terminal.NativeTerminalCanvasView
 import ai.youbrain.mobile.ui.terminal.NativeTerminalSession
 import ai.youbrain.mobile.ui.terminal.TerminalConnectionStatus
@@ -81,6 +92,7 @@ import ai.youbrain.mobile.ui.terminal.TerminalWidthMode
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -93,9 +105,9 @@ private data class QuickTermKey(
 
 private val QUICK_TERM_KEYS = listOf(
     QuickTermKey("Esc", byteArrayOf(0x1B)),
-    QuickTermKey("Tab", byteArrayOf(0x09)),
-    QuickTermKey("⇧Tab", byteArrayOf(0x1B, '['.code.toByte(), 'Z'.code.toByte())),
-    QuickTermKey("Ctrl+C", byteArrayOf(0x03), accent = true),
+    QuickTermKey("⇥", byteArrayOf(0x09)),
+    QuickTermKey("⇧⇥", byteArrayOf(0x1B, '['.code.toByte(), 'Z'.code.toByte())),
+    QuickTermKey("^C", byteArrayOf(0x03), accent = true),
     QuickTermKey("↑", byteArrayOf(0x1B, '['.code.toByte(), 'A'.code.toByte())),
     QuickTermKey("↓", byteArrayOf(0x1B, '['.code.toByte(), 'B'.code.toByte())),
     QuickTermKey("←", byteArrayOf(0x1B, '['.code.toByte(), 'D'.code.toByte())),
@@ -103,8 +115,8 @@ private val QUICK_TERM_KEYS = listOf(
     // 换行不提交（Ctrl+J / LF，Claude Code / Codex / Shell 通用换行）
     QuickTermKey("换行", byteArrayOf(0x0A)),
     QuickTermKey("↵", byteArrayOf(0x0D)),
-    QuickTermKey("Ctrl+D", byteArrayOf(0x04)),
-    QuickTermKey("Ctrl+L", byteArrayOf(0x0C)),
+    QuickTermKey("^D", byteArrayOf(0x04)),
+    QuickTermKey("^L", byteArrayOf(0x0C)),
 )
 
 private const val TERM_PREFS_NAME = "terminal_prefs"
@@ -112,19 +124,18 @@ private const val KEY_FONT_COMPACT = "font_sp_compact"
 private const val KEY_FONT_WIDE = "font_sp_wide"
 private const val KEY_WIDTH_MODE = "width_mode"
 
-// 终端界面与桌面端 tty7 对齐，始终保持深色终端外观，避免电脑端深色 TrueColor 输出在白底上错乱。
+// 终端画面与桌面端 tty7 对齐，始终保持深色，避免电脑端深色 TrueColor 输出在白底上错乱；外围栏跟随主题。
 private val TermCanvasBg = Color(NativeTerminalSession.DARK_BG)
-private val TermChromeBg = Color(0xFF181A20)
-private val TermPillBg = Color(0xFF282B34)
-private val TermHairline = Color(0xFF2C303A)
-private val TermPrimaryText = Color(0xFFF2F4F8)
+private val TermOverlayBg = Color(0xFF181A20)
 private val TermSecondaryText = Color(0xFF9CA3AF)
-private val TermMutedText = Color(0xFF6B7280)
-private val TermBlue = Color(0xFF0A84FF)
-private val TermGreen = Color(0xFF30D158)
-private val TermOrange = Color(0xFFFF9F0A)
-private val TermRed = Color(0xFFFF453A)
+private val TermOverlayAccent = Color(0xFF8B84F5)
 
+/**
+ * 终端全屏页（手机）或会话详情（折叠屏展开）。
+ * - embedded：嵌在折叠屏右半屏，不处理系统返回键；
+ * - fullWidth / onToggleFullWidth：展开时「全宽」切换；
+ * - onOpenDeviceT3：更多菜单里「打开这台设备的 T3」。
+ */
 @Composable
 fun TerminalLiveScreen(
     target: ActiveTerminalTarget,
@@ -132,11 +143,17 @@ fun TerminalLiveScreen(
     relayConnectionState: ConnectionState = ConnectionState.OK,
     repository: UBrainRepository,
     onClose: () -> Unit,
+    embedded: Boolean = false,
+    showBack: Boolean = true,
+    fullWidth: Boolean = false,
+    onToggleFullWidth: (() -> Unit)? = null,
+    onOpenDeviceT3: (() -> Unit)? = null,
+    subtitlePrefix: String? = null,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val iosColors = IosTheme.colors
+    val c = IosTheme.colors
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val termPrefs = remember { context.getSharedPreferences(TERM_PREFS_NAME, Context.MODE_PRIVATE) }
     val isCompactScreen = LocalConfiguration.current.screenWidthDp < 540
@@ -156,10 +173,15 @@ fun TerminalLiveScreen(
     var isScrolledUp by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var showCopyMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var longPressRowText by remember { mutableStateOf("") }
     var longPressUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var copyToast by remember { mutableStateOf<String?>(null) }
     var uploadingImages by remember { mutableStateOf(false) }
+    var inputDraft by remember(target.deviceId, target.pane) { mutableStateOf("") }
+    var choicePrompt by remember(target.deviceId, target.pane) { mutableStateOf<TerminalChoicePrompt?>(null) }
+    // 点了选项后短暂不再识别，避免画面还没刷新时按钮又冒出来被连点
+    val suppressChoiceUntil = remember(target.deviceId, target.pane) { longArrayOf(0L) }
 
     var snapshot by remember(target.deviceId, target.pane) {
         mutableStateOf(TerminalSessionSnapshot(isDark = true))
@@ -189,30 +211,6 @@ fun TerminalLiveScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    // 进入深色全屏终端时切换状态栏与导航栏为深色样式，离开时恢复主界面配色。
-    DisposableEffect(view, iosColors.isDark) {
-        val window = (context as? Activity)?.window
-        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
-        if (window != null && controller != null) {
-            @Suppress("DEPRECATION")
-            window.statusBarColor = TermChromeBg.toArgb()
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = TermChromeBg.toArgb()
-            controller.isAppearanceLightStatusBars = false
-            controller.isAppearanceLightNavigationBars = false
-        }
-        onDispose {
-            if (window != null && controller != null) {
-                @Suppress("DEPRECATION")
-                window.statusBarColor = iosColors.chromeBg.toArgb()
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = iosColors.chromeBg.toArgb()
-                controller.isAppearanceLightStatusBars = !iosColors.isDark
-                controller.isAppearanceLightNavigationBars = !iosColors.isDark
-            }
         }
     }
 
@@ -281,6 +279,21 @@ fun TerminalLiveScreen(
         }
     }
 
+    // 定时读一次当前屏幕，识别末尾的编号选择题（❯ 1. … / 2. …），识别到就显示大按钮。
+    LaunchedEffect(sessionRef, snapshot.revealed) {
+        val session = sessionRef ?: return@LaunchedEffect
+        if (!snapshot.revealed) return@LaunchedEffect
+        while (isActive) {
+            // 屏幕缓冲在主线程更新，这里也在主线程读，避免并发读写
+            choicePrompt = if (System.currentTimeMillis() < suppressChoiceUntil[0]) {
+                null
+            } else {
+                TerminalChoiceLogic.detect(runCatching { session.copyVisibleScreen() }.getOrDefault(""))
+            }
+            delay(700L)
+        }
+    }
+
     fun openExternalUrl(url: String) {
         val ok = runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -295,9 +308,10 @@ fun TerminalLiveScreen(
         }
     }
 
-    BackHandler(onBack = {
+    BackHandler(enabled = !embedded || isImeVisible, onBack = {
         if (isImeVisible) {
             canvasViewRef?.hideSoftKeyboard()
+            focusManager.clearFocus()
         } else {
             onClose()
         }
@@ -430,11 +444,11 @@ fun TerminalLiveScreen(
     }
 
     val statusColor = when {
-        snapshot.reconnecting -> TermOrange
-        snapshot.status == TerminalConnectionStatus.READY -> TermGreen
-        snapshot.status == TerminalConnectionStatus.CONNECTING -> TermOrange
-        snapshot.status == TerminalConnectionStatus.EXITED -> TermSecondaryText
-        else -> TermRed
+        snapshot.reconnecting -> c.warn
+        snapshot.status == TerminalConnectionStatus.READY -> c.success
+        snapshot.status == TerminalConnectionStatus.CONNECTING -> c.warn
+        snapshot.status == TerminalConnectionStatus.EXITED -> c.secondaryLabel
+        else -> c.red
     }
     val statusLabel = when {
         snapshot.reconnecting -> "重连中"
@@ -445,152 +459,162 @@ fun TerminalLiveScreen(
         else -> "异常"
     }
 
+    fun sendInputLine() {
+        val text = inputDraft
+        if (text.isEmpty()) {
+            // 空输入时等同于按一下回车
+            sessionRef?.sendBytes(byteArrayOf(0x0D))
+        } else {
+            sessionRef?.sendText(text, true)
+            inputDraft = ""
+        }
+        canvasViewRef?.scrollToBottom()
+    }
+
+    fun openCopySheet() {
+        longPressRowText = ""
+        longPressUrls = NativeTerminalCanvasView.extractHttpUrls(sessionRef?.copyVisibleScreen().orEmpty())
+        showCopyMenu = true
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(TermCanvasBg)
-            .navigationBarsPadding()
+            .background(c.chromeBg)
+            .then(if (embedded) Modifier else Modifier.navigationBarsPadding())
             .imePadding(),
     ) {
-        // 顶部深色终端控制栏（zIndex + clipToBounds 保证永远清晰可见，左上角醒目「← 返回」）
+        // 顶部细栏：返回 / 会话标题 + 设备 · 状态 / 更多菜单（外围栏跟随主题，终端画面保持深色）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .zIndex(2f)
-                .background(TermChromeBg)
-                .statusBarsPadding(),
+                .background(c.chromeBg)
+                .then(if (embedded) Modifier else Modifier.statusBarsPadding()),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 10.dp),
+                    .height(52.dp)
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(TermPillBg)
-                        .clickable(onClick = onClose)
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "← 返回",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TermPrimaryText,
-                        softWrap = false,
-                    )
+                if (showBack) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(IosIcons.ChevronLeft, contentDescription = "返回", tint = c.label, modifier = Modifier.size(22.dp))
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(10.dp))
                 }
-
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = target.title.ifBlank { "终端 #%d".format(target.pane) },
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = TermPrimaryText,
+                        color = c.label,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
                         Text(
-                            text = "$deviceDisplayName · %${target.pane} · $statusLabel",
-                            fontSize = 11.sp,
-                            color = TermSecondaryText,
+                            text = listOfNotNull(subtitlePrefix, deviceDisplayName, "%${target.pane}", statusLabel).joinToString(" · "),
+                            fontSize = 11.5.sp,
+                            color = c.secondaryLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                // 列宽模式切换（适屏 / 80列 / 100列）
-                Box(
-                    modifier = Modifier
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (widthMode == TerminalWidthMode.FIT) TermPillBg else TermBlue.copy(alpha = 0.22f))
-                        .clickable { cycleWidthMode() }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = widthMode.label,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (widthMode == TerminalWidthMode.FIT) TermPrimaryText else TermBlue,
-                        softWrap = false,
-                    )
-                }
-
-                // 字号缩小 / 放大
-                Row(
-                    modifier = Modifier
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(TermPillBg)
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                if (onToggleFullWidth != null) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = fontSizeSp > 8.6f) { adjustFont(-1f) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (fullWidth) c.accentSoft else c.s2)
+                            .clickable(onClick = onToggleFullWidth)
+                            .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "A-",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (fontSizeSp > 8.6f) TermPrimaryText else TermMutedText,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = fontSizeSp < 19.9f) { adjustFont(1f) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "A+",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (fontSizeSp < 19.9f) TermPrimaryText else TermMutedText,
+                            text = if (fullWidth) "还原" else "全宽",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (fullWidth) c.accentText else c.label,
                         )
                     }
                 }
-
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(TermPillBg)
-                        .clickable { sessionRef?.reconnect() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = IosIcons.Refresh,
-                        contentDescription = "重新连接",
-                        tint = TermBlue,
-                        modifier = Modifier.size(14.dp),
-                    )
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable { showMoreMenu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(IosIcons.More, contentDescription = "更多", tint = c.label, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = c.cardBg,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("字号", fontSize = 14.sp, color = c.label, modifier = Modifier.width(64.dp))
+                            MenuStepButton(label = "A−", enabled = fontSizeSp > 8.6f) { adjustFont(-1f) }
+                            MenuStepButton(label = "A+", enabled = fontSizeSp < 19.9f) { adjustFont(1f) }
+                        }
+                        UMenuItem(
+                            label = "列宽：${widthMode.label}（点按切换）",
+                            onClick = { cycleWidthMode() },
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = c.border)
+                        UMenuItem(label = "复制当前屏幕", onClick = {
+                            showMoreMenu = false
+                            copyToClipboard("当前终端屏幕", sessionRef?.copyVisibleScreen().orEmpty())
+                        })
+                        UMenuItem(label = "复制最近 200 行", onClick = {
+                            showMoreMenu = false
+                            copyToClipboard("最近终端输出", sessionRef?.copyRecentOutput(200).orEmpty())
+                        })
+                        UMenuItem(label = "选择复制 / 链接…", onClick = {
+                            showMoreMenu = false
+                            openCopySheet()
+                        })
+                        UMenuItem(label = if (uploadingImages) "正在上传图片…" else "发送图片…", enabled = !uploadingImages, onClick = {
+                            showMoreMenu = false
+                            pickImagesLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        })
+                        UMenuItem(label = "粘贴剪贴板", enabled = !uploadingImages, onClick = {
+                            showMoreMenu = false
+                            pasteFromClipboard()
+                        })
+                        if (onOpenDeviceT3 != null) {
+                            UMenuItem(label = "打开这台设备的 T3", onClick = {
+                                showMoreMenu = false
+                                onOpenDeviceT3()
+                            })
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = c.border)
+                        UMenuItem(label = "重新连接", onClick = {
+                            showMoreMenu = false
+                            sessionRef?.reconnect(preserveScreen = snapshot.revealed)
+                        })
+                    }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = TermHairline)
+            HorizontalDivider(thickness = 1.dp, color = c.border)
         }
 
         if (snapshot.warning.isNotBlank()) {
@@ -598,22 +622,17 @@ fun TerminalLiveScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .zIndex(2f)
-                    .background(TermOrange.copy(alpha = 0.16f))
+                    .background(c.warnSoft)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = snapshot.warning,
-                    fontSize = 12.sp,
-                    color = TermOrange,
-                    modifier = Modifier.weight(1f),
-                )
+                Text(text = snapshot.warning, fontSize = 12.sp, color = c.warnText, modifier = Modifier.weight(1f))
                 Text(
                     text = "关闭",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = TermOrange,
+                    color = c.warnText,
                     modifier = Modifier.clickable { sessionRef?.dismissWarning() }.padding(start = 8.dp),
                 )
             }
@@ -626,16 +645,16 @@ fun TerminalLiveScreen(
         ) {
             val isExited = snapshot.status == TerminalConnectionStatus.EXITED
             val isAutoReconnecting = snapshot.reconnecting && !isExited
-            val bannerColor = when {
-                isExited -> TermSecondaryText
-                isAutoReconnecting -> TermOrange
-                else -> TermRed
+            val (bannerBg, bannerFg) = when {
+                isExited -> c.s2 to c.secondaryLabel
+                isAutoReconnecting -> c.warnSoft to c.warnText
+                else -> c.dangerSoft to c.dangerText
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .zIndex(2f)
-                    .background(bannerColor.copy(alpha = 0.16f))
+                    .background(bannerBg)
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -643,7 +662,7 @@ fun TerminalLiveScreen(
                 Text(
                     text = snapshot.detail.ifBlank { statusLabel },
                     fontSize = 12.5.sp,
-                    color = bannerColor,
+                    color = bannerFg,
                     modifier = Modifier.weight(1f),
                 )
                 if (!isExited) {
@@ -651,7 +670,7 @@ fun TerminalLiveScreen(
                         text = if (isAutoReconnecting) "立即重连" else "重连",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = TermBlue,
+                        color = c.accentText,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable { sessionRef?.reconnect(preserveScreen = snapshot.revealed) }
@@ -666,6 +685,7 @@ fun TerminalLiveScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(TermCanvasBg)
                 .clipToBounds(),
         ) {
             AndroidView(
@@ -703,11 +723,7 @@ fun TerminalLiveScreen(
                             showCopyMenu = true
                         }
                         onLongPressMenu = {
-                            longPressRowText = ""
-                            longPressUrls = NativeTerminalCanvasView.extractHttpUrls(
-                                sessionRef?.copyVisibleScreen().orEmpty(),
-                            )
-                            showCopyMenu = true
+                            openCopySheet()
                         }
                         onCommitImageUri = { uri, mimeHint, releasePermission ->
                             uploadAndPasteImages(listOf(uri to mimeHint), onFinally = releasePermission)
@@ -733,7 +749,7 @@ fun TerminalLiveScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(26.dp),
                             strokeWidth = 2.4.dp,
-                            color = TermBlue,
+                            color = TermOverlayAccent,
                         )
                         val progressText = when {
                             snapshot.status != TerminalConnectionStatus.READY ->
@@ -743,11 +759,7 @@ fun TerminalLiveScreen(
                             else ->
                                 "正在读取 $deviceDisplayName 最新终端画面…"
                         }
-                        Text(
-                            text = progressText,
-                            fontSize = 13.sp,
-                            color = TermSecondaryText,
-                        )
+                        Text(text = progressText, fontSize = 13.sp, color = TermSecondaryText)
                     }
                 }
             }
@@ -766,14 +778,10 @@ fun TerminalLiveScreen(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(TermChromeBg.copy(alpha = 0.92f))
+                                .background(TermOverlayBg.copy(alpha = 0.92f))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         ) {
-                            Text(
-                                text = "正在加载更早历史…",
-                                fontSize = 11.5.sp,
-                                color = TermSecondaryText,
-                            )
+                            Text(text = "正在加载更早历史…", fontSize = 11.5.sp, color = TermSecondaryText)
                         }
                     }
                     copyToast?.let { tip ->
@@ -783,12 +791,7 @@ fun TerminalLiveScreen(
                                 .background(Color.Black.copy(alpha = 0.82f))
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                         ) {
-                            Text(
-                                text = tip,
-                                fontSize = 12.5.sp,
-                                color = Color.White,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Text(text = tip, fontSize = 12.5.sp, color = Color.White, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -800,179 +803,146 @@ fun TerminalLiveScreen(
                         .align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = 12.dp)
                         .clip(CircleShape)
-                        .background(TermBlue.copy(alpha = 0.92f))
+                        .background(TermOverlayAccent.copy(alpha = 0.92f))
                         .clickable { canvasViewRef?.scrollToBottom() }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    Text(
-                        text = "↓ 回到底部",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
+                    Text(text = "↓ 回到底部", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }
 
-        // 底部单行终端工具栏：折叠态首屏直接露出最高频的「键盘 / 图片 / 粘贴 / Ctrl / Esc」，其余快捷键向右顺滑展开。
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .zIndex(2f)
-                .background(TermChromeBg),
-        ) {
-            HorizontalDivider(thickness = 0.5.dp, color = TermHairline)
-            Row(
+        // 识别到选择题时出现：点一下就发送对应数字键
+        val prompt = choicePrompt
+        if (prompt != null && snapshot.revealed) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(c.warnSoft)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (isImeVisible) TermBlue else TermBlue.copy(alpha = 0.22f))
-                        .clickable {
-                            if (isImeVisible) {
-                                canvasViewRef?.hideSoftKeyboard()
-                            } else {
-                                canvasViewRef?.showSoftKeyboard()
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = IosIcons.Keyboard,
-                        contentDescription = if (isImeVisible) "收起键盘" else "打开键盘",
-                        tint = if (isImeVisible) Color.White else TermBlue,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (isImeVisible) "收键盘" else "键盘",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isImeVisible) Color.White else TermBlue,
-                        softWrap = false,
-                    )
-                }
+                Text(
+                    text = prompt.question?.let { "在等你选择：$it" } ?: "在等你选择",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.warnText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ChoiceButtonsRow(
+                    prompt = prompt,
+                    enabled = true,
+                    onPick = { opt ->
+                        // 发完先收起按钮，下一轮识别时若选择题还在会重新出现
+                        choicePrompt = null
+                        suppressChoiceUntil[0] = System.currentTimeMillis() + 1_500L
+                        sessionRef?.sendBytes(opt.key.toByteArray())
+                        canvasViewRef?.scrollToBottom()
+                    },
+                )
+            }
+        }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (uploadingImages) TermBlue.copy(alpha = 0.22f) else TermPillBg)
-                        .clickable(enabled = !uploadingImages) {
-                            pickImagesLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (uploadingImages) "传图中…" else "图片",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (uploadingImages) TermBlue else TermPrimaryText,
-                        softWrap = false,
-                    )
+        // 快捷键条：Ctrl（单次修饰）+ 常用按键
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.chromeBg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TermKeyChip(label = "Ctrl", active = ctrlArmed) {
+                val next = !ctrlArmed
+                ctrlArmed = next
+                canvasViewRef?.setCtrlArmed(next)
+                if (next && !isImeVisible) {
+                    canvasViewRef?.showSoftKeyboard()
                 }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(TermPillBg)
-                        .clickable(enabled = !uploadingImages) { pasteFromClipboard() }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "粘贴",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TermPrimaryText,
-                        softWrap = false,
-                    )
-                }
-
-                // 单次 Ctrl 修饰键：点亮后再在键盘敲任意字母即可发送 Ctrl+<字母>（如 Ctrl+U/R/A/E/Z）并自动复位
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (ctrlArmed) TermBlue else TermPillBg)
-                        .clickable {
-                            val next = !ctrlArmed
-                            ctrlArmed = next
-                            canvasViewRef?.setCtrlArmed(next)
-                            if (next && !isImeVisible) {
-                                canvasViewRef?.showSoftKeyboard()
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Ctrl",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (ctrlArmed) FontWeight.Bold else FontWeight.Medium,
-                        color = if (ctrlArmed) Color.White else TermPrimaryText,
-                        softWrap = false,
-                    )
-                }
-
-                QUICK_TERM_KEYS.forEach { key ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (key.accent) TermRed.copy(alpha = 0.2f) else TermPillBg)
-                            .clickable {
-                                if (ctrlArmed) {
-                                    ctrlArmed = false
-                                    canvasViewRef?.setCtrlArmed(false)
-                                }
-                                sessionRef?.sendBytes(key.bytes)
-                                canvasViewRef?.scrollToBottom()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = key.label,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = if (key.accent) TermRed else TermPrimaryText,
-                            softWrap = false,
-                        )
+            }
+            QUICK_TERM_KEYS.forEach { key ->
+                TermKeyChip(label = key.label, danger = key.accent) {
+                    if (ctrlArmed) {
+                        ctrlArmed = false
+                        canvasViewRef?.setCtrlArmed(false)
                     }
+                    sessionRef?.sendBytes(key.bytes)
+                    canvasViewRef?.scrollToBottom()
                 }
+            }
+            TermKeyChip(label = if (uploadingImages) "传图中…" else "图片", enabled = !uploadingImages) {
+                pickImagesLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            TermKeyChip(label = "粘贴", enabled = !uploadingImages) { pasteFromClipboard() }
+            TermKeyChip(label = "复制") { openCopySheet() }
+        }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(TermPillBg)
-                        .clickable {
-                            longPressRowText = ""
-                            longPressUrls = NativeTerminalCanvasView.extractHttpUrls(
-                                sessionRef?.copyVisibleScreen().orEmpty(),
-                            )
-                            showCopyMenu = true
+        // 输入行：键盘按钮（直接敲进终端）/ 文本框（整行发送）/ 发送
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.chromeBg)
+                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isImeVisible) c.accentSoft else c.s2)
+                    .clickable {
+                        if (isImeVisible) {
+                            canvasViewRef?.hideSoftKeyboard()
+                            focusManager.clearFocus()
+                        } else {
+                            canvasViewRef?.showSoftKeyboard()
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "复制",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TermBlue,
-                        softWrap = false,
-                    )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = IosIcons.Keyboard,
+                    contentDescription = if (isImeVisible) "收起键盘" else "直接在终端里打字",
+                    tint = if (isImeVisible) c.accentText else c.text2,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.groupedBg)
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (inputDraft.isEmpty()) {
+                    Text("输入，回车发送到终端", fontSize = 14.sp, color = c.secondaryLabel, maxLines = 1)
                 }
+                BasicTextField(
+                    value = inputDraft,
+                    onValueChange = { inputDraft = it.replace("\n", "") },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 14.sp, color = c.label, fontFamily = FontFamily.Monospace),
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendInputLine() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.accent)
+                    .clickable { sendInputLine() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(IosIcons.Enter, contentDescription = "发送", tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -997,7 +967,7 @@ fun TerminalLiveScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(iosColors.tertiaryFill)
+                        .background(c.tertiaryFill)
                         .clickable {
                             val line = longPressRowText
                             showCopyMenu = false
@@ -1006,17 +976,12 @@ fun TerminalLiveScreen(
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "复制所选行",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = iosColors.blue,
-                        )
+                        Text(text = "复制所选行", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.accentText)
                         Text(
                             text = longPressRowText,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = iosColors.label,
+                            color = c.label,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1025,18 +990,13 @@ fun TerminalLiveScreen(
             }
             if (longPressUrls.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "识别到的链接（点击打开）",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = iosColors.secondaryLabel,
-                    )
+                    Text(text = "识别到的链接（点击打开）", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.secondaryLabel)
                     longPressUrls.take(4).forEach { url ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(iosColors.tertiaryFill)
+                                .background(c.tertiaryFill)
                                 .clickable {
                                     showCopyMenu = false
                                     openExternalUrl(url)
@@ -1048,7 +1008,7 @@ fun TerminalLiveScreen(
                             Text(
                                 text = url,
                                 fontSize = 12.sp,
-                                color = iosColors.blue,
+                                color = c.accentText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -1057,7 +1017,7 @@ fun TerminalLiveScreen(
                                 text = "复制",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = iosColors.secondaryLabel,
+                                color = c.secondaryLabel,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
@@ -1075,10 +1035,67 @@ fun TerminalLiveScreen(
                     text = "单击终端中的链接可直接打开；长按任意行可复制该行、打开链接，或复制整屏/最近历史输出。",
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
-                    color = iosColors.secondaryLabel,
+                    color = c.secondaryLabel,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TermKeyChip(
+    label: String,
+    active: Boolean = false,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = IosTheme.colors
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 44.dp)
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    active -> c.accent
+                    danger -> c.dangerSoft
+                    else -> c.s2
+                },
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = when {
+                active -> Color.White
+                danger -> c.dangerText
+                !enabled -> c.secondaryLabel
+                else -> c.label
+            },
+            textAlign = TextAlign.Center,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun MenuStepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val c = IosTheme.colors
+    Box(
+        modifier = Modifier
+            .size(width = 52.dp, height = 34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.s2)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) c.label else c.secondaryLabel)
     }
 }
 
