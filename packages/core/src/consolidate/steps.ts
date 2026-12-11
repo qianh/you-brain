@@ -95,6 +95,9 @@ export interface ConsolidationPortrait {
   /** Probes written from recent sessions that the user has not reviewed yet. They are never scored. */
   pendingProbes(): Promise<TwinProbe[]>;
   savePendingProbes(probes: readonly TwinProbe[]): Promise<void>;
+  /** Probes the user discarded in review, oldest first. The probe writer sees them as what not to write. */
+  droppedProbes?(): Promise<TwinProbe[]>;
+  saveDroppedProbes?(probes: readonly TwinProbe[]): Promise<void>;
   /**
    * full and coding as they stood right before the run of `day`. Null when a layer is missing.
    * Absent where history is unavailable; held-out scoring is then skipped.

@@ -83,6 +83,7 @@ import {
   OAuthClientPutSchema,
   PortraitCorrectionBodySchema,
   PortraitProbeActionBodySchema,
+  PortraitSaveBodySchema,
   PortraitProposalActionBodySchema,
   ReminderActionBodySchema,
   ReminderReplyBodySchema,
@@ -403,7 +404,11 @@ export async function handleApi(
     if (request.method === "POST") return reviewPortraitProbe(request, context);
     return methodNotAllowed("GET, POST");
   }
-  if (path === "/api/portrait") return method(request, "GET", () => portrait(url, context));
+  if (path === "/api/portrait") {
+    if (request.method === "GET") return portrait(url, context);
+    if (request.method === "PUT") return savePortrait(request, context);
+    return methodNotAllowed("GET, PUT");
+  }
   if (path === "/api/search") return method(request, "GET", () => search(url, context));
   if (path === "/api/search/warm") {
     return method(request, "POST", () => {
@@ -1178,6 +1183,16 @@ async function portrait(url: URL, context: ApiContext): Promise<Response> {
     return json({ ...portraitFile, content: hit.portrait });
   }
   return json(portraitFile);
+}
+
+async function savePortrait(request: Request, context: ApiContext): Promise<Response> {
+  if (!context.deps.savePortrait) {
+    throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，暂时不能保存数字分身");
+  }
+  const body = PortraitSaveBodySchema.parse(await readJson(request));
+  const result = await context.deps.savePortrait(body);
+  publish(context.hub, ["portrait"]);
+  return json(result);
 }
 
 async function portraitProposals(context: ApiContext): Promise<Response> {

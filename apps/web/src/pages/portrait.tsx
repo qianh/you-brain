@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PortraitResponse, PortraitSnapshot } from "@you-brain/core/http/types.js";
 
 import { useDaemon } from "../daemon-context.js";
@@ -17,6 +17,7 @@ import { variantName } from "../lib/format.js";
 import { extractToc, parsePortraitMarkdown } from "../lib/markdown.js";
 import { settingsHref } from "../lib/route.js";
 import { countReadingChars, formatReadingCount, portraitEmptyCopy, writeClipboard } from "./portrait/logic.js";
+import { PortraitEditor } from "./portrait/editor.js";
 import { PortraitMarkdown } from "./portrait/markdown-view.js";
 import { PortraitProposals } from "./portrait/proposals.js";
 import { PortraitSide } from "./portrait/side-panel.js";
@@ -75,7 +76,20 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const dirtyRef = useRef(false);
+  const onDirtyChange = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+  }, []);
   const showSkeleton = useDelayed(loading);
+
+  /** 有未保存的修改时先确认；确认放弃或没有修改才退出编辑。 */
+  function leaveEditing(): boolean {
+    if (editing && dirtyRef.current && !window.confirm(t("portraitEditLeave"))) return false;
+    dirtyRef.current = false;
+    setEditing(false);
+    return true;
+  }
 
   useEffect(() => {
     const first = variants[0]?.id;
@@ -128,7 +142,9 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
       label={t("portrait")}
       value={variant}
       options={variants.map((item) => ({ value: item.id, label: variantName(item.id, language) }))}
-      onChange={setVariant}
+      onChange={(next) => {
+        if (next !== variant && leaveEditing()) setVariant(next);
+      }}
     />
   );
 
@@ -198,7 +214,37 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
             ) : null}
             {ready && body && !empty ? (
               <Card className="portrait-doc">
-                <PortraitMarkdown source={body.content} />
+                {editing ? (
+                  <PortraitEditor
+                    key={`${variant}:${body.updatedAt ?? ""}`}
+                    variant={variant}
+                    source={body.content}
+                    onDirtyChange={onDirtyChange}
+                    onCancel={() => {
+                      leaveEditing();
+                    }}
+                    onReload={() => {
+                      dirtyRef.current = false;
+                      setEditing(false);
+                      setAttempt((value) => value + 1);
+                    }}
+                    onSaved={(saved) => {
+                      dirtyRef.current = false;
+                      setEditing(false);
+                      setBody(saved);
+                      setAttempt((value) => value + 1);
+                    }}
+                  />
+                ) : (
+                  <>
+                    <div className="portrait-doc-tools">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
+                        {t("portraitEdit")}
+                      </Button>
+                    </div>
+                    <PortraitMarkdown source={body.content} />
+                  </>
+                )}
               </Card>
             ) : null}
             {fileSettings}

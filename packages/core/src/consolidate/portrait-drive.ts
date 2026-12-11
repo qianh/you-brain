@@ -134,6 +134,12 @@ export function createDrivePortrait(source: DrivePortraitSource): ConsolidationP
     async savePendingProbes(probes) {
       await writeJsonl(source.drive, paths().pendingProbes, probes);
     },
+    async droppedProbes() {
+      return readJsonl(source.drive, paths().droppedProbes, parseProbe);
+    },
+    async saveDroppedProbes(probes) {
+      await writeJsonl(source.drive, paths().droppedProbes, probes);
+    },
     async twinBefore(day) {
       const texts: Partial<Record<"full" | "coding", string>> = {};
       for (const layer of ["full", "coding"] as const) {
@@ -407,6 +413,7 @@ interface TwinPaths {
   changelog: string;
   probes: string;
   pendingProbes: string;
+  droppedProbes: string;
   proposals: string;
 }
 
@@ -430,6 +437,7 @@ function twinPaths(source: DrivePortraitSource): TwinPaths {
     changelog: posix.join(base, "changelog-latest.md"),
     probes: posix.join(base, "eval", "probes.jsonl"),
     pendingProbes: posix.join(base, "eval", "pending-probes.jsonl"),
+    droppedProbes: posix.join(base, "eval", "dropped-probes.jsonl"),
     proposals: posix.join(base, "proposals", "coding-pending.jsonl"),
   };
 }

@@ -7,12 +7,16 @@ import { Chip } from "../../components/chip.js";
 import { useToast } from "../../components/toast.js";
 import { useDaemon } from "../../daemon-context.js";
 
+/** 批量操作在 busy 里的占位 id，不会和题号（p01…）重名。 */
+const ALL = "*";
+
 export function PortraitProbes() {
   const { t, client, reload } = useDaemon();
   const { push } = useToast();
   const [rows, setRows] = useState<PortraitProbeView[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [busy, setBusy] = useState<{ id: string; action: "keep" | "drop" } | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -53,6 +57,25 @@ export function PortraitProbes() {
     }
   }
 
+  async function dropAll(): Promise<void> {
+    if (busy !== null || rows.length === 0) return;
+    const ids = rows.map((probe) => probe.id);
+    setBusy({ id: ALL, action: "drop" });
+    try {
+      const result = await client.reviewPortraitProbe({ ids, action: "drop" });
+      setRows(result.probes);
+      push({ message: t("probeDroppedAll", { count: String(ids.length) }), tone: "info" });
+      void reload("status");
+    } catch (caught: unknown) {
+      const message =
+        caught instanceof BrowserDaemonError && caught.message !== "" ? caught.message : t("actionFailed");
+      push({ message, tone: "danger" });
+    } finally {
+      setBusy(null);
+      setConfirmAll(false);
+    }
+  }
+
   if (rows.length === 0 && listError === null) return null;
 
   return (
@@ -63,6 +86,49 @@ export function PortraitProbes() {
       </div>
       <p className="portrait-note">{t("probeHint")}</p>
       {listError ? <p className="portrait-note">{listError}</p> : null}
+      {rows.length > 1 ? (
+        <div className="portrait-correction-actions portrait-probe-bulk">
+          {confirmAll ? (
+            <>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                loading={busy?.id === ALL}
+                disabled={busy !== null}
+                onClick={() => {
+                  void dropAll();
+                }}
+              >
+                {t("probeDropAllConfirm", { count: String(rows.length) })}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => {
+                  setConfirmAll(false);
+                }}
+              >
+                {t("probeDropAllCancel")}
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => {
+                setConfirmAll(true);
+              }}
+            >
+              {t("probeDropAll")}
+            </Button>
+          )}
+        </div>
+      ) : null}
       {rows.length > 0 ? (
         <ul className="portrait-correction-list">
           {rows.map((probe) => {

@@ -355,6 +355,24 @@ export interface PortraitResponse {
   updatedAt: string | null;
 }
 
+/** 手动保存一层分身：`base` 是编辑器载入时的全文，用来发现期间别处的更新。 */
+export const PortraitSaveBodySchema = z
+  .object({
+    variant: z.string().min(1),
+    content: z.string().max(512 * 1024),
+    base: z.string().max(512 * 1024),
+  })
+  .strict();
+
+export type PortraitSaveBody = z.infer<typeof PortraitSaveBodySchema>;
+
+export interface PortraitSaveResult {
+  ok: true;
+  /** Null when nothing changed and no file was written. */
+  version: string | null;
+  portrait: PortraitResponse;
+}
+
 export interface PortraitSnapshot {
   name: string;
   path: string;
@@ -434,12 +452,17 @@ export interface PortraitProbesResponse {
   probes: PortraitProbeView[];
 }
 
+/** `id` 审一道；`ids` 一次审多道（例如全部丢弃），只处理请求时还在待审里的题。 */
 export const PortraitProbeActionBodySchema = z
   .object({
-    id: z.string().min(1),
+    id: z.string().min(1).optional(),
+    ids: z.array(z.string().min(1)).min(1).max(500).optional(),
     action: z.enum(["keep", "drop"]),
   })
-  .strict();
+  .strict()
+  .refine((body) => (body.id === undefined) !== (body.ids === undefined), {
+    message: "id 和 ids 必须且只能给一个",
+  });
 
 export type PortraitProbeActionBody = z.infer<typeof PortraitProbeActionBodySchema>;
 

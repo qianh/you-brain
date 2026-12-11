@@ -14,6 +14,8 @@ import type {
   PortraitProposalActionBody,
   PortraitProposalActionResult,
   PortraitResponse,
+  PortraitSaveBody,
+  PortraitSaveResult,
   PortraitSnapshot,
   ReminderView,
   ReminderDetailResponse,
@@ -137,6 +139,8 @@ export interface HttpDeps {
   topic(id: string): Promise<TopicDetail | null>;
   todo(todoId: string): Promise<TodoView | null>;
   portrait(variant: string): Promise<PortraitResponse | null>;
+  /** Write one layer the user edited back to Drive; other devices pick it up on their next sync. */
+  savePortrait?(body: PortraitSaveBody): Promise<PortraitSaveResult>;
   portraitSnapshots(): Promise<PortraitSnapshot[]>;
   portraitCorrections(variant?: string): Promise<PortraitCorrectionView[]>;
   portraitProposals?(): Promise<CodingProposalView[]>;

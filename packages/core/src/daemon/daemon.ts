@@ -129,6 +129,10 @@ import {
   ReorganizeJob,
   reviewCodingProposals,
   reviewProbes,
+  saveTwinEdit,
+  TWIN_LAYERS,
+  TwinEditConflictError,
+  TwinEditRejectedError,
   type ConsolidationEventInput,
   readConsolidateLease,
   writeConsolidateLease,
@@ -319,6 +323,8 @@ import type { SecretStore } from "../auth/index.js";
 const APP_VERSION = "0.1.0";
 const BACKFILL_CURSOR = "capture.backfill";
 const PORTRAIT_PULLED_AT_CURSOR = "portrait.pulled_at";
+/** Twin layers the user may edit by hand in the app. */
+const EDITABLE_TWIN_LAYERS = TWIN_LAYERS;
 /** A stuck Drive read must not hold `/api/status` longer than the shell's read timeout. */
 const STATUS_DRIVE_WAIT_MS = 1_000;
 /** 本机记录的最近一次沉淀完成时间（供 /api/status 在 Drive 慢或未就绪时 SWR 降级）。 */
@@ -4006,6 +4012,37 @@ export class YouBrainDaemon {
       },
       todo: (todoId) => readers.todo(todoId),
       portrait: (variant) => readPortraitFile(this.#paths.portraitDir, variant),
+      savePortrait: async (body) => {
+        const runtime = this.#portraitRuntime();
+        if (!("portrait" in runtime)) {
+          throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，暂时不能保存数字分身");
+        }
+        const layer = EDITABLE_TWIN_LAYERS.find((item) => item === body.variant);
+        if (layer === undefined) {
+          throw new HttpError(400, "INVALID_INPUT", `数字分身 ${body.variant} 不支持手动编辑`);
+        }
+        let saved;
+        try {
+          saved = await saveTwinEdit({
+            portrait: runtime.portrait,
+            layer,
+            text: body.content,
+            base: body.base,
+            day: localDayKey(this.#clock.now(), this.#roles.timezone),
+          });
+        } catch (error) {
+          if (error instanceof TwinEditConflictError) {
+            // 本机缓存可能落后于 Drive；先拉一次，用户重新加载就能看到最新版。
+            await this.#portrait?.pull().catch(() => undefined);
+            throw new HttpError(409, "CONFLICT", error.message);
+          }
+          if (error instanceof TwinEditRejectedError) throw new HttpError(400, "INVALID_INPUT", error.message);
+          throw error;
+        }
+        const portrait = await readPortraitFile(this.#paths.portraitDir, body.variant);
+        if (!portrait) throw new HttpError(503, "SOURCE_UNAVAILABLE", "已写入 Drive，但本机缓存还没刷新，请稍后重新加载");
+        return { ok: true, version: saved.version, portrait };
+      },
       portraitSnapshots: () =>
         listPortraitSnapshots(
           this.#paths.portraitDir,
@@ -4069,14 +4106,15 @@ export class YouBrainDaemon {
         if (!("portrait" in runtime)) {
           throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，无法处理待审评测题");
         }
+        const ids = new Set(body.ids ?? (body.id === undefined ? [] : [body.id]));
         const existing = await runtime.portrait.pendingProbes();
-        if (!existing.some((item) => item.id === body.id)) {
-          throw new HttpError(404, "NOT_FOUND", `找不到待审评测题 ${body.id}`);
+        if (!existing.some((item) => ids.has(item.id))) {
+          throw new HttpError(404, "NOT_FOUND", `找不到待审评测题 ${[...ids].join("、")}`);
         }
         await reviewProbes({
           portrait: runtime.portrait,
           decide: async (probe) => {
-            if (probe.id !== body.id) return null;
+            if (!ids.has(probe.id)) return null;
             return body.action === "keep";
           },
         });

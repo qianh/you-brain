@@ -46,6 +46,8 @@ pub(super) struct PortraitState {
     pub probes: Vec<Value>,
     pub probes_error: Option<String>,
     pub probe_busy: Option<(String, &'static str)>,
+    /// 点了「全部丢弃」、等第二次确认。
+    pub probe_confirm_all: bool,
     pub corrections: Vec<Value>,
     pub corrections_error: Option<String>,
     pub form_open: bool,
@@ -61,6 +63,40 @@ pub(super) struct PortraitState {
     pub reset_scroll: bool,
     /// 上次画目录高亮时文档顶部的块；滚动后和它不同就重画。
     pub last_top: usize,
+    /// 正在整层编辑文档（同网页 `portrait/editor.tsx`）。
+    pub doc_editing: bool,
+    pub doc_input: Entity<TextareaState>,
+    /// 进入编辑时的全文；保存时一起发出，daemon 据此发现期间别处的更新。
+    pub doc_base: String,
+    pub doc_saving: bool,
+}
+
+/// 侧栏里各自读取的列表。
+#[derive(Clone, Copy)]
+enum ListKind {
+    Proposals,
+    Probes,
+    Corrections,
+}
+
+impl ListKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Proposals => "proposals",
+            Self::Probes => "probes",
+            Self::Corrections => "corrections",
+        }
+    }
+
+    fn set(self, state: &mut PortraitState, (items, error): (Vec<Value>, Option<String>)) {
+        let (list, slot) = match self {
+            Self::Proposals => (&mut state.proposals, &mut state.proposals_error),
+            Self::Probes => (&mut state.probes, &mut state.probes_error),
+            Self::Corrections => (&mut state.corrections, &mut state.corrections_error),
+        };
+        *list = items;
+        *slot = error;
+    }
 }
 
 impl Settings {
@@ -68,13 +104,14 @@ impl Settings {
         let edit_input = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let section_input = cx.new(|cx| InputState::new(window, cx));
         let text_input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        let doc_input = cx.new(|cx| TextareaState::new(window, cx).rows(30));
         cx.subscribe_in(&section_input, window, |_, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
             }
         })
         .detach();
-        for input in [&edit_input, &text_input] {
+        for input in [&edit_input, &text_input, &doc_input] {
             cx.subscribe_in(input, window, |_, _, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     cx.notify();
@@ -99,6 +136,7 @@ impl Settings {
             probes: Vec::new(),
             probes_error: None,
             probe_busy: None,
+            probe_confirm_all: false,
             corrections: Vec::new(),
             corrections_error: None,
             form_open: false,
@@ -111,6 +149,10 @@ impl Settings {
             clear_form: false,
             reset_scroll: false,
             last_top: 0,
+            doc_editing: false,
+            doc_input,
+            doc_base: String::new(),
+            doc_saving: false,
         }
     }
 
@@ -152,6 +194,13 @@ impl Settings {
         if !self.on_portrait() {
             return;
         }
+        // 先读到的层和现在该显示的层对不上（比如读的时候配置还没到，后来配置里的层变了），重读一次，
+        // 免得页面一直空着。
+        let state = &self.portrait;
+        if state.loaded && !state.loading && state.error.is_none() && state.loaded_for.as_deref() != Some(self.current_variant().as_str()) {
+            self.load_portrait(cx);
+            return;
+        }
         let top = self.portrait.main_scroll.top_item();
         if top != self.portrait.last_top {
             self.portrait.last_top = top;
@@ -168,19 +217,24 @@ impl Settings {
         self.portrait.sequence += 1;
         let mine = self.portrait.sequence;
         let variant = self.current_variant();
-        let client = self.endpoint.client();
         let wait = Duration::from_secs(15);
         let want = variant.clone();
-        let read = cx.background_executor().spawn(async move {
-            let portrait = client.read_json(&format!("/api/portrait?variant={}", encode_query(&want)), wait);
-            let snapshots = client.read_json("/api/portrait/snapshots", wait);
-            let proposals = (want == "coding").then(|| client.read_json("/api/portrait/proposals", wait));
-            let probes = (want == "full" || want == "coding").then(|| client.read_json("/api/portrait/probes", wait));
-            let corrections = client.read_json(&format!("/api/portrait/corrections?variant={}", encode_query(&want)), wait);
-            (portrait, snapshots, proposals, probes, corrections)
-        });
+        // 文档只等正文和历史版本两个接口（同网页 `portrait.tsx`）；纠正、编码提案、探针各读各的，
+        // 回来一个填一个侧栏块。探针要从云盘读，常常要好几秒，不能拖住文档。
+        if self.portrait.loaded_for.as_deref() != Some(variant.as_str()) {
+            self.portrait.proposals.clear();
+            self.portrait.probes.clear();
+            self.portrait.corrections.clear();
+        }
+        let executor = cx.background_executor().clone();
+        let read = |path: String| {
+            let client = self.endpoint.client();
+            executor.spawn(async move { client.read_json(&path, wait) })
+        };
+        let portrait = read(format!("/api/portrait?variant={}", encode_query(&want)));
+        let snapshots = read("/api/portrait/snapshots".into());
         cx.spawn(async move |this, cx| {
-            let (portrait, snapshots, proposals, probes, corrections) = read.await;
+            let (portrait, snapshots) = (portrait.await, snapshots.await);
             let _ = this.update(cx, |this, cx| {
                 if mine != this.portrait.sequence {
                     return;
@@ -197,23 +251,41 @@ impl Settings {
                     (Err(message), _) | (_, Err(message)) => {
                         state.body = None;
                         state.loaded_for = None;
-                        state.error = Some(if message.trim().is_empty() { load_failed.clone() } else { message });
+                        state.error = Some(if message.trim().is_empty() { load_failed } else { message });
                     }
                 }
-                let list = |result: Option<Result<Value, String>>, key: &str| -> (Vec<Value>, Option<String>) {
-                    match result {
-                        None => (Vec::new(), None),
-                        Some(Ok(body)) => (body.get(key).and_then(Value::as_array).cloned().unwrap_or_default(), None),
-                        Some(Err(message)) => (Vec::new(), Some(if message.trim().is_empty() { load_failed.clone() } else { message })),
-                    }
-                };
-                (state.proposals, state.proposals_error) = list(proposals, "proposals");
-                (state.probes, state.probes_error) = list(probes, "probes");
-                (state.corrections, state.corrections_error) = list(Some(corrections), "corrections");
                 cx.notify();
             });
         })
         .detach();
+        let lists: [(ListKind, Option<String>); 3] = [
+            (ListKind::Proposals, (want == "coding").then(|| "/api/portrait/proposals".to_string())),
+            (ListKind::Probes, (want == "full" || want == "coding").then(|| "/api/portrait/probes".to_string())),
+            (ListKind::Corrections, Some(format!("/api/portrait/corrections?variant={}", encode_query(&want)))),
+        ];
+        for (kind, path) in lists {
+            let Some(path) = path else {
+                kind.set(&mut self.portrait, (Vec::new(), None));
+                continue;
+            };
+            let task = read(path);
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if mine != this.portrait.sequence {
+                        return;
+                    }
+                    let load_failed = this.text("loadFailed");
+                    let value = match result {
+                        Ok(body) => (body.get(kind.key()).and_then(Value::as_array).cloned().unwrap_or_default(), None),
+                        Err(message) => (Vec::new(), Some(if message.trim().is_empty() { load_failed } else { message })),
+                    };
+                    kind.set(&mut this.portrait, value);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -221,6 +293,12 @@ impl Settings {
         if self.current_variant() == variant {
             return;
         }
+        if self.portrait.doc_editing && self.doc_dirty(cx) {
+            let message = self.text("portraitEditLeave");
+            self.show_toast(message, true, cx);
+            return;
+        }
+        self.portrait.doc_editing = false;
         self.portrait.variant = Some(variant);
         self.portrait.form_open = false;
         self.portrait.editing = None;
@@ -231,6 +309,58 @@ impl Settings {
     }
 
     // ---- 操作 ----
+
+    fn doc_dirty(&self, cx: &App) -> bool {
+        self.portrait.doc_input.read(cx).value().as_ref() != self.portrait.doc_base.as_str()
+    }
+
+    fn start_doc_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.portrait.body.as_ref().and_then(|body| body.get("content")).and_then(Value::as_str).unwrap_or("").to_string();
+        self.portrait.doc_base = content.clone();
+        self.portrait.doc_input.update(cx, |input, cx| input.set_value(content, window, cx));
+        self.portrait.doc_editing = true;
+        cx.notify();
+    }
+
+    /// 整层写回：daemon 写 Google Drive、升 patch 版本并刷新本机；其他设备下次同步时拉取。
+    fn save_doc_edit(&mut self, cx: &mut Context<Self>) {
+        if self.portrait.doc_saving {
+            return;
+        }
+        let content = self.portrait.doc_input.read(cx).value().to_string();
+        if content == self.portrait.doc_base {
+            self.portrait.doc_editing = false;
+            let message = self.text("portraitEditUnchanged");
+            self.show_toast(message, false, cx);
+            cx.notify();
+            return;
+        }
+        let body = json!({ "variant": self.current_variant(), "content": content, "base": self.portrait.doc_base });
+        self.portrait.doc_saving = true;
+        self.call("PUT", "/api/portrait", body, Duration::from_secs(60), cx, |this, result, cx| {
+            this.portrait.doc_saving = false;
+            match result {
+                Ok(response) => {
+                    this.portrait.doc_editing = false;
+                    let message = match response.get("version").and_then(Value::as_str) {
+                        Some(version) => super::t(this.language, "portraitEditSaved", &[("version", version)]),
+                        None => this.text("portraitEditUnchanged"),
+                    };
+                    if let Some(portrait) = response.get("portrait") {
+                        this.portrait.body = Some(portrait.clone());
+                    }
+                    this.show_toast(message, false, cx);
+                    this.load_portrait(cx);
+                }
+                Err(message) => {
+                    let message = this.failure(message);
+                    this.show_toast(message, true, cx);
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
 
     fn copy_text(&mut self, text: String, toast_key: &'static str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -288,6 +418,36 @@ impl Settings {
                 Ok(response) => {
                     this.portrait.probes = response.get("probes").and_then(Value::as_array).cloned().unwrap_or_default();
                     let message = this.text(if keep { "probeKept" } else { "probeDropped" });
+                    this.show_toast(message, false, cx);
+                }
+                Err(message) => {
+                    let message = this.failure(message);
+                    this.show_toast(message, true, cx);
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// 一次丢弃当前列出的全部待审题；只发列表里的题号，期间新出的题不受影响。
+    fn drop_all_probes(&mut self, cx: &mut Context<Self>) {
+        if self.portrait.probe_busy.is_some() {
+            return;
+        }
+        let ids: Vec<String> = self.portrait.probes.iter().filter_map(|probe| probe.get("id").and_then(Value::as_str)).map(str::to_string).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len().to_string();
+        self.portrait.probe_busy = Some(("*".to_string(), "drop"));
+        self.call("POST", "/api/portrait/probes", json!({ "ids": ids, "action": "drop" }), Duration::from_secs(30), cx, move |this, result, cx| {
+            this.portrait.probe_busy = None;
+            this.portrait.probe_confirm_all = false;
+            match result {
+                Ok(response) => {
+                    this.portrait.probes = response.get("probes").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let message = super::t(this.language, "probeDroppedAll", &[("count", count.as_str())]);
                     this.show_toast(message, false, cx);
                 }
                 Err(message) => {
@@ -386,6 +546,60 @@ impl Settings {
             prose = prose.child(self.prose_block(index, block, index.checked_sub(1).and_then(|at| blocks.get(at))));
         }
         div().flex_1().min_h_0().min_w_0().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).overflow_hidden().child(prose)
+    }
+
+    /// 整层 Markdown 编辑区：提示、文本框、字节数和保存按钮。
+    fn doc_editor(&self, variant: &str, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let state = &self.portrait;
+        let saving = state.doc_saving;
+        let bytes = state.doc_input.read(cx).value().len();
+        let limit = match variant {
+            "full" => Some(12_288),
+            "coding" => Some(6_144),
+            _ => None,
+        };
+        let size = match limit {
+            Some(limit) => super::t(self.language, "portraitEditBytesLimit", &[("count", &bytes.to_string()), ("limit", &limit.to_string())]),
+            None => super::t(self.language, "portraitEditBytes", &[("count", &bytes.to_string())]),
+        };
+        let over = limit.is_some_and(|limit| bytes >= limit);
+        let cancel = button("portrait-doc-cancel", self.text("portraitEditCancel"), Variant::Ghost, true, p);
+        let cancel = if saving {
+            disabled(cancel)
+        } else {
+            cancel.on_click(cx.listener(|this, _, _, cx| {
+                this.portrait.doc_editing = false;
+                cx.notify();
+            }))
+        };
+        let save = button("portrait-doc-save", self.text("portraitEditSave"), Variant::Primary, true, p);
+        let save = if saving { disabled(save) } else { save.on_click(cx.listener(|this, _, _, cx| this.save_doc_edit(cx))) };
+        let area = div().flex_1().min_h_0().rounded(px(8.0)).border_1().border_color(if over { color(p.danger) } else { color(p.border) }).bg(color(p.surface_2)).px(px(12.0)).py(px(8.0)).child(
+            Textarea::new(&state.doc_input).appearance(false).h(relative(1.0)).px_0().text_size(px(12.0)).text_color(color(p.text)).disabled(saving),
+        );
+        let bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(div().text_size(px(11.0)).text_color(color(if over { p.danger } else { p.text_3 })).child(size))
+            .child(div().flex().flex_row().gap(px(8.0)).child(cancel).child(save));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(color(p.border))
+            .bg(color(p.surface))
+            .p(px(12.0))
+            .child(self.note(self.text("portraitEditHint")))
+            .child(area)
+            .child(bar)
     }
 
     // ---- 侧栏 ----
@@ -548,8 +762,38 @@ impl Settings {
         if let Some(error) = &state.probes_error {
             block = block.child(div().mt(px(8.0)).child(self.note(error.clone())));
         }
-        let mut list = div().flex().flex_col().mt(px(12.0));
         let busy = state.probe_busy.as_ref();
+        if state.probes.len() > 1 {
+            let mut bulk = div().flex().flex_row().flex_wrap().gap(px(8.0)).mt(px(8.0));
+            if state.probe_confirm_all {
+                let count = state.probes.len().to_string();
+                let sure = button("portrait-probe-drop-all-confirm", super::t(self.language, "probeDropAllConfirm", &[("count", count.as_str())]), Variant::Primary, true, p);
+                let sure = if busy.is_some() { disabled(sure) } else { sure.on_click(cx.listener(|this, _, _, cx| this.drop_all_probes(cx))) };
+                let back = button("portrait-probe-drop-all-cancel", self.text("probeDropAllCancel"), Variant::Ghost, true, p);
+                let back = if busy.is_some() {
+                    disabled(back)
+                } else {
+                    back.on_click(cx.listener(|this, _, _, cx| {
+                        this.portrait.probe_confirm_all = false;
+                        cx.notify();
+                    }))
+                };
+                bulk = bulk.child(sure).child(back);
+            } else {
+                let all = button("portrait-probe-drop-all", self.text("probeDropAll"), Variant::Secondary, true, p);
+                let all = if busy.is_some() {
+                    disabled(all)
+                } else {
+                    all.on_click(cx.listener(|this, _, _, cx| {
+                        this.portrait.probe_confirm_all = true;
+                        cx.notify();
+                    }))
+                };
+                bulk = bulk.child(all);
+            }
+            block = block.child(bulk);
+        }
+        let mut list = div().flex().flex_col().mt(px(12.0));
         for (at, probe) in state.probes.iter().enumerate() {
             let id = probe.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let day = probe.get("day").and_then(Value::as_str).filter(|day| !day.is_empty());
@@ -739,7 +983,8 @@ impl Settings {
         let switcher = segmented("portrait-variant", &options, &variant, p, move |next: String, _, cx| entity.update(cx, |this, cx| this.pick_variant(next, cx)));
         let mut column = div().flex().flex_col().gap(px(20.0)).flex_1().min_h_0().min_w_0().child(div().flex().items_center().child(switcher));
 
-        let ready = !state.loading && state.error.is_none() && state.body.is_some() && state.loaded_for.as_deref() == Some(variant.as_str());
+        // 同一层重读时先留着上次的内容，不清空成一片空白。
+        let ready = state.error.is_none() && state.body.is_some() && state.loaded_for.as_deref() == Some(variant.as_str());
         let content = if ready { state.body.as_ref().and_then(|body| body.get("content")).and_then(Value::as_str).unwrap_or("").to_string() } else { String::new() };
         let empty = ready && content.trim().is_empty();
         let blocks = markdown::parse_portrait_markdown(&content);
@@ -749,11 +994,14 @@ impl Settings {
             let retry = button("portrait-retry", self.text("retry"), Variant::Ghost, true, p).on_click(cx.listener(|this, _, _, cx| this.load_portrait(cx))).into_any_element();
             div().flex().flex_col().gap(px(20.0)).child(banner(Tone::Danger, error.clone(), Some(retry), p)).into_any_element()
         } else if !ready {
-            div().flex_1().min_h_0().into_any_element()
+            div().flex_1().min_h_0().pt(px(8.0)).text_size(px(12.0)).text_color(color(p.text_3)).child(self.text("portraitLoading")).into_any_element()
         } else if empty {
             self.empty_state(&variant, cx).into_any_element()
+        } else if state.doc_editing {
+            self.doc_editor(&variant, cx).into_any_element()
         } else {
-            self.doc_card(&blocks).into_any_element()
+            let edit = button("portrait-doc-edit", self.text("portraitEdit"), Variant::Ghost, true, p).on_click(cx.listener(|this, _, window, cx| this.start_doc_edit(window, cx)));
+            div().flex().flex_col().flex_1().min_h_0().gap(px(8.0)).child(div().flex().flex_row().justify_end().child(edit)).child(self.doc_card(&blocks)).into_any_element()
         };
         let mut layout = div().flex().flex_row().flex_1().min_h_0().min_w_0().gap(px(24.0)).child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(main));
         if ready && !empty {

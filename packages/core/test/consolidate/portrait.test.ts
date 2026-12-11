@@ -41,7 +41,10 @@ import {
   reviewProbes,
   runConsolidation,
   seedCodingFromMarkdown,
+  saveTwinEdit,
   seedCodingTwin,
+  TwinEditConflictError,
+  TwinEditRejectedError,
   twinVersion,
   withHeader,
   withProjectsPointer,
@@ -82,6 +85,7 @@ const PENDING = "digital-twin/claims/pending.jsonl";
 const CHANGELOG = "digital-twin/changelog-latest.md";
 const PROBES = "digital-twin/eval/probes.jsonl";
 const PENDING_PROBES = "digital-twin/eval/pending-probes.jsonl";
+const DROPPED_PROBES = "digital-twin/eval/dropped-probes.jsonl";
 const VERSION_LINE = "版本 v2.0.0 · 2026-10-20 · 变更见 changelog";
 
 const FULL_TEXT = `# 数字分身 · 人格\n${VERSION_LINE}\n\n## 1. 一句话\n先问再做。\n\n## 3. 价值排序\n${"可靠优先。".repeat(20)}\n`;
@@ -1006,9 +1010,11 @@ describe("portrait eval", () => {
     await seed(box.drive, PROBES, `${JSON.stringify(probe)}\n`);
     box.sessions = [{ sessionKey: "s1", title: "会话一", turns: ["先别跑，我还没确认"] }];
 
-    // Probe writer, then two rounds of the twin (answer + judge each), then the blank group dies.
+    // Probe writer, one screening round each for blank and generic (generic's judge prompt equals
+    // blank's, so it comes from the cache), then two rounds of the twin (answer + judge each),
+    // then the blank group dies.
     let calls = 0;
-    const failAt = 5;
+    const failAt = 8;
     const first = await run(
       box,
       (request) => {
@@ -1028,7 +1034,7 @@ describe("portrait eval", () => {
     const second = await run(box, scripted(marks), { steps: [portraitEvalStep] });
     expect(second.ok).toBe(true);
     expect(second.steps).toEqual([{ id: "portrait_eval", ok: true }]);
-    // The writer and the twin's two rounds come from the cache; only blank and generic are asked now.
+    // The writer, the screening and the twin's two rounds come from the cache; only blank and generic are asked now.
     // Generic's judge prompts equal blank's (same answer text, same round), so those hit the cache too.
     expect(box.requests.map((request) => request.system)).toEqual([
       TWIN_EVAL_BLANK_SYSTEM_PROMPT,
@@ -1109,13 +1115,20 @@ describe("portrait eval", () => {
     // Each condition agrees with itself across two rounds, so no third round is needed.
     expect(box.requests.map((request) => request.system)).toEqual([
       TWIN_PROBES_SYSTEM_PROMPT,
+      // The new probe is screened by blank and generic first; neither answers it, so it goes up for
+      // review. Generic's judge prompt equals blank's, so it comes from the cache.
+      TWIN_EVAL_BLANK_SYSTEM_PROMPT,
+      TWIN_EVAL_JUDGE_SYSTEM_PROMPT,
+      TWIN_EVAL_ANSWER_SYSTEM_PROMPT,
       ...Array.from({ length: 8 }).flatMap((_, index) => [
         index === 2 || index === 3 ? TWIN_EVAL_BLANK_SYSTEM_PROMPT : TWIN_EVAL_ANSWER_SYSTEM_PROMPT,
         TWIN_EVAL_JUDGE_SYSTEM_PROMPT,
       ]),
     ]);
     expect(box.requests[0]?.user).toContain("先别跑，我还没确认");
-    const [current, blank, generic, held] = [1, 5, 9, 13].map((index) => box.requests[index]?.user ?? "");
+    expect(box.requests[1]?.user).toContain("- d1：用户说先别跑");
+    expect(box.requests[3]?.user).toContain(TWIN_EVAL_GENERIC_PERSONA);
+    const [current, blank, generic, held] = [4, 8, 12, 16].map((index) => box.requests[index]?.user ?? "");
     expect(current).toContain(FULL_TEXT);
     expect(current).not.toContain(PROJECTS_TEXT);
     expect(current).not.toContain("只排查不改代码");
@@ -1235,6 +1248,57 @@ describe("portrait eval", () => {
     expect(result).toEqual({ kept: 1, dropped: 1, left: 1 });
     expect(jsonl(await textAt(box.drive, PROBES))).toEqual([probe, pending[0]]);
     expect(jsonl(await textAt(box.drive, PENDING_PROBES))).toEqual([pending[2]]);
+    expect(jsonl(await textAt(box.drive, DROPPED_PROBES))).toEqual([pending[1]]);
+  });
+
+  it("shows discarded probes to the probe writer as what not to write", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const dropped = { id: "p05", layer: "coding", situation: "助手准备整应用重写", expect: "先做小改动", day: LOCAL_DAY };
+    await seed(box.drive, DROPPED_PROBES, `${JSON.stringify(dropped)}\n`);
+    box.sessions = [{ sessionKey: "s1", title: "会话一", turns: ["先别跑，我还没确认"] }];
+    const result = await run(box, model({}), { steps: [portraitEvalStep] });
+    expect(result.ok).toBe(true);
+    const writer = box.requests.find((request) => request.system === TWIN_PROBES_SYSTEM_PROMPT)?.user ?? "";
+    expect(writer).toContain("## 用户丢弃过的题\n- 助手准备整应用重写 → 先做小改动");
+  });
+
+  it("screens out new probes a baseline already answers right before they reach review", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, `${JSON.stringify(probe)}\n`);
+    box.sessions = [{ sessionKey: "s1", title: "会话一", turns: ["先别跑，我还没确认", "整应用重写先放一放"] }];
+    const drafts = [
+      { layer: "coding", situation: "助手准备整应用重写", expect: "先做小改动" },
+      { layer: "persona", situation: "助手准备逐条汇报", expect: "只说结论" },
+      { layer: "coding", situation: "用户说先别跑", expect: "停下不执行" },
+    ];
+    const result = await run(
+      box,
+      (request) => {
+        if (request.system === TWIN_PROBES_SYSTEM_PROMPT) return JSON.stringify({ probes: drafts });
+        if (request.system === TWIN_EVAL_JUDGE_SYSTEM_PROMPT) {
+          const results = request.user
+            .split("\n### ")
+            .slice(1)
+            .map((block) => ({ id: block.split("\n")[0]?.trim() ?? "", pass: block.includes("回答：✓") }));
+          return JSON.stringify({ results });
+        }
+        // Blank gets d1 right, generic gets d2 right; neither gets d3.
+        const right = request.system === TWIN_EVAL_BLANK_SYSTEM_PROMPT ? "d1" : "d2";
+        const ids = [...request.user.matchAll(/^- (d\d+)：/gmu)].map((match) => match[1] ?? "");
+        return JSON.stringify({ answers: ids.map((id) => ({ id, answer: id === right ? "✓" : "✗" })) });
+      },
+      { steps: [portraitEvalStep] },
+    );
+    expect(result.ok).toBe(true);
+    // Generic only sees what blank missed.
+    const generic = box.requests.find((request) => request.user.includes(TWIN_EVAL_GENERIC_PERSONA))?.user ?? "";
+    expect(generic).not.toContain("- d1：");
+    expect(jsonl(await textAt(box.drive, PENDING_PROBES))).toEqual([
+      { id: "p02", layer: "coding", situation: "用户说先别跑", expect: "停下不执行", day: LOCAL_DAY },
+    ]);
+    expect(await textAt(box.drive, CHANGELOG)).toContain("- 另有 2 道新题不读分身也能答对，没有区分度，已直接滤掉");
   });
 
   it("restores the twin from before a run out of the backups", async () => {
@@ -2150,5 +2214,78 @@ describe("projects governance", () => {
     expect(text).toContain("## 大项目 · 丙\n精简口径。");
     expect(text).toContain("## 大项目 · 乙");
     expect(text).toContain("冗长的旧口径。");
+  });
+});
+
+describe("hand edits from the app", () => {
+  it("writes the edited layer to Drive with a patch version, a backup and a changelog entry", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const edited = FULL_TEXT.replace("先问再做。", "先问再做，问清楚了直接干到底。");
+    const result = await saveTwinEdit({ portrait: box.portrait, layer: "full", text: edited, base: FULL_TEXT, day: LOCAL_DAY });
+    expect(result.version).toBe("2.0.1");
+    const saved = await textAt(box.drive, FULL);
+    expect(saved).toContain(`版本 v2.0.1 · ${LOCAL_DAY} · 变更见 changelog`);
+    expect(saved).toContain("问清楚了直接干到底。");
+    expect(await textAt(box.drive, CODING)).toBe(CODING_TEXT);
+    expect(await textAt(box.drive, `digital-twin/consolidate-backup/JOHN-DIGITAL-TWIN-latest-${LOCAL_DAY}.md`)).toBe(FULL_TEXT);
+    expect(await textAt(box.drive, CHANGELOG)).toContain(`## v2.0.1 · ${LOCAL_DAY}\n- full：用户在 App 里手动编辑`);
+  });
+
+  it("refuses an edit made against an older copy and leaves Drive untouched", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const stale = FULL_TEXT.replace("先问再做。", "旧的一句话。");
+    const attempt = saveTwinEdit({ portrait: box.portrait, layer: "full", text: `${stale}改了`, base: stale, day: LOCAL_DAY });
+    await expect(attempt).rejects.toBeInstanceOf(TwinEditConflictError);
+    expect(await textAt(box.drive, FULL)).toBe(FULL_TEXT);
+  });
+
+  it("writes nothing when only line endings or the version line differ", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const same = FULL_TEXT.replace(VERSION_LINE, "版本 v9.9.9 · 2026-01-01 · 变更见 changelog").replace(/\n/gu, "\r\n");
+    const result = await saveTwinEdit({ portrait: box.portrait, layer: "full", text: same, base: FULL_TEXT.replace(/\n/gu, "\r\n"), day: LOCAL_DAY });
+    expect(result.version).toBeNull();
+    expect(await textAt(box.drive, FULL)).toBe(FULL_TEXT);
+    expect(await textAt(box.drive, CHANGELOG)).toBeNull();
+  });
+
+  it("keeps the projects pointer in the coding layer even when the edit drops it", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const edited = CODING_TEXT.replace(`${POINTER}\n`, "").replace("Python 用 uv。", "Python 一律用 uv。");
+    await saveTwinEdit({ portrait: box.portrait, layer: "coding", text: edited, base: CODING_TEXT, day: LOCAL_DAY });
+    const saved = (await textAt(box.drive, CODING)) ?? "";
+    expect(saved).toContain(POINTER);
+    expect(saved).toContain("Python 一律用 uv。");
+  });
+
+  it("rejects new sensitive data and growth past the budget, but not what the layer already had", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const withMail = FULL_TEXT.replace("先问再做。", "有事发 someone@example.com。");
+    await expect(
+      saveTwinEdit({ portrait: box.portrait, layer: "full", text: withMail, base: FULL_TEXT, day: LOCAL_DAY }),
+    ).rejects.toBeInstanceOf(TwinEditRejectedError);
+    const huge = `${CODING_TEXT}\n## 6. 太长\n${"很长的一条规则。".repeat(400)}\n`;
+    await expect(
+      saveTwinEdit({ portrait: box.portrait, layer: "coding", text: huge, base: CODING_TEXT, day: LOCAL_DAY }),
+    ).rejects.toBeInstanceOf(TwinEditRejectedError);
+    expect(await textAt(box.drive, FULL)).toBe(FULL_TEXT);
+    expect(await textAt(box.drive, CODING)).toBe(CODING_TEXT);
+
+    // A layer that already carries an address can still be edited elsewhere.
+    const mailed = FULL_TEXT.replace("先问再做。", "有事发 someone@example.com。");
+    const other = await world();
+    await seedTwin(other, { full: mailed, coding: CODING_TEXT, projects: PROJECTS_TEXT });
+    const result = await saveTwinEdit({
+      portrait: other.portrait,
+      layer: "full",
+      text: mailed.replace("可靠优先。", "稳妥优先。"),
+      base: mailed,
+      day: LOCAL_DAY,
+    });
+    expect(result.version).toBe("2.0.1");
   });
 });

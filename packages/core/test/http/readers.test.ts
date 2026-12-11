@@ -333,4 +333,63 @@ describe("portrait files", () => {
     );
     expect(await probeKeepRes.json()).toEqual({ ok: true, probes: [], scoredTotal: 8 });
   });
+
+  it("saves an edited portrait layer through PUT /api/portrait", async () => {
+    const { handleApi, errorResponse } = await import("../../src/http/handlers.js");
+    const { ChangeHub } = await import("../../src/http/hub.js");
+    const seen: unknown[] = [];
+    const saved = { variant: "full", content: "# 新\n", path: "/tmp/full.md", updatedAt: null };
+    const put = (deps: object, body: unknown) =>
+      handleApi(
+        new Request("http://127.0.0.1/api/portrait", { method: "PUT", body: JSON.stringify(body) }),
+        new URL("http://127.0.0.1/api/portrait"),
+        { hub: new ChangeHub(), createId: () => "id-1", deps: deps as never },
+      ).catch(errorResponse);
+    const deps = {
+      savePortrait: async (body: unknown) => {
+        seen.push(body);
+        return { ok: true as const, version: "2.0.1", portrait: saved };
+      },
+    };
+
+    const ok = await put(deps, { variant: "full", content: "# 新\n", base: "# 旧\n" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, version: "2.0.1", portrait: saved });
+    expect(seen).toEqual([{ variant: "full", content: "# 新\n", base: "# 旧\n" }]);
+
+    expect((await put(deps, { variant: "full", content: "x" })).status).toBe(400);
+    expect((await put({}, { variant: "full", content: "x", base: "y" })).status).toBe(503);
+  });
+
+  it("drops several pending probes in one POST /api/portrait/probes and rejects id with ids", async () => {
+    const { handleApi, errorResponse } = await import("../../src/http/handlers.js");
+    const { ChangeHub } = await import("../../src/http/hub.js");
+    const seen: unknown[] = [];
+    const ctx = {
+      hub: new ChangeHub(),
+      createId: () => "id-1",
+      deps: {
+        reviewPortraitProbe: async (body: unknown) => {
+          seen.push(body);
+          return { ok: true as const, probes: [], scoredTotal: 3 };
+        },
+      } as never,
+    };
+    const post = (body: unknown) =>
+      handleApi(
+        new Request("http://127.0.0.1/api/portrait/probes", { method: "POST", body: JSON.stringify(body) }),
+        new URL("http://127.0.0.1/api/portrait/probes"),
+        ctx,
+      ).catch(errorResponse);
+
+    const bulk = await post({ ids: ["p01", "p02"], action: "drop" });
+    expect(bulk.status).toBe(200);
+    expect(seen).toEqual([{ ids: ["p01", "p02"], action: "drop" }]);
+
+    const both = await post({ id: "p01", ids: ["p02"], action: "drop" });
+    expect(both.status).toBe(400);
+    const neither = await post({ action: "drop" });
+    expect(neither.status).toBe(400);
+    expect(seen).toHaveLength(1);
+  });
 });

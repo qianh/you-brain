@@ -41,6 +41,38 @@
 
 .portrait-hold { min-height: calc(var(--sp-10) * 6); }
 
+.portrait-doc-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--sp-2);
+}
+
+.portrait-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.portrait-editor-text {
+  width: 100%;
+  min-height: 60vh;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.portrait-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.portrait-editor-size { color: var(--text-3); font-size: 12px; }
+.portrait-editor-size.is-over { color: var(--danger); }
+
 .portrait-skeleton {
   display: flex;
   flex-direction: column;
@@ -211,6 +243,8 @@
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
+
+.portrait-probe-bulk { margin-bottom: var(--sp-2); }
 
 .portrait-correction-list {
   list-style: none;

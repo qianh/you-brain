@@ -13,6 +13,8 @@ import {
   type PortraitCorrectionsResponse,
   type PortraitProbeActionBody,
   type PortraitProbeActionResult,
+  type PortraitSaveBody,
+  type PortraitSaveResult,
   type PortraitProbesResponse,
   type PortraitProposalActionBody,
   type PortraitProposalActionResult,
@@ -138,6 +140,7 @@ export interface DaemonClient {
   reviewPortraitProposal?(body: PortraitProposalActionBody): Promise<PortraitProposalActionResult>;
   portraitProbes?(): Promise<PortraitProbesResponse>;
   reviewPortraitProbe?(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
+  savePortrait?(body: PortraitSaveBody): Promise<PortraitSaveResult>;
   search(query: SearchRequest): Promise<SearchResponse>;
   devices(): Promise<DevicesResponse>;
   addVirtualDevice(body: VirtualDeviceCreateBody): Promise<VirtualDeviceResponse>;
@@ -314,6 +317,7 @@ export function createDaemonClient(options: DaemonClientOptions): DaemonClient {
     reviewPortraitProposal: (body) => request("POST", "/api/portrait/proposals", body),
     portraitProbes: () => request("GET", "/api/portrait/probes"),
     reviewPortraitProbe: (body) => request("POST", "/api/portrait/probes", body),
+    savePortrait: (body) => request("PUT", "/api/portrait", body),
     search: (query) => request("GET", `/api/search${searchString(query)}`),
     devices: () => request("GET", "/api/devices"),
     addVirtualDevice: (body) => request("POST", "/api/devices/virtual", body),

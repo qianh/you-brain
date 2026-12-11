@@ -100,6 +100,8 @@ const EVAL_ROUNDS = 3;
 /** Units of the week's user turns sent to the probe writer, and the most one session may take. */
 const PROBE_INPUT_UNITS = 30_000;
 const PROBE_SESSION_UNITS = 4_000;
+/** Discarded probes remembered as counterexamples for the probe writer. */
+const DROPPED_PROBES_KEPT = 40;
 
 export const PORTRAIT_TURNS_CURSOR = "portrait.turns";
 export const PORTRAIT_EVAL_CURSOR = "portrait.eval";
@@ -532,6 +534,8 @@ export interface TwinEvalScores {
 
 export interface TwinEvalResult {
   added: number;
+  /** New probes the writer drafted that both baselines already answered right, so they never reached review. */
+  screened: number;
   /** Probes waiting for the user's review after this run, new ones included. */
   pending: number;
   /** Every probe, answered with the current twin. */
@@ -566,21 +570,25 @@ export async function evaluateTwin(input: {
   const probes = await portrait.probes();
   let pending = await portrait.pendingProbes();
   let added = 0;
+  let screened = 0;
   if (input.newProbes > 0) {
     const turns = probeTurns(await portrait.sessions(shiftDateKey(day, 1 - EVAL_INTERVAL_DAYS)));
     if (turns !== "") {
       const existing = [...probes, ...pending];
-      const prompt = buildTwinProbesPrompt({ turns, existing, limit: input.newProbes });
+      const dropped = portrait.droppedProbes ? await portrait.droppedProbes() : [];
+      const prompt = buildTwinProbesPrompt({ turns, existing, dropped, limit: input.newProbes });
       // 缓存键只取当天：出题后 pending 会变，提示词里的“已有题”跟着变，按内容做键重试时会再出一批题。
       const drafts = (
         await complete("probes", llm, prompt, TWIN_PROBES_JSON_SCHEMA, parseTwinProbes, signal, `probes\n${day}`)
       ).slice(0, input.newProbes);
       // 上一次尝试已经存下的题（同一天、同一情境）不再重复存，也照样算这次新出的。
       const saved = (draft: { situation: string }) => existing.some((item) => item.situation === draft.situation);
-      const fresh = drafts.filter((draft) => !saved(draft));
+      const unsaved = drafts.filter((draft) => !saved(draft));
       const resumed = drafts.filter((draft) =>
         existing.some((item) => item.situation === draft.situation && item.day === day),
       ).length;
+      const fresh = await screenDrafts(llm, unsaved, signal, complete);
+      screened = unsaved.length - fresh.length;
       if (fresh.length > 0) {
         let next = nextProbeNumber(existing);
         pending = [...pending, ...fresh.map((draft) => ({ id: `p${String(next++).padStart(2, "0")}`, ...draft, day }))];
@@ -593,6 +601,7 @@ export async function evaluateTwin(input: {
     const none = { pass: 0, total: 0, failed: [] };
     return {
       added,
+      screened,
       pending: pending.length,
       current: { twin: none, blank: none, generic: none },
       heldOut: null,
@@ -643,7 +652,7 @@ export async function evaluateTwin(input: {
       };
     }
   }
-  return { added, pending: pending.length, current, heldOut, flat, sizes };
+  return { added, screened, pending: pending.length, current, heldOut, flat, sizes };
 }
 
 /**
@@ -656,11 +665,11 @@ export async function reviewProbes(input: {
 }): Promise<{ kept: number; dropped: number; left: number }> {
   const kept: TwinProbe[] = [];
   const left: TwinProbe[] = [];
-  let dropped = 0;
+  const dropped: TwinProbe[] = [];
   for (const probe of await input.portrait.pendingProbes()) {
     const verdict = await input.decide(probe);
     if (verdict === true) kept.push(probe);
-    else if (verdict === false) dropped += 1;
+    else if (verdict === false) dropped.push(probe);
     else left.push(probe);
   }
   // Kept probes are saved first, so a failure in between leaves them pending rather than lost.
@@ -669,8 +678,14 @@ export async function reviewProbes(input: {
     const scored = (await input.portrait.probes()).filter((probe) => !ids.has(probe.id));
     await input.portrait.saveProbes([...scored, ...kept]);
   }
-  if (kept.length + dropped > 0) await input.portrait.savePendingProbes(left);
-  return { kept: kept.length, dropped, left: left.length };
+  // 丢弃的题记下来给出题人当反例；只留最近一批，免得提示词越来越长。
+  if (dropped.length > 0 && input.portrait.droppedProbes && input.portrait.saveDroppedProbes) {
+    const ids = new Set(dropped.map((probe) => probe.id));
+    const earlier = (await input.portrait.droppedProbes()).filter((probe) => !ids.has(probe.id));
+    await input.portrait.saveDroppedProbes([...earlier, ...dropped].slice(-DROPPED_PROBES_KEPT));
+  }
+  if (kept.length + dropped.length > 0) await input.portrait.savePendingProbes(left);
+  return { kept: kept.length, dropped: dropped.length, left: left.length };
 }
 
 function flatProbes(probes: readonly TwinProbe[], scores: TwinEvalScores): TwinEvalResult["flat"] {
@@ -692,6 +707,9 @@ export function twinEvalLog(day: string, result: TwinEvalResult): string {
   }
   if (result.added > 0 || result.pending > 0) {
     lines.push(`- 新出 ${result.added} 道题，${result.pending} 道等你过目后才计分`);
+  }
+  if (result.screened > 0) {
+    lines.push(`- 另有 ${result.screened} 道新题不读分身也能答对，没有区分度，已直接滤掉`);
   }
   const { right, wrong } = result.flat;
   if (right.length + wrong.length > 0) {
@@ -722,6 +740,36 @@ function scoreLine(label: string, scores: TwinEvalScores): string {
         ? `比两组对照里较好的少答对 ${-gap} 道`
         : "和两组对照里较好的持平";
   return `- ${label}：分身 ${scores.twin.pass}，不读分身 ${scores.blank.pass}，通用人设 ${scores.generic.pass}；${verdict}`;
+}
+
+/**
+ * 新题先让两组对照（不读分身、通用人设）各答一轮：任一组答对，说明不了解他也能猜中，
+ * 这种题区分不出分身，直接滤掉，不拿去占用户的审核时间。
+ */
+async function screenDrafts<T extends { layer: TwinProbe["layer"]; situation: string; expect: string }>(
+  llm: LlmBackend,
+  drafts: readonly T[],
+  signal?: AbortSignal,
+  complete: StageCompleter = completeWithoutCache,
+): Promise<T[]> {
+  if (drafts.length === 0) return [];
+  // 临时编号不用 p 前缀，避免和正式题号混在一起。
+  const probes = drafts.map((draft, index): TwinProbe => ({ ...draft, id: `d${index + 1}` }));
+  const blank = await scoreRound(llm, [], probes, 0, signal, complete);
+  const rest = probes.filter((probe) => !blank.has(probe.id));
+  if (rest.length === 0) return [];
+  const generic = await scoreRound(
+    llm,
+    [{ title: "人设", text: TWIN_EVAL_GENERIC_PERSONA }],
+    rest,
+    0,
+    signal,
+    complete,
+  );
+  return drafts.filter((_, index) => {
+    const id = `d${index + 1}`;
+    return !blank.has(id) && !generic.has(id);
+  });
 }
 
 function twinProfile(full: string, coding: string): Array<{ title: string; text: string }> {
@@ -1417,6 +1465,95 @@ export async function seedCodingTwin(input: {
     changelog: entry,
   });
   return { version: nextVersion, text: seeded, bytes: check.sizes.coding };
+}
+
+/** The user edited one layer in the app and saved it while the twin had moved on elsewhere. */
+export class TwinEditConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TwinEditConflictError";
+  }
+}
+
+/** A hand edit the twin cannot take as is: over the layer's budget, or newly carrying sensitive data. */
+export class TwinEditRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TwinEditRejectedError";
+  }
+}
+
+export interface TwinEditResult {
+  /** Null when the edit changed nothing and no file was written. */
+  version: string | null;
+  text: string;
+}
+
+/**
+ * 用户在 App 里手改一层分身后保存：确认改的还是 Drive 上的最新版，再按 patch 升版本号、
+ * 备份旧版、写回 Drive 并记一条变更记录。`portrait.save` 会刷新本机缓存和各 CLI 的编码注入；
+ * 其他设备的同步会看到 digital-twin 目录的变化并重新拉取。
+ */
+export async function saveTwinEdit(input: {
+  portrait: ConsolidationPortrait;
+  layer: TwinLayer;
+  /** The whole layer as the user saved it. */
+  text: string;
+  /** The layer as the user's editor loaded it, to catch edits made elsewhere in between. */
+  base: string;
+  day: string;
+}): Promise<TwinEditResult> {
+  const files = await input.portrait.read();
+  const current = files[input.layer];
+  const currentText = current?.text ?? "";
+  if (comparable(input.base) !== comparable(currentText)) {
+    throw new TwinEditConflictError("数字分身在你编辑期间已被更新（可能是夜间沉淀或另一台设备），请重新加载后再改");
+  }
+  const before = textsOf(files);
+  const edited = input.layer === "coding" ? withProjectsPointer(input.text) : input.text;
+  if (twinBody(edited) === twinBody(currentText)) return { version: null, text: currentText };
+
+  const after: TwinTexts = { ...before, [input.layer]: edited };
+  const check = checkTwin(after, new Set([input.layer]), before);
+  const previous = checkTwin(before, new Set());
+  const budget = input.layer === "full" || input.layer === "coding" ? TWIN_BUDGET[input.layer] : null;
+  const size = byteSize(edited);
+  // 只拦这次改动造成的问题：原来就超预算或原来就有的命中不算，否则用户连删减都存不下。
+  if (budget !== null && size >= budget && size > byteSize(currentText)) {
+    throw new TwinEditRejectedError(`${input.layer} 有 ${size} 字节，超过 ${budget} 字节上限；请先精简再保存`);
+  }
+  const hits = check.scanHits.filter((hit) => hit.startsWith(`${input.layer}：`) && !previous.scanHits.includes(hit));
+  if (hits.length > 0) {
+    const names = hits.map((hit) => hit.slice(input.layer.length + 1));
+    throw new TwinEditRejectedError(`改动里有疑似敏感信息（${names.join("、")}），分身会同步到各设备和 CLI，请去掉后再保存`);
+  }
+
+  const version = bumpVersion(twinVersion(before), "patch");
+  const text = withHeader(input.layer, edited, version, input.day);
+  const entry = [
+    `## v${version} · ${input.day}`,
+    `- ${input.layer}：用户在 App 里手动编辑`,
+    `- 体积：full ${check.sizes.full} 字节，coding ${check.sizes.coding} 字节，projects 最大小节 ${check.sizes.maxSection} 字节`,
+  ].join("\n");
+  try {
+    await input.portrait.save({
+      day: input.day,
+      version,
+      files: [{ layer: input.layer, text, previous: current }],
+      changelog: entry,
+    });
+  } catch (error) {
+    if (error instanceof ConflictError) {
+      throw new TwinEditConflictError("数字分身在保存时被别处更新，请重新加载后再改");
+    }
+    throw error;
+  }
+  return { version, text };
+}
+
+/** Line endings and trailing blanks do not count as a different base. */
+function comparable(text: string): string {
+  return text.replace(/\r\n/gu, "\n").replace(/\s+$/u, "");
 }
 
 function withIndex(texts: TwinTexts): TwinTexts {
