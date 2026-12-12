@@ -10,7 +10,7 @@ use gpui_kit::*;
 use std::sync::Arc;
 
 use super::editor::ProjectChoice;
-use super::logic;
+use super::logic::{self, TasksView};
 use super::model::{self, Action, Board, Status};
 use super::t;
 use crate::deck::Endpoint;
@@ -120,6 +120,11 @@ pub struct Todos {
     reading: Option<u64>,
     last_devices: Option<Instant>,
     pub(super) tab: Tab,
+    pub(super) view: TasksView,
+    /// 已经读到保存的排法，或用户刚选过；之后不再用读到的旧值覆盖。
+    view_known: bool,
+    /// 看板的「已完成」列展开了全部。
+    pub(super) all_done: bool,
     pub(super) project: String,
     pub(super) status: String,
     pub(super) expanded: HashSet<String>,
@@ -159,6 +164,9 @@ impl Todos {
             reading: None,
             last_devices: None,
             tab: Tab::Tasks,
+            view: TasksView::Board,
+            view_known: false,
+            all_done: false,
             project: "all".to_string(),
             status: "all".to_string(),
             expanded: HashSet::new(),
@@ -199,6 +207,7 @@ impl Todos {
             // 切回来立即读一次（网页：页面再次可见时立即拉）。
             self.last_load = None;
             self.last_devices = None;
+            self.load_view(cx);
             self.tick(cx);
         }
         cx.notify();
@@ -230,6 +239,7 @@ impl Todos {
         self.meeting = None;
         self.gallery = None;
         self.launching = None;
+        self.all_done = false;
         self.expanded.clear();
         self.last_load = None;
         self.loading = !self.boards.contains_key(&self.device_key());
@@ -368,7 +378,38 @@ impl Todos {
         .detach();
     }
 
+    fn load_view(&mut self, cx: &mut Context<Self>) {
+        if self.view_known {
+            return;
+        }
+        let client = self.endpoint.client();
+        let read = cx.background_executor().spawn(async move { client.get_json("/api/ui-prefs") });
+        cx.spawn(async move |this, cx| {
+            let Ok(prefs) = read.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if !this.view_known {
+                    this.view_known = true;
+                    this.view = logic::saved_tasks_view(&prefs);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     // ---- 操作 ----
+
+    pub(super) fn set_view(&mut self, view: TasksView, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.view_known = true;
+        if self.view != view {
+            self.view = view;
+            let client = self.endpoint.client();
+            let patch = serde_json::json!({ "set": { logic::TASKS_VIEW_PREF: logic::tasks_view_value(view) } });
+            cx.background_executor().spawn(async move { client.send_json("PUT", "/api/ui-prefs", &patch) }).detach();
+        }
+        cx.notify();
+    }
 
     pub(super) fn select_device(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.follow_device(id.clone(), cx);

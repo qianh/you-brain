@@ -89,6 +89,83 @@ pub fn visible_tasks<'a>(tasks: &'a [Task], project: &str, status: &str) -> Vec<
     shown
 }
 
+pub const TASKS_VIEW_PREF: &str = "you-brain.todos.view";
+
+/// TODO 页任务的排法（只有原生页有看板）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TasksView {
+    Board,
+    List,
+}
+
+/// 没选过或认不出的值按看板。
+pub fn parse_tasks_view(value: Option<&str>) -> TasksView {
+    if value == Some("list") { TasksView::List } else { TasksView::Board }
+}
+
+/// 从 `GET /api/ui-prefs` 的返回（`{"prefs": {…}}`）里读保存的排法。
+pub fn saved_tasks_view(body: &serde_json::Value) -> TasksView {
+    parse_tasks_view(body.get("prefs").and_then(|prefs| prefs.get(TASKS_VIEW_PREF)).and_then(serde_json::Value::as_str))
+}
+
+pub fn tasks_view_value(view: TasksView) -> &'static str {
+    match view {
+        TasksView::Board => "board",
+        TasksView::List => "list",
+    }
+}
+
+/// 看板的列，按处理流程从左到右。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Queued,
+    Active,
+    Review,
+    Failed,
+    Done,
+}
+
+impl Column {
+    pub const ALL: [Column; 5] = [Self::Queued, Self::Active, Self::Review, Self::Failed, Self::Done];
+
+    pub fn of(status: Status) -> Self {
+        match status {
+            Status::Queued => Self::Queued,
+            Status::Preparing | Status::Planning | Status::Running | Status::Merging => Self::Active,
+            Status::Review => Self::Review,
+            Status::Failed => Self::Failed,
+            Status::Done => Self::Done,
+        }
+    }
+
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Self::Queued => "tasksQueued",
+            Self::Active => "tasksActive",
+            Self::Review => "tasksReview",
+            Self::Failed => "tasksFailed",
+            Self::Done => "tasksDone",
+        }
+    }
+}
+
+/// 某个项目的任务分到各列。没有失败的任务时不出「需要处理」列；
+/// 已完成按更新时间从新到旧，其余和列表一样按优先级、创建时间。
+pub fn board_columns<'a>(tasks: &'a [Task], project: &str) -> Vec<(Column, Vec<&'a Task>)> {
+    let shown = visible_tasks(tasks, project, "all");
+    Column::ALL
+        .into_iter()
+        .map(|column| {
+            let mut own: Vec<&Task> = shown.iter().copied().filter(|task| Column::of(task.status) == column).collect();
+            if column == Column::Done {
+                own.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+            }
+            (column, own)
+        })
+        .filter(|(column, own)| *column != Column::Failed || !own.is_empty())
+        .collect()
+}
+
 /// 任务链接来自本机 T3：只认回环地址的 http(s)，不带账号密码，不把任意协议当成可点击链接。
 pub fn thread_url(value: Option<&str>) -> Option<String> {
     let value = value?;
@@ -427,6 +504,57 @@ mod tests {
             task("done", |t| t.status = Status::Done),
         ];
         assert_eq!(ids(&project_tasks(&tasks, "one")), ["planning", "running", "waiting", "failed"]);
+    }
+
+    #[test]
+    fn board_puts_every_task_in_one_column_and_hides_the_empty_failed_column() {
+        let mut tasks: Vec<Task> = Status::ALL.into_iter().map(|status| task(status.as_str(), |t| t.status = status)).collect();
+        let board = board_columns(&tasks, "all");
+        let shape: Vec<(Column, Vec<String>)> = board.iter().map(|(column, own)| (*column, ids(own))).collect();
+        let own = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            shape,
+            [
+                (Column::Queued, own(&["queued"])),
+                (Column::Active, own(&["preparing", "planning", "running", "merging"])),
+                (Column::Review, own(&["review"])),
+                (Column::Failed, own(&["failed"])),
+                (Column::Done, own(&["done"])),
+            ]
+        );
+        tasks.retain(|task| task.status == Status::Queued);
+        let columns: Vec<Column> = board_columns(&tasks, "all").into_iter().map(|(column, _)| column).collect();
+        assert_eq!(columns, [Column::Queued, Column::Active, Column::Review, Column::Done]);
+        assert!(board_columns(&tasks, "two").iter().all(|(_, own)| own.is_empty()));
+    }
+
+    #[test]
+    fn board_lists_the_latest_completed_first_and_the_rest_by_priority() {
+        let done = |id: &str, updated: &str, priority: u8| {
+            task(id, |t| {
+                t.status = Status::Done;
+                t.updated_at = updated.into();
+                t.priority = priority;
+            })
+        };
+        let tasks = vec![
+            done("old", "2026-11-16T00:00:00Z", 0),
+            done("new", "2026-12-01T00:00:00Z", 3),
+            task("later", |t| t.priority = 2),
+            task("urgent", |t| t.priority = 0),
+        ];
+        let board = board_columns(&tasks, "all");
+        assert_eq!(ids(&board[0].1), ["urgent", "later"]);
+        assert_eq!(ids(&board.last().unwrap().1), ["new", "old"]);
+    }
+
+    #[test]
+    fn tasks_view_defaults_to_the_board() {
+        assert_eq!(saved_tasks_view(&json!({ "prefs": {} })), TasksView::Board);
+        assert_eq!(parse_tasks_view(Some("grid")), TasksView::Board);
+        for view in [TasksView::Board, TasksView::List] {
+            assert_eq!(saved_tasks_view(&json!({ "prefs": { TASKS_VIEW_PREF: tasks_view_value(view) } })), view);
+        }
     }
 
     #[test]

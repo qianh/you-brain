@@ -3,16 +3,16 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::logic::{self, Counts};
+use super::logic::{self, Counts, TasksView};
 use super::model::{Action, Phase, Status, Task};
 use super::view::{Confirm, Menu, Tab, Todos};
 use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
 use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
 use crate::theme::Palette;
 
-const MONO: &str = "Menlo";
+pub(super) const MONO: &str = "Menlo";
 const PAGE_PAD: f32 = 20.0;
-/// 窗口至少这么宽时任务页左边加一栏项目，右边是视图卡片和任务列表。
+/// 窗口至少这么宽时任务页左边加一栏项目，右边是看板，或视图卡片和任务列表。
 const SIDEBAR_FROM: f32 = 1180.0;
 const SIDEBAR_WIDTH: f32 = 200.0;
 
@@ -24,7 +24,7 @@ pub(crate) fn local_offset(utc_secs: i64) -> i64 {
     parts.tm_gmtoff
 }
 
-fn status_tint(status: Status, worktree_blocked: bool, palette: Palette) -> u32 {
+pub(super) fn status_tint(status: Status, worktree_blocked: bool, palette: Palette) -> u32 {
     if worktree_blocked {
         return palette.warn_text;
     }
@@ -37,12 +37,39 @@ fn status_tint(status: Status, worktree_blocked: bool, palette: Palette) -> u32 
     }
 }
 
+pub(super) fn priority_badge(priority: u8, p: Palette) -> Div {
+    let (bg, fg) = match priority {
+        0 => (p.danger_soft, p.danger_text),
+        1 => (p.warn_soft, p.warn_text),
+        _ => (p.surface_2, p.text_2),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(28.0))
+        .h(px(24.0))
+        .rounded(px(6.0))
+        .bg(color(bg))
+        .text_color(color(fg))
+        .font_family(MONO)
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(format!("P{priority}"))
+}
+
 impl Todos {
     fn entity(cx: &mut Context<Self>) -> Entity<Self> {
         cx.entity()
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    /// 窗口够宽才有左栏和看板；窄窗口只有列表。
+    fn wide(window: &Window) -> bool {
+        f32::from(window.viewport_size().width) >= SIDEBAR_FROM
+    }
+
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let entity = Self::entity(cx);
         let title = match self.device_name() {
@@ -59,6 +86,11 @@ impl Todos {
                     cx.notify();
                 })
             }
+        });
+        let views = (Self::wide(window) && self.tab == Tab::Tasks).then(|| {
+            let entity = Self::entity(cx);
+            let views = [(TasksView::Board, self.text("tasksViewBoard")), (TasksView::List, self.text("tasksViewList"))];
+            segmented("todos-view", &views, &self.view, p, move |view, _, cx| entity.update(cx, |this, cx| this.set_view(view, cx)))
         });
         let refresh = button_with_icon("todos-refresh", "refresh", self.text("reload"), Variant::Ghost, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let create = button_with_icon("todos-new", "plus", self.text("tasksNew"), Variant::Primary, false, p);
@@ -88,7 +120,7 @@ impl Todos {
                     .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title))
                     .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("tasksLead"))),
             )
-            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).child(switch).child(refresh).children(import).child(create))
+            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).children(views).child(switch).child(refresh).children(import).child(create))
     }
 
     fn device_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -286,10 +318,14 @@ impl Todos {
 
     fn tasks_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let wide = f32::from(window.viewport_size().width) >= SIDEBAR_FROM;
+        let wide = Self::wide(window);
         let empty = Vec::new();
         let tasks = self.board().map_or(&empty, |board| &board.tasks);
         let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
+        // 还没读到任务、或一条都没有时用列表那套加载和空状态。
+        if wide && self.view == TasksView::Board && !tasks.is_empty() {
+            return div().flex_1().min_h_0().flex().flex_row().gap(px(16.0)).child(self.sidebar(tasks, projects, cx)).child(self.board_view(tasks, projects, cx));
+        }
         let filtered = logic::visible_tasks(tasks, &self.project, &self.status);
         let counts = logic::task_counts(tasks, &self.project);
         let failed = logic::visible_tasks(tasks, &self.project, Status::Failed.as_str()).len();
@@ -445,11 +481,6 @@ impl Todos {
         let expanded = self.expanded.contains(&task.id);
         let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
 
-        let (prio_bg, prio_fg) = match task.priority {
-            0 => (p.danger_soft, p.danger_text),
-            1 => (p.warn_soft, p.warn_text),
-            _ => (p.surface_2, p.text_2),
-        };
         let toggle_id = task.id.clone();
         let summary = div()
             .id(SharedString::from(format!("todos-item-{}", task.id)))
@@ -470,22 +501,7 @@ impl Todos {
                 cx.notify();
             }))
             .child(icon("chevron-right", 14.0, p.text_3).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .min_w(px(28.0))
-                    .h(px(24.0))
-                    .rounded(px(6.0))
-                    .bg(color(prio_bg))
-                    .text_color(color(prio_fg))
-                    .font_family(MONO)
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("P{}", task.priority)),
-            )
+            .child(priority_badge(task.priority, p))
             .child(
                 div()
                     .min_w_0()
@@ -519,7 +535,7 @@ impl Todos {
                     .gap_x(px(8.0))
                     .px(px(16.0))
                     .child(summary)
-                    .child(self.task_actions(task, cx).justify_end().ml_auto()),
+                    .child(self.task_actions(task, false, cx).justify_end().ml_auto()),
             );
         if expanded {
             item = item.child(self.task_detail(task, 16.0 + 42.0 + 16.0));
@@ -528,7 +544,8 @@ impl Todos {
     }
 
     /// 任务能做的操作：开始、附件、编辑、核对、重试、标记完成、在 T3 中打开。
-    fn task_actions(&self, task: &Task, cx: &mut Context<Self>) -> Div {
+    /// `main_only` 只留这个状态下最该点的一个（看板上没展开的卡片）。
+    pub(super) fn task_actions(&self, task: &Task, main_only: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let board = self.board();
         let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
@@ -546,14 +563,14 @@ impl Todos {
                 disabled(start)
             });
         }
-        if !task.images.is_empty() {
+        if !main_only && !task.images.is_empty() {
             let shown = task.clone();
             actions = actions.child(
                 button(SharedString::from(format!("todos-images-{}", task.id)), self.text_with("tasksImages", &[("count", &task.images.len().to_string())]), Variant::Ghost, true, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_gallery(&shown, cx))),
             );
         }
-        if task.status == Status::Queued {
+        if !main_only && task.status == Status::Queued {
             let edit = button_with_icon(SharedString::from(format!("todos-edit-{}", task.id)), "pencil", self.text("tasksEdit"), Variant::Ghost, true, p);
             let editing = task.clone();
             actions = actions.child(if can_write {
@@ -581,7 +598,7 @@ impl Todos {
                 disabled(retry)
             });
         }
-        if Self::complete_allowed(task.status) {
+        if !main_only && Self::complete_allowed(task.status) {
             let id = task.id.clone();
             let complete = button_with_icon(SharedString::from(format!("todos-complete-{}", task.id)), "check", self.text("tasksComplete"), Variant::Ghost, true, p);
             actions = actions.child(if can_write {
@@ -594,7 +611,8 @@ impl Todos {
             });
         }
         let thread = logic::thread_href(task.run.as_ref().and_then(|run| run.thread_url.as_deref()), self.device.as_deref());
-        if let Some(href) = thread {
+        let has_main = matches!(task.status, Status::Queued | Status::Review | Status::Failed);
+        if let Some(href) = thread.filter(|_| !main_only || !has_main) {
             actions = actions.child(
                 div()
                     .id(SharedString::from(format!("todos-thread-{}", task.id)))
@@ -615,7 +633,7 @@ impl Todos {
     }
 
     /// 任务详情：说明、钉钉来源、项目和分支、各仓库进度、错误。`pad_left` 是左边留白（就地展开时和标题对齐）。
-    fn task_detail(&self, task: &Task, pad_left: f32) -> Div {
+    pub(super) fn task_detail(&self, task: &Task, pad_left: f32) -> Div {
         let p = self.palette;
         let board = self.board();
         let projects = board.map_or(&[][..], |board| board.projects.as_slice());
@@ -667,7 +685,7 @@ impl Todos {
                 .text_color(color(p.text_3))
                 .child(div().flex().items_center().gap(px(4.0)).child(icon("folder", 12.0, p.text_3)).child(names));
             if let Some(branch) = task.run.as_ref().and_then(|run| run.branch.clone()) {
-                meta = meta.child(div().font_family(MONO).child(branch));
+                meta = meta.child(div().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(MONO).child(branch));
             }
             detail = detail.child(meta.child(self.text_with("tasksUpdated", &[("when", &updated)])));
             if let Some(batch) = batch.filter(|batch| {
@@ -976,7 +994,7 @@ impl Todos {
 impl Render for Todos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let mut page = div().flex().flex_col().gap(px(16.0)).child(self.header(cx));
+        let mut page = div().flex().flex_col().gap(px(16.0)).child(self.header(window, cx));
         if let Some(bar) = self.device_bar(cx) {
             page = page.child(bar);
         }

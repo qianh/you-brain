@@ -5,6 +5,7 @@
 // 部分规则暂时只被测试用到。
 #![allow(dead_code)]
 
+mod board_view;
 pub mod editor;
 mod editor_view;
 mod gallery_view;
