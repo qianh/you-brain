@@ -122,15 +122,20 @@ pub struct Link {
 
 impl Link {
     /// 排队发送输入；积压超限返回 false（调用方断开连接并提示）。
+    /// 连接线程已经结束时不算积压：随后会收到 Closed，按断线处理。
     pub fn input(&self, bytes: Vec<u8>) -> bool {
         if self.backlog.load(Ordering::Relaxed) + bytes.len() > INPUT_BACKLOG_LIMIT {
             return false;
         }
-        self.backlog.fetch_add(bytes.len(), Ordering::Relaxed);
-        self.commands.unbounded_send(LinkCmd::Input(bytes)).is_ok()
+        self.send(LinkCmd::Input(bytes));
+        true
     }
 
+    /// 输入都在这里计入积压（包括终端查询的自动应答），和连接线程发完后的扣减对应；漏记会让计数减成负数。
     pub fn send(&self, command: LinkCmd) {
+        if let LinkCmd::Input(bytes) = &command {
+            self.backlog.fetch_add(bytes.len(), Ordering::Relaxed);
+        }
         let _ = self.commands.unbounded_send(command);
     }
 }
@@ -239,6 +244,27 @@ mod tests {
         assert_eq!(control_event(r#"{"type":"exit","code":0}"#), Some(LinkEvent::Exit));
         assert_eq!(control_event(r#"{"type":"unknown"}"#), None);
         assert_eq!(control_event("not json"), None);
+    }
+
+    /// 终端查询的自动应答走 `send`，发完同样扣减：漏记时计数会绕回成极大值，之后敲一个键就被当成积压断开。
+    #[test]
+    fn replies_count_towards_the_backlog() {
+        let (_events, events) = unbounded();
+        let (commands, mut sent) = unbounded();
+        let link = Link { events, commands, backlog: Arc::new(AtomicUsize::new(0)) };
+        link.send(LinkCmd::Input(b"\x1b[?6c".to_vec()));
+        link.send(LinkCmd::Ack(100));
+        while let Ok(Some(command)) = sent.try_next() {
+            if let LinkCmd::Input(bytes) = command {
+                link.backlog.fetch_sub(bytes.len(), Ordering::Relaxed);
+            }
+        }
+        assert_eq!(link.backlog.load(Ordering::Relaxed), 0);
+        assert!(link.input(b"a".to_vec()));
+        assert!(!link.input(vec![0; INPUT_BACKLOG_LIMIT]));
+        // 连接线程已经结束：不是积压。
+        drop(sent);
+        assert!(link.input(b"b".to_vec()));
     }
 
     #[test]
