@@ -72,8 +72,6 @@ data class IosColors(
     val dangerText: Color,
     val scrim: Color,
     val shadow: Color,
-    /** 折叠屏展开时左侧导航栏底色（设计稿 Fold 的 --chrome）。 */
-    val railBg: Color,
 )
 
 private val LightIosColors = IosColors(
@@ -115,7 +113,6 @@ private val LightIosColors = IosColors(
     dangerText = Color(0xFFB91C1C),
     scrim = Color(0x5C14141C),
     shadow = Color(0x2E141428),
-    railBg = Color(0xFFEBEBEF),
 )
 
 private val DarkIosColors = IosColors(
@@ -157,7 +154,6 @@ private val DarkIosColors = IosColors(
     dangerText = Color(0xFFF87171),
     scrim = Color(0x8C000000),
     shadow = Color(0x80000000),
-    railBg = Color(0xFF111114),
 )
 
 private val DopamineIosColors = IosColors(
@@ -199,7 +195,6 @@ private val DopamineIosColors = IosColors(
     dangerText = Color(0xFFB8262F),
     scrim = Color(0x5C2B1A33),
     shadow = Color(0x336E2850),
-    railBg = Color(0xFFF8E2D6),
 )
 
 val LocalIosColors = staticCompositionLocalOf { LightIosColors }

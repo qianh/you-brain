@@ -9,15 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,9 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +44,6 @@ import ai.youbrain.mobile.ui.components.UBottomSheet
 import ai.youbrain.mobile.ui.components.UCard
 import ai.youbrain.mobile.ui.components.UPageHeader
 import ai.youbrain.mobile.ui.components.USheetOption
-import ai.youbrain.mobile.ui.components.foldListWidth
 import ai.youbrain.mobile.ui.theme.IosTheme
 
 /** 「会话」页的三段：T3 / 终端 / 桌面。 */
@@ -117,24 +111,19 @@ fun DevicePickerSheet(
 
 /**
  * 「会话」页：T3 / 终端 / 桌面 三段切换，设备在顶部胶囊里用底部弹层切换。
- * 宽屏时是「列表 | 详情」两栏：终端段右侧是实时终端（可全宽），T3 段点设备后 T3 铺满，桌面段右侧是协同入口。
- * 选中的段、设备、终端都由外层保存，展开/合上不丢。
+ * 折叠屏展开时同样是单栏列表；点开终端、T3、桌面后由外层全屏显示。
+ * 选中的段、设备由外层保存，展开/合上不丢。
  */
 @Composable
 fun SessionsScreen(
     state: AppUiState,
     repository: UBrainRepository,
-    wide: Boolean,
     segment: SessionSegment,
     onSegmentChange: (SessionSegment) -> Unit,
     terminalDeviceFilter: String?,
     onTerminalDeviceFilterChange: (String?) -> Unit,
     preferredFilterSeq: Long,
-    activeTerminal: ActiveTerminalTarget?,
     onOpenTerminal: (ActiveTerminalTarget) -> Unit,
-    onCloseTerminal: () -> Unit,
-    terminalFullWidth: Boolean,
-    onToggleTerminalFullWidth: () -> Unit,
     onOpenT3: (deviceId: String) -> Unit,
     onOpenRemoteDesktop: (RelayDevice) -> Unit,
 ) {
@@ -168,7 +157,6 @@ fun SessionsScreen(
     val header: @Composable () -> Unit = {
         UPageHeader(
             title = "会话",
-            compact = wide,
             trailing = {
                 Row(
                     modifier = Modifier
@@ -210,7 +198,7 @@ fun SessionsScreen(
             onSelect = { key -> SessionSegment.entries.firstOrNull { it.id == key }?.let(onSegmentChange) },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (wide) 16.dp else 20.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+                .padding(start = 20.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
         )
     }
 
@@ -230,12 +218,11 @@ fun SessionsScreen(
                         onOpenRemoteDesktop = onOpenRemoteDesktop,
                         useExternalFilter = true,
                         externalFilterDeviceId = terminalDeviceFilter,
-                        highlightTarget = if (wide) activeTerminal else null,
                     )
                     SessionSegment.T3 -> DeviceEntryList(
                         state = state,
                         devices = devices,
-                        hint = if (wide) "展开时 T3 铺满屏幕，可再并排一个终端" else "点设备全屏打开它的 T3；切回来不重新加载",
+                        hint = "点设备全屏打开它的 T3；切回来不重新加载",
                         isAvailable = { it.online && it.dispatch?.viewT3 == true },
                         subtitleOf = { dev ->
                             when {
@@ -244,7 +231,6 @@ fun SessionsScreen(
                                 else -> sessionSubtitle(dev)
                             }
                         },
-                        highlightId = if (wide) activeDeviceId else null,
                         emptyText = "暂无开放 T3 的设备。请在电脑端 U-Brain「设置 → 接入 → 跨设备派活」开启「允许查看本机 T3」，并对本手机点击「信任此设备」。",
                         onClick = { dev ->
                             repository.selectDevice(dev.id)
@@ -263,11 +249,10 @@ fun SessionsScreen(
                                 else -> "已开启桌面画面协同"
                             }
                         },
-                        highlightId = if (wide) activeDeviceId else null,
                         emptyText = "暂无开启桌面画面协同的设备。请在电脑端 U-Brain「设置 → 接入 → 跨设备派活」开启「允许桌面画面协同」。",
                         onClick = { dev ->
                             repository.selectDevice(dev.id)
-                            if (!wide) onOpenRemoteDesktop(dev)
+                            onOpenRemoteDesktop(dev)
                         },
                     )
                 }
@@ -275,93 +260,7 @@ fun SessionsScreen(
         }
     }
 
-    if (!wide) {
-        Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) { listContent() }
-    } else {
-        val showList = !(segment == SessionSegment.TERMINAL && terminalFullWidth && activeTerminal != null)
-        Row(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-            if (showList) {
-                Box(modifier = Modifier.width(foldListWidth()).fillMaxHeight()) { listContent() }
-                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
-            }
-            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(c.cardBg)) {
-                when (segment) {
-                    SessionSegment.TERMINAL -> {
-                        val target = activeTerminal
-                        if (target == null) {
-                            DetailPlaceholder(
-                                title = "在左侧选一个终端会话",
-                                body = "这里会实时显示终端画面；识别到选择题时可以直接点按钮回复。",
-                            )
-                        } else {
-                            val dev = devices.firstOrNull { it.id == target.deviceId }
-                            androidx.compose.runtime.key(target.deviceId, target.pane) {
-                                Box(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                                    TerminalLiveScreen(
-                                        target = target,
-                                        deviceDisplayName = dev?.let { state.displayName(it) } ?: target.deviceId,
-                                        relayConnectionState = state.connectionState,
-                                        repository = repository,
-                                        onClose = onCloseTerminal,
-                                        embedded = true,
-                                        showBack = false,
-                                        fullWidth = terminalFullWidth,
-                                        onToggleFullWidth = onToggleTerminalFullWidth,
-                                        onOpenDeviceT3 = if (dev?.dispatch?.viewT3 == true) {
-                                            { onOpenT3(target.deviceId) }
-                                        } else {
-                                            null
-                                        },
-                                        subtitlePrefix = TerminalLogic.projectName(
-                                            state.tty7Boards[target.deviceId]?.data?.sessions
-                                                ?.firstOrNull { it.pane == target.pane }?.cwd.orEmpty(),
-                                        ).takeIf { it.isNotBlank() },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    SessionSegment.T3 -> {
-                        val dev = devices.firstOrNull { it.id == activeDeviceId && it.online && it.dispatch?.viewT3 == true }
-                            ?: devices.firstOrNull { it.online && it.dispatch?.viewT3 == true }
-                        DetailPlaceholder(
-                            title = "在左侧选一台设备",
-                            body = "T3 会铺满整个展开屏，需要时可以在右半屏并排一个终端。",
-                            actionLabel = dev?.let { "打开 ${state.displayName(it)} 的 T3" },
-                            onAction = dev?.let { d ->
-                                {
-                                    repository.selectDevice(d.id)
-                                    onOpenT3(d.id)
-                                }
-                            },
-                        )
-                    }
-                    SessionSegment.DESKTOP -> {
-                        val dev = devices.firstOrNull { it.id == activeDeviceId && it.dispatch?.remoteDesktop == true }
-                            ?: devices.firstOrNull { it.online && it.dispatch?.remoteDesktop == true }
-                        if (dev == null) {
-                            DetailPlaceholder(title = "暂无可协同的桌面", body = "在电脑端开启「允许桌面画面协同」后会出现在左侧。")
-                        } else {
-                            DetailPlaceholder(
-                                title = "${state.displayName(dev)} 桌面",
-                                body = if (dev.online) {
-                                    "进入后横屏全屏显示，手势与 Mac 触控板一致；60fps，局域网直连。"
-                                } else {
-                                    "设备当前离线，上线后可进入桌面画面协同。"
-                                },
-                                actionLabel = if (dev.online) "进入桌面画面协同" else null,
-                                onAction = if (dev.online) {
-                                    { onOpenRemoteDesktop(dev) }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+    Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) { listContent() }
 
     if (showSheet) {
         val isTerm = segment == SessionSegment.TERMINAL
@@ -420,7 +319,6 @@ private fun DeviceEntryList(
     hint: String,
     isAvailable: (RelayDevice) -> Boolean,
     subtitleOf: (RelayDevice) -> String,
-    highlightId: String?,
     emptyText: String,
     onClick: (RelayDevice) -> Unit,
 ) {
@@ -443,7 +341,6 @@ private fun DeviceEntryList(
         items(devices, key = { it.id }) { dev ->
             val available = isAvailable(dev)
             UCard(
-                highlight = dev.id == highlightId && available,
                 onClick = if (available) {
                     { onClick(dev) }
                 } else {
@@ -479,41 +376,6 @@ private fun DeviceEntryList(
                     if (available) {
                         Icon(IosIcons.ChevronRight, contentDescription = null, tint = c.secondaryLabel, modifier = Modifier.size(14.dp))
                     }
-                }
-            }
-        }
-    }
-}
-
-/** 宽屏右侧的空状态 / 入口卡片。 */
-@Composable
-internal fun DetailPlaceholder(
-    title: String,
-    body: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-) {
-    val c = IosTheme.colors
-    Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.widthIn(max = 420.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = c.label, textAlign = TextAlign.Center)
-            Text(body, fontSize = 14.sp, lineHeight = 20.sp, color = c.secondaryLabel, textAlign = TextAlign.Center)
-            if (actionLabel != null && onAction != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.accent)
-                        .clickable(onClick = onAction)
-                        .padding(horizontal = 22.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(actionLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -268,103 +267,9 @@ private fun NavBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/** 折叠屏展开时的左侧导航栏（NavigationRail 风格，宽 72dp），底部是设置入口。 */
-@Composable
-fun UNavRail(
-    currentTab: AppTab,
-    items: List<MainNavItem>,
-    settingsSelected: Boolean,
-    onSelectTab: (AppTab) -> Unit,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = IosTheme.colors
-    Row(modifier = modifier.fillMaxHeight()) {
-        Column(
-            modifier = Modifier
-                .width(RAIL_WIDTH - 1.dp)
-                .fillMaxHeight()
-                .background(c.railBg)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(top = 16.dp, bottom = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items.forEach { item ->
-                val selected = !settingsSelected && currentTab == item.tab
-                Column(
-                    modifier = Modifier
-                        .width(64.dp)
-                        .defaultMinSize(minHeight = 58.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelectTab(item.tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 52.dp, height = 32.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) c.accentSoft else Color.Transparent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = if (selected) c.accentText else c.text2,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        NavBadge(
-                            count = item.badgeCount,
-                            modifier = Modifier.align(Alignment.TopEnd).offset(x = (-2).dp, y = (-2).dp),
-                        )
-                    }
-                    Text(
-                        text = item.label,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) c.accentText else c.text2,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .size(width = 52.dp, height = 44.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (settingsSelected) c.accentSoft else Color.Transparent)
-                    .clickable(onClick = onOpenSettings),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = IosIcons.Gear,
-                    contentDescription = "设置",
-                    tint = if (settingsSelected) c.accentText else c.text2,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(c.border),
-        )
-    }
-}
-
-val RAIL_WIDTH: Dp = 72.dp
-
-/** 宽度 ≥600dp（折叠屏展开、平板）时改用「导航栏 + 列表 | 详情」布局。 */
+/** 宽度 ≥600dp（折叠屏展开、平板）：页面仍是单栏，只是 T3 里多一个「并排终端」开关。 */
 @Composable
 fun isWideLayout(): Boolean = LocalConfiguration.current.screenWidthDp >= 600
-
-/** 展开时导航栏 + 列表正好占屏幕一半，让详情从折痕处开始。 */
-@Composable
-fun foldListWidth(): Dp =
-    (LocalConfiguration.current.screenWidthDp / 2).dp.minus(RAIL_WIDTH).coerceAtLeast(240.dp)
 
 /** 设计稿里的大标题页头：小字状态行 + 30sp 标题 + 右侧动作。 */
 @Composable
@@ -372,7 +277,6 @@ fun UPageHeader(
     title: String,
     modifier: Modifier = Modifier,
     caption: (@Composable () -> Unit)? = null,
-    compact: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = IosTheme.colors
@@ -380,7 +284,7 @@ fun UPageHeader(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = if (compact) 16.dp else 20.dp, end = if (compact) 12.dp else 16.dp, top = 12.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -388,7 +292,7 @@ fun UPageHeader(
             caption?.invoke()
             Text(
                 text = title,
-                fontSize = if (compact) 26.sp else 30.sp,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.label,
                 letterSpacing = (-0.3).sp,
@@ -447,22 +351,21 @@ fun UFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
 ) {
     val c = IosTheme.colors
     Box(
         modifier = modifier
-            .height(if (compact) 34.dp else 36.dp)
+            .height(36.dp)
             .clip(CircleShape)
             .background(if (selected) c.label else c.cardBg)
             .then(if (selected) Modifier else Modifier.border(1.dp, c.border, CircleShape))
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 13.dp else 14.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            fontSize = if (compact) 13.5.sp else 14.sp,
+            fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) c.cardBg else c.text2,
             maxLines = 1,
@@ -484,11 +387,10 @@ fun UTag(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** 白色圆角卡片，1dp 描边；highlight 时用强调色 2dp 描边（列表选中项）。 */
+/** 白色圆角卡片，1dp 描边。 */
 @Composable
 fun UCard(
     modifier: Modifier = Modifier,
-    highlight: Boolean = false,
     borderColor: Color? = null,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(14.dp),
@@ -502,12 +404,8 @@ fun UCard(
             .clip(shape)
             .background(c.cardBg)
             .border(
-                width = if (highlight) 2.dp else 1.dp,
-                color = when {
-                    highlight -> c.accent
-                    borderColor != null -> borderColor
-                    else -> c.border
-                },
+                width = 1.dp,
+                color = borderColor ?: c.border,
                 shape = shape,
             )
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

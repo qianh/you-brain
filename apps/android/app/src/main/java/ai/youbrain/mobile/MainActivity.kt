@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -59,7 +58,6 @@ import ai.youbrain.mobile.ui.RemoteDesktopScreen
 import ai.youbrain.mobile.ui.SessionSegment
 import ai.youbrain.mobile.ui.SessionsScreen
 import ai.youbrain.mobile.ui.SettingsScreen
-import ai.youbrain.mobile.ui.SettingsSection
 import ai.youbrain.mobile.ui.SplitTerminalPicker
 import ai.youbrain.mobile.ui.T3DeckScreen
 import ai.youbrain.mobile.ui.TerminalLiveScreen
@@ -67,8 +65,6 @@ import ai.youbrain.mobile.ui.TerminalLogic
 import ai.youbrain.mobile.ui.TodoLogic
 import ai.youbrain.mobile.ui.TodoScreen
 import ai.youbrain.mobile.ui.components.IosTabBar
-import ai.youbrain.mobile.ui.components.RAIL_WIDTH
-import ai.youbrain.mobile.ui.components.UNavRail
 import ai.youbrain.mobile.ui.components.UPageHeader
 import ai.youbrain.mobile.ui.components.isWideLayout
 import ai.youbrain.mobile.ui.components.mainNavItems
@@ -221,9 +217,9 @@ class MainActivity : ComponentActivity() {
 
 /**
  * 主界面外壳：收件箱（首页）/ 会话 / TODO / 主控 四个标签。
- * - 手机：底部标签栏；设置从收件箱右上角进入全屏页；T3、终端打开后全屏并隐藏标签栏。
- * - 折叠屏展开（宽 ≥ 600dp）：左侧导航栏 + 「列表 | 详情」两栏，导航栏 + 列表正好占半屏，详情从折痕处开始。
- * 选中项（标签、会话段、终端、消息、设置分区、TODO）都保存在这里，展开/合上时不丢。
+ * 底部标签栏；设置从收件箱右上角进入全屏页；T3、终端打开后全屏并隐藏标签栏，可随时返回列表。
+ * 折叠屏展开时布局相同，不分左右两栏；只有在 T3 里手动点「并排终端」才会左右各占半屏。
+ * 选中项（标签、会话段、终端）都保存在这里，展开/合上时不丢。
  */
 @Composable
 private fun MainTabsShell(
@@ -246,11 +242,7 @@ private fun MainTabsShell(
     var splitTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var remoteDesktopDeviceId by remember { mutableStateOf<String?>(null) }
     var activeTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
-    var terminalFullWidth by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var settingsSection by rememberSaveable { mutableStateOf(SettingsSection.CONNECTION) }
-    var inboxSelectedSeq by rememberSaveable { mutableStateOf<Long?>(null) }
-    var todoSelectedKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun selectTab(tab: AppTab) {
         settingsOpen = false
@@ -301,7 +293,7 @@ private fun MainTabsShell(
     }
 
     val t3Visible = t3Open && currentTab == AppTab.T3 && !settingsOpen && remoteDesktopDeviceId == null &&
-        (wide || activeTerminal == null)
+        activeTerminal == null
 
     LaunchedEffect(t3Visible) {
         if (t3Visible) everOpenedT3 = true
@@ -360,7 +352,7 @@ private fun MainTabsShell(
         sessionSegment = SessionSegment.T3
         currentTab = AppTab.T3
         t3Open = true
-        if (!wide) activeTerminal = null
+        activeTerminal = null
     }
     val openDeviceTerminal: (String, Int?, String) -> Unit = { devId, pane, title ->
         repository.selectDevice(devId)
@@ -376,10 +368,12 @@ private fun MainTabsShell(
         }
     }
 
+    val splitActive = wide && t3Visible && t3SplitTerminal
+
     // 并排终端时确保这台设备的终端列表是新的
-    LaunchedEffect(t3SplitTerminal, t3Visible, activeT3DeviceId, wide) {
+    LaunchedEffect(splitActive, activeT3DeviceId) {
         val devId = activeT3DeviceId ?: return@LaunchedEffect
-        if (wide && t3Visible && t3SplitTerminal) {
+        if (splitActive) {
             repository.loadTty7Sessions(devId, silent = state.tty7Boards[devId]?.data != null)
         }
     }
@@ -388,8 +382,8 @@ private fun MainTabsShell(
     val c = IosTheme.colors
     val halfWidth = (LocalConfiguration.current.screenWidthDp / 2).dp
 
-    // 手机上全屏 T3、设置页按返回键回上一层（T3 网页能后退时由 T3 页自己先处理）
-    BackHandler(enabled = !wide && settingsOpen) { settingsOpen = false }
+    // 全屏 T3、设置页按返回键回上一层（T3 网页能后退时由 T3 页自己先处理）
+    BackHandler(enabled = settingsOpen) { settingsOpen = false }
     BackHandler(enabled = t3Visible) { t3Open = false }
 
     val tabContent: @Composable () -> Unit = {
@@ -397,10 +391,7 @@ private fun MainTabsShell(
             AppTab.PUSHES -> PushCenterScreen(
                 state = state,
                 repository = repository,
-                wide = wide,
                 todoReviewCount = todoReviewCount,
-                selectedSeq = inboxSelectedSeq,
-                onSelectSeq = { inboxSelectedSeq = it },
                 onOpenSettings = { settingsOpen = true },
                 onOpenTodos = { selectTab(AppTab.TODOS) },
                 onOpenDeviceT3 = openDeviceT3,
@@ -409,35 +400,22 @@ private fun MainTabsShell(
             AppTab.T3 -> SessionsScreen(
                 state = state,
                 repository = repository,
-                wide = wide,
                 segment = sessionSegment,
                 onSegmentChange = { sessionSegment = it },
                 terminalDeviceFilter = terminalDeviceFilter,
                 onTerminalDeviceFilterChange = { terminalDeviceFilter = it },
                 preferredFilterSeq = preferredTerminalFilterSeq,
-                activeTerminal = activeTerminal,
                 onOpenTerminal = { activeTerminal = it },
-                onCloseTerminal = {
-                    activeTerminal = null
-                    terminalFullWidth = false
-                },
-                terminalFullWidth = terminalFullWidth,
-                onToggleTerminalFullWidth = { terminalFullWidth = !terminalFullWidth },
                 onOpenT3 = { devId -> openDeviceT3(devId, null) },
                 onOpenRemoteDesktop = { dev -> remoteDesktopDeviceId = dev.id },
             )
-            AppTab.TODOS -> Column(modifier = Modifier.fillMaxSize().then(if (wide) Modifier.statusBarsPadding() else Modifier)) {
-                if (!wide) {
-                    UPageHeader(title = "TODO")
-                }
+            AppTab.TODOS -> Column(modifier = Modifier.fillMaxSize()) {
+                UPageHeader(title = "TODO")
                 TodoScreen(
                     state = state,
                     repository = repository,
                     isVisibleTab = true,
                     onOpenDeviceT3 = openDeviceT3,
-                    wide = wide,
-                    selectedTaskKey = todoSelectedKey,
-                    onSelectTaskKey = { todoSelectedKey = it },
                 )
             }
             AppTab.AGENT -> Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -445,7 +423,6 @@ private fun MainTabsShell(
                     state = state,
                     repository = repository,
                     onOpenDeviceT3 = openDeviceT3,
-                    wide = wide,
                 )
             }
             AppTab.SETTINGS -> Unit
@@ -455,15 +432,8 @@ private fun MainTabsShell(
     Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
         // T3 页面池常驻且始终在组合树同一位置，切标签、展开/合上都不重新加载已打开的 T3
         if (everOpenedT3) {
-            val t3Modifier = when {
-                !wide -> Modifier.fillMaxSize().navigationBarsPadding()
-                t3SplitTerminal -> Modifier
-                    .padding(start = RAIL_WIDTH)
-                    .width((halfWidth - RAIL_WIDTH).coerceAtLeast(240.dp))
-                    .fillMaxHeight()
-                    .navigationBarsPadding()
-                else -> Modifier.padding(start = RAIL_WIDTH).fillMaxSize().navigationBarsPadding()
-            }
+            val t3Modifier = (if (splitActive) Modifier.width(halfWidth).fillMaxHeight() else Modifier.fillMaxSize())
+                .navigationBarsPadding()
             T3DeckScreen(
                 state = state,
                 repository = repository,
@@ -471,21 +441,12 @@ private fun MainTabsShell(
                 preferredThreadUrl = targetT3ThreadUrl,
                 preferredThreadSeq = targetT3ThreadSeq,
                 onFileChooser = onFileChooser,
-                onJumpSettings = {
-                    settingsSection = SettingsSection.SECURITY
-                    settingsOpen = true
-                },
+                onJumpSettings = { settingsOpen = true },
                 onOpenRemoteDesktop = { dev -> remoteDesktopDeviceId = dev.id },
                 modifier = t3Modifier,
                 onBack = { t3Open = false },
-                onOpenDeviceTerminal = { devId ->
-                    if (wide) {
-                        t3SplitTerminal = true
-                    } else {
-                        openDeviceTerminal(devId, null, "")
-                    }
-                },
-                splitTerminal = t3SplitTerminal,
+                onOpenDeviceTerminal = { devId -> openDeviceTerminal(devId, null, "") },
+                splitTerminal = splitActive,
                 onToggleSplitTerminal = if (wide) {
                     { t3SplitTerminal = !t3SplitTerminal }
                 } else {
@@ -494,67 +455,36 @@ private fun MainTabsShell(
             )
         }
 
-        if (wide) {
+        if (splitActive) {
+            // T3 占左半屏（到折痕），右半屏并排一个终端
             Row(modifier = Modifier.fillMaxSize()) {
-                UNavRail(
-                    currentTab = currentTab,
-                    items = navItems,
-                    settingsSelected = settingsOpen,
-                    onSelectTab = { selectTab(it) },
-                    onOpenSettings = { settingsOpen = true },
-                )
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    when {
-                        settingsOpen -> Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-                            SettingsScreen(
-                                state = state,
-                                repository = repository,
-                                onToggleBackgroundService = onToggleBackgroundService,
-                                onUnenroll = onUnenroll,
-                                wide = true,
-                                selectedSection = settingsSection,
-                                onSelectSection = { settingsSection = it },
-                            )
-                        }
-                        t3Visible -> if (t3SplitTerminal) {
-                            // T3 占左半屏（到折痕），右半屏并排一个终端
-                            Row(modifier = Modifier.fillMaxSize()) {
-                                Spacer(modifier = Modifier.width((halfWidth - RAIL_WIDTH).coerceAtLeast(240.dp)))
-                                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .background(c.chromeBg)
-                                        .navigationBarsPadding(),
-                                ) {
-                                    val devId = activeT3DeviceId
-                                    val split = splitTerminal?.takeIf { it.deviceId == devId }
-                                    if (devId == null) {
-                                        Spacer(modifier = Modifier.fillMaxSize())
-                                    } else if (split == null) {
-                                        SplitTerminalPicker(state = state, deviceId = devId, onPick = { splitTerminal = it })
-                                    } else {
-                                        androidx.compose.runtime.key(split.deviceId, split.pane) {
-                                            Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                                                TerminalLiveScreen(
-                                                    target = split,
-                                                    deviceDisplayName = deviceNameOf(split.deviceId),
-                                                    relayConnectionState = state.connectionState,
-                                                    repository = repository,
-                                                    onClose = { splitTerminal = null },
-                                                    embedded = true,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                Spacer(modifier = Modifier.width(halfWidth))
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(c.chromeBg)
+                        .navigationBarsPadding(),
+                ) {
+                    val devId = activeT3DeviceId
+                    val split = splitTerminal?.takeIf { it.deviceId == devId }
+                    if (devId == null) {
+                        Spacer(modifier = Modifier.fillMaxSize())
+                    } else if (split == null) {
+                        SplitTerminalPicker(state = state, deviceId = devId, onPick = { splitTerminal = it })
+                    } else {
+                        androidx.compose.runtime.key(split.deviceId, split.pane) {
+                            Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                                TerminalLiveScreen(
+                                    target = split,
+                                    deviceDisplayName = deviceNameOf(split.deviceId),
+                                    relayConnectionState = state.connectionState,
+                                    repository = repository,
+                                    onClose = { splitTerminal = null },
+                                    embedded = true,
+                                )
                             }
-                        } else {
-                            Spacer(modifier = Modifier.fillMaxSize())
-                        }
-                        else -> Box(modifier = Modifier.fillMaxSize().background(c.groupedBg).imePadding()) {
-                            tabContent()
                         }
                     }
                 }
@@ -574,8 +504,8 @@ private fun MainTabsShell(
             }
         }
 
-        // 手机：终端全屏页（隐藏标签栏）
-        if (!wide && activeTerminal != null && !settingsOpen) {
+        // 终端全屏页（隐藏标签栏）
+        if (activeTerminal != null && !settingsOpen) {
             val currentTerminal = activeTerminal!!
             val dev = state.relayState.devices.firstOrNull { it.id == currentTerminal.deviceId }
             androidx.compose.runtime.key(currentTerminal.deviceId, currentTerminal.pane) {
@@ -596,15 +526,14 @@ private fun MainTabsShell(
             }
         }
 
-        // 手机：设置全屏页
-        if (!wide && settingsOpen) {
+        // 设置全屏页
+        if (settingsOpen) {
             Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
                 SettingsScreen(
                     state = state,
                     repository = repository,
                     onToggleBackgroundService = onToggleBackgroundService,
                     onUnenroll = onUnenroll,
-                    wide = false,
                     onBack = { settingsOpen = false },
                 )
             }

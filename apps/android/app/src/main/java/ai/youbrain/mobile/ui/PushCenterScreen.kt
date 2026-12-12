@@ -12,16 +12,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -72,7 +68,6 @@ import ai.youbrain.mobile.ui.components.UPageHeader
 import ai.youbrain.mobile.ui.components.USectionLabel
 import ai.youbrain.mobile.ui.components.UStatusCaption
 import ai.youbrain.mobile.ui.components.UTag
-import ai.youbrain.mobile.ui.components.foldListWidth
 import ai.youbrain.mobile.ui.markdown.MarkdownContent
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.delay
@@ -82,22 +77,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 终端画面固定深色，和 tty7 一致。 */
-internal val TerminalPanelBg = Color(0xFF15151A)
-internal val TerminalPanelText = Color(0xFFDCDCE4)
-
 /**
  * 收件箱（首页）：「需要你」在前、「最近」在后，带筛选。
- * 宽屏（折叠屏展开）时是「列表 | 详情」两栏，选中项由外层保存，展开/合上不丢。
  */
 @Composable
 fun PushCenterScreen(
     state: AppUiState,
     repository: UBrainRepository,
-    wide: Boolean,
     todoReviewCount: Int,
-    selectedSeq: Long?,
-    onSelectSeq: (Long?) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTodos: () -> Unit,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
@@ -140,7 +127,6 @@ fun PushCenterScreen(
         }
         UPageHeader(
             title = "收件箱",
-            compact = wide,
             caption = {
                 Box(
                     modifier = Modifier
@@ -166,9 +152,7 @@ fun PushCenterScreen(
                             Icon(IosIcons.Refresh, contentDescription = "刷新", tint = c.text2, modifier = Modifier.size(18.dp))
                         }
                     }
-                    if (!wide) {
-                        UCircleIconButton(icon = IosIcons.Gear, contentDescription = "设置", onClick = onOpenSettings)
-                    }
+                    UCircleIconButton(icon = IosIcons.Gear, contentDescription = "设置", onClick = onOpenSettings)
                 }
             },
         )
@@ -179,148 +163,77 @@ fun PushCenterScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(start = if (wide) 16.dp else 20.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             InboxFilter.entries.forEach { f ->
                 val needBadge = allNeedCount + if (todoReviewCount > 0) 1 else 0
                 val label = if (f == InboxFilter.NEED && needBadge > 0) "${f.label} $needBadge" else f.label
-                UFilterChip(label = label, selected = f == filter, compact = wide, onClick = { filter = f })
+                UFilterChip(label = label, selected = f == filter, onClick = { filter = f })
             }
         }
     }
 
     val isEmpty = sections.need.isEmpty() && sections.recent.isEmpty() && !showTodoCard
 
-    if (!wide) {
-        Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-            header()
-            chips()
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (sections.need.isNotEmpty() || showTodoCard) {
-                    item(key = "need-label") {
-                        USectionLabel(
-                            text = "需要你 · ${sections.need.size + if (showTodoCard) 1 else 0}",
-                            color = c.warnText,
-                        )
-                    }
-                    items(sections.need, key = { "need-${it.seq}" }) { item ->
-                        NeedCard(
-                            item = item,
-                            state = state,
-                            repository = repository,
-                            now = now,
-                            onOpenDeviceT3 = onOpenDeviceT3,
-                            onOpenDeviceTerminal = onOpenDeviceTerminal,
-                        )
-                    }
-                    if (showTodoCard) {
-                        item(key = "todo-card") {
-                            TodoReviewInboxCard(count = todoReviewCount, onClick = onOpenTodos)
-                        }
-                    }
-                } else if (filter == InboxFilter.NEED) {
-                    item(key = "need-empty") {
-                        InboxEmptyCard(
-                            title = "没有需要你处理的事",
-                            subtitle = "终端待回复、T3 等你授权、跨设备派活卡住时会出现在这里。",
-                        )
-                    }
+    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+        header()
+        chips()
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (sections.need.isNotEmpty() || showTodoCard) {
+                item(key = "need-label") {
+                    USectionLabel(
+                        text = "需要你 · ${sections.need.size + if (showTodoCard) 1 else 0}",
+                        color = c.warnText,
+                    )
                 }
-                if (filter == InboxFilter.NEED) {
-                    // 「需要你」视图下仍把最近消息列在下面，首页不至于空着
-                    val recentAll = InboxLogic.buildSections(state.pushes, state.tty7Boards, now, InboxFilter.ALL).recent
-                    if (recentAll.isNotEmpty()) {
-                        item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
-                        item(key = "recent-group") {
-                            RecentGroup(recentAll.take(60), state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
-                        }
-                    }
-                } else if (sections.recent.isNotEmpty()) {
-                    item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
-                    item(key = "recent-group") {
-                        RecentGroup(sections.recent, state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
-                    }
-                }
-                if (isEmpty && filter != InboxFilter.NEED) {
-                    item(key = "empty") {
-                        InboxEmptyCard(
-                            title = "暂无消息",
-                            subtitle = "各台设备上的终端待回复、T3 完成/等待、跨设备派活进展和 U-Brain 提醒都会汇总到这里。",
-                        )
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    // ── 宽屏：列表 | 详情 ──
-    val listWidth = foldListWidth()
-    val flat = remember(sections, filter, state.pushes, now / 60_000L) {
-        val recent = if (filter == InboxFilter.NEED) {
-            InboxLogic.buildSections(state.pushes, state.tty7Boards, now, InboxFilter.ALL).recent
-        } else {
-            sections.recent
-        }
-        sections.need to recent
-    }
-    val selected = remember(selectedSeq, state.pushes) { state.pushes.firstOrNull { it.seq == selectedSeq } }
-    LaunchedEffect(selected, flat) {
-        if (selected == null) {
-            val first = flat.first.firstOrNull() ?: flat.second.firstOrNull()
-            if (first != null) onSelectSeq(first.seq)
-        }
-    }
-    Row(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.width(listWidth).fillMaxHeight().background(c.groupedBg)) {
-            header()
-            chips()
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (flat.first.isNotEmpty()) {
-                    item(key = "need-label") { USectionLabel(text = "需要你", color = c.warnText) }
-                    items(flat.first, key = { "n-${it.seq}" }) { item ->
-                        InboxListCard(item, state, now, highlight = item.seq == selectedSeq, onClick = { onSelectSeq(item.seq) })
-                    }
-                }
-                if (showTodoCard) {
-                    item(key = "todo-card") { TodoReviewInboxCard(count = todoReviewCount, onClick = onOpenTodos) }
-                }
-                if (flat.second.isNotEmpty()) {
-                    item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
-                    items(flat.second.take(120), key = { "r-${it.seq}" }) { item ->
-                        InboxListCard(item, state, now, highlight = item.seq == selectedSeq, onClick = { onSelectSeq(item.seq) })
-                    }
-                }
-                if (flat.first.isEmpty() && flat.second.isEmpty() && !showTodoCard) {
-                    item(key = "empty") { InboxEmptyCard(title = "暂无消息", subtitle = "新的推送会出现在这里。") }
-                }
-            }
-        }
-        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
-        Box(modifier = Modifier.weight(1f).fillMaxHeight().background(c.cardBg)) {
-            if (selected == null) {
-                Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("在左侧选一条消息", fontSize = 15.sp, color = c.secondaryLabel)
-                }
-            } else {
-                androidx.compose.runtime.key(selected.seq) {
-                    InboxDetailPane(
-                        item = selected,
+                items(sections.need, key = { "need-${it.seq}" }) { item ->
+                    NeedCard(
+                        item = item,
                         state = state,
                         repository = repository,
                         now = now,
-                        isNeed = flat.first.any { it.seq == selected.seq },
                         onOpenDeviceT3 = onOpenDeviceT3,
                         onOpenDeviceTerminal = onOpenDeviceTerminal,
+                    )
+                }
+                if (showTodoCard) {
+                    item(key = "todo-card") {
+                        TodoReviewInboxCard(count = todoReviewCount, onClick = onOpenTodos)
+                    }
+                }
+            } else if (filter == InboxFilter.NEED) {
+                item(key = "need-empty") {
+                    InboxEmptyCard(
+                        title = "没有需要你处理的事",
+                        subtitle = "终端待回复、T3 等你授权、跨设备派活卡住时会出现在这里。",
+                    )
+                }
+            }
+            if (filter == InboxFilter.NEED) {
+                // 「需要你」视图下仍把最近消息列在下面，首页不至于空着
+                val recentAll = InboxLogic.buildSections(state.pushes, state.tty7Boards, now, InboxFilter.ALL).recent
+                if (recentAll.isNotEmpty()) {
+                    item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
+                    item(key = "recent-group") {
+                        RecentGroup(recentAll.take(60), state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
+                    }
+                }
+            } else if (sections.recent.isNotEmpty()) {
+                item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
+                item(key = "recent-group") {
+                    RecentGroup(sections.recent, state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
+                }
+            }
+            if (isEmpty && filter != InboxFilter.NEED) {
+                item(key = "empty") {
+                    InboxEmptyCard(
+                        title = "暂无消息",
+                        subtitle = "各台设备上的终端待回复、T3 完成/等待、跨设备派活进展和 U-Brain 提醒都会汇总到这里。",
                     )
                 }
             }
@@ -388,7 +301,6 @@ private fun NeedCard(
                 repository = repository,
                 canFetchSnapshot = device?.online == true && device.dispatch?.viewT3 == true,
                 deviceName = deviceName,
-                dark = false,
             )
             if (device?.dispatch?.viewT3 == true) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -459,9 +371,6 @@ private fun TerminalReplyBlock(
     repository: UBrainRepository,
     canFetchSnapshot: Boolean,
     deviceName: String,
-    dark: Boolean,
-    snapshotMaxHeight: Dp = 220.dp,
-    fillSnapshot: Boolean = false,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -506,9 +415,9 @@ private fun TerminalReplyBlock(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (fillSnapshot) Modifier else Modifier.heightIn(max = snapshotMaxHeight))
+                    .heightIn(max = 220.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (dark) TerminalPanelBg else c.groupedBg)
+                    .background(c.groupedBg)
                     .verticalScroll(rememberScrollState(Int.MAX_VALUE))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
@@ -518,7 +427,7 @@ private fun TerminalReplyBlock(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.5.sp,
                         lineHeight = 19.sp,
-                        color = if (dark) TerminalPanelText else c.label,
+                        color = c.label,
                     )
                 }
             }
@@ -853,172 +762,6 @@ private fun PushBody(item: MobilePushItem, markdownMaxWidth: Dp) {
             }
         } else {
             MarkdownContent(markdown = item.body, maxContentWidth = markdownMaxWidth, modifier = Modifier.fillMaxWidth())
-        }
-    }
-}
-
-/** 宽屏列表里的一张卡。 */
-@Composable
-private fun InboxListCard(
-    item: MobilePushItem,
-    state: AppUiState,
-    now: Long,
-    highlight: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = IosTheme.colors
-    val preview = remember(item.body, item.kind) { summarizePushBody(item.body, item.kind).previewText }
-    UCard(highlight = highlight, onClick = onClick, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(kindDot(item)))
-            Text(
-                text = "${InboxLogic.kindLabel(item.kind)} · ${state.displayName(item.deviceId, item.deviceName)}",
-                fontSize = 12.sp,
-                color = c.secondaryLabel,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(InboxLogic.relativeTime(item.ts, now, formatClock(item.ts)), fontSize = 12.sp, color = c.secondaryLabel)
-        }
-        Text(
-            text = InboxLogic.cleanTitle(item),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = c.label,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        if (preview.isNotBlank()) {
-            Text(
-                text = preview.lineSequence().firstOrNull().orEmpty(),
-                fontSize = 13.sp,
-                color = c.text2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-    }
-}
-
-/** 宽屏右侧详情。终端消息展示末尾快照 + 选项按钮 + 回复；其余展示正文和操作。 */
-@Composable
-private fun InboxDetailPane(
-    item: MobilePushItem,
-    state: AppUiState,
-    repository: UBrainRepository,
-    now: Long,
-    isNeed: Boolean,
-    onOpenDeviceT3: (String, String?) -> Unit,
-    onOpenDeviceTerminal: (String, Int?, String) -> Unit,
-) {
-    val c = IosTheme.colors
-    val deviceName = state.displayName(item.deviceId, item.deviceName)
-    val device = state.relayState.devices.firstOrNull { it.id == item.deviceId }
-    val canViewT3 = device?.dispatch?.viewT3 == true
-    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${InboxLogic.kindLabel(item.kind)} · $deviceName · ${InboxLogic.relativeTime(item.ts, now, formatClock(item.ts))}",
-                    fontSize = 12.5.sp,
-                    color = c.secondaryLabel,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = InboxLogic.cleanTitle(item),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.label,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            if (isNeed) {
-                UTag(text = InboxLogic.needTagLabel(item.kind), bg = c.warnSoft, fg = c.warnText)
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(c.border))
-        if (item.kind == "tty7") {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                TerminalReplyBlock(
-                    item = item,
-                    repository = repository,
-                    canFetchSnapshot = device?.online == true && canViewT3,
-                    deviceName = deviceName,
-                    dark = true,
-                    snapshotMaxHeight = 420.dp,
-                )
-                if (canViewT3) {
-                    Text(
-                        text = "打开完整终端 →",
-                        fontSize = 13.5.sp,
-                        color = c.accentText,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { openTerminalFor(item, onOpenDeviceTerminal) }
-                            .padding(vertical = 8.dp),
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (item.body.isBlank()) {
-                    Text("没有正文", fontSize = 14.sp, color = c.secondaryLabel)
-                } else {
-                    PushBody(item = item, markdownMaxWidth = 560.dp)
-                }
-                if (!item.replyToken.isNullOrBlank()) {
-                    ReplyInputRow(item = item, repository = repository, deviceName = deviceName)
-                }
-            }
-            if (canViewT3) {
-                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(c.border))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.accent)
-                        .clickable { onOpenDeviceT3(item.deviceId, item.link) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (isNeed) "打开 T3 处理" else "打开 T3",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                    )
-                }
-            }
         }
     }
 }

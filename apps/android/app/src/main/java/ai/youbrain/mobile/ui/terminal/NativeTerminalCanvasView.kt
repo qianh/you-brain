@@ -34,6 +34,7 @@ import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalRow
 import com.termux.terminal.TextStyle
 import com.termux.terminal.WcWidth
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -194,6 +195,20 @@ class NativeTerminalCanvasView(
     private var cachedEarlierWrapped: List<String> = emptyList()
 
     private val scroller = OverScroller(context)
+
+    private val contentChangePosted = AtomicBoolean(false)
+    private val pendingResetToBottom = AtomicBoolean(false)
+    private val contentChangeRunnable = Runnable {
+        contentChangePosted.set(false)
+        if (pendingResetToBottom.getAndSet(false)) {
+            scrollRowOffset = 0
+            verticalRemainderPx = 0f
+        } else if (scrollRowOffset > 0) {
+            scrollRowOffset = min(scrollRowOffset, currentMaxTranscriptRows())
+        }
+        reportScrollUpState()
+        invalidate()
+    }
 
     private val flingRunnable = object : Runnable {
         override fun run() {
@@ -447,18 +462,13 @@ class NativeTerminalCanvasView(
         invalidate()
     }
 
+    /**
+     * 任意线程可调。程序每隐藏 / 显示一次光标都会触发，大段输出里有成千上万次，
+     * 必须合并成每帧一次，否则排队的任务会把主线程堵死（ANR）。
+     */
     fun notifyContentChanged(resetToBottom: Boolean) {
-        postOnAnimation {
-            if (resetToBottom) {
-                scrollRowOffset = 0
-                verticalRemainderPx = 0f
-            } else {
-                val maxRows = currentMaxTranscriptRows()
-                if (scrollRowOffset > maxRows) scrollRowOffset = maxRows
-            }
-            reportScrollUpState()
-            invalidate()
-        }
+        if (resetToBottom) pendingResetToBottom.set(true)
+        if (contentChangePosted.compareAndSet(false, true)) postOnAnimation(contentChangeRunnable)
     }
 
     private fun updateMetrics() {

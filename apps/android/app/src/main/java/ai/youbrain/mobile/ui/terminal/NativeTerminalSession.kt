@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.locks.LockSupport
 
 data class TerminalGridSize(
     val cols: Int,
@@ -313,6 +314,9 @@ class NativeTerminalSession(
         const val MOBILE_MAX_REPLAY_BYTES = 24 * 1024
         private const val TRANSCRIPT_ROWS = 2_000
         private const val EARLIER_SCREEN_LINES = 400
+        /** 一次持锁最多解析这么多字节：主线程绘制也要这把锁，一口气解析几 MB 会卡死界面。 */
+        private const val PARSE_SLICE_BYTES = 16 * 1024
+        private const val PARSE_SLICE_GAP_NANOS = 200_000L
         // 未收到 replayEnd 的老 daemon 回退静默阈值（兼顾 5G 弱网，避免回放未完就提前揭幕滚屏）
         private const val REPLAY_QUIET_MS = 900L
         // 收到 replayEnd / lease 后短暂吸收 SIGWINCH 引发的首波窄屏重绘，避免亮屏后现场滚一遍
@@ -891,13 +895,27 @@ class NativeTerminalSession(
                 // 尚未收到 replayEnd 时用较宽松阈值，避免弱网把历史拦腰截断提前揭幕。
                 quietDelayMs = if (liveStarted || replayEnded) REPLAY_SETTLE_QUIET_MS else REPLAY_QUIET_MS
             } else {
-                appendSanitizedLocked(bytes)
                 notifyUi = true
             }
         }
+        if (notifyUi) appendInSlices(gen, bytes)
         if (emitProgress) emitState()
         if (quietDelayMs > 0L) armQuietReveal(gen, quietDelayMs)
         if (notifyUi) onScreenDirty(false)
+    }
+
+    /** 分片解析，片与片之间让出锁。 */
+    private fun appendInSlices(gen: Long, bytes: ByteArray) {
+        var start = 0
+        while (start < bytes.size) {
+            val end = minOf(bytes.size, start + PARSE_SLICE_BYTES)
+            synchronized(lock) {
+                if (closed || gen != connectionGen) return
+                appendSanitizedLocked(if (start == 0 && end == bytes.size) bytes else bytes.copyOfRange(start, end))
+            }
+            start = end
+            if (start < bytes.size) LockSupport.parkNanos(PARSE_SLICE_GAP_NANOS)
+        }
     }
 
     private fun handleControlMessage(gen: Long, rawText: String) {

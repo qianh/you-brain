@@ -96,8 +96,6 @@ fun TerminalDeckScreen(
     useExternalFilter: Boolean = false,
     /** useExternalFilter 时生效；null 表示全部设备。 */
     externalFilterDeviceId: String? = null,
-    /** 折叠屏展开时右侧正在看的会话，用于高亮。 */
-    highlightTarget: ActiveTerminalTarget? = null,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -545,7 +543,6 @@ fun TerminalDeckScreen(
                             session = item.session,
                             deviceDisplayName = item.deviceDisplayName,
                             showDeviceBadge = true,
-                            highlight = highlightTarget?.deviceId == item.device.id && highlightTarget.pane == item.session.pane,
                             onClick = {
                                 onOpenTerminal(
                                     ActiveTerminalTarget(
@@ -687,7 +684,6 @@ fun TerminalDeckScreen(
                                         session = session,
                                         deviceDisplayName = devName,
                                         showDeviceBadge = false,
-                                        highlight = highlightTarget?.deviceId == dev.id && highlightTarget.pane == session.pane,
                                         onClick = {
                                             onOpenTerminal(
                                                 ActiveTerminalTarget(
@@ -847,7 +843,6 @@ private fun TerminalSessionCard(
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    highlight: Boolean = false,
 ) {
     val c = IosTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
@@ -869,10 +864,8 @@ private fun TerminalSessionCard(
             .clip(RoundedCornerShape(14.dp))
             .background(c.cardBg)
             .border(
-                width = if (highlight) 2.dp else if (!session.hibernated && session.status == "waiting") 1.dp else 1.dp,
-                color = if (highlight) {
-                    c.accent
-                } else if (!session.hibernated && session.status == "waiting") {
+                width = 1.dp,
+                color = if (!session.hibernated && session.status == "waiting") {
                     c.warnBorder
                 } else {
                     c.border

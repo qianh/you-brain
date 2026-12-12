@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,8 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,22 +49,14 @@ import ai.youbrain.mobile.ui.components.IosInsetGroup
 import ai.youbrain.mobile.ui.components.IosModalSheet
 import ai.youbrain.mobile.ui.components.IosRow
 import ai.youbrain.mobile.ui.components.IosSwitch
-import ai.youbrain.mobile.ui.components.UPageHeader
-import ai.youbrain.mobile.ui.components.foldListWidth
 import ai.youbrain.mobile.ui.theme.IosTheme
 import ai.youbrain.mobile.ui.theme.ThemeMode
 import ai.youbrain.mobile.ui.theme.resolveThemeColors
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 
-/** 设置分区：手机上纵向堆叠，折叠屏展开时左侧分区列表、右侧内容。 */
-enum class SettingsSection(val label: String, val caption: String) {
-    CONNECTION("连接与设备", "本机身份、中转服务器、同中转设备"),
-    NOTIFY("通知与后台", "后台常驻收推送"),
-    APPEARANCE("外观", "跟随系统 / 浅色 / 深色 / 多巴胺"),
-    SECURITY("安全", "T3 隧道公钥固定"),
-    ACCOUNT("退出入网", "断开中转并清除本机凭据"),
-}
+/** 设置分区，纵向依次排列。 */
+enum class SettingsSection { CONNECTION, NOTIFY, APPEARANCE, SECURITY, ACCOUNT }
 
 @Composable
 fun SettingsScreen(
@@ -75,10 +64,7 @@ fun SettingsScreen(
     repository: UBrainRepository,
     onToggleBackgroundService: (Boolean) -> Unit,
     onUnenroll: () -> Unit,
-    wide: Boolean = false,
     onBack: (() -> Unit)? = null,
-    selectedSection: SettingsSection = SettingsSection.CONNECTION,
-    onSelectSection: (SettingsSection) -> Unit = {},
 ) {
     val c = IosTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -401,69 +387,18 @@ fun SettingsScreen(
         }
     }
 
-    if (!wide) {
-        Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-            SettingsTopBar(onBack = onBack)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                SettingsSection.entries.forEach { section -> sectionContent(section) }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-        }
-    } else {
-        Row(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-            Column(modifier = Modifier.width(foldListWidth()).fillMaxHeight()) {
-                UPageHeader(title = "设置", compact = true)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SettingsSection.entries.forEach { section ->
-                        val selected = section == selectedSection
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-                                .clickable { onSelectSection(section) }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                        ) {
-                            Text(
-                                text = section.label,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (section == SettingsSection.ACCOUNT) c.red else if (selected) c.accentText else c.label,
-                            )
-                            Text(section.caption, fontSize = 12.5.sp, color = c.secondaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .statusBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Text(selectedSection.label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = c.label)
-                Box(modifier = Modifier.widthIn(max = 640.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) { sectionContent(selectedSection) }
-                }
-            }
+    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+        SettingsTopBar(onBack = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            SettingsSection.entries.forEach { section -> sectionContent(section) }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -131,9 +130,8 @@ private val TermSecondaryText = Color(0xFF9CA3AF)
 private val TermOverlayAccent = Color(0xFF8B84F5)
 
 /**
- * 终端全屏页（手机）或会话详情（折叠屏展开）。
- * - embedded：嵌在折叠屏右半屏，不处理系统返回键；
- * - fullWidth / onToggleFullWidth：展开时「全宽」切换；
+ * 终端全屏页，左上角或系统返回键回到列表。
+ * - embedded：T3「并排终端」时嵌在右半屏，不处理系统返回键；
  * - onOpenDeviceT3：更多菜单里「打开这台设备的 T3」。
  */
 @Composable
@@ -144,11 +142,7 @@ fun TerminalLiveScreen(
     repository: UBrainRepository,
     onClose: () -> Unit,
     embedded: Boolean = false,
-    showBack: Boolean = true,
-    fullWidth: Boolean = false,
-    onToggleFullWidth: (() -> Unit)? = null,
     onOpenDeviceT3: (() -> Unit)? = null,
-    subtitlePrefix: String? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -284,12 +278,11 @@ fun TerminalLiveScreen(
         val session = sessionRef ?: return@LaunchedEffect
         if (!snapshot.revealed) return@LaunchedEffect
         while (isActive) {
-            // 屏幕缓冲在主线程更新，这里也在主线程读，避免并发读写
-            choicePrompt = if (System.currentTimeMillis() < suppressChoiceUntil[0]) {
-                null
-            } else {
+            // 读屏幕要等解析线程放锁，不能在主线程等
+            val detected = withContext(Dispatchers.Default) {
                 TerminalChoiceLogic.detect(runCatching { session.copyVisibleScreen() }.getOrDefault(""))
             }
+            choicePrompt = detected.takeIf { System.currentTimeMillis() >= suppressChoiceUntil[0] }
             delay(700L)
         }
     }
@@ -500,18 +493,14 @@ fun TerminalLiveScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (showBack) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onClose),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(IosIcons.ChevronLeft, contentDescription = "返回", tint = c.label, modifier = Modifier.size(22.dp))
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(IosIcons.ChevronLeft, contentDescription = "返回", tint = c.label, modifier = Modifier.size(22.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -525,29 +514,11 @@ fun TerminalLiveScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
                         Text(
-                            text = listOfNotNull(subtitlePrefix, deviceDisplayName, "%${target.pane}", statusLabel).joinToString(" · "),
+                            text = listOf(deviceDisplayName, "%${target.pane}", statusLabel).joinToString(" · "),
                             fontSize = 11.5.sp,
                             color = c.secondaryLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (onToggleFullWidth != null) {
-                    Box(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (fullWidth) c.accentSoft else c.s2)
-                            .clickable(onClick = onToggleFullWidth)
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (fullWidth) "还原" else "全宽",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (fullWidth) c.accentText else c.label,
                         )
                     }
                 }
