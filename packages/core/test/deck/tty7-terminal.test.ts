@@ -293,6 +293,33 @@ describe("tty7 real terminal transport", () => {
     }, ["size-lease"], [at(120), text("a"), at(200), text("b"), at(80), text("c")]);
   });
 
+  it("waits for a late, slowly arriving multi-MB history instead of sending it uncompacted", async () => {
+    await fixture(async (h) => {
+      const order: string[] = [];
+      let bytes = 0;
+      const connection = openTty7Terminal({ pane: 9, size: SIZE, socketPath: h.path, reflow: true, maxReplayBytes: 24 * 1024,
+        // tty7 窗口开着：不去占尺寸，免得夹具先回一帧尺寸。
+        deskHolds: async () => true,
+        events: events({ output(chunk) { bytes += chunk.length; order.push("output"); }, replayEnd() { order.push("replayEnd"); } }),
+      });
+      try {
+        await until(() => h.openings.includes(54));
+        // 真实 tty7 的 8 MB 历史：隔几十毫秒才到第一批，一帧又分很多次到。
+        await Bun.sleep(40);
+        const frame = terminalFrame(2, Buffer.from("历史输出一行\r\n".repeat(60_000)));
+        const half = Math.floor(frame.length / 2);
+        h.push(Buffer.concat([json(9, SIZE), frame.subarray(0, half)]));
+        await Bun.sleep(40);
+        h.push(frame.subarray(half));
+        await until(() => order.includes("replayEnd"));
+        expect(order).toEqual(["output", "replayEnd"]);
+        expect(bytes).toBeLessThan(25 * 1024);
+      } finally {
+        connection.close();
+      }
+    }, ["size-lease"], []);
+  });
+
   it("compacts multi-MB alternate-screen TUI replays while keeping DEC modes and final screen", () => {
     const staleRedraws = "\x1b[2J\x1b[H旧画面重绘内容\n".repeat(90_000);
     const raw = Buffer.from(

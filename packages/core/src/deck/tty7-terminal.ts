@@ -76,6 +76,8 @@ const MAX_REPLAY_BYTES = 512 * 1024;
 const ALT_NORMAL_CONTEXT_BYTES = 64 * 1024;
 /** 本地 socket 连续回放帧（kind=2）的聚合静默窗口；收到 lease(63) 或 live(3) 时立即刷出。 */
 const REPLAY_COALESCE_MS = 12;
+/** 等第一批回放的上限：历史有好几 MB 时 tty7 要几十毫秒才开始发，按静默窗口算会在数据到之前就当成放完了。 */
+const REPLAY_FIRST_MS = 1_000;
 
 const TRACKED_DEC_MODES = [1000, 1002, 1003, 1004, 1005, 1006, 1015, 2004, 25] as const;
 
@@ -253,6 +255,11 @@ function jsonFrame(kind: number, value: unknown): Buffer {
 export class TerminalFrames {
   #buffer: Buffer = Buffer.alloc(0);
 
+  /** 有一帧只收到一半。 */
+  get partial(): boolean {
+    return this.#buffer.length > 0;
+  }
+
   push(bytes: Uint8Array, receive: (kind: number, payload: Buffer) => void): void {
     this.#buffer = this.#buffer.length === 0 ? Buffer.from(bytes) : Buffer.concat([this.#buffer, bytes]);
     while (this.#buffer.length >= 5) {
@@ -353,9 +360,11 @@ export function openTty7Terminal(options: {
     events.replayEnd?.();
   };
 
-  const armReplayFlush = (): void => {
+  const armReplayFlush = (delay = REPLAY_COALESCE_MS): void => {
     clearTimeout(replayTimer);
-    replayTimer = setTimeout(flushReplay, REPLAY_COALESCE_MS);
+    if (replayDone) return;
+    // 大帧分很多次到，收到一半时不能当成静默。
+    replayTimer = setTimeout(() => { if (frames.partial) armReplayFlush(); else flushReplay(); }, delay);
   };
 
   const close = (): void => {
@@ -454,7 +463,7 @@ export function openTty7Terminal(options: {
     } else takeSize();
     events.ready();
     if (options.reflow) events.focusable?.();
-    armReplayFlush();
+    armReplayFlush(REPLAY_FIRST_MS);
     flush();
   });
   observer.on("data", (bytes: Buffer) => {
@@ -463,7 +472,8 @@ export function openTty7Terminal(options: {
         if (closed) return;
         if (kind === 2) {
           if (replayDone) {
-            events.output(payload);
+            // 后台繁忙时回放可能晚到，同样要裁剪，不能把几 MB 历史原样发出去。
+            events.output(live ? payload : compactTerminalReplay(payload, options.maxReplayBytes));
           } else {
             replayChunks.push(Buffer.from(payload));
             if (pendingReplaySize !== null && pendingReplaySize.cols > (widestReplaySize?.cols ?? 0)) widestReplaySize = pendingReplaySize;
