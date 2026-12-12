@@ -15,27 +15,17 @@ use super::view::Settings;
 use crate::assets;
 use crate::deck::ui::{Variant, button, color, field, toggle};
 use crate::palette::tile_colors;
-use crate::theme::{self, Palette, Resolved};
+use crate::theme::Palette;
 use crate::todos::widgets::disabled;
 
-fn resolved(p: Palette) -> Resolved {
-    if !p.raised {
-        Resolved::Dark
-    } else if p == theme::palette(Resolved::Dopamine) {
-        Resolved::Dopamine
-    } else {
-        Resolved::Light
-    }
-}
-
-/// `SourceTile`：32 见方，底 12%（深色 14%）、描边 22% 的来源主色，里面是 16 的线稿；不认识的来源显示首字母。
+/// `SourceTile`：32 见方，底 12%（深色系 14%）、描边 22% 的来源主色，里面是 16 的线稿；不认识的来源显示首字母。
 pub(crate) fn source_tile(source: &str, p: Palette) -> Div {
     source_tile_sized(source, p, 32.0, 8.0, 16.0)
 }
 
 /// 同一个来源图标块，尺寸可调（今日页的来源标签用小号：20 见方、6 圆角、12 的线稿）。
 pub(crate) fn source_tile_sized(source: &str, p: Palette, size: f32, radius: f32, glyph: f32) -> Div {
-    let theme = resolved(p);
+    let theme = p.theme;
     let (tile, ink) = tile_colors(source, theme, p);
     let with_alpha = |value: u32, alpha: f32| (value & 0xffffff00) | ((alpha * 255.0).round() as u32).min(255);
     let block = div()
@@ -47,7 +37,7 @@ pub(crate) fn source_tile_sized(source: &str, p: Palette, size: f32, radius: f32
         .rounded(px(radius))
         .border_1()
         .border_color(color(with_alpha(tile, 0.22)))
-        .bg(color(with_alpha(tile, if theme == Resolved::Dark { 0.14 } else { 0.12 })))
+        .bg(color(with_alpha(tile, if theme.is_dark() { 0.14 } else { 0.12 })))
         .text_color(color(ink));
     match assets::source(source) {
         Some(path) => block.child(svg().path(path).size(px(glyph)).text_color(color(ink))),

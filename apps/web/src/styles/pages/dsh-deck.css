@@ -91,14 +91,16 @@
   border: 1px solid var(--border);
   border-radius: var(--r-ctl);
   background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--border-highlight);
   color: var(--text-2);
   font: inherit;
   font-size: var(--fs-base);
   cursor: pointer;
-  transition: background var(--ease-color), color var(--ease-color), border-color var(--ease-color);
+  transition: background var(--ease-color), color var(--ease-color), border-color var(--ease-color), box-shadow var(--ease-color);
 }
 .deck-t3-tab:hover {
   background: var(--hover);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .deck-t3-tab.is-active {
@@ -790,6 +792,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 10px);
   background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-card);
   font-size: var(--fs-sm, 13px);
 }
 

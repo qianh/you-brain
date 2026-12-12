@@ -10,6 +10,62 @@ pub enum ThemeChoice {
     Light,
     Dark,
     Dopamine,
+    Aurora,
+    Obsidian,
+    Celadon,
+    Sandstone,
+}
+
+impl ThemeChoice {
+    pub const ALL: [Self; 8] = [
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Dopamine,
+        Self::Aurora,
+        Self::Obsidian,
+        Self::Celadon,
+        Self::Sandstone,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Dopamine => "dopamine",
+            Self::Aurora => "aurora",
+            Self::Obsidian => "obsidian",
+            Self::Celadon => "celadon",
+            Self::Sandstone => "sandstone",
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::System => "themeSystem",
+            Self::Light => "themeLight",
+            Self::Dark => "themeDark",
+            Self::Dopamine => "themeDopamine",
+            Self::Aurora => "themeAurora",
+            Self::Obsidian => "themeObsidian",
+            Self::Celadon => "themeCeladon",
+            Self::Sandstone => "themeSandstone",
+        }
+    }
+
+    pub const fn sub_key(self) -> &'static str {
+        match self {
+            Self::System => "themeSubSystem",
+            Self::Light => "themeSubLight",
+            Self::Dark => "themeSubDark",
+            Self::Dopamine => "themeSubDopamine",
+            Self::Aurora => "themeSubAurora",
+            Self::Obsidian => "themeSubObsidian",
+            Self::Celadon => "themeSubCeladon",
+            Self::Sandstone => "themeSubSandstone",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +73,48 @@ pub enum Resolved {
     Light,
     Dark,
     Dopamine,
+    Aurora,
+    Obsidian,
+    Celadon,
+    Sandstone,
+}
+
+impl Resolved {
+    #[cfg(test)]
+    pub const ALL: [Self; 7] = [
+        Self::Light,
+        Self::Dark,
+        Self::Dopamine,
+        Self::Aurora,
+        Self::Obsidian,
+        Self::Celadon,
+        Self::Sandstone,
+    ];
+
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark | Self::Aurora | Self::Obsidian)
+    }
+
+    /// 和网页 `ResolvedTheme`、T3 / DSH 注入脚本认的主题名一致。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Dopamine => "dopamine",
+            Self::Aurora => "aurora",
+            Self::Obsidian => "obsidian",
+            Self::Celadon => "celadon",
+            Self::Sandstone => "sandstone",
+        }
+    }
+}
+
+impl ThemeChoice {
+    /// 下一个主题（⌘⇧T 轮换）：跟随系统 → 浅色 → … → 砂岩 → 回到跟随系统。
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|choice| *choice == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
 }
 
 /// 没设过或认不出的值按「跟随系统」，和网页的 `parseThemeChoice` 一致。
@@ -25,6 +123,10 @@ pub fn parse_choice(value: Option<&str>) -> ThemeChoice {
         Some("light") => ThemeChoice::Light,
         Some("dark") => ThemeChoice::Dark,
         Some("dopamine") => ThemeChoice::Dopamine,
+        Some("aurora") => ThemeChoice::Aurora,
+        Some("obsidian") => ThemeChoice::Obsidian,
+        Some("celadon") => ThemeChoice::Celadon,
+        Some("sandstone") => ThemeChoice::Sandstone,
         _ => ThemeChoice::System,
     }
 }
@@ -34,6 +136,10 @@ pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
         ThemeChoice::Light => Resolved::Light,
         ThemeChoice::Dark => Resolved::Dark,
         ThemeChoice::Dopamine => Resolved::Dopamine,
+        ThemeChoice::Aurora => Resolved::Aurora,
+        ThemeChoice::Obsidian => Resolved::Obsidian,
+        ThemeChoice::Celadon => Resolved::Celadon,
+        ThemeChoice::Sandstone => Resolved::Sandstone,
         ThemeChoice::System if system_dark => Resolved::Dark,
         ThemeChoice::System => Resolved::Light,
     }
@@ -42,6 +148,7 @@ pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
 /// 颜色都是 0xRRGGBBAA，名字对应 `tokens.css` 里的变量。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
+    pub theme: Resolved,
     /// 窗口外框（左侧导航栏、标题栏）的底色，比内容卡片深一档，把层次分开。
     pub chrome: u32,
     pub bg: u32,
@@ -68,7 +175,7 @@ pub struct Palette {
     pub warn_soft: u32,
     /// 开关打开时的底色（`--accent-solid`）。
     pub accent_solid: u32,
-    /// 分段控件选中项的底：浅色和多巴胺是白底加描边和浅阴影，深色是 `surface-3`（`segmented.css`）。
+    /// 分段控件选中项的底：浅色系是白底加描边和浅阴影，深色系是 `surface-3`（`segmented.css`）。
     pub raised: bool,
     /// 弹框背后的遮罩（`--scrim`）。
     pub scrim: u32,
@@ -79,6 +186,7 @@ pub struct Palette {
 pub fn palette(theme: Resolved) -> Palette {
     match theme {
         Resolved::Light => Palette {
+            theme,
             chrome: 0xe9e9edff,
             bg: 0xf4f4f6ff,
             surface: 0xffffffff,
@@ -106,9 +214,10 @@ pub fn palette(theme: Resolved) -> Palette {
             accent_solid: 0x5046e5ff,
             raised: true,
             scrim: 0x14141c61,
-            shadow_pop: 0x0000001f,
+            shadow_pop: 0x0f0f1c24,
         },
         Resolved::Dopamine => Palette {
+            theme,
             chrome: 0xf6e1d3ff,
             bg: 0xfcefe4ff,
             surface: 0xfff9f4ff,
@@ -135,9 +244,70 @@ pub fn palette(theme: Resolved) -> Palette {
             accent_solid: 0xcc2f69ff,
             raised: true,
             scrim: 0x2b1a3361,
-            shadow_pop: 0x6e285024,
+            shadow_pop: 0x6e285026,
+        },
+        Resolved::Celadon => Palette {
+            theme,
+            chrome: 0xdce8e3ff,
+            bg: 0xecf3f0ff,
+            surface: 0xf9fcfbff,
+            surface_2: 0xe2ece7ff,
+            surface_3: 0xd3e2dbff,
+            hover: 0x0f766e0e,
+            pressed: 0x0f766e1b,
+            border: 0x1440361c,
+            border_strong: 0x14403636,
+            text: 0x152621ff,
+            text_2: 0x465e57ff,
+            text_3: 0x6c857dff,
+            accent: 0x0f766eff,
+            accent_soft: 0x0f766e1c,
+            success: 0x15803dff,
+            warn: 0xc2780eff,
+            danger: 0xc93b3bff,
+            danger_text: 0xa62929ff,
+            danger_soft: 0xc93b3b1c,
+            success_text: 0x166534ff,
+            success_soft: 0x15803d1f,
+            warn_text: 0x925706ff,
+            warn_soft: 0xc2780e21,
+            accent_solid: 0x0f766eff,
+            raised: true,
+            scrim: 0x12241f61,
+            shadow_pop: 0x12342c24,
+        },
+        Resolved::Sandstone => Palette {
+            theme,
+            chrome: 0xe7ddd0ff,
+            bg: 0xf4ede3ff,
+            surface: 0xfcf9f4ff,
+            surface_2: 0xece2d5ff,
+            surface_3: 0xe0d3c2ff,
+            hover: 0xb846240e,
+            pressed: 0xb846241b,
+            border: 0x5436201c,
+            border_strong: 0x54362038,
+            text: 0x241c16ff,
+            text_2: 0x5c4e43ff,
+            text_3: 0x87776aff,
+            accent: 0xb84624ff,
+            accent_soft: 0xb846241c,
+            success: 0x237d4bff,
+            warn: 0xc4710cff,
+            danger: 0xc4342dff,
+            danger_text: 0x9e251fff,
+            danger_soft: 0xc4342d1c,
+            success_text: 0x1b663cff,
+            success_soft: 0x237d4b1f,
+            warn_text: 0x965405ff,
+            warn_soft: 0xc4710c21,
+            accent_solid: 0xb84624ff,
+            raised: true,
+            scrim: 0x241c1661,
+            shadow_pop: 0x422a1626,
         },
         Resolved::Dark => Palette {
+            theme,
             chrome: 0x0f0f12ff,
             bg: 0x16161aff,
             surface: 0x1e1e23ff,
@@ -164,7 +334,67 @@ pub fn palette(theme: Resolved) -> Palette {
             accent_solid: 0x5b52eeff,
             raised: false,
             scrim: 0x0000008c,
-            shadow_pop: 0x00000047,
+            shadow_pop: 0x0000007a,
+        },
+        Resolved::Aurora => Palette {
+            theme,
+            chrome: 0x070b14ff,
+            bg: 0x0c1322ff,
+            surface: 0x121c30ff,
+            surface_2: 0x19263fff,
+            surface_3: 0x223352ff,
+            hover: 0x38e8d211,
+            pressed: 0x38e8d21f,
+            border: 0x94c5ff1c,
+            border_strong: 0x94c5ff38,
+            text: 0xe8f2faff,
+            text_2: 0x96adc5ff,
+            text_3: 0x657e99ff,
+            accent: 0x2dd4bfff,
+            accent_soft: 0x2dd4bf26,
+            success: 0x34d399ff,
+            warn: 0xfbbf24ff,
+            danger: 0xfb7185ff,
+            danger_text: 0xfb7185ff,
+            danger_soft: 0xfb718526,
+            success_text: 0x34d399ff,
+            success_soft: 0x34d39926,
+            warn_text: 0xfbbf24ff,
+            warn_soft: 0xfbbf2426,
+            accent_solid: 0x0d9488ff,
+            raised: false,
+            scrim: 0x0408129e,
+            shadow_pop: 0x0206108f,
+        },
+        Resolved::Obsidian => Palette {
+            theme,
+            chrome: 0x0a0908ff,
+            bg: 0x131110ff,
+            surface: 0x1b1917ff,
+            surface_2: 0x25221eff,
+            surface_3: 0x312c27ff,
+            hover: 0xe8b04b11,
+            pressed: 0xe8b04b1f,
+            border: 0xebc88c1c,
+            border_strong: 0xebc88c38,
+            text: 0xf3eee6ff,
+            text_2: 0xb3a99cff,
+            text_3: 0x80766aff,
+            accent: 0xe8b04bff,
+            accent_soft: 0xe8b04b26,
+            success: 0x52c98aff,
+            warn: 0xf59e0bff,
+            danger: 0xf06c64ff,
+            danger_text: 0xf06c64ff,
+            danger_soft: 0xf06c6426,
+            success_text: 0x52c98aff,
+            success_soft: 0x52c98a26,
+            warn_text: 0xfbbf24ff,
+            warn_soft: 0xf59e0b26,
+            accent_solid: 0xb07818ff,
+            raised: false,
+            scrim: 0x060504a3,
+            shadow_pop: 0x00000094,
         },
     }
 }
@@ -178,7 +408,32 @@ mod tests {
         assert_eq!(parse_choice(None), ThemeChoice::System);
         assert_eq!(parse_choice(Some("system")), ThemeChoice::System);
         assert_eq!(parse_choice(Some("purple")), ThemeChoice::System);
-        assert_eq!(parse_choice(Some("dopamine")), ThemeChoice::Dopamine);
+        for choice in ThemeChoice::ALL {
+            assert_eq!(parse_choice(Some(choice.as_str())), choice);
+        }
+    }
+
+    #[test]
+    fn resolved_names_round_trip_and_choices_cycle() {
+        for theme in Resolved::ALL {
+            assert_eq!(parse_choice(Some(theme.as_str())), match theme {
+                Resolved::Light => ThemeChoice::Light,
+                Resolved::Dark => ThemeChoice::Dark,
+                Resolved::Dopamine => ThemeChoice::Dopamine,
+                Resolved::Aurora => ThemeChoice::Aurora,
+                Resolved::Obsidian => ThemeChoice::Obsidian,
+                Resolved::Celadon => ThemeChoice::Celadon,
+                Resolved::Sandstone => ThemeChoice::Sandstone,
+            });
+        }
+        let mut choice = ThemeChoice::System;
+        let mut seen = Vec::new();
+        for _ in 0..ThemeChoice::ALL.len() {
+            seen.push(choice);
+            choice = choice.next();
+        }
+        assert_eq!(choice, ThemeChoice::System);
+        assert_eq!(seen, ThemeChoice::ALL);
     }
 
     #[test]
@@ -187,6 +442,10 @@ mod tests {
         assert_eq!(resolve(ThemeChoice::System, false), Resolved::Light);
         assert_eq!(resolve(ThemeChoice::Light, true), Resolved::Light);
         assert_eq!(resolve(ThemeChoice::Dopamine, true), Resolved::Dopamine);
+        assert_eq!(resolve(ThemeChoice::Aurora, false), Resolved::Aurora);
+        assert_eq!(resolve(ThemeChoice::Obsidian, false), Resolved::Obsidian);
+        assert_eq!(resolve(ThemeChoice::Celadon, true), Resolved::Celadon);
+        assert_eq!(resolve(ThemeChoice::Sandstone, true), Resolved::Sandstone);
     }
 
     #[test]
@@ -194,15 +453,21 @@ mod tests {
         assert_eq!(palette(Resolved::Dark).bg, 0x16161aff);
         assert_eq!(palette(Resolved::Light).accent, 0x5046e5ff);
         assert_eq!(palette(Resolved::Dopamine).surface, 0xfff9f4ff);
+        assert_eq!(palette(Resolved::Aurora).accent, 0x2dd4bfff);
+        assert_eq!(palette(Resolved::Obsidian).accent, 0xe8b04bff);
+        assert_eq!(palette(Resolved::Celadon).accent, 0x0f766eff);
+        assert_eq!(palette(Resolved::Sandstone).accent, 0xb84624ff);
         assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
-        assert!(!palette(Resolved::Dark).raised);
+        for theme in Resolved::ALL {
+            assert_eq!(palette(theme).raised, !theme.is_dark(), "{theme:?}");
+        }
     }
 
-    /// 外框要比内容卡片暗（深色）或深（浅色、多巴胺），层次才分得开。
+    /// 外框要比内容卡片暗（深色）或深（浅色、多巴胺、天青、砂岩），层次才分得开。
     #[test]
     fn chrome_sits_behind_the_content_card() {
         let luma = |value: u32| ((value >> 24) & 0xff) * 299 + ((value >> 16) & 0xff) * 587 + ((value >> 8) & 0xff) * 114;
-        for theme in [Resolved::Light, Resolved::Dark, Resolved::Dopamine] {
+        for theme in Resolved::ALL {
             let colors = palette(theme);
             assert!(luma(colors.chrome) < luma(colors.bg), "{theme:?}");
         }

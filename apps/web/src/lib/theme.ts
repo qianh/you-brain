@@ -2,9 +2,35 @@ import { prefs } from "./prefs.js";
 
 export const THEME_STORAGE_KEY = "you-brain-theme";
 
-/** 多巴胺是亮底上的高饱和配色,不跟随系统深浅。 */
-export type ThemeChoice = "system" | "light" | "dark" | "dopamine";
-export type ResolvedTheme = "light" | "dark" | "dopamine";
+/** 固定主题（多巴胺、极光、黑金、天青、砂岩）拥有独立的亮/暗色阶，不跟随系统深浅。 */
+export type ThemeChoice =
+  | "system"
+  | "light"
+  | "dark"
+  | "dopamine"
+  | "aurora"
+  | "obsidian"
+  | "celadon"
+  | "sandstone";
+
+export type ResolvedTheme = Exclude<ThemeChoice, "system">;
+
+export const THEME_CHOICES: readonly ThemeChoice[] = [
+  "system",
+  "light",
+  "dark",
+  "dopamine",
+  "aurora",
+  "obsidian",
+  "celadon",
+  "sandstone",
+];
+
+const THEME_CHOICE_SET = new Set<string>(THEME_CHOICES);
+
+export function isDarkTheme(theme: ResolvedTheme): boolean {
+  return theme === "dark" || theme === "aurora" || theme === "obsidian";
+}
 
 export interface ThemeEnv {
   getItem(key: string): string | null;
@@ -15,7 +41,7 @@ export interface ThemeEnv {
 }
 
 export function parseThemeChoice(value: string | null): ThemeChoice | null {
-  if (value === "system" || value === "light" || value === "dark" || value === "dopamine") return value;
+  if (value !== null && THEME_CHOICE_SET.has(value)) return value as ThemeChoice;
   return null;
 }
 
@@ -53,7 +79,7 @@ export function browserThemeEnv(): ThemeEnv {
     search: window.location.search,
     apply: (theme) => {
       document.documentElement.dataset.theme = theme;
-      document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
+      document.documentElement.style.colorScheme = isDarkTheme(theme) ? "dark" : "light";
     },
   };
 }

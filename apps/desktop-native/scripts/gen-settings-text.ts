@@ -12,7 +12,10 @@ import { zh as topicsZh } from "../../web/src/i18n/pages/topics.ts";
 
 /** 设置页模块里的全部文案，再加上来自公共文案的这些键。 */
 const EXTRA = [
-  "settingsLead", "navMemory", "groupModel", "portrait", "settings", "themeLabel", "themeSystem", "themeLight", "themeDark", "themeDopamine", "themeHint",
+  "settingsLead", "navMemory", "groupModel", "portrait", "settings", "themeLabel", "themeSystem", "themeLight", "themeDark", "themeDopamine",
+  "themeAurora", "themeObsidian", "themeCeladon", "themeSandstone",
+  "themeSubSystem", "themeSubLight", "themeSubDark", "themeSubDopamine", "themeSubAurora", "themeSubObsidian", "themeSubCeladon", "themeSubSandstone",
+  "themeQuickSwitch", "themeHint",
   "language", "languageZh", "languageEn", "fieldError", "actionFailed", "retry", "cancel", "reload", "loading",
   "memorySettingsHint", "accountDevicesHint", "modelHint", "captureMemoryHint", "portraitHint", "integrationsHint",
 ];

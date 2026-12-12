@@ -12,6 +12,7 @@
   font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
+  transition: background var(--ease-color), color var(--ease-color);
 }
 
 .menu-item:hover, .menu-item.is-hover, .menu-item.is-active { background: var(--hover); }

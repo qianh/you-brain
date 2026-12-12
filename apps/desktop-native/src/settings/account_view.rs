@@ -70,14 +70,16 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-/// `swatch-8` 的颜色（设备图标块用）：深色浅灰，浅色深灰，多巴胺偏紫。
+/// `swatch-8` 的颜色（设备图标块用）：与 `tokens.css` 的各主题 `--swatch-8` / `--swatch-8-ink` 一致。
 pub(super) fn swatch_8(p: Palette) -> (u32, u32) {
-    if !p.raised {
-        (0xe4e4e7ff, 0xe4e4e7ff)
-    } else if p == crate::theme::palette(crate::theme::Resolved::Dopamine) {
-        (0x6e5a78ff, 0x4a3854ff)
-    } else {
-        (0x52525bff, 0x3f3f46ff)
+    match p.theme {
+        crate::theme::Resolved::Light => (0x52525bff, 0x3f3f46ff),
+        crate::theme::Resolved::Dopamine => (0x6e5a78ff, 0x4a3854ff),
+        crate::theme::Resolved::Celadon => (0x465e57ff, 0x2a3d37ff),
+        crate::theme::Resolved::Sandstone => (0x5c4e43ff, 0x3d332bff),
+        crate::theme::Resolved::Dark => (0xe4e4e7ff, 0xe4e4e7ff),
+        crate::theme::Resolved::Aurora => (0xcbd5e1ff, 0xcbd5e1ff),
+        crate::theme::Resolved::Obsidian => (0xe2d8c9ff, 0xe2d8c9ff),
     }
 }
 

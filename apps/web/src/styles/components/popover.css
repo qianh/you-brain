@@ -9,14 +9,16 @@
   padding: var(--sp-1);
   border-radius: var(--r-pop);
   border: 1px solid var(--border-strong);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   color: var(--text);
-  box-shadow: var(--shadow-pop);
+  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-pop);
   transform-origin: var(--pop-origin, top left);
   animation: pop-in var(--ease-pop) both;
 }
 
 @keyframes pop-in {
-  from { opacity: 0; transform: scale(0.97); }
+  from { opacity: 0; transform: translateY(3px) scale(0.975); }
   to { opacity: 1; transform: none; }
 }

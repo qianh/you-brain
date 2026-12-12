@@ -47,6 +47,7 @@ const ICON_SEARCH_BELOW: f32 = 900.0;
 /// 这一帧外框要显示的东西，由 `Shell` 组装。
 pub struct View<'a> {
     pub palette: Palette,
+    pub theme_open: bool,
     pub width: f32,
     pub path: &'a str,
     pub language: Language,
@@ -190,8 +191,23 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
         column = column.child(measure(div().flex_none(), Float::Quota, &view.measured, quota_button(tone, palette, cx)));
     }
     column
+        .child(measure(div().flex_none(), Float::Theme, &view.measured, theme_button(view, cx)))
         .child(measure(div().flex_none(), Float::Status, &view.measured, status_button(view, cx)))
         .child(measure(div().flex_none(), Float::Settings, &view.measured, settings_button(view, cx)))
+}
+
+/// 导航栏底部的主题快捷切换按钮：悬停或点击弹出 8 套主题卡片浮层，一键即时换肤。
+fn theme_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = view.palette;
+    let open = view.theme_open;
+    let tint = if open { palette.accent } else { palette.text_2 };
+    let glyph = icon("palette", 18.0, tint).when(!open, |icon| {
+        icon.group_hover("theme", |icon| icon.text_color(color(palette.text)))
+    });
+    rail_button("theme", palette, open)
+        .child(glyph)
+        .on_hover(cx.listener(|shell, hovered: &bool, window, cx| shell.hover_float(Float::Theme, *hovered, window, cx)))
+        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_theme(window, cx)))
 }
 
 /// 导航栏底部的用量：一个仪表盘图标，颜色跟着最紧张的窗口走；停一下或点一下弹出各模型明细。

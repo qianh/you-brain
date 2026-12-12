@@ -467,14 +467,22 @@ impl Deck {
         });
     }
 
-    /// 内嵌的 T3、DSH 只认多巴胺（其余跟着系统）。
+    /// 内嵌的 T3、DSH 同步宿主实际生效的主题（含 `system` 按系统深浅换成的 `light` / `dark`），
+    /// 它们据此换配色，并把自己的明暗切到同样的深浅。
     fn theme_message(&self) -> Value {
-        let theme = if self.theme_choice == "dopamine" { "dopamine" } else { "light" };
+        let theme = match self.theme_resolved.as_str() {
+            "dopamine" | "aurora" | "obsidian" | "celadon" | "sandstone" | "dark" => self.theme_resolved.as_str(),
+            _ => "light",
+        };
         json!({ "type": "u-brain:theme", "theme": theme })
     }
 
     /// `tab` 为 None 时推给所有已加载的 T3。
     pub(super) fn push_t3_theme(&self, tab: Option<&str>, cx: &mut Context<Self>) {
+        // 外壳还没告诉过主题时先不回：占位值会让 T3 闪一下错的配色，等 `set_theme` 到了统一推。
+        if !self.theme_known {
+            return;
+        }
         let data = self.theme_message();
         let tabs: Vec<String> = match tab {
             Some(tab) => vec![tab.to_string()],
@@ -514,6 +522,9 @@ impl Deck {
     }
 
     pub(super) fn push_dsh_theme(&self, cx: &mut Context<Self>) {
+        if !self.theme_known {
+            return;
+        }
         self.send_to_dsh(&self.theme_message(), cx);
     }
 

@@ -23,39 +23,82 @@ pub(super) const SEARCH_RENDERER_PREF: &str = "you-brain.native.search";
 pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
-const THEMES: [(ThemeChoice, &str, &str); 4] = [
-    (ThemeChoice::System, "system", "themeSystem"),
-    (ThemeChoice::Light, "light", "themeLight"),
-    (ThemeChoice::Dark, "dark", "themeDark"),
-    (ThemeChoice::Dopamine, "dopamine", "themeDopamine"),
-];
-
 /// `.card`：面板底、描边、14 圆角。
 pub(super) fn card(p: Palette) -> Div {
     div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
-/// `.settings-theme` 里的迷你预览：72 高，顶栏 14 高，两条线。
+/// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
 fn mini(p: Palette) -> Div {
+    let dot = |fill: u32| div().size(px(5.0)).rounded_full().bg(color(fill));
     div()
         .size_full()
         .flex()
-        .flex_col()
-        .bg(color(p.bg))
-        .child(div().h(px(14.0)).flex_none().bg(color(p.surface)).border_b_1().border_color(color(p.border)))
-        .child(div().h(px(6.0)).flex_none().mx(px(8.0)).mt(px(8.0)).rounded(px(3.0)).bg(color(p.surface_3)))
-        .child(div().h(px(6.0)).flex_none().w(relative(0.46)).ml(px(8.0)).mt(px(8.0)).rounded(px(3.0)).bg(color(p.accent)))
+        .flex_row()
+        .bg(color(p.chrome))
+        .child(
+            div()
+                .w(px(16.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(6.0))
+                .gap(px(4.0))
+                .child(div().size(px(7.0)).rounded(px(2.5)).bg(color(p.accent_soft)))
+                .child(div().size(px(7.0)).rounded(px(2.5)).bg(color(p.surface_3))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .mt(px(5.0))
+                .mr(px(5.0))
+                .rounded_tl(px(6.0))
+                .rounded_tr(px(6.0))
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(color(p.border))
+                .bg(color(p.bg))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h(px(14.0))
+                        .px(px(6.0))
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .bg(color(p.surface))
+                        .border_b_1()
+                        .border_color(color(p.border))
+                        .child(div().h(px(4.0)).w(px(20.0)).rounded(px(2.0)).bg(color(p.surface_3)))
+                        .child(div().flex().flex_row().gap(px(3.0)).child(dot(p.accent)).child(dot(p.success))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .p(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(div().h(px(6.0)).w(relative(0.82)).rounded(px(3.0)).bg(color(p.surface_3)))
+                        .child(div().h(px(6.0)).w(relative(0.48)).rounded(px(3.0)).bg(color(p.accent))),
+                ),
+        )
 }
 
 fn preview(choice: ThemeChoice, p: Palette) -> Div {
-    let frame = div().h(px(72.0)).w_full().flex().flex_row().overflow_hidden().rounded(px(8.0)).border_1().border_color(color(p.border));
+    let frame = div().h(px(76.0)).w_full().flex().flex_row().overflow_hidden().rounded(px(9.0)).border_1().border_color(color(p.border));
     match choice {
         ThemeChoice::System => frame
             .child(div().flex_1().h_full().child(mini(theme::palette(Resolved::Light))))
             .child(div().flex_1().h_full().border_l_1().border_color(color(p.border)).child(mini(theme::palette(Resolved::Dark)))),
-        ThemeChoice::Light => frame.child(mini(theme::palette(Resolved::Light))),
-        ThemeChoice::Dark => frame.child(mini(theme::palette(Resolved::Dark))),
-        ThemeChoice::Dopamine => frame.child(mini(theme::palette(Resolved::Dopamine))),
+        other => frame.child(mini(theme::palette(theme::resolve(other, false)))),
     }
 }
 
@@ -166,41 +209,60 @@ impl Settings {
         let p = self.palette;
         let entity = cx.entity();
 
-        let mut themes = div().flex().flex_row().gap(px(12.0)).px(px(16.0)).pt(px(12.0)).pb(px(8.0));
-        for (choice, _, label) in THEMES {
-            let selected = self.theme_choice == choice;
-            let name = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .child(self.text(label))
-                .children(selected.then(|| icon("check", 16.0, p.accent)));
-            themes = themes.child(
-                div()
-                    .id(SharedString::from(format!("settings-theme-{label}")))
-                    .flex_1()
-                    .flex_basis(px(0.0))
-                    .min_w(px(120.0))
+        let mut grid = div().flex().flex_col().gap(px(12.0)).px(px(16.0)).pt(px(12.0)).pb(px(8.0));
+        for row_choices in ThemeChoice::ALL.chunks(4) {
+            let mut themes_row = div().flex().flex_row().gap(px(12.0));
+            for &choice in row_choices {
+                let selected = self.theme_choice == choice;
+                let label = choice.label_key();
+                let sub = choice.sub_key();
+                let head = div()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(8.0))
-                    .p(px(12.0))
-                    .rounded(px(14.0))
-                    .cursor_pointer()
-                    .bg(color(p.surface))
-                    .border_1()
-                    .border_color(color(if selected { p.accent } else { p.border }))
-                    .when(!selected, |card| card.hover(move |card| card.border_color(color(p.border_strong))))
-                    .child(preview(choice, p))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice, cx))),
-            );
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(if selected { p.accent } else { p.text }))
+                    .child(self.text(label))
+                    .children(selected.then(|| icon("check", 15.0, p.accent)));
+                let subtitle = div()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(10.5))
+                    .text_color(color(p.text_3))
+                    .child(self.text(sub));
+                themes_row = themes_row.child(
+                    div()
+                        .id(SharedString::from(format!("settings-theme-{}", choice.as_str())))
+                        .flex_1()
+                        .flex_basis(px(0.0))
+                        .min_w(px(116.0))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(6.0))
+                        .p(px(10.0))
+                        .rounded(px(14.0))
+                        .cursor_pointer()
+                        .bg(color(if selected { p.accent_soft } else { p.surface }))
+                        .border_1()
+                        .border_color(color(if selected { p.accent } else { p.border }))
+                        .when(!selected, |card| {
+                            card.hover(move |card| card.border_color(color(p.border_strong)).bg(color(p.hover)))
+                        })
+                        .child(preview(choice, p))
+                        .child(div().w_full().flex().flex_col().gap(px(1.0)).child(head).child(subtitle))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice, cx))),
+                );
+            }
+            grid = grid.child(themes_row);
         }
-        let theme_card = card(p).child(self.block_label("themeLabel")).child(themes).child(
+        let theme_card = card(p).child(self.block_label("themeLabel")).child(grid).child(
             div().px(px(16.0)).pb(px(12.0)).text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(self.text("themeHint")),
         );
 

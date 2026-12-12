@@ -3,28 +3,34 @@
   width: 36px;
   height: 20px;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: var(--surface-3);
   cursor: pointer;
   flex: none;
-  transition: background var(--ease-pop);
+  transition: background var(--ease-pop), border-color var(--ease-pop), box-shadow var(--ease-color);
 }
 
 .toggle-knob {
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   width: 16px;
   height: 16px;
   border-radius: var(--r-pill);
-  background: var(--surface);
+  background: var(--on-accent);
   box-shadow: var(--shadow-slider);
-  transition: transform var(--ease-pop);
+  transition: transform var(--ease-spring), width 120ms ease;
 }
 
-.toggle.on, .toggle[aria-checked="true"] { background: var(--accent-solid); }
+.toggle.on, .toggle[aria-checked="true"] {
+  background: var(--accent-solid);
+  border-color: transparent;
+}
 .toggle.on .toggle-knob, .toggle[aria-checked="true"] .toggle-knob { transform: translateX(16px); }
+.toggle:active:not(:disabled) .toggle-knob { width: 19px; }
+.toggle.on:active:not(:disabled) .toggle-knob,
+.toggle[aria-checked="true"]:active:not(:disabled) .toggle-knob { transform: translateX(13px); }
 .toggle:hover, .toggle.is-hover { filter: brightness(1.06); }
 .toggle:disabled, .toggle.is-disabled { opacity: 0.45; cursor: not-allowed; }
 .toggle:focus-visible { outline-offset: 2px; }

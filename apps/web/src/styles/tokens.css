@@ -2,7 +2,9 @@
 
 :root,
 [data-theme="light"],
-[data-theme="dopamine"] {
+[data-theme="dopamine"],
+[data-theme="celadon"],
+[data-theme="sandstone"] {
   color-scheme: light;
   --bg: #f4f4f6;
   --surface: #ffffff;
@@ -12,6 +14,7 @@
   --pressed: rgba(0, 0, 0, 0.065);
   --border: rgba(0, 0, 0, 0.08);
   --border-strong: rgba(0, 0, 0, 0.16);
+  --border-highlight: rgba(255, 255, 255, 0.72);
   --text: #17171b;
   --text-2: #555560;
   --text-3: #8a8a94;
@@ -45,8 +48,8 @@
   --danger-text: #b91c1c;
   --danger-soft: rgba(220, 38, 38, 0.1);
   --scrim: rgba(20, 20, 28, 0.38);
-  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.12);
-  --shadow-slider: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-pop: 0 14px 38px rgba(15, 15, 28, 0.14), 0 2px 8px rgba(15, 15, 28, 0.06);
+  --shadow-slider: 0 1px 3px rgba(15, 15, 28, 0.08);
   /* 终端屏幕（tty7 弹框）固定深色，不随亮暗主题：终端就该是终端的样子。 */
   --term-bg: #101014;
   --term-fg: #d8d8df;
@@ -108,8 +111,12 @@
   --hl-variable: #953800;
   --hl-attr: #0550ae;
   --hl-punct: #24292f;
-  --shadow-float: 0 6px 18px rgba(0, 0, 0, 0.16);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-float: 0 8px 22px rgba(15, 15, 28, 0.13), 0 2px 6px rgba(15, 15, 28, 0.05);
+  --shadow-card: 0 1px 2px rgba(15, 15, 28, 0.04), 0 4px 12px rgba(15, 15, 28, 0.025);
+  --shadow-btn-primary: 0 1px 2px rgba(80, 70, 229, 0.28), 0 4px 12px rgba(80, 70, 229, 0.16);
+  --bg-glow-1: rgba(80, 70, 229, 0.055);
+  --bg-glow-2: rgba(13, 148, 136, 0.04);
+  --bg-glow-3: rgba(59, 130, 246, 0.04);
   --media-bg: #000000;
 }
 
@@ -130,6 +137,7 @@
   --pressed: rgba(204, 47, 105, 0.11);
   --border: rgba(110, 40, 80, 0.11);
   --border-strong: rgba(110, 40, 80, 0.22);
+  --border-highlight: rgba(255, 255, 255, 0.8);
   --text: #2b1a33;
   --text-2: #5f4a68;
   --text-3: #8e7b95;
@@ -157,10 +165,11 @@
   --danger-text: #b8262f;
   --danger-soft: rgba(240, 80, 90, 0.12);
   --scrim: rgba(43, 26, 51, 0.38);
-  --shadow-pop: 0 12px 32px rgba(110, 40, 80, 0.14);
-  --shadow-slider: 0 1px 2px rgba(110, 40, 80, 0.1);
-  --shadow-float: 0 6px 18px rgba(110, 40, 80, 0.16);
-  --shadow-card: 0 1px 3px rgba(110, 40, 80, 0.07);
+  --shadow-pop: 0 14px 36px rgba(110, 40, 80, 0.15), 0 2px 8px rgba(110, 40, 80, 0.06);
+  --shadow-slider: 0 1px 3px rgba(110, 40, 80, 0.11);
+  --shadow-float: 0 8px 22px rgba(110, 40, 80, 0.16), 0 2px 6px rgba(110, 40, 80, 0.06);
+  --shadow-card: 0 1px 3px rgba(110, 40, 80, 0.07), 0 4px 12px rgba(110, 40, 80, 0.04);
+  --shadow-btn-primary: 0 1px 2px rgba(204, 47, 105, 0.28), 0 4px 12px rgba(204, 47, 105, 0.18);
   --scrollbar: rgba(204, 47, 105, 0.26);
   --scrollbar-hover: rgba(204, 47, 105, 0.44);
   --tile-claude: #ff7a45;
@@ -193,9 +202,174 @@
   --dopamine-glow-1: rgba(255, 92, 147, 0.14);
   --dopamine-glow-2: rgba(255, 194, 51, 0.16);
   --dopamine-glow-3: rgba(76, 111, 255, 0.09);
+  --bg-glow-1: var(--dopamine-glow-1);
+  --bg-glow-2: var(--dopamine-glow-2);
+  --bg-glow-3: var(--dopamine-glow-3);
 }
 
-[data-theme="dark"] {
+/*
+ * 天青 · 汝窑雅宋 (亮色东方书斋质感):
+ * - 雨过天青宣纸底 (#ecf3f0) → 影青白瓷卡片 (#f9fcfb) → 竹青苔雾次级面 (#e2ece7 / #d3e2db)。
+ * - 强调色取碧玉天青 (#0f766e)，松烟墨正文 (#152621)，搭配宋体系衬线标题，沉静清雅。
+ */
+[data-theme="celadon"] {
+  --bg: #ecf3f0;
+  --surface: #f9fcfb;
+  --surface-2: #e2ece7;
+  --surface-3: #d3e2db;
+  --hover: rgba(15, 118, 110, 0.055);
+  --pressed: rgba(15, 118, 110, 0.105);
+  --border: rgba(20, 64, 54, 0.11);
+  --border-strong: rgba(20, 64, 54, 0.21);
+  --border-highlight: rgba(255, 255, 255, 0.82);
+  --text: #152621;
+  --text-2: #465e57;
+  --text-3: #6c857d;
+  --accent: #0f766e;
+  --accent-solid: #0f766e;
+  --accent-soft: rgba(15, 118, 110, 0.11);
+  --on-accent: #ffffff;
+  --kn-h1: #0d4a44;
+  --kn-h2: #1c5f78;
+  --kn-h3: #3b6354;
+  --kn-h4: #567068;
+  --kn-strong: #9e3f2c;
+  --kn-em: #7d4364;
+  --kn-link: #0f6b8a;
+  --kn-code: #146348;
+  --kn-quote: #1c5f78;
+  --font-heading: "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "Iowan Old Style", Georgia, serif;
+  --success: #15803d;
+  --success-text: #166534;
+  --success-soft: rgba(21, 128, 61, 0.12);
+  --warn: #c2780e;
+  --warn-text: #925706;
+  --warn-soft: rgba(194, 120, 14, 0.13);
+  --danger: #c93b3b;
+  --danger-text: #a62929;
+  --danger-soft: rgba(201, 59, 59, 0.11);
+  --scrim: rgba(18, 36, 31, 0.38);
+  --shadow-pop: 0 14px 36px rgba(18, 52, 44, 0.14), 0 2px 8px rgba(18, 52, 44, 0.06);
+  --shadow-slider: 0 1px 3px rgba(18, 52, 44, 0.09);
+  --shadow-float: 0 8px 22px rgba(18, 52, 44, 0.14), 0 2px 6px rgba(18, 52, 44, 0.05);
+  --shadow-card: 0 1px 3px rgba(18, 52, 44, 0.06), 0 4px 12px rgba(18, 52, 44, 0.03);
+  --shadow-btn-primary: 0 1px 2px rgba(15, 118, 110, 0.28), 0 4px 12px rgba(15, 118, 110, 0.18);
+  --scrollbar: rgba(15, 118, 110, 0.25);
+  --scrollbar-hover: rgba(15, 118, 110, 0.44);
+  --tile-claude: #c96846;
+  --tile-claude-ink: #a34727;
+  --tile-codex: #0f766e;
+  --tile-codex-ink: #0b5c56;
+  --tile-grok: #283b35;
+  --tile-grok-ink: #1b2b26;
+  --tile-cursor: #21689c;
+  --tile-cursor-ink: #17507a;
+  --tile-gemini: #4c5fd5;
+  --tile-gemini-ink: #3949b0;
+  --swatch-1: #c96846;
+  --swatch-1-ink: #a34727;
+  --swatch-2: #0f766e;
+  --swatch-2-ink: #0b5c56;
+  --swatch-3: #21689c;
+  --swatch-3-ink: #17507a;
+  --swatch-4: #6a56a8;
+  --swatch-4-ink: #513f8a;
+  --swatch-5: #c2780e;
+  --swatch-5-ink: #925706;
+  --swatch-6: #c94657;
+  --swatch-6-ink: #9e2d3c;
+  --swatch-7: #1f8a58;
+  --swatch-7-ink: #156941;
+  --swatch-8: #465e57;
+  --swatch-8-ink: #2a3d37;
+  --bg-glow-1: rgba(20, 184, 166, 0.12);
+  --bg-glow-2: rgba(167, 215, 197, 0.22);
+  --bg-glow-3: rgba(56, 142, 168, 0.09);
+}
+
+/*
+ * 砂岩 · 旷野暖石 (亮色杂志建筑质感):
+ * - 洞石亚麻底 (#f4ede3) → 羊皮纸卡片 (#fcf9f4) → 暖砂陶土次级面 (#ece2d5 / #e0d3c2)。
+ * - 强调色取赤陶赭石 (#b84624)，烘焙深咖正文 (#241c16)，如纸质人文刊物般温润耐看。
+ */
+[data-theme="sandstone"] {
+  --bg: #f4ede3;
+  --surface: #fcf9f4;
+  --surface-2: #ece2d5;
+  --surface-3: #e0d3c2;
+  --hover: rgba(184, 70, 36, 0.055);
+  --pressed: rgba(184, 70, 36, 0.105);
+  --border: rgba(84, 54, 32, 0.11);
+  --border-strong: rgba(84, 54, 32, 0.22);
+  --border-highlight: rgba(255, 253, 249, 0.84);
+  --text: #241c16;
+  --text-2: #5c4e43;
+  --text-3: #87776a;
+  --accent: #b84624;
+  --accent-solid: #b84624;
+  --accent-soft: rgba(184, 70, 36, 0.11);
+  --on-accent: #ffffff;
+  --kn-h1: #7a2e16;
+  --kn-h2: #8c5222;
+  --kn-h3: #425c52;
+  --kn-h4: #6e5f53;
+  --kn-strong: #a83b1b;
+  --kn-em: #873e58;
+  --kn-link: #1f5c87;
+  --kn-code: #266347;
+  --kn-quote: #8c5222;
+  --font-heading: "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  --success: #237d4b;
+  --success-text: #1b663c;
+  --success-soft: rgba(35, 125, 75, 0.12);
+  --warn: #c4710c;
+  --warn-text: #965405;
+  --warn-soft: rgba(196, 113, 12, 0.13);
+  --danger: #c4342d;
+  --danger-text: #9e251f;
+  --danger-soft: rgba(196, 52, 45, 0.11);
+  --scrim: rgba(36, 28, 22, 0.38);
+  --shadow-pop: 0 14px 36px rgba(66, 42, 22, 0.15), 0 2px 8px rgba(66, 42, 22, 0.06);
+  --shadow-slider: 0 1px 3px rgba(66, 42, 22, 0.1);
+  --shadow-float: 0 8px 22px rgba(66, 42, 22, 0.15), 0 2px 6px rgba(66, 42, 22, 0.06);
+  --shadow-card: 0 1px 3px rgba(66, 42, 22, 0.07), 0 4px 12px rgba(66, 42, 22, 0.035);
+  --shadow-btn-primary: 0 1px 2px rgba(184, 70, 36, 0.28), 0 4px 12px rgba(184, 70, 36, 0.18);
+  --scrollbar: rgba(135, 119, 106, 0.32);
+  --scrollbar-hover: rgba(135, 119, 106, 0.52);
+  --tile-claude: #c95834;
+  --tile-claude-ink: #9e3d1e;
+  --tile-codex: #1d7a6c;
+  --tile-codex-ink: #145e53;
+  --tile-grok: #382d24;
+  --tile-grok-ink: #261e18;
+  --tile-cursor: #2a5f8f;
+  --tile-cursor-ink: #1d4970;
+  --tile-gemini: #6b4fa8;
+  --tile-gemini-ink: #533a8a;
+  --swatch-1: #c95834;
+  --swatch-1-ink: #9e3d1e;
+  --swatch-2: #1d7a6c;
+  --swatch-2-ink: #145e53;
+  --swatch-3: #2a5f8f;
+  --swatch-3-ink: #1d4970;
+  --swatch-4: #6b4fa8;
+  --swatch-4-ink: #533a8a;
+  --swatch-5: #c4710c;
+  --swatch-5-ink: #965405;
+  --swatch-6: #c4342d;
+  --swatch-6-ink: #9e251f;
+  --swatch-7: #237d4b;
+  --swatch-7-ink: #1b663c;
+  --swatch-8: #5c4e43;
+  --swatch-8-ink: #3d332b;
+  --bg-glow-1: rgba(217, 107, 67, 0.12);
+  --bg-glow-2: rgba(234, 179, 88, 0.14);
+  --bg-glow-3: rgba(139, 108, 82, 0.08);
+}
+
+[data-theme="dark"],
+[data-theme="aurora"],
+[data-theme="obsidian"] {
   color-scheme: dark;
   --bg: #16161a;
   --surface: #1e1e23;
@@ -205,6 +379,7 @@
   --pressed: rgba(255, 255, 255, 0.07);
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
+  --border-highlight: rgba(255, 255, 255, 0.065);
   --text: #ececf0;
   --text-2: #a4a4ae;
   --text-3: #76767f;
@@ -237,8 +412,8 @@
   --danger-text: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.14);
   --scrim: rgba(0, 0, 0, 0.55);
-  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.28);
-  --shadow-slider: 0 0 0 transparent;
+  --shadow-pop: 0 16px 42px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-slider: 0 1px 3px rgba(0, 0, 0, 0.36);
   --on-accent: #ffffff;
   --scrollbar: rgba(127, 127, 135, 0.35);
   --scrollbar-hover: rgba(127, 127, 135, 0.55);
@@ -295,9 +470,171 @@
   --hl-variable: #e06c75;
   --hl-attr: #7cc1e7;
   --hl-punct: #abb2bf;
-  --shadow-float: 0 6px 18px rgba(0, 0, 0, 0.4);
-  --shadow-card: 0 0 0 transparent;
+  --shadow-float: 0 10px 26px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.26);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 6px 16px rgba(0, 0, 0, 0.16);
+  --shadow-btn-primary: 0 1px 2px rgba(0, 0, 0, 0.38), 0 4px 14px rgba(91, 82, 238, 0.28);
+  --bg-glow-1: rgba(139, 132, 245, 0.075);
+  --bg-glow-2: rgba(45, 212, 191, 0.045);
+  --bg-glow-3: rgba(96, 165, 250, 0.05);
   --media-bg: #000000;
+}
+
+/*
+ * 极光 · 北境流光 (暗色科技深海质感):
+ * - 极夜深海蓝底 (#0c1322) → 蓝宝石冰晶面板 (#121c30 / #19263f / #223352)。
+ * - 极光青绿 (#2dd4bf) 为主强调色，配极光紫与冰川蓝三束天幕流光，通透冷冽。
+ */
+[data-theme="aurora"] {
+  --bg: #0c1322;
+  --surface: #121c30;
+  --surface-2: #19263f;
+  --surface-3: #223352;
+  --hover: rgba(56, 232, 210, 0.065);
+  --pressed: rgba(56, 232, 210, 0.12);
+  --border: rgba(148, 197, 255, 0.11);
+  --border-strong: rgba(148, 197, 255, 0.22);
+  --border-highlight: rgba(186, 230, 253, 0.08);
+  --text: #e8f2fa;
+  --text-2: #96adc5;
+  --text-3: #657e99;
+  --accent: #2dd4bf;
+  --accent-solid: #0d9488;
+  --accent-soft: rgba(45, 212, 191, 0.15);
+  --on-accent: #ffffff;
+  --kn-h1: #5eead4;
+  --kn-h2: #7dd3fc;
+  --kn-h3: #a5b4fc;
+  --kn-h4: #94a3b8;
+  --kn-strong: #fcd34d;
+  --kn-em: #f472b6;
+  --kn-link: #38bdf8;
+  --kn-code: #6ee7b7;
+  --kn-quote: #38bdf8;
+  --success: #34d399;
+  --success-text: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.15);
+  --warn: #fbbf24;
+  --warn-text: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.15);
+  --danger: #fb7185;
+  --danger-text: #fb7185;
+  --danger-soft: rgba(251, 113, 133, 0.15);
+  --scrim: rgba(4, 8, 18, 0.62);
+  --shadow-pop: 0 18px 44px rgba(2, 6, 16, 0.56), 0 2px 10px rgba(2, 6, 16, 0.34);
+  --shadow-slider: 0 1px 3px rgba(2, 6, 16, 0.46);
+  --shadow-float: 0 10px 28px rgba(2, 6, 16, 0.5), 0 2px 8px rgba(2, 6, 16, 0.3);
+  --shadow-card: 0 1px 3px rgba(2, 6, 16, 0.34), 0 6px 18px rgba(2, 6, 16, 0.2);
+  --shadow-btn-primary: 0 1px 2px rgba(2, 6, 16, 0.42), 0 4px 16px rgba(13, 148, 136, 0.34);
+  --scrollbar: rgba(100, 140, 180, 0.34);
+  --scrollbar-hover: rgba(100, 140, 180, 0.56);
+  --tile-claude: #fb923c;
+  --tile-claude-ink: #fb923c;
+  --tile-codex: #2dd4bf;
+  --tile-codex-ink: #2dd4bf;
+  --tile-grok: #dbeafe;
+  --tile-grok-ink: #dbeafe;
+  --tile-cursor: #38bdf8;
+  --tile-cursor-ink: #38bdf8;
+  --tile-gemini: #818cf8;
+  --tile-gemini-ink: #818cf8;
+  --swatch-1: #fb923c;
+  --swatch-1-ink: #fb923c;
+  --swatch-2: #2dd4bf;
+  --swatch-2-ink: #2dd4bf;
+  --swatch-3: #38bdf8;
+  --swatch-3-ink: #38bdf8;
+  --swatch-4: #a78bfa;
+  --swatch-4-ink: #a78bfa;
+  --swatch-5: #fbbf24;
+  --swatch-5-ink: #fbbf24;
+  --swatch-6: #fb7185;
+  --swatch-6-ink: #fb7185;
+  --swatch-7: #34d399;
+  --swatch-7-ink: #34d399;
+  --swatch-8: #cbd5e1;
+  --swatch-8-ink: #cbd5e1;
+  --bg-glow-1: rgba(45, 212, 191, 0.13);
+  --bg-glow-2: rgba(99, 102, 241, 0.12);
+  --bg-glow-3: rgba(14, 165, 233, 0.09);
+}
+
+/*
+ * 黑金 · 曜石鎏金 (暗色高级腕表座舱质感):
+ * - 暖碳曜石底 (#131110) → 拉丝钨钢面板 (#1b1917 / #25221e / #312c27)。
+ * - 香槟鎏金 (#e8b04b / #b07818) 为主强调色，配暖金微光描边与暖象牙文字，深邃尊贵。
+ */
+[data-theme="obsidian"] {
+  --bg: #131110;
+  --surface: #1b1917;
+  --surface-2: #25221e;
+  --surface-3: #312c27;
+  --hover: rgba(232, 176, 75, 0.065);
+  --pressed: rgba(232, 176, 75, 0.12);
+  --border: rgba(235, 200, 140, 0.11);
+  --border-strong: rgba(235, 200, 140, 0.22);
+  --border-highlight: rgba(255, 232, 188, 0.075);
+  --text: #f3eee6;
+  --text-2: #b3a99c;
+  --text-3: #80766a;
+  --accent: #e8b04b;
+  --accent-solid: #b07818;
+  --accent-soft: rgba(232, 176, 75, 0.15);
+  --on-accent: #ffffff;
+  --kn-h1: #f0c674;
+  --kn-h2: #e5b887;
+  --kn-h3: #d6a29c;
+  --kn-h4: #a89e92;
+  --kn-strong: #f6c96b;
+  --kn-em: #e3a598;
+  --kn-link: #8bb8e8;
+  --kn-code: #8fd1a8;
+  --kn-quote: #e8b04b;
+  --success: #52c98a;
+  --success-text: #52c98a;
+  --success-soft: rgba(82, 201, 138, 0.15);
+  --warn: #f59e0b;
+  --warn-text: #fbbf24;
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --danger: #f06c64;
+  --danger-text: #f06c64;
+  --danger-soft: rgba(240, 108, 100, 0.15);
+  --scrim: rgba(6, 5, 4, 0.64);
+  --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-slider: 0 1px 3px rgba(0, 0, 0, 0.48);
+  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.36), 0 6px 18px rgba(0, 0, 0, 0.22);
+  --shadow-btn-primary: 0 1px 2px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(176, 120, 24, 0.32);
+  --scrollbar: rgba(180, 160, 130, 0.3);
+  --scrollbar-hover: rgba(180, 160, 130, 0.52);
+  --tile-claude: #e58e5c;
+  --tile-claude-ink: #e58e5c;
+  --tile-codex: #4ec9b0;
+  --tile-codex-ink: #4ec9b0;
+  --tile-grok: #ede5d8;
+  --tile-grok-ink: #ede5d8;
+  --tile-cursor: #73aef2;
+  --tile-cursor-ink: #73aef2;
+  --tile-gemini: #e8b04b;
+  --tile-gemini-ink: #e8b04b;
+  --swatch-1: #e58e5c;
+  --swatch-1-ink: #e58e5c;
+  --swatch-2: #4ec9b0;
+  --swatch-2-ink: #4ec9b0;
+  --swatch-3: #73aef2;
+  --swatch-3-ink: #73aef2;
+  --swatch-4: #c49bf0;
+  --swatch-4-ink: #c49bf0;
+  --swatch-5: #e8b04b;
+  --swatch-5-ink: #e8b04b;
+  --swatch-6: #f06c64;
+  --swatch-6-ink: #f06c64;
+  --swatch-7: #52c98a;
+  --swatch-7-ink: #52c98a;
+  --swatch-8: #e2d8c9;
+  --swatch-8-ink: #e2d8c9;
+  --bg-glow-1: rgba(232, 176, 75, 0.11);
+  --bg-glow-2: rgba(194, 109, 58, 0.08);
+  --bg-glow-3: rgba(168, 139, 92, 0.07);
 }
 
 :root {
@@ -353,9 +690,10 @@
   --page-pad: 20px;
   --page-max: 1040px;
   --read-max: 680px;
-  --ease-color: 120ms ease-out;
-  --ease-pop: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-exit: 100ms ease-out;
+  --ease-color: 140ms ease-out;
+  --ease-pop: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: 110ms ease-out;
   --dur-spin: 0.8s;
   --dur-shimmer: 1.4s;
   --dur-arrive: 1.2s;

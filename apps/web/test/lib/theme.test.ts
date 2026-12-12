@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import {
   applyTheme,
+  isDarkTheme,
   readThemeChoice,
   resolveTheme,
   storeThemeChoice,
+  THEME_CHOICES,
   THEME_STORAGE_KEY,
   type ResolvedTheme,
   type ThemeEnv,
@@ -47,13 +49,32 @@ describe("theme", () => {
     expect(env.applied).toBe("light");
   });
 
-  test("dopamine is a fixed choice that does not follow the system", () => {
-    const env = memoryEnv("", true);
-    env.setItem(THEME_STORAGE_KEY, "dopamine");
-    expect(readThemeChoice(env)).toBe("dopamine");
-    expect(applyTheme("dopamine", env)).toBe("dopamine");
-    expect(env.applied).toBe("dopamine");
-    expect(readThemeChoice(memoryEnv("?theme=dopamine"))).toBe("dopamine");
+  test("dopamine and new custom themes are fixed choices that do not follow the system", () => {
+    expect(THEME_CHOICES).toEqual([
+      "system",
+      "light",
+      "dark",
+      "dopamine",
+      "aurora",
+      "obsidian",
+      "celadon",
+      "sandstone",
+    ]);
+    for (const fixed of ["dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const) {
+      const env = memoryEnv("", true);
+      env.setItem(THEME_STORAGE_KEY, fixed);
+      expect(readThemeChoice(env)).toBe(fixed);
+      expect(applyTheme(fixed, env)).toBe(fixed);
+      expect(env.applied).toBe(fixed);
+      expect(readThemeChoice(memoryEnv(`?theme=${fixed}`))).toBe(fixed);
+    }
+    expect(isDarkTheme("dark")).toBe(true);
+    expect(isDarkTheme("aurora")).toBe(true);
+    expect(isDarkTheme("obsidian")).toBe(true);
+    expect(isDarkTheme("light")).toBe(false);
+    expect(isDarkTheme("dopamine")).toBe(false);
+    expect(isDarkTheme("celadon")).toBe(false);
+    expect(isDarkTheme("sandstone")).toBe(false);
   });
 
   test("ignores an unknown stored value", () => {

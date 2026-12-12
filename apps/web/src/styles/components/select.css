@@ -9,20 +9,28 @@
   min-width: 140px;
   height: var(--h-ctl);
   padding: 0 8px 0 var(--sp-3);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: var(--r-ctl);
   background: var(--surface-2);
   color: var(--text);
   font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--ease-color), background var(--ease-color);
+  transition: border-color var(--ease-color), background var(--ease-color), box-shadow var(--ease-color);
 }
 
 .select-trigger:hover, .select-trigger.is-hover { border-color: var(--border-strong); }
-.select-trigger:focus-visible, .select-trigger.is-focus { border-color: var(--accent); background: var(--surface); }
+.select-trigger:focus-visible, .select-trigger.is-focus {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .select-trigger:disabled, .select-trigger.is-disabled { opacity: 0.45; cursor: not-allowed; }
-.select-trigger[aria-expanded="true"] { border-color: var(--accent); background: var(--surface); }
+.select-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .select-trigger svg { color: var(--text-3); flex: none; }
 .select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-2); }
 
@@ -51,6 +59,7 @@
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--ease-color);
 }
 /* 标签列：面板宽度封顶时单行省略，不逐字换行。 */
 .select-option > span:last-child {

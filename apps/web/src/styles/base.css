@@ -5,24 +5,24 @@ html, body, #root {
   max-width: 100%;
 }
 
-html { background: var(--bg); }
-/* 多巴胺主题:底色上叠三团很淡的彩色光晕,随窗口固定,不抢正文。 */
-html[data-theme="dopamine"] {
+html {
+  background-color: var(--bg);
   background-image:
-    radial-gradient(60vw 50vh at 0% 0%, var(--dopamine-glow-1), transparent 70%),
-    radial-gradient(50vw 45vh at 100% 10%, var(--dopamine-glow-2), transparent 70%),
-    radial-gradient(60vw 50vh at 60% 100%, var(--dopamine-glow-3), transparent 70%);
+    radial-gradient(60vw 50vh at 0% 0%, var(--bg-glow-1), transparent 70%),
+    radial-gradient(50vw 45vh at 100% 10%, var(--bg-glow-2), transparent 70%),
+    radial-gradient(60vw 50vh at 60% 100%, var(--bg-glow-3), transparent 70%);
   background-attachment: fixed;
+  transition: background-color 220ms ease;
 }
-/* body 默认铺实色 --bg,会盖住 html 上的光晕;多巴胺下让它透明。 */
-html[data-theme="dopamine"] body { background: transparent; }
+/* body 默认透明以透出 html 上的氛围光晕。 */
+html[data-theme] body { background: transparent; }
 
 /* The menu-bar panel is a transparent window; its frame draws the rounded corners. */
-html:has(.panel-page), html:has(.panel-page) body { background: transparent; }
+html:has(.panel-page), html:has(.panel-page) body { background: transparent; background-image: none; }
 /* The reminder popup is also a transparent window; the card's radius shows through. */
-html:has(.popup-page), html:has(.popup-page) body { background: transparent; }
+html:has(.popup-page), html:has(.popup-page) body { background: transparent; background-image: none; }
 /* 原生指挥台的引用选择器：透明网页盖在窗口上，只画弹框和遮罩。 */
-html:has(.deck-part-overlay), html:has(.deck-part-overlay) body { background: transparent; }
+html:has(.deck-part-overlay), html:has(.deck-part-overlay) body { background: transparent; background-image: none; }
 
 body {
   margin: 0;
@@ -303,11 +303,16 @@ h3 {
   min-height: var(--h-ctl-lg);
   padding: 0 var(--sp-3);
   background: var(--surface-2);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: var(--r-ctl);
+  transition: border-color var(--ease-color), background var(--ease-color), box-shadow var(--ease-color);
 }
 .search-hero:hover { border-color: var(--border-strong); }
-.search-hero:focus-within { border-color: var(--accent); background: var(--surface); }
+.search-hero:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .search-hero input {
   flex: 1;
   min-width: 0;

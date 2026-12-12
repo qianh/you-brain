@@ -4,6 +4,7 @@
   align-items: stretch;
   max-width: 100%;
   padding: 2px;
+  border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
   user-select: none;
@@ -19,16 +20,18 @@
   bottom: 2px;
   left: 0;
   border-radius: 8px;
+  border: 1px solid var(--border);
   background: var(--surface-3);
-  transition: transform var(--ease-pop), width var(--ease-pop);
+  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-slider);
+  transition: transform var(--ease-spring), width var(--ease-spring);
   pointer-events: none;
 }
 
 [data-theme="light"] .segmented-thumb,
-[data-theme="dopamine"] .segmented-thumb {
+[data-theme="dopamine"] .segmented-thumb,
+[data-theme="celadon"] .segmented-thumb,
+[data-theme="sandstone"] .segmented-thumb {
   background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-slider);
 }
 
 .segmented button, .segmented a {
@@ -49,10 +52,14 @@
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
+  transition: color var(--ease-color);
 }
 
 .segmented button[aria-selected="true"], .segmented a[aria-selected="true"],
-.segmented button[aria-checked="true"] { color: var(--text); }
+.segmented button[aria-checked="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
 
 .segmented button:hover, .segmented a:hover { color: var(--text); }
 .segmented button:focus-visible, .segmented a:focus-visible { outline-offset: -2px; }

@@ -206,6 +206,10 @@ export function CommandPalette({
         { id: "dark", label: t("cmdThemeToDark"), icon: "moon", run: () => { setChoice("dark"); onClose(); } },
         { id: "system", label: t("cmdThemeToSystem"), icon: "monitor", run: () => { setChoice("system"); onClose(); } },
         { id: "dopamine", label: t("cmdThemeToDopamine"), icon: "sparkles", run: () => { setChoice("dopamine"); onClose(); } },
+        { id: "aurora", label: t("cmdThemeToAurora"), icon: "sparkles", run: () => { setChoice("aurora"); onClose(); } },
+        { id: "obsidian", label: t("cmdThemeToObsidian"), icon: "palette", run: () => { setChoice("obsidian"); onClose(); } },
+        { id: "celadon", label: t("cmdThemeToCeladon"), icon: "palette", run: () => { setChoice("celadon"); onClose(); } },
+        { id: "sandstone", label: t("cmdThemeToSandstone"), icon: "palette", run: () => { setChoice("sandstone"); onClose(); } },
       ];
       for (const action of actions) {
         if (!matches(action.label, q)) continue;

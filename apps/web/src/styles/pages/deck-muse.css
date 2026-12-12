@@ -569,12 +569,14 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  transition: border-color var(--ease-color), background var(--ease-color), color var(--ease-color), transform var(--ease-color);
 }
 
 .muse-starter-chip:hover:not(:disabled) {
   border-color: var(--border-strong);
   background: var(--hover);
   color: var(--text);
+  transform: translateX(2px);
 }
 
 .muse-message-list {
@@ -796,6 +798,13 @@
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   background: var(--bg);
+  transition: border-color var(--ease-color), box-shadow var(--ease-color), background var(--ease-color);
+}
+
+.muse-composer:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .muse-composer:focus-within {

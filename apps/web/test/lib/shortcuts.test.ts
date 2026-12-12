@@ -42,6 +42,14 @@ describe("matchShortcut", () => {
     expect(matchShortcut(event({ key: "Escape", targetIsText: true }), "meta")).toEqual({ type: "escape" });
   });
 
+  test("⌘⇧T cycles the theme and needs both modifiers", () => {
+    expect(matchShortcut(event({ key: "T", meta: true, shift: true }), "meta")).toEqual({ type: "theme" });
+    expect(matchShortcut(event({ key: "t", ctrl: true, shift: true }), "ctrl")).toEqual({ type: "theme" });
+    expect(matchShortcut(event({ key: "t", meta: true }), "meta")).toBe(null);
+    expect(matchShortcut(event({ key: "t", shift: true }), "meta")).toBe(null);
+    expect(matchShortcut(event({ key: "t", meta: true, shift: true, alt: true }), "meta")).toBe(null);
+  });
+
   test("rejects the wrong modifier, shift, and alt", () => {
     expect(matchShortcut(event({ ctrl: true }), "meta")).toBe(null);
     expect(matchShortcut(event({ meta: true, shift: true }), "meta")).toBe(null);

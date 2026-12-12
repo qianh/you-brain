@@ -14,14 +14,16 @@
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
-  transition: background var(--ease-color), border-color var(--ease-color);
+  box-shadow: inset 0 1px 0 var(--border-highlight);
+  transition: background var(--ease-color), border-color var(--ease-color), transform var(--ease-color);
 }
 
-.capsule:hover, .capsule.is-hover { background: var(--surface-3); color: var(--text); }
+.capsule:hover, .capsule.is-hover { background: var(--surface-3); border-color: var(--border-strong); color: var(--text); }
+.capsule:active { transform: scale(0.975); }
 .capsule:focus-visible { outline-offset: 2px; }
 .capsule .dot { width: 6px; height: 6px; }
-.capsule.ok .dot { background: var(--success); }
-.capsule.warn .dot { background: var(--warn); }
-.capsule.bad .dot { background: var(--danger); }
+.capsule.ok .dot { background: var(--success); box-shadow: 0 0 0 2px var(--success-soft); }
+.capsule.warn .dot { background: var(--warn); box-shadow: 0 0 0 2px var(--warn-soft); }
+.capsule.bad .dot { background: var(--danger); box-shadow: 0 0 0 2px var(--danger-soft); }
 .capsule.muted .dot { background: var(--text-3); }
 .capsule .spinner { width: 10px; height: 10px; }

@@ -269,8 +269,12 @@ pub struct Deck {
     t3_ready: HashSet<String>,
     /// 深链要打开的 T3 会话（标签 id、会话地址），T3 加载好后换过去。
     pending_thread: Option<(String, String)>,
-    /// 外壳当前主题（`system` / `light` / `dark` / `dopamine`），推给 T3 和嵌入的网页。
+    /// 外壳当前主题选择（`system` / `light` / `dark` / `dopamine` / …），嵌入的网页按它起步。
     theme_choice: String,
+    /// 解析后的实际主题（`system` 已按系统深浅换成 `light` / `dark`），推给 T3 和 DSH。
+    theme_resolved: String,
+    /// 外壳已经告诉过指挥台主题：之前 `theme_choice` 只是占位，不能当作用户的选择写回偏好。
+    theme_known: bool,
     /// `;;` 引用选择器。
     picker: Option<reference::Picker>,
     /// 这个实例是独立的终端窗口（只画终端，固定在打开它时的设备上），不是主窗口里的指挥台。
@@ -362,6 +366,8 @@ impl Deck {
             t3_ready: HashSet::new(),
             pending_thread: None,
             theme_choice: "system".to_string(),
+            theme_resolved: "light".to_string(),
+            theme_known: false,
             picker: None,
             terminal_window: false,
             parts: HashMap::new(),

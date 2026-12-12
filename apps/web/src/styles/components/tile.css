@@ -15,7 +15,9 @@
 }
 
 [data-theme="light"] .tile,
-[data-theme="dopamine"] .tile { background: color-mix(in srgb, var(--tile-color) 12%, transparent); }
+[data-theme="dopamine"] .tile,
+[data-theme="celadon"] .tile,
+[data-theme="sandstone"] .tile { background: color-mix(in srgb, var(--tile-color) 12%, transparent); }
 
 .tile.sm { width: var(--tile-sm); height: var(--tile-sm); border-radius: 6px; }
 .tile svg { display: block; }

@@ -33,6 +33,7 @@ mod theme;
 mod topbar;
 mod tray;
 mod web;
+mod window_state;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,7 +49,7 @@ use single_instance::Acquired;
 
 actions!(u_brain_native, [Quit, Hide, Minimize, Cut, Copy, Paste, SelectAll, Undo, Redo]);
 
-/// 和 Tauri 壳主窗口一样大。
+/// 第一次打开时和 Tauri 壳主窗口一样大；之后恢复上次的大小和位置（`window_state`）。
 const WINDOW_WIDTH: f32 = 1100.0;
 const WINDOW_HEIGHT: f32 = 760.0;
 const FORWARD_POLL: Duration = Duration::from_millis(200);
@@ -103,7 +104,7 @@ fn main() {
         }
     };
     let initial = args.iter().find_map(|arg| normalize_app_path(arg).ok());
-    let link = daemon_link::spawn(data_dir);
+    let link = daemon_link::spawn(data_dir.clone());
 
     // Dock 图标、再次打开 App：主窗口收起了就重新摆出来（同 Tauri 壳的 Reopen）。
     let system: Rc<RefCell<Option<Entity<system::System>>>> = Rc::default();
@@ -129,9 +130,11 @@ fn main() {
         }
         install_menus(cx);
 
-        let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
+        let (bounds, display_id) = window_state::restore(&data_dir, cx)
+            .unwrap_or_else(|| (Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx), None));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             // 标题栏透明，红绿灯和顶栏同一行（同 Tauri 壳的 Overlay 标题栏）。
             titlebar: Some(TitlebarOptions {
                 title: Some("U-Brain".into()),
@@ -144,7 +147,10 @@ fn main() {
             window.on_next_frame(move |_, _| {
                 eprintln!("u-brain-native: 主窗口首帧 {} ms", started.elapsed().as_millis());
             });
-            cx.new(|cx| Shell::new(window, cx, link, initial))
+            cx.new(|cx| {
+                window_state::track(data_dir, window, cx);
+                Shell::new(window, cx, link, initial)
+            })
         })
         .expect("打开主窗口失败");
         // 菜单里的撤销、重做走 GPUI 动作，转给主窗口；最小化作用在当前窗口上（终端、远程桌面也是独立窗口）。

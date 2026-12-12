@@ -58,13 +58,15 @@ describe("u-brain-brand browser module", () => {
     const pkg = JSON.parse(await readFile(join(PLUGIN_DIR, "package.json"), "utf8")) as { name: string; dsh: { client: { platform: string } } };
     expect(id).toBe(pkg.name);
     expect(pkg.dsh.client.platform).toBe("web");
-    expect(exports.inject).toEqual(["slots", "locale"]);
+    expect(exports.inject).toEqual(["slots", "locale", "theme"]);
 
     const registered: string[] = [];
     const disposers: Array<() => void> = [];
     const original = (_ns: string, key: string): string => `orig:${key}`;
     const locale = { snapshot: { active: "zh" }, translate: original };
+    const modes: string[] = [];
     exports.apply({
+      theme: { setTheme: (id: string) => modes.push(id) },
       slots: {
         inject: (_name: string, factory: () => Iterable<unknown> | unknown) => {
           const result = factory();
@@ -88,12 +90,23 @@ describe("u-brain-brand browser module", () => {
     // 跟随宿主主题：开口要一次，只认父窗口发来的消息。
     expect(win.posted).toEqual([{ type: "u-brain:theme:request" }]);
     expect(styles.join("")).toContain('html[data-ub-theme="dopamine"]');
+    expect(styles.join("")).toContain('html[data-ub-theme="aurora"]');
+    expect(styles.join("")).toContain('html[data-ub-theme="obsidian"]');
+    expect(styles.join("")).toContain('html[data-ub-theme="celadon"]');
+    expect(styles.join("")).toContain('html[data-ub-theme="sandstone"]');
     for (const listener of win.listeners) listener({ source: {}, data: { type: "u-brain:theme", theme: "dopamine" } });
     expect(dataset.ubTheme).toBeUndefined();
-    for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "dopamine" } });
-    expect(dataset.ubTheme).toBe("dopamine");
+    for (const custom of ["dopamine", "aurora", "obsidian", "celadon", "sandstone"]) {
+      for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: custom } });
+      expect(dataset.ubTheme).toBe(custom);
+    }
+    // 自定义主题和 light / dark 都把 DSH 自己的明暗切到宿主的深浅。
+    expect(modes).toEqual(["light", "dark", "dark", "light", "light"]);
     for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "light" } });
     expect(dataset.ubTheme).toBeUndefined();
+    expect(modes.at(-1)).toBe("light");
+    for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "dark" } });
+    expect(modes.at(-1)).toBe("dark");
 
     for (const dispose of disposers) dispose();
     expect(locale.translate).toBe(original);

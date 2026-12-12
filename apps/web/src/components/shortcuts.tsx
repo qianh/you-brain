@@ -8,6 +8,7 @@ export interface ShortcutHandlers {
   onNav: (index: number) => void;
   onSettings: () => void;
   onRefresh: () => void;
+  onTheme: () => void;
   onSlash: () => void;
   onEscape: () => void;
 }
@@ -17,6 +18,7 @@ function run(action: ShortcutAction, handlers: ShortcutHandlers): void {
   else if (action.type === "nav") handlers.onNav(action.index);
   else if (action.type === "settings") handlers.onSettings();
   else if (action.type === "refresh") handlers.onRefresh();
+  else if (action.type === "theme") handlers.onTheme();
   else if (action.type === "slash") handlers.onSlash();
   else handlers.onEscape();
 }

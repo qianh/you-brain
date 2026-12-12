@@ -9,6 +9,7 @@ import { Kbd } from "./components/kbd.js";
 import { Segmented } from "./components/segmented.js";
 import { useShortcuts } from "./components/shortcuts.js";
 import { StatusCapsule } from "./components/status-capsule.js";
+import { THEME_LABEL_KEYS, ThemeSwitcher } from "./components/theme-switcher.js";
 import { useToast } from "./components/toast.js";
 import { QuotaStrip } from "./components/quota-strip.js";
 import { DeckRail } from "./components/deck-rail.js";
@@ -18,7 +19,7 @@ import { useDaemon } from "./daemon-context.js";
 import { useActiveDevice } from "./active-device-context.js";
 import { devOverlayAllowed } from "./lib/dev-overlay.js";
 import { EMBEDDED, postToShell } from "./lib/embedded.js";
-import { parseThemeChoice } from "./lib/theme.js";
+import { parseThemeChoice, THEME_CHOICES } from "./lib/theme.js";
 import { useTheme } from "./theme-context.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
@@ -73,7 +74,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { activeDevice, selectDevice } = useActiveDevice();
   const { cards: quotaCards, nowMs: quotaNow, reload: reloadQuota } = useQuota();
   const { push } = useToast();
-  const { setChoice } = useTheme();
+  const { choice, setChoice } = useTheme();
   const { href, location, navigate } = useRoute();
   const [refreshing, setRefreshing] = useState(false);
   const overlay = devOverlayAllowed(location.pathname, import.meta.env.DEV);
@@ -203,6 +204,11 @@ export function Shell({ children }: { children: ReactNode }) {
       onRefresh: () => {
         void refresh();
       },
+      onTheme: () => {
+        const next = THEME_CHOICES[(THEME_CHOICES.indexOf(choice) + 1) % THEME_CHOICES.length] ?? "system";
+        setChoice(next);
+        push({ message: `${t("themeQuickSwitch")}：${t(THEME_LABEL_KEYS[next])}`, tone: "success" });
+      },
       onSlash: () => {
         document.querySelector<HTMLElement>("[data-page-search]")?.focus();
       },
@@ -214,10 +220,11 @@ export function Shell({ children }: { children: ReactNode }) {
             onNav: (index: number) => postToShell({ type: "shortcut", action: "nav", index }),
             onSettings: () => postToShell({ type: "shortcut", action: "settings" }),
             onRefresh: () => postToShell({ type: "shortcut", action: "refresh" }),
+            onTheme: () => postToShell({ type: "shortcut", action: "theme" }),
           }
         : {}),
     }),
-    [navigate, refresh, tabTarget],
+    [navigate, refresh, tabTarget, choice, setChoice, push, t],
   );
   useShortcuts(shortcuts);
 
@@ -279,6 +286,7 @@ export function Shell({ children }: { children: ReactNode }) {
             </button>
           </Tooltip>
           <StatusCapsule kind={kind} label={capsuleText(kind, capsuleWarningCount(status), t)} onClick={() => navigate("/status")} />
+          <ThemeSwitcher />
           <Tooltip content={t("reload")} shortcut={chord("R")}>
             <button
               type="button"

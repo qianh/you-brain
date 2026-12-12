@@ -340,13 +340,17 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         });
     }
     if !q.is_empty() {
-        let actions: [(&str, &str, &str, &'static str, Run); 6] = [
+        let actions: [(&str, &str, &str, &'static str, Run); 10] = [
             ("sync", "立即同步", "Sync now", "refresh", Run::Sync),
             ("refresh", "刷新", "Reload", "refresh", Run::Refresh),
             ("light", "切换到浅色", "Switch to light", "sun", Run::Theme(ThemeChoice::Light)),
             ("dark", "切换到深色", "Switch to dark", "moon", Run::Theme(ThemeChoice::Dark)),
             ("system", "跟随系统主题", "Follow the system theme", "monitor", Run::Theme(ThemeChoice::System)),
             ("dopamine", "切换到多巴胺主题", "Switch to dopamine", "sparkles", Run::Theme(ThemeChoice::Dopamine)),
+            ("aurora", "切换到极光主题", "Switch to aurora", "sparkles", Run::Theme(ThemeChoice::Aurora)),
+            ("obsidian", "切换到黑金主题", "Switch to obsidian", "palette", Run::Theme(ThemeChoice::Obsidian)),
+            ("celadon", "切换到天青主题", "Switch to celadon", "palette", Run::Theme(ThemeChoice::Celadon)),
+            ("sandstone", "切换到砂岩主题", "Switch to sandstone", "palette", Run::Theme(ThemeChoice::Sandstone)),
         ];
         for (id, label_zh, label_en, icon, run) in actions {
             let label = if zh { label_zh } else { label_en };
@@ -600,6 +604,10 @@ mod tests {
         let one = items("色", &[], &[], &[], Language::Zh, &no_time);
         assert!(one.iter().all(|item| item.id != "search-all"));
         assert_eq!(one.iter().filter(|item| item.group == "操作").count(), 2);
+        let aurora = items("极光", &[], &[], &[], Language::Zh, &no_time);
+        assert!(aurora.iter().any(|item| item.run == Run::Theme(ThemeChoice::Aurora)));
+        let celadon = items("celadon", &[], &[], &[], Language::En, &no_time);
+        assert!(celadon.iter().any(|item| item.run == Run::Theme(ThemeChoice::Celadon)));
     }
 
     fn topic(id: &str, name: &str, summary: &str, last_active: &str) -> Topic {

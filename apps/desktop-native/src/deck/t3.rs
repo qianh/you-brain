@@ -552,7 +552,9 @@ impl Deck {
     // ---- 嵌入的网页（Muse） ----
 
     pub(super) fn part_url(&self, query: &str) -> String {
-        format!("{}/deck-part?{query}&embedded=1", self.web_origin)
+        // 外壳已经确认过主题时，嵌入网页直接按它起步，不用等页面加载完再收事件。
+        let theme = if self.theme_known { format!("&theme={}", self.theme_choice) } else { String::new() };
+        format!("{}/deck-part?{query}&embedded=1{theme}", self.web_origin)
     }
 
     pub(super) fn ensure_part(&mut self, key: &str, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,10 +581,13 @@ impl Deck {
         }
     }
 
-    /// 主题跟着外壳换（嵌入的网页自己读不到外壳的主题切换）。
-    pub fn set_theme(&mut self, value: &str, cx: &mut Context<Self>) {
-        let changed = self.theme_choice != value;
+    /// 主题跟着外壳换（嵌入的网页自己读不到外壳的主题切换）。`value` 是用户的选择（可能是 `system`），
+    /// `resolved` 是实际生效的主题：T3、DSH 只认它，`system` 时要按系统深浅换成 `light` / `dark`。
+    pub fn set_theme(&mut self, value: &str, resolved: &str, cx: &mut Context<Self>) {
+        let changed = self.theme_choice != value || self.theme_resolved != resolved || !self.theme_known;
         self.theme_choice = value.to_string();
+        self.theme_resolved = resolved.to_string();
+        self.theme_known = true;
         let script = crate::app::page_event("you-brain:set-theme", &json!(value));
         for webview in self.parts.values().chain(self.picker_webview()) {
             webview.update(cx, |webview, _| {

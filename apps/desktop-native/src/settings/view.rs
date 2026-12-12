@@ -270,13 +270,7 @@ impl Settings {
             return;
         }
         self.theme_choice = choice;
-        let value = match choice {
-            ThemeChoice::System => "system",
-            ThemeChoice::Light => "light",
-            ThemeChoice::Dark => "dark",
-            ThemeChoice::Dopamine => "dopamine",
-        };
-        self.set_pref(theme::THEME_PREF_KEY, Some(value), cx);
+        self.set_pref(theme::THEME_PREF_KEY, Some(choice.as_str()), cx);
         cx.emit(SettingsEvent::Theme(choice));
     }
 

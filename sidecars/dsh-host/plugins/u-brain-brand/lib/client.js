@@ -19,36 +19,62 @@ window.__ModuleLoader__.load({
 			"hero.preview": { zh: "", en: "" },
 		};
 
-		// 多巴胺：与 apps/web/src/styles/tokens.css 的 [data-theme="dopamine"] 同一套底色。
-		// 只换底色不换文字色；DSH 自己是深色时文字是浅色，套亮底会看不清，所以不覆盖。
-		const DOPAMINE = 'html[data-ub-theme="dopamine"] body:not([data-ds-dark-theme])';
-		const DOPAMINE_CSS =
-			'html[data-ub-theme="dopamine"]:has(body:not([data-ds-dark-theme])){background:#fcefe4}' +
-			DOPAMINE + "{" +
-			"--dsw-alias-bg-base:#fcefe4;" +
-			"--dsw-alias-bg-layer-1:#fff9f4;" +
-			"--dsw-alias-bg-layer-2:#fff9f4;" +
-			"--dsw-alias-bg-layer-3:#fff9f4;" +
-			"--dsw-alias-bg-document-preview:#fff9f4;" +
-			"--dsw-alias-bg-module-platform:#fbe7ec;" +
-			"--dsw-alias-bg-overlay:#f6d7e1;" +
-			"--dsw-alias-markdown-code-block:#fbe7ec;" +
-			"--dsw-alias-markdown-code-block-banner:#f6d7e1;" +
-			"--dsw-alias-markdown-code-segment-selected:#fff9f4;" +
-			"--dsw-alias-markdown-code-segment-unselected:#f6d7e1;" +
-			"--dsw-alias-interactive-bg-hover:rgba(204,47,105,0.06);" +
-			"--dsw-alias-interactive-bg-active:rgba(204,47,105,0.11);" +
-			"--dsw-alias-interactive-bg-hover-solid:#f6d7e1;" +
-			"--dsw-specific-sidebar-fill:#fbe7ec;" +
-			"--dsw-specific-sidebar-nav-item-hover:rgba(204,47,105,0.06);" +
-			"--dsw-specific-sidebar-nav-item-active:rgba(204,47,105,0.11);" +
-			"--dsw-specific-sidebar-nav-item-active-accent:rgba(204,47,105,0.15);" +
-			"--dsw-specific-input-major:#fff9f4;" +
-			"--dsw-specific-bubble:#f6d7e1;" +
-			"--dsw-specific-bubble-highlight:#efc2d2;" +
-			"--dsw-specific-selector:#fbe7ec;" +
-			"--dsw-specific-tip:#fbe7ec;" +
-			"background-color:#fcefe4}";
+		// 自定义主题：与 apps/web/src/styles/tokens.css 的各主题同一套底色。
+		// 只换底色不换文字色；亮主题只在 DSH 浅色下生效，暗主题只在 DSH 深色下生效，确保对比度始终清晰。
+		function dshThemeCss(name, dark, p) {
+			const cond = dark ? "body[data-ds-dark-theme]" : "body:not([data-ds-dark-theme])";
+			return (
+				'html[data-ub-theme="' + name + '"]:has(' + cond + "){background:" + p.bg + "}" +
+				'html[data-ub-theme="' + name + '"] ' + cond + "{" +
+				"--dsw-alias-bg-base:" + p.bg + ";" +
+				"--dsw-alias-bg-layer-1:" + p.surface + ";" +
+				"--dsw-alias-bg-layer-2:" + p.surface + ";" +
+				"--dsw-alias-bg-layer-3:" + p.surface + ";" +
+				"--dsw-alias-bg-document-preview:" + p.surface + ";" +
+				"--dsw-alias-bg-module-platform:" + p.surface2 + ";" +
+				"--dsw-alias-bg-overlay:" + p.surface3 + ";" +
+				"--dsw-alias-markdown-code-block:" + p.surface2 + ";" +
+				"--dsw-alias-markdown-code-block-banner:" + p.surface3 + ";" +
+				"--dsw-alias-markdown-code-segment-selected:" + p.surface + ";" +
+				"--dsw-alias-markdown-code-segment-unselected:" + p.surface3 + ";" +
+				"--dsw-alias-interactive-bg-hover:" + p.hover + ";" +
+				"--dsw-alias-interactive-bg-active:" + p.active + ";" +
+				"--dsw-alias-interactive-bg-hover-solid:" + p.surface3 + ";" +
+				"--dsw-specific-sidebar-fill:" + p.surface2 + ";" +
+				"--dsw-specific-sidebar-nav-item-hover:" + p.hover + ";" +
+				"--dsw-specific-sidebar-nav-item-active:" + p.active + ";" +
+				"--dsw-specific-sidebar-nav-item-active-accent:" + p.activeAccent + ";" +
+				"--dsw-specific-input-major:" + p.surface + ";" +
+				"--dsw-specific-bubble:" + p.surface3 + ";" +
+				"--dsw-specific-bubble-highlight:" + p.bubbleHi + ";" +
+				"--dsw-specific-selector:" + p.surface2 + ";" +
+				"--dsw-specific-tip:" + p.surface2 + ";" +
+				"background-color:" + p.bg + "}"
+			);
+		}
+		const THEME_CSS =
+			dshThemeCss("dopamine", false, {
+				bg: "#fcefe4", surface: "#fff9f4", surface2: "#fbe7ec", surface3: "#f6d7e1",
+				hover: "rgba(204,47,105,0.06)", active: "rgba(204,47,105,0.11)", activeAccent: "rgba(204,47,105,0.15)", bubbleHi: "#efc2d2",
+			}) +
+			dshThemeCss("celadon", false, {
+				bg: "#ecf3f0", surface: "#f9fcfb", surface2: "#e2ece7", surface3: "#d3e2db",
+				hover: "rgba(15,118,110,0.055)", active: "rgba(15,118,110,0.105)", activeAccent: "rgba(15,118,110,0.15)", bubbleHi: "#c2d8cf",
+			}) +
+			dshThemeCss("sandstone", false, {
+				bg: "#f4ede3", surface: "#fcf9f4", surface2: "#ece2d5", surface3: "#e0d3c2",
+				hover: "rgba(184,70,36,0.055)", active: "rgba(184,70,36,0.105)", activeAccent: "rgba(184,70,36,0.15)", bubbleHi: "#d4c3ae",
+			}) +
+			dshThemeCss("aurora", true, {
+				bg: "#0c1322", surface: "#121c30", surface2: "#19263f", surface3: "#223352",
+				hover: "rgba(56,232,210,0.065)", active: "rgba(56,232,210,0.12)", activeAccent: "rgba(45,212,191,0.18)", bubbleHi: "#2b4168",
+			}) +
+			dshThemeCss("obsidian", true, {
+				bg: "#131110", surface: "#1b1917", surface2: "#25221e", surface3: "#312c27",
+				hover: "rgba(232,176,75,0.065)", active: "rgba(232,176,75,0.12)", activeAccent: "rgba(232,176,75,0.18)", bubbleHi: "#3d362f",
+			});
+		const CUSTOM_THEMES = { dopamine: true, celadon: true, sandstone: true, aurora: true, obsidian: true };
+		const DARK_THEMES = { dark: true, aurora: true, obsidian: true };
 
 		function Mark(props) {
 			const size = props.size || 24;
@@ -59,7 +85,7 @@ window.__ModuleLoader__.load({
 			return h("span", { style: { fontWeight: 700, fontSize: 17, letterSpacing: 0.2 } }, "U-Brain");
 		}
 
-		exports.inject = ["slots", "locale"];
+		exports.inject = ["slots", "locale", "theme"];
 
 		exports.apply = function apply(ctx) {
 			ctx.slots.inject("sidebar.brand.mark", () =>
@@ -78,7 +104,7 @@ window.__ModuleLoader__.load({
 				return translate.call(this, ns, key, params);
 			};
 			const style = document.createElement("style");
-			style.textContent = '[class*="previewBadge"]:empty{display:none}' + DOPAMINE_CSS;
+			style.textContent = '[class*="previewBadge"]:empty{display:none}' + THEME_CSS;
 			document.head.appendChild(style);
 
 			// 跟随 U-Brain 宿主的主题：DSH 跨源读不到宿主，开口要一次，之后宿主切主题会主动推。
@@ -86,8 +112,17 @@ window.__ModuleLoader__.load({
 			const receiveTheme = (event) => {
 				if (event.source !== window.parent || event.data?.type !== "u-brain:theme") return;
 				const theme = event.data.theme;
-				if (theme === "dopamine") root.dataset.ubTheme = theme;
+				if (typeof theme === "string" && CUSTOM_THEMES[theme]) root.dataset.ubTheme = theme;
 				else delete root.dataset.ubTheme;
+				// 把 DSH 自己的明暗也切到宿主的深浅：上面的自定义配色只在明暗对得上时才生效，
+				// 浅色宿主下 DSH 若还停在跟随系统的深色，配色就整个落空。
+				if (theme === "light" || theme === "dark" || CUSTOM_THEMES[theme]) {
+					try {
+						ctx.theme.setTheme(DARK_THEMES[theme] ? "dark" : "light");
+					} catch {
+						// 取不到主题服务时只保留配色。
+					}
+				}
 			};
 			window.addEventListener("message", receiveTheme);
 			if (window.parent !== window) window.parent.postMessage({ type: "u-brain:theme:request" }, "*");

@@ -2,8 +2,10 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-card);
+  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-card);
   overflow: hidden;
   min-width: 0;
+  transition: border-color var(--ease-color), box-shadow var(--ease-color), background-color var(--ease-color);
 }
 
 .card-padded { padding: var(--sp-4); }

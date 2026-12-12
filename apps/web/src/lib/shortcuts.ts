@@ -5,6 +5,7 @@ export type ShortcutAction =
   | { type: "nav"; index: number }
   | { type: "settings" }
   | { type: "refresh" }
+  | { type: "theme" }
   | { type: "slash" }
   | { type: "escape" };
 
@@ -41,6 +42,8 @@ export function matchShortcut(event: ShortcutEvent, mod: ShortcutMod): ShortcutA
   const modified = mod === "meta" ? event.meta : event.ctrl;
   const other = mod === "meta" ? event.ctrl : event.meta;
   if (key === "Escape" && !event.meta && !event.ctrl && !event.alt) return { type: "escape" };
+  // ⌘⇧T：按顺序轮换主题。
+  if (modified && !other && !event.alt && event.shift && key === "t") return { type: "theme" };
   if (modified && !other && !event.alt && !event.shift) {
     if (key === "k") return { type: "palette" };
     if (key === ",") return { type: "settings" };

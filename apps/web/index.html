@@ -11,7 +11,16 @@
         var key = "you-brain-theme";
         var query = new URLSearchParams(location.search).get("theme");
         var valid = function (value) {
-          return value === "light" || value === "dark" || value === "system" || value === "dopamine";
+          return (
+            value === "light" ||
+            value === "dark" ||
+            value === "system" ||
+            value === "dopamine" ||
+            value === "aurora" ||
+            value === "obsidian" ||
+            value === "celadon" ||
+            value === "sandstone"
+          );
         };
         var choice = valid(query) ? query : null;
         // daemon 注入的偏好优先；没有注入（开发模式）或没有该键时再读 localStorage。
@@ -23,10 +32,13 @@
           choice = choice || (injected && injected[key]) || "system";
         }
         if (!valid(choice)) choice = "system";
-        var dark =
-          choice === "dark" ||
-          (choice !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        var theme = choice === "dopamine" ? "dopamine" : dark ? "dark" : "light";
+        var theme =
+          choice === "system"
+            ? window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light"
+            : choice;
+        var dark = theme === "dark" || theme === "aurora" || theme === "obsidian";
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
       })();

@@ -3,6 +3,7 @@ import type { SharedConfig } from "@you-brain/protocol";
 import { Card } from "../../components/card.js";
 import { Icon } from "../../components/icons.js";
 import { Segmented } from "../../components/segmented.js";
+import { THEME_LABEL_KEYS, THEME_SUB_KEYS } from "../../components/theme-switcher.js";
 import { Toggle } from "../../components/toggle.js";
 import { useDaemon } from "../../daemon-context.js";
 import { setDeckRenderer, useDeckRenderer } from "../../lib/deck-renderer.js";
@@ -14,17 +15,9 @@ import { setSearchRenderer, useSearchRenderer } from "../../lib/search-renderer.
 import { setStatusRenderer, useStatusRenderer } from "../../lib/status-renderer.js";
 import { setTopicsRenderer, useTopicsRenderer } from "../../lib/topics-renderer.js";
 import { setTodosRenderer, useTodosRenderer } from "../../lib/todos-renderer.js";
+import { THEME_CHOICES } from "../../lib/theme.js";
 import { useTheme, type ThemeChoice } from "../../theme-context.js";
 import { SettingRow } from "./setting-row.js";
-
-const THEMES: readonly ThemeChoice[] = ["system", "light", "dark", "dopamine"];
-
-const THEME_LABEL = {
-  system: "themeSystem",
-  light: "themeLight",
-  dark: "themeDark",
-  dopamine: "themeDopamine",
-} as const satisfies Record<ThemeChoice, string>;
 
 export function AppearanceSection({
   onAppearance,
@@ -45,8 +38,8 @@ export function AppearanceSection({
   const searchRenderer = useSearchRenderer();
 
   const moveTheme = (delta: number): void => {
-    const index = THEMES.indexOf(choice);
-    const next = THEMES[(index + delta + THEMES.length) % THEMES.length];
+    const index = THEME_CHOICES.indexOf(choice);
+    const next = THEME_CHOICES[(index + delta + THEME_CHOICES.length) % THEME_CHOICES.length];
     if (next) setChoice(next);
   };
 
@@ -61,14 +54,24 @@ export function AppearanceSection({
           role="radiogroup"
           aria-labelledby="settings-theme-label"
           onKeyDown={(event) => {
-            if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+            if (
+              event.key !== "ArrowRight" &&
+              event.key !== "ArrowLeft" &&
+              event.key !== "ArrowDown" &&
+              event.key !== "ArrowUp"
+            ) {
+              return;
+            }
             event.preventDefault();
-            moveTheme(event.key === "ArrowRight" ? 1 : -1);
+            const delta =
+              event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? 4 : -4;
+            moveTheme(delta);
           }}
         >
-          {THEMES.map((theme) => {
+          {THEME_CHOICES.map((theme) => {
             const selected = choice === theme;
-            const label = t(THEME_LABEL[theme]);
+            const label = t(THEME_LABEL_KEYS[theme]);
+            const subtitle = t(THEME_SUB_KEYS[theme]);
             return (
               <button
                 key={theme}
@@ -80,9 +83,12 @@ export function AppearanceSection({
                 onClick={() => setChoice(theme)}
               >
                 <ThemePreview theme={theme} />
-                <span className="settings-theme-name">
-                  {label}
-                  {selected ? <Icon name="check" /> : null}
+                <span className="settings-theme-meta">
+                  <span className="settings-theme-name">
+                    <span>{label}</span>
+                    {selected ? <Icon name="check" size={15} /> : null}
+                  </span>
+                  <span className="settings-theme-sub">{subtitle}</span>
                 </span>
               </button>
             );
@@ -241,9 +247,23 @@ function ThemePreview({ theme }: { theme: ThemeChoice }) {
 function Mini() {
   return (
     <span className="settings-mini">
-      <span className="settings-mini-bar" />
-      <span className="settings-mini-line" />
-      <span className="settings-mini-line short" />
+      <span className="settings-mini-rail">
+        <span className="settings-mini-nav is-on" />
+        <span className="settings-mini-nav" />
+      </span>
+      <span className="settings-mini-stage">
+        <span className="settings-mini-bar">
+          <span className="settings-mini-pill" />
+          <span className="settings-mini-swatches">
+            <span className="settings-mini-dot is-accent" />
+            <span className="settings-mini-dot is-secondary" />
+          </span>
+        </span>
+        <span className="settings-mini-body">
+          <span className="settings-mini-line" />
+          <span className="settings-mini-line short" />
+        </span>
+      </span>
     </span>
   );
 }

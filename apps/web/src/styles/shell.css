@@ -9,15 +9,18 @@
   gap: var(--sp-3);
   height: var(--h-topbar);
   padding: 0 var(--page-pad);
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
   border-bottom: 1px solid transparent;
-  transition: border-color var(--ease-pop);
+  transition: border-color var(--ease-pop), box-shadow var(--ease-pop), background var(--ease-color);
   user-select: none;
 }
 
-.topbar.is-scrolled { border-bottom-color: var(--border); }
+.topbar.is-scrolled {
+  border-bottom-color: var(--border);
+  box-shadow: var(--shadow-card);
+}
 
 .brand {
   display: inline-flex;
@@ -125,19 +128,24 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  width: 168px;
+  width: 172px;
   height: var(--h-ctl);
   padding: 0 8px 0 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: var(--r-ctl);
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--surface) 64%, var(--surface-2));
+  box-shadow: inset 0 1px 0 var(--border-highlight);
   color: var(--text-3);
   font-size: var(--fs-base);
   cursor: pointer;
-  transition: border-color var(--ease-color), background var(--ease-color), color var(--ease-color);
+  transition: border-color var(--ease-color), background var(--ease-color), color var(--ease-color), box-shadow var(--ease-color);
 }
 
-.search-trigger:hover { border-color: var(--border-strong); color: var(--text-2); }
+.search-trigger:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+}
 /* The search page is reached from this control, so it carries the "you are here" state
    that a nav tab would otherwise show. */
 .search-trigger.is-current {
@@ -195,27 +203,29 @@ html.shell-embedded { --h-topbar: 0px; }
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px 4px 4px 3px;
+  padding: 5px 5px 5px 4px;
   border: 1px solid var(--border-strong);
   border-left: none;
   border-radius: 0 var(--r-pop) var(--r-pop) 0;
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-pop);
   transform: translate(calc(-100% + 10px), -50%);
-  transition: transform 160ms ease-out;
+  transition: transform var(--ease-spring);
   user-select: none;
 }
-.deck-rail > * { opacity: 0; transition: opacity 120ms ease-out; }
+.deck-rail > * { opacity: 0; transition: opacity 140ms ease-out; }
 /* 收起时的竖条提示 */
 .deck-rail::after {
   content: "";
   position: absolute;
   top: 50%;
   right: 3px;
-  width: 2px;
+  width: 2.5px;
   height: 24px;
-  border-radius: 1px;
-  background: var(--text-3);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 55%, var(--text-3));
   transform: translateY(-50%);
   transition: opacity 120ms ease-out;
 }
@@ -269,3 +279,108 @@ html.shell-embedded { --h-topbar: 0px; }
 .deck-rail-item:hover,
 .deck-rail-item:focus-visible { background: var(--surface-2); color: var(--text); }
 .deck-rail-item.is-current { color: var(--accent); background: var(--accent-soft); }
+
+/* 顶栏快捷主题切换浮层 */
+.popover.theme-pop {
+  width: 244px;
+  padding: 6px;
+}
+.theme-pop-head {
+  padding: 4px 8px 6px;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.theme-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.theme-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ease-color), transform var(--ease-color);
+}
+.theme-pop-item:hover { background: var(--hover); }
+.theme-pop-item:active { transform: scale(0.985); }
+.theme-pop-item.is-selected {
+  background: var(--accent-soft);
+}
+.theme-pop-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.theme-pop-name {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  line-height: 1.25;
+}
+.theme-pop-item.is-selected .theme-pop-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+.theme-pop-sub {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.theme-pop-check {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent);
+}
+.theme-orb {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 var(--border-highlight);
+}
+.theme-pop-item.is-selected .theme-orb {
+  border-color: var(--accent);
+}
+.theme-orb-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+.theme-orb.is-split {
+  display: flex;
+}
+.theme-orb-half {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+.theme-orb-half .theme-orb-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}

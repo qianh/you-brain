@@ -23,6 +23,7 @@ import { useToast, type ToastTone } from "../components/toast.js";
 import { Toggle } from "../components/toggle.js";
 import { Tooltip } from "../components/tooltip.js";
 import { DeviceTile, ProviderTile, SourceTile } from "../components/tile.js";
+import { parseThemeChoice, type ResolvedTheme } from "../lib/theme.js";
 import { readQuery } from "../lib/route.js";
 import { useRoute } from "../router.js";
 
@@ -54,6 +55,16 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+const GALLERY_LABELS: Record<ResolvedTheme, string> = {
+  dark: "深色",
+  light: "浅色",
+  dopamine: "多巴胺",
+  aurora: "极光",
+  obsidian: "黑金",
+  celadon: "天青",
+  sandstone: "砂岩",
+};
+
 function Column({
   theme,
   part,
@@ -61,7 +72,7 @@ function Column({
   onConfirm,
   onToast,
 }: {
-  theme: "dark" | "light";
+  theme: ResolvedTheme;
   part: string | null;
   onDialog: () => void;
   onConfirm: () => void;
@@ -73,7 +84,7 @@ function Column({
   const [expanded, setExpanded] = useState(true);
   return (
     <div className="gallery-col" data-theme={theme}>
-      <h2>{theme === "dark" ? "深色" : "浅色"}</h2>
+      <h2>{GALLERY_LABELS[theme]}</h2>
       {show(part, "1") ? (
         <>
           <Block title="字号">
@@ -331,7 +342,14 @@ export function DesignPage() {
     toasted.current = true;
     push({ message: "已开始同步", tone: "success", duration: 60_000 });
   }, [open, push]);
-  const themes: Array<"dark" | "light"> = solo === "light" ? ["light"] : solo === "dark" ? ["dark"] : ["dark", "light"];
+  const parsedSolo = parseThemeChoice(solo);
+  const soloResolved: ResolvedTheme | null = parsedSolo && parsedSolo !== "system" ? parsedSolo : null;
+  const themes: ResolvedTheme[] =
+    solo === "all"
+      ? ["dark", "light", "dopamine", "aurora", "obsidian", "celadon", "sandstone"]
+      : soloResolved
+        ? [soloResolved]
+        : ["dark", "light"];
   return (
     <div className="page">
       <PageHeader title="组件" description="深色与浅色并排，用来核对状态。这页不在导航里。" />

@@ -33,7 +33,7 @@ use crate::topics::{Topics, TopicsEvent};
 use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
-actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, OpenTab1, OpenTab2, OpenTab3]);
+actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, CycleTheme, OpenTab1, OpenTab2, OpenTab3]);
 
 /// 顶栏快捷键，和网页一样（`lib/shortcuts.ts`）；焦点在网页里时由网页转过来（见 `Shortcut`）。
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -41,6 +41,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-k", OpenPalette, None),
         KeyBinding::new("cmd-r", Refresh, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-shift-t", CycleTheme, None),
         KeyBinding::new("cmd-1", OpenTab1, None),
         KeyBinding::new("cmd-2", OpenTab2, None),
         KeyBinding::new("cmd-3", OpenTab3, None),
@@ -150,6 +151,8 @@ pub enum Shortcut {
     Tab(usize),
     Settings,
     Refresh,
+    /// ⌘⇧T：按顺序轮换主题。
+    CycleTheme,
 }
 
 /// 一次后台读取的结果；`None` 表示这次没读或没读到，保留原值。
@@ -812,14 +815,7 @@ impl Shell {
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&page, window, |this, page, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Navigate(path) => this.navigate(path, window, cx),
-            SettingsEvent::Theme(choice) => {
-                // 和命令面板换主题一样：网页保存偏好并换自己的主题，外壳这边立刻跟上。
-                this.theme_choice = *choice;
-                let value = theme_value(*choice);
-                this.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
-                this.sync_palette_colors(cx);
-                cx.notify();
-            }
+            SettingsEvent::Theme(choice) => this.select_theme(*choice, false, cx),
             SettingsEvent::Language(language) => this.set_language(*language, cx),
             SettingsEvent::Pref { key, value } => {
                 this.run_script(&page_event("you-brain:set-pref", &serde_json::json!({ "key": key, "value": value })), cx);
@@ -1033,7 +1029,18 @@ impl Shell {
             Shortcut::Tab(_) => {}
             Shortcut::Settings => self.navigate(nav::SETTINGS_TARGET, window, cx),
             Shortcut::Refresh => self.refresh(window, cx),
+            Shortcut::CycleTheme => self.cycle_theme(cx),
         }
+    }
+
+    /// ⌘⇧T：换到下一个主题并保存，网页里弹一条提示说明换成了哪个。
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = self.theme_choice.next();
+        self.select_theme(next, true, cx);
+        let label = settings::t(self.language, next.label_key(), &[]);
+        let title = settings::t(self.language, "themeQuickSwitch", &[]);
+        let toast = serde_json::json!({ "message": format!("{title}：{label}"), "tone": "success" });
+        self.run_script(&page_event("you-brain:toast", &toast), cx);
     }
 
     fn native_shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
@@ -1188,16 +1195,7 @@ impl Shell {
         match run {
             Run::Go(href) => self.navigate(&href, window, cx),
             Run::Refresh => self.refresh(window, cx),
-            Run::Theme(choice) => {
-                // 网页保存偏好（写回 daemon）并换自己的主题，外壳这边立刻跟上。
-                self.theme_choice = choice;
-                let value = theme_value(choice);
-                self.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
-                if let Some(deck) = &self.deck {
-                    deck.update(cx, |deck, cx| deck.set_theme(value, cx));
-                }
-                cx.notify();
-            }
+            Run::Theme(choice) => self.select_theme(choice, true, cx),
             Run::Sync => self.sync(cx),
         }
     }
@@ -1349,10 +1347,32 @@ impl Shell {
 
     pub fn press_on_control(&mut self) {
         self.drag.press_on_control();
-        // 点了按钮提示就收掉；用量明细由它自己的点击开关。
-        if self.floats.open() != Some(Float::Quota) {
+        // 点了按钮提示就收掉；用量明细和主题面板由各自点击开关。
+        if !matches!(self.floats.open(), Some(Float::Quota | Float::Theme)) {
             self.floats.close();
         }
+    }
+
+    /// 切换主题：原生外壳与各原生页立即刷新，内嵌网页同步更新；`persist` 为真时直接写回 daemon（无需依赖主网页是否已加载）。
+    pub fn select_theme(&mut self, choice: ThemeChoice, persist: bool, cx: &mut Context<Self>) {
+        if self.theme_choice == choice && !persist {
+            return;
+        }
+        self.theme_choice = choice;
+        let value = choice.as_str();
+        self.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
+        self.sync_palette_colors(cx);
+        if persist {
+            if let Some(endpoint) = self.endpoint.clone() {
+                let patch = settings::logic::pref_patch(theme::THEME_PREF_KEY, Some(value));
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = LoopbackClient::new(endpoint.port, &endpoint.token).send_json("PUT", "/api/ui-prefs", &patch);
+                    })
+                    .detach();
+            }
+        }
+        cx.notify();
     }
 
     /// 顶栏上按下：先经过的是控件（见 `topbar::control`）就不当拖动；双击按系统设置缩放或最小化。
@@ -1373,12 +1393,13 @@ impl Shell {
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
-        let choice = theme_value(self.theme_choice);
+        let choice = self.theme_choice.as_str();
+        let resolved_name = resolved.as_str();
         self.windows.set_palette(colors, cx);
         if let Some(deck) = &self.deck {
             deck.update(cx, |deck, cx| {
                 deck.set_palette(colors, cx);
-                deck.set_theme(choice, cx);
+                deck.set_theme(choice, resolved_name, cx);
             });
         }
         if let Some(todos) = &self.todos {
@@ -1453,15 +1474,6 @@ const STATUS_RENDERER_PREF: &str = "you-brain.native.status";
 const SEARCH_RENDERER_PREF: &str = "you-brain.native.search";
 /// 话题页由谁画（网页 `lib/topics-renderer.ts`）：默认网页。
 const TOPICS_RENDERER_PREF: &str = "you-brain.native.topics";
-
-fn theme_value(choice: ThemeChoice) -> &'static str {
-    match choice {
-        ThemeChoice::System => "system",
-        ThemeChoice::Light => "light",
-        ThemeChoice::Dark => "dark",
-        ThemeChoice::Dopamine => "dopamine",
-    }
-}
 
 pub(crate) fn page_event(name: &str, detail: &Value) -> String {
     format!("window.dispatchEvent(new CustomEvent({}, {{ detail: {} }}));", Value::from(name), detail)
@@ -1544,6 +1556,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
                 "palette" => Shortcut::Palette,
                 "settings" => Shortcut::Settings,
                 "refresh" => Shortcut::Refresh,
+                "theme" => Shortcut::CycleTheme,
                 // 网页的 index 从 1 开始。
                 "nav" => Shortcut::Tab((value.get("index")?.as_u64()? as usize).checked_sub(1)?),
                 _ => return None,
@@ -1580,6 +1593,7 @@ impl Render for Shell {
         let waiting = self.deck.as_ref().map(|deck| deck.read(cx).waiting()).unwrap_or(0);
         let view = topbar::View {
             palette,
+            theme_open: self.floats.open() == Some(Float::Theme),
             width: f32::from(window.viewport_size().width),
             path: &self.path,
             language: self.language,
@@ -1592,17 +1606,22 @@ impl Render for Shell {
         };
         let bar = topbar::title_bar(&view, title_left, title_right, cx);
         let rail = topbar::rail(&view, cx);
+        let theme_choice = self.theme_choice;
         let float = self.floats.open().and_then(|float| {
-            popups::render(popups::Overlay {
-                float,
-                cards: &self.quota_cards,
-                measured: self.floats.measured.clone(),
-                palette,
-                language: self.language,
-                now_ms: now_ms(),
-                window_height: f32::from(window.viewport_size().height),
-                status_label: capsule_label.clone(),
-            })
+            popups::render(
+                popups::Overlay {
+                    float,
+                    cards: &self.quota_cards,
+                    measured: self.floats.measured.clone(),
+                    palette,
+                    theme_choice,
+                    language: self.language,
+                    now_ms: now_ms(),
+                    window_height: f32::from(window.viewport_size().height),
+                    status_label: capsule_label.clone(),
+                },
+                cx,
+            )
         });
 
         // 内容卡片：比外框浅一档、圆角、细边线，和导航栏、标题栏分开。
@@ -1676,6 +1695,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.native_shortcut(Shortcut::Palette, window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.native_shortcut(Shortcut::Refresh, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.native_shortcut(Shortcut::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &CycleTheme, window, cx| this.native_shortcut(Shortcut::CycleTheme, window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab1, window, cx| this.native_shortcut(Shortcut::Tab(0), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab2, window, cx| this.native_shortcut(Shortcut::Tab(1), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab3, window, cx| this.native_shortcut(Shortcut::Tab(2), window, cx)))
@@ -1707,6 +1727,7 @@ mod tests {
         assert_eq!(shortcut(r#"{"type":"shortcut","action":"nav","index":1}"#), Some(PageMessage::Shortcut(Shortcut::Tab(0))));
         assert_eq!(shortcut(r#"{"type":"shortcut","action":"nav","index":0}"#), None);
         assert_eq!(shortcut(r#"{"type":"shortcut","action":"refresh"}"#), Some(PageMessage::Shortcut(Shortcut::Refresh)));
+        assert_eq!(shortcut(r#"{"type":"shortcut","action":"theme"}"#), Some(PageMessage::Shortcut(Shortcut::CycleTheme)));
         assert_eq!(shortcut(r#"{"type":"shortcut","action":"quit"}"#), None);
     }
 

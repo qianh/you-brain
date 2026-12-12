@@ -16,6 +16,7 @@ const WATCH: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Float {
     Quota,
+    Theme,
     Search,
     Refresh,
     Settings,
@@ -25,22 +26,26 @@ pub enum Float {
 impl Float {
     /// 放在左侧导航栏里的控件：浮层开在它右边，不在下面。
     pub fn in_rail(self) -> bool {
-        matches!(self, Self::Quota | Self::Settings | Self::Status)
+        matches!(self, Self::Quota | Self::Theme | Self::Settings | Self::Status)
+    }
+
+    fn is_panel(self) -> bool {
+        matches!(self, Self::Quota | Self::Theme)
     }
 
     fn open_delay(self) -> Duration {
-        Duration::from_millis(if self == Self::Quota { 200 } else { 400 })
+        Duration::from_millis(if self.is_panel() { 200 } else { 400 })
     }
 
     fn close_delay(self) -> Duration {
-        Duration::from_millis(if self == Self::Quota { 200 } else { 0 })
+        Duration::from_millis(if self.is_panel() { 200 } else { 0 })
     }
 }
 
 /// 上一帧量到的控件和浮层位置。
 #[derive(Default)]
 pub struct Measured {
-    anchors: [Option<Bounds<Pixels>>; 5],
+    anchors: [Option<Bounds<Pixels>>; 6],
     pub popup: Option<Bounds<Pixels>>,
 }
 
@@ -135,6 +140,17 @@ impl Shell {
         } else {
             self.floats.close();
             self.show_float(Float::Quota, window, cx);
+        }
+    }
+
+    /// 点主题按钮：开着就收，收着就开。
+    pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.floats.open == Some(Float::Theme) {
+            self.floats.close();
+            cx.notify();
+        } else {
+            self.floats.close();
+            self.show_float(Float::Theme, window, cx);
         }
     }
 

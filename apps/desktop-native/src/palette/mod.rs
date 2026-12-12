@@ -214,22 +214,14 @@ fn color(value: u32) -> Rgba {
 }
 
 /// 遮罩色和弹框阴影随主题（`tokens.css` 的 `--scrim`、`--shadow-pop`）。
-fn scrim(theme: Resolved) -> Hsla {
-    match theme {
-        Resolved::Light => rgba(0x14141c61).into(),
-        Resolved::Dopamine => rgba(0x2b1a3361).into(),
-        Resolved::Dark => rgba(0x0000008c).into(),
-    }
+fn scrim(colors: Palette) -> Hsla {
+    rgba(colors.scrim).into()
 }
 
-fn shadow_pop(theme: Resolved) -> BoxShadow {
-    let (color, offset, blur): (u32, f32, f32) = match theme {
-        Resolved::Light => (0x0000001f, 10.0, 30.0),
-        Resolved::Dopamine => (0x6e285024, 12.0, 32.0),
-        Resolved::Dark => (0x00000047, 10.0, 30.0),
-    };
+fn shadow_pop(theme: Resolved, colors: Palette) -> BoxShadow {
+    let (offset, blur): (f32, f32) = if theme.is_dark() { (16.0, 42.0) } else { (14.0, 36.0) };
     BoxShadow {
-        color: rgba(color).into(),
+        color: rgba(colors.shadow_pop).into(),
         offset: point(px(0.0), px(offset)),
         blur_radius: px(blur),
         spread_radius: px(0.0),
@@ -247,15 +239,30 @@ pub(crate) fn tile_colors(source: &str, theme: Resolved, colors: Palette) -> (u3
         "gemini-cli" => 4,
         _ => return (colors.text_2, colors.text_2),
     };
-    let table: [[(u32, u32); 5]; 3] = [
+    let table: [[(u32, u32); 5]; 7] = [
+        // Light
         [(0xd97757, 0xc2410c), (0x0d9488, 0x0f766e), (0x27272a, 0x18181b), (0x2563eb, 0x1d4ed8), (0x5046e5, 0x4338ca)],
+        // Dopamine
         [(0xff7a45, 0xb44516), (0x1fbf8f, 0x0c7154), (0x4a3854, 0x4a3854), (0x4c6fff, 0x2f4fd6), (0x9b6bf2, 0x6a3fcc)],
+        // Dark
         [(0xd97757, 0xd97757), (0x2dd4bf, 0x2dd4bf), (0xe4e4e7, 0xe4e4e7), (0x60a5fa, 0x60a5fa), (0x8b84f5, 0x8b84f5)],
+        // Aurora
+        [(0xfb923c, 0xfb923c), (0x2dd4bf, 0x2dd4bf), (0xdbeafe, 0xdbeafe), (0x38bdf8, 0x38bdf8), (0x818cf8, 0x818cf8)],
+        // Obsidian
+        [(0xe58e5c, 0xe58e5c), (0x4ec9b0, 0x4ec9b0), (0xede5d8, 0xede5d8), (0x73aef2, 0x73aef2), (0xe8b04b, 0xe8b04b)],
+        // Celadon
+        [(0xc96846, 0xa34727), (0x0f766e, 0x0b5c56), (0x283b35, 0x1b2b26), (0x21689c, 0x17507a), (0x4c5fd5, 0x3949b0)],
+        // Sandstone
+        [(0xc95834, 0x9e3d1e), (0x1d7a6c, 0x145e53), (0x382d24, 0x261e18), (0x2a5f8f, 0x1d4970), (0x6b4fa8, 0x533a8a)],
     ];
     let row = match theme {
         Resolved::Light => 0,
         Resolved::Dopamine => 1,
         Resolved::Dark => 2,
+        Resolved::Aurora => 3,
+        Resolved::Obsidian => 4,
+        Resolved::Celadon => 5,
+        Resolved::Sandstone => 6,
     };
     let (tile, ink) = table[row][index];
     (tile << 8 | 0xff, ink << 8 | 0xff)
@@ -267,8 +274,8 @@ fn with_alpha(value: u32, alpha: f32) -> u32 {
 
 fn source_tile(source: &str, theme: Resolved, colors: Palette) -> Div {
     let (tile, ink) = tile_colors(source, theme, colors);
-    // 浅色、多巴胺底色 12%，深色 14%；描边 22%（`tile.css`）。
-    let fill = if theme == Resolved::Dark { 0.14 } else { 0.12 };
+    // 浅色系底色 12%，深色系 14%；描边 22%（`tile.css`）。
+    let fill = if theme.is_dark() { 0.14 } else { 0.12 };
     let block = div()
         .flex_none()
         .flex()
@@ -393,9 +400,12 @@ impl Render for CommandPalette {
             last_group = item.group;
             let active = index == self.active;
             let glyph: AnyElement = match &item.glyph {
-                Glyph::Icon(name) => {
-                    svg().path(assets::icon(name)).size(px(16.0)).flex_none().text_color(color(colors.text)).into_any_element()
-                }
+                Glyph::Icon(name) => svg()
+                    .path(assets::icon(name))
+                    .size(px(16.0))
+                    .flex_none()
+                    .text_color(color(if active { colors.accent } else { colors.text_2 }))
+                    .into_any_element(),
                 Glyph::Source(source) => source_tile(source, self.theme, colors).into_any_element(),
             };
             let mut copy = div()
@@ -425,17 +435,29 @@ impl Render for CommandPalette {
             }
             let row = div()
                 .id(("palette-item", index))
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .min_h(px(32.0))
-                .px(px(8.0))
+                .min_h(px(34.0))
+                .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .text_color(color(colors.text))
-                .when(active, |row| row.bg(color(colors.surface_3)))
+                .when(active, |row| {
+                    row.bg(color(colors.accent_soft)).child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(2.5))
+                            .rounded(px(2.0))
+                            .bg(color(colors.accent)),
+                    )
+                })
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered && this.active != index {
                         this.active = index;
@@ -493,7 +515,7 @@ impl Render for CommandPalette {
             .bg(color(colors.surface))
             .text_color(color(colors.text))
             .text_size(px(12.0))
-            .shadow(vec![shadow_pop(self.theme)])
+            .shadow(vec![shadow_pop(self.theme, colors)])
             .overflow_hidden()
             // 点在弹框里不算点遮罩。
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -516,7 +538,7 @@ impl Render for CommandPalette {
             .items_center()
             .pt(viewport.height * 0.16)
             .px(px(24.0))
-            .bg(scrim(self.theme))
+            .bg(scrim(colors))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss)))
             .child(dialog)
     }
