@@ -1,0 +1,74 @@
+{
+  "ebony": {
+    "zh": "黑檀", "en": "Ebony", "subtitle": "炭黑 · 香槟金", "detail": "Carbon & champagne", "dark": true, "font": "serif", "radius": 4,
+    "bg": "#191918", "chrome": "#141513", "rail": "#101110", "side": "#ccc7b8", "highlight": "#f1ce91",
+    "surface": "#21211f", "surface2": "#2a2a26", "surface3": "#36352f", "text": "#f2eee3", "secondary": "#d4cfc1", "muted": "#b1afa4",
+    "accent": "#e7c486", "solid": "#886122", "success": "#8dd5a5", "danger": "#f6a999", "term": "#101210", "console": "#ddd9cd", "signal": "#edc888"
+  },
+  "jade": {
+    "zh": "墨玉", "en": "Jade", "subtitle": "松烟 · 青玉", "detail": "Pine & jade", "dark": true, "font": "sans", "radius": 7,
+    "bg": "#121817", "chrome": "#0f1514", "rail": "#0d1211", "side": "#b1c7be", "highlight": "#89dfbb",
+    "surface": "#192321", "surface2": "#21302c", "surface3": "#2a3c35", "text": "#f1f5ef", "secondary": "#c6d8d0", "muted": "#a9bcb4",
+    "accent": "#89dfbb", "solid": "#206f54", "success": "#83d9af", "danger": "#f39c88", "term": "#0a1110", "console": "#b4d0c4", "signal": "#89dfbb"
+  },
+  "abyss": {
+    "zh": "深潜", "en": "Abyss", "subtitle": "深海 · 冰蓝", "detail": "Ocean & ice", "dark": true, "font": "mono", "radius": 4,
+    "bg": "#101720", "chrome": "#0c121c", "rail": "#090f17", "side": "#a9bfd5", "highlight": "#8ed5ff",
+    "surface": "#162230", "surface2": "#1d2e40", "surface3": "#263c50", "text": "#eff6fc", "secondary": "#c4d6e8", "muted": "#9db3c9",
+    "accent": "#75ccff", "solid": "#13699c", "success": "#78d8c0", "danger": "#f79b90", "term": "#090f17", "console": "#c6d8e7", "signal": "#7ee5dc"
+  },
+  "bordeaux": {
+    "zh": "波尔多", "en": "Bordeaux", "subtitle": "酒红 · 玫瑰", "detail": "Wine & rose", "dark": true, "font": "serif", "radius": 5,
+    "bg": "#241b20", "chrome": "#20161b", "rail": "#1a1217", "side": "#d7bcc0", "highlight": "#f7b5ae",
+    "surface": "#2d2128", "surface2": "#392931", "surface3": "#48323c", "text": "#fbeef0", "secondary": "#e4cdd1", "muted": "#c9aeb6",
+    "accent": "#f3afac", "solid": "#a44754", "success": "#8ed7bd", "danger": "#f7a185", "term": "#191318", "console": "#e5d2d6", "signal": "#f5b6a6"
+  },
+  "stardust": {
+    "zh": "星尘", "en": "Stardust", "subtitle": "夜幕 · 藤紫", "detail": "Dusk & lilac", "dark": true, "font": "sans", "radius": 8,
+    "bg": "#1d1c25", "chrome": "#19181f", "rail": "#15141c", "side": "#c9c4da", "highlight": "#c5b8ff",
+    "surface": "#252431", "surface2": "#302f3f", "surface3": "#3b3950", "text": "#f6f4fd", "secondary": "#d5cfe8", "muted": "#b8b3cc",
+    "accent": "#c1b1ff", "solid": "#6d50b9", "success": "#86d8c4", "danger": "#f3a0b2", "term": "#14131b", "console": "#d1cde6", "signal": "#b8aff7"
+  },
+  "darkroom": {
+    "zh": "暗房", "en": "Darkroom", "subtitle": "银盐 · 朱红", "detail": "Silver & scarlet", "dark": true, "font": "mono", "radius": 2,
+    "bg": "#18191a", "chrome": "#131516", "rail": "#0f1011", "side": "#c5c7cb", "highlight": "#ff796d",
+    "surface": "#202123", "surface2": "#292b2c", "surface3": "#343639", "text": "#f5f5f3", "secondary": "#d1d2d4", "muted": "#b4b5b8",
+    "accent": "#ff796d", "solid": "#b3332b", "success": "#9dd49c", "danger": "#ff8981", "term": "#0b0d0e", "console": "#d6d9da", "signal": "#ff796d"
+  },
+  "porcelain": {
+    "zh": "白瓷", "en": "Porcelain", "subtitle": "釉白 · 印泥", "detail": "Glaze & cinnabar", "dark": false, "font": "serif", "radius": 5,
+    "bg": "#fffefb", "chrome": "#f6f5f0", "rail": "#f3f2ee", "side": "#514e49", "highlight": "#993e2b",
+    "surface": "#ffffff", "surface2": "#f5f3ed", "surface3": "#eae6dc", "text": "#292923", "secondary": "#514e49", "muted": "#706d66",
+    "accent": "#9e4433", "solid": "#9e4433", "success": "#12673e", "danger": "#ab403a", "term": "#f1f0eb", "console": "#373630", "signal": "#086847"
+  },
+  "titanium": {
+    "zh": "钛蓝", "en": "Titanium", "subtitle": "钛银 · 钴蓝", "detail": "Silver & cobalt", "dark": false, "font": "mono", "radius": 4,
+    "bg": "#f6f8fa", "chrome": "#ebeff4", "rail": "#e6eaf0", "side": "#3a4b63", "highlight": "#1045b7",
+    "surface": "#ffffff", "surface2": "#edf1f7", "surface3": "#dde5f0", "text": "#171d27", "secondary": "#3a4b63", "muted": "#596778",
+    "accent": "#144fd1", "solid": "#144fd1", "success": "#05754d", "danger": "#b12a33", "term": "#16191e", "console": "#bbc6d2", "signal": "#8fbeff"
+  },
+  "bamboo": {
+    "zh": "竹简", "en": "Bamboo", "subtitle": "竹青 · 素纸", "detail": "Bamboo & paper", "dark": false, "font": "serif", "radius": 3,
+    "bg": "#f7f4e9", "chrome": "#eeecdc", "rail": "#e9e8d9", "side": "#4c5543", "highlight": "#3e5826",
+    "surface": "#fffdf4", "surface2": "#efeddd", "surface3": "#e2e3cf", "text": "#292f23", "secondary": "#4c5543", "muted": "#676a54",
+    "accent": "#4b632f", "solid": "#4b632f", "success": "#3b6b39", "danger": "#a04230", "term": "#282e24", "console": "#dce4c8", "signal": "#c2d798"
+  },
+  "iris": {
+    "zh": "鸢尾", "en": "Iris", "subtitle": "雾白 · 鸢尾紫", "detail": "Mist & iris", "dark": false, "font": "sans", "radius": 8,
+    "bg": "#fbf9ff", "chrome": "#f3eef9", "rail": "#efebf6", "side": "#514462", "highlight": "#60388b",
+    "surface": "#ffffff", "surface2": "#f2edf9", "surface3": "#e7def1", "text": "#282238", "secondary": "#514462", "muted": "#716785",
+    "accent": "#693c9b", "solid": "#693c9b", "success": "#176f61", "danger": "#ab394f", "term": "#251e32", "console": "#e3dbee", "signal": "#c3aeff"
+  },
+  "glacier": {
+    "zh": "冰川", "en": "Glacier", "subtitle": "冰白 · 湖绿", "detail": "Frost & teal", "dark": false, "font": "sans", "radius": 7,
+    "bg": "#f8fcfb", "chrome": "#eaf3f1", "rail": "#e3efed", "side": "#36585a", "highlight": "#00615c",
+    "surface": "#ffffff", "surface2": "#ebf4f2", "surface3": "#daebe7", "text": "#112d32", "secondary": "#36585a", "muted": "#506c70",
+    "accent": "#006968", "solid": "#006968", "success": "#147151", "danger": "#b23641", "term": "#112532", "console": "#b8dcd9", "signal": "#85e3ca"
+  },
+  "vermilion": {
+    "zh": "落日", "en": "Vermilion", "subtitle": "暮蓝 · 橘红", "detail": "Twilight & ember", "dark": false, "font": "mono", "radius": 3,
+    "bg": "#fffaf3", "chrome": "#f5ece0", "rail": "#24313b", "side": "#d4dbdb", "highlight": "#ffab80",
+    "surface": "#fffefd", "surface2": "#f8eee3", "surface3": "#f2dfce", "text": "#282729", "secondary": "#544942", "muted": "#726458",
+    "accent": "#b63813", "solid": "#b63813", "success": "#216941", "danger": "#a53033", "term": "#222a31", "console": "#e2e0d9", "signal": "#ffaa7d"
+  }
+}

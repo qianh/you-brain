@@ -470,11 +470,7 @@ impl Deck {
     /// 内嵌的 T3、DSH 同步宿主实际生效的主题（含 `system` 按系统深浅换成的 `light` / `dark`），
     /// 它们据此换配色，并把自己的明暗切到同样的深浅。
     fn theme_message(&self) -> Value {
-        let theme = match self.theme_resolved.as_str() {
-            "dopamine" | "aurora" | "obsidian" | "celadon" | "sandstone" | "dark" => self.theme_resolved.as_str(),
-            _ => "light",
-        };
-        json!({ "type": "u-brain:theme", "theme": theme })
+        json!({ "type": "u-brain:theme", "theme": self.theme_resolved })
     }
 
     /// `tab` 为 None 时推给所有已加载的 T3。
@@ -525,7 +521,11 @@ impl Deck {
         if !self.theme_known {
             return;
         }
-        self.send_to_dsh(&self.theme_message(), cx);
+        let mut message = self.theme_message();
+        if let crate::theme::Resolved::Atelier(preset) = self.palette.theme {
+            message["palette"] = preset.data().clone();
+        }
+        self.send_to_dsh(&message, cx);
     }
 
     // ---- 深链 ----

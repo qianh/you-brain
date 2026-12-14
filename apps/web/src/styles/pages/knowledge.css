@@ -2203,6 +2203,8 @@ a:is(.nb-file, .nb-bookmark):hover { border-color: var(--border-strong); box-sha
 /* —— 看大图 —— */
 
 .knowledge-lightbox {
+  --term-bg: var(--media-controls-bg);
+  --term-fg: var(--media-controls-fg);
   position: fixed;
   inset: 0;
   z-index: 80;

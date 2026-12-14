@@ -305,8 +305,8 @@
 
 .settings-themes { container-type: inline-size; }
 .settings-themes h3 { margin-bottom: var(--sp-3); }
-@container (min-width: 600px) {
-  .settings-themes .theme-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (min-width: 870px) {
+  .settings-themes .theme-group:not(:first-child) .theme-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 .settings-shortcut-hint { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }

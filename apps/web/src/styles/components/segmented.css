@@ -28,6 +28,7 @@
 }
 
 [data-theme="light"] .segmented-thumb,
+:is([data-theme="porcelain"], [data-theme="titanium"], [data-theme="bamboo"], [data-theme="iris"], [data-theme="glacier"], [data-theme="vermilion"]) .segmented-thumb,
 [data-theme="dopamine"] .segmented-thumb,
 [data-theme="celadon"] .segmented-thumb,
 [data-theme="sandstone"] .segmented-thumb {

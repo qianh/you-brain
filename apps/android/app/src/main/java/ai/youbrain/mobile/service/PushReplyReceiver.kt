@@ -43,7 +43,7 @@ class PushReplyReceiver : BroadcastReceiver() {
                     onFailure = { "✕ 回复失败：${it.message ?: "请前往会话处理"}" },
                 )
                 val updated = NotificationCompat.Builder(context, RelayForegroundService.CHANNEL_PUSH)
-                    .setSmallIcon(R.drawable.ic_launcher_foreground)
+                    .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle("${item.deviceName} · ${item.title}")
                     .setContentText(statusText)
                     .setAutoCancel(true)

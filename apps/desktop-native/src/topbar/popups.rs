@@ -17,7 +17,7 @@ use crate::theme::{Palette, ThemeChoice};
 const GAP: f32 = 6.0;
 const MARGIN: f32 = 8.0;
 const QUOTA_WIDTH: f32 = 360.0;
-const THEME_WIDTH: f32 = 304.0;
+const THEME_WIDTH: f32 = 384.0;
 
 fn shadow(palette: Palette) -> Vec<BoxShadow> {
     vec![BoxShadow {
@@ -130,7 +130,7 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .p(px(12.0))
         .rounded(px(12.0))
         .border_1()
@@ -146,18 +146,33 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(settings::t(language, "themeQuickSwitch", &[])),
         );
-    for choices in ThemeChoice::ALL.chunks(2) {
-        let mut row = div().flex_none().flex().gap(px(8.0));
-        for &choice in choices {
-            row = row.child(
-                settings::theme_option(choice, choice == current, true, language, palette)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.floats.close();
+    for (title, group) in ThemeChoice::groups(language == Language::En) {
+        list = list.child(div().flex_none().text_color(color(palette.text_2)).child(title));
+        for choices in group.chunks(3) {
+            let mut row = div().flex_none().flex().gap(px(8.0));
+            for &choice in choices {
+                let pick = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                    if shell.floats.close_if_open(Float::Theme) {
                         shell.select_theme(choice, true, cx);
-                    })),
-            );
+                    }
+                };
+                row = row.child(
+                    settings::theme_option(choice, choice == current, true, language, palette)
+                        .capture_any_mouse_down(cx.listener(move |shell, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Left {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                pick(shell, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |shell, _, _, cx| pick(shell, cx))),
+                );
+            }
+            for _ in choices.len()..3 {
+                row = row.child(div().flex_1());
+            }
+            list = list.child(row);
         }
-        list = list.child(row);
     }
     list
 }

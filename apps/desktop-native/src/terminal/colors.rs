@@ -3,6 +3,8 @@
 //! 背景是网页的 `--term-bg`。256 色两者相同，程序用 OSC 改过的颜色优先。
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::theme::{Atelier, Resolved, ThemeChoice};
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
@@ -26,6 +28,11 @@ pub struct Theme {
 }
 
 impl Theme {
+    pub fn foreground_rgba(&self) -> u32 {
+        let color = self.foreground;
+        u32::from_be_bytes([color.r, color.g, color.b, 0xff])
+    }
+
     /// 底色的 `0xRRGGBBAA`（指挥台给终端画外框用）。
     pub fn background_rgba(&self) -> u32 {
         let c = self.background;
@@ -106,14 +113,48 @@ fn from_config(config: &serde_json::Value) -> Theme {
     }
 }
 
-/// 当前主题，启动后读一次。
+static SELECTED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_appearance(theme: Resolved) {
+    let index = match theme {
+        Resolved::Atelier(preset) => ThemeChoice::ALL.iter().position(|choice| *choice == ThemeChoice::Atelier(preset)).unwrap(),
+        _ => 0,
+    };
+    SELECTED.store(index, Ordering::Relaxed);
+}
+
+fn styled(preset: Atelier, base: &Theme) -> Theme {
+    let color = |key| rgb(preset.color(key) >> 8);
+    let mut colors = base.clone();
+    colors.background = color("term");
+    colors.foreground = color("console");
+    colors.cursor = color("signal");
+    colors.cursor_accent = colors.background;
+    colors.selection = colors.cursor;
+    colors.selection_alpha = 0.25;
+    colors.border = color("muted");
+    if preset.light_terminal() {
+        colors.ansi = palette([
+            0x252521, 0x9f2f23, 0x16623e, 0x835607, 0x26599a, 0x824880, 0x006568, 0x686760,
+            0x66655c, 0xae3325, 0x146c45, 0x805403, 0x275f9e, 0x894083, 0x096366, 0x363530,
+        ]);
+    }
+    legible(colors)
+}
+
 pub fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
-    THEME.get_or_init(|| match super::tty7::config() {
+    static STYLES: [OnceLock<Theme>; ThemeChoice::ALL.len()] = [const { OnceLock::new() }; ThemeChoice::ALL.len()];
+    let base = THEME.get_or_init(|| match super::tty7::config() {
         // 单测不看本机的 tty7 设置。
         Some(config) if !cfg!(test) => from_config(&config),
         _ => WEB,
-    })
+    });
+    let index = SELECTED.load(Ordering::Relaxed);
+    match ThemeChoice::ALL[index] {
+        ThemeChoice::Atelier(preset) => STYLES[index].get_or_init(|| styled(preset, base)),
+        _ => base,
+    }
 }
 
 /// xterm 画暗淡文字（SGR 2）用一半不透明度。
@@ -194,6 +235,18 @@ mod tests {
         assert_eq!(indexed(&WEB, 231), rgb(0xffffff));
         assert_eq!(indexed(&WEB, 232), rgb(0x080808));
         assert_eq!(indexed(&WEB, 255), rgb(0xeeeeee));
+    }
+
+    #[test]
+    fn atelier_preserves_contrast_on_dark_and_paper_terminals() {
+        for choice in ThemeChoice::ALL {
+            if let ThemeChoice::Atelier(preset) = choice {
+                let theme = styled(preset, &WEB);
+                assert!(contrast(theme.background, theme.foreground) >= 4.5);
+                assert!(contrast(theme.background, theme.cursor) >= 4.5);
+                assert!(theme.ansi[8..].iter().all(|ink| contrast(*ink, theme.background) >= 3.0));
+            }
+        }
     }
 
     #[test]

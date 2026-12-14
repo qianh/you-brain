@@ -13,7 +13,7 @@ use gpui_kit::*;
 use crate::app::Shell;
 use crate::assets;
 use crate::nav;
-use crate::theme::Palette;
+use crate::theme::{Palette, Resolved};
 use float::{Float, Measured};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +113,14 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     let right = right.map(|element| wrap("title-right", element, cx));
     let width = if view.expanded { RAIL_WIDTH } else { COMPACT_WIDTH };
     let leading = div().flex_none().w(px(width)).h_full().bg(color(palette.rail)).flex().items_center().justify_end().pr(px(16.0))
-        .when(view.expanded, |area| area.child(div().text_color(color(0xffffffff)).font_weight(FontWeight::BOLD).text_size(px(17.0)).child("U-Brain")));
+        .when(view.expanded, |area| {
+            let tint = match palette.theme {
+                Resolved::Light | Resolved::Dark => 0xffffffff,
+                _ => palette.highlight,
+            };
+            let height = 23.0;
+            area.child(svg().path(assets::BRAND_LOCKUP).w(px(height * 3.88)).h(px(height)).flex_none().text_color(color(tint)))
+        });
     let wide = view.expanded;
     let toggle = (view.width >= MIN_EXPANDED).then(|| {
         let tip = match (view.language, wide) {
@@ -164,8 +171,17 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     let width = if wide { RAIL_WIDTH } else { COMPACT_WIDTH };
     let zh = view.language == Language::Zh;
     let short = view.height < 510.0;
+    let light = palette.theme.light_rail();
+    let ink = if light { palette.text } else { 0xffffffff };
+    let text = match palette.theme {
+        crate::theme::Resolved::Atelier(preset) => preset.color("side"),
+        _ => RAIL_TEXT,
+    };
+    let muted = if light { text } else { RAIL_MUTED };
+    let hover = with_alpha(ink, 0x18);
+    let pressed = with_alpha(ink, 0x26);
     let section = |label: &'static str| div().flex_none().w_full().pl(px(22.0)).py(px(8.0))
-        .text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(RAIL_MUTED)).child(label);
+        .text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(muted)).child(label);
     let mut column = div().flex_none().w(px(width)).h_full().flex().flex_col().items_center().gap(px(4.0)).pt(px(8.0)).pb(px(10.0)).bg(color(palette.rail))
         .when(wide && !short, |column| column.child(section(if zh { "工作区" } else { "Workspace" })));
     for (index, tab) in nav::RAIL.iter().enumerate() {
@@ -175,7 +191,7 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             Language::En if index == 0 => "Deck",
             Language::En => tab.label_en,
         };
-        let tint = if selected { palette.rail } else { RAIL_TEXT };
+        let tint = if selected { palette.rail } else { text };
         let group: SharedString = format!("rail-{index}").into();
         let badge = (index == 0 && view.waiting > 0).then(|| {
             div()
@@ -213,8 +229,8 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(color(tint))
             .when(selected, |item| item.bg(color(palette.highlight)))
-            .when(!selected, |item| item.hover(|item| item.bg(color(0xffffff18)).text_color(color(0xffffffff))).active(|item| item.bg(color(0xffffff26))))
-            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, |icon| icon.text_color(color(0xffffffff)))))
+            .when(!selected, |item| item.hover(move |item| item.bg(color(hover)).text_color(color(ink))).active(move |item| item.bg(color(pressed))))
+            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, move |icon| icon.text_color(color(ink)))))
             .when(wide || !short, |item| item.child(label))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{label}  ⌘{}", index + 1)).build(window, cx))
             .children(badge)
@@ -232,18 +248,18 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             let current = view.path.split(['?', '#']).next() == Some(target);
             column = column.child(div().id(("quick", index)).w(px(width - 20.0)).h(px(34.0)).flex_none().flex().items_center()
                 .gap(px(12.0)).px(px(13.0)).rounded(px(7.0)).text_size(px(13.0)).cursor_pointer()
-                .text_color(color(if current { palette.highlight } else { RAIL_TEXT }))
-                .when(current, |row| row.bg(color(0xffffff14)))
-                .hover(|row| row.bg(color(0xffffff1c)))
-                .child(icon(glyph, 16.0, if current { palette.highlight } else { RAIL_MUTED })).child(label)
+                .text_color(color(if current { palette.highlight } else { text }))
+                .when(current, |row| row.bg(color(with_alpha(ink, 0x14))))
+                .hover(move |row| row.bg(color(hover)))
+                .child(icon(glyph, 16.0, if current { palette.highlight } else { muted })).child(label)
                 .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(target, window, cx))));
         }
     }
-    column = column.child(div().flex_1()).child(div().flex_none().w(px(width - 32.0)).h(px(1.0)).mb(px(4.0)).bg(color(0xffffff26)));
+    column = column.child(div().flex_1()).child(div().flex_none().w(px(width - 32.0)).h(px(1.0)).mb(px(4.0)).bg(color(pressed)));
     let rail_palette = Palette {
-        text: 0xffffffff, text_2: RAIL_TEXT, accent: palette.highlight, accent_soft: 0xffffff1f,
-        chrome: palette.rail, hover: 0xffffff18, pressed: 0xffffff26, success: 0x5ce3aaff,
-        warn: 0xffc278ff, danger: 0xff8e8eff, ..palette
+        text: ink, text_2: text, accent: palette.highlight, accent_soft: with_alpha(ink, 0x1f),
+        chrome: palette.rail, hover, pressed, success: if light { palette.success_text } else { 0x5ce3aaff },
+        warn: if light { palette.warn_text } else { 0xffc278ff }, danger: if light { palette.danger_text } else { 0xff8e8eff }, ..palette
     };
     let actions = View { palette: rail_palette, measured: view.measured.clone(), ..*view };
     let view = &actions;
@@ -256,7 +272,7 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
         .child(measure(div().flex_none(), Float::Settings, &view.measured, settings_button(view, cx)))
 }
 
-/// 导航栏底部的主题快捷切换按钮：悬停或点击弹出 8 套主题卡片浮层，一键即时换肤。
+/// 导航栏底部的主题快捷切换按钮：悬停或点击弹出主题卡片浮层，一键即时换肤。
 fn theme_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
     let open = view.theme_open;
@@ -399,7 +415,7 @@ fn rail_button(id: &'static str, view: &View<'_>, current: bool, glyph: Svg) -> 
         .child(glyph)
         .when(!view.expanded, |row| row.w(px(36.0)).justify_center())
         .when(view.expanded, |row| row.w(px(RAIL_WIDTH - 20.0)).px(px(13.0)).gap(px(12.0)).flex_row()
-            .text_size(px(13.0)).text_color(color(if current { palette.accent } else { RAIL_TEXT })).child(label))
+            .text_size(px(13.0)).text_color(color(if current { palette.accent } else { palette.text_2 })).child(label))
         .rounded(px(7.0))
         .cursor_pointer()
         .when(current, |button| button.bg(color(palette.accent_soft)))

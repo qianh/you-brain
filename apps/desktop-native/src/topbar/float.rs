@@ -62,8 +62,12 @@ impl Measured {
         self.anchor(float).is_some_and(|bounds| bounds.contains(&position))
     }
 
+    fn over_control_or_popup(&self, float: Float, point: Point<Pixels>) -> bool {
+        self.over_button(float, point) || self.popup.is_some_and(|bounds| bounds.contains(&point))
+    }
+
     fn contains(&self, float: Float, point: Point<Pixels>) -> bool {
-        if self.over_button(float, point) || self.popup.is_some_and(|bounds| bounds.contains(&point)) {
+        if self.over_control_or_popup(float, point) {
             return true;
         }
         let (Some(button), Some(panel)) = (self.anchor(float), self.popup) else { return false };
@@ -145,12 +149,19 @@ impl Floats {
         self.hide_current();
     }
 
-    pub fn dismiss_outside(&mut self, float: Float, position: Point<Pixels>) -> bool {
-        if self.open() != Some(float) || self.measured.borrow().over_button(float, position) {
+    pub fn close_if_open(&mut self, float: Float) -> bool {
+        if self.open() != Some(float) {
             return false;
         }
         self.close();
         true
+    }
+
+    pub fn dismiss_outside(&mut self, float: Float, position: Point<Pixels>) -> bool {
+        if self.measured.borrow().over_control_or_popup(float, position) {
+            return false;
+        }
+        self.close_if_open(float)
     }
 }
 
@@ -240,6 +251,24 @@ mod tests {
             assert!(floats.dismiss_outside(panel, point(px(177.0), px(418.0))));
             assert_eq!(floats.open(), None);
             assert!(floats.measured.borrow().popup.is_none());
+        }
+    }
+
+    #[test]
+    fn theme_card_press_reaches_the_open_panel_once() {
+        for source in [OpenedBy::Hover(1), OpenedBy::Click] {
+            let mut floats = Floats::default();
+            floats.show(Float::Theme, source);
+            floats.measured.borrow_mut().popup = Some(Bounds::new(point(px(52.0), px(28.0)), size(px(384.0), px(644.0))));
+            for position in [point(px(121.0), px(218.0)), point(px(369.0), px(556.0)), point(px(245.0), px(630.0))] {
+                assert!(!floats.dismiss_outside(Float::Theme, position));
+            }
+            assert!(floats.close_if_open(Float::Theme));
+            assert!(!floats.close_if_open(Float::Theme));
+            assert!(floats.measured.borrow().popup.is_none());
+            floats.toggle(Float::Quota);
+            assert!(!floats.close_if_open(Float::Theme));
+            assert_eq!(floats.open(), Some(Float::Quota));
         }
     }
 

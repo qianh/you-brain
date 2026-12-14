@@ -1,34 +1,26 @@
 import { prefs } from "./prefs.js";
+import { atelierThemes, atelier, isAtelier, type AtelierTheme } from "./atelier.js";
 
 export const THEME_STORAGE_KEY = "you-brain-theme";
 
-/** 固定主题（多巴胺、极光、黑金、天青、砂岩）拥有独立的亮/暗色阶，不跟随系统深浅。 */
-export type ThemeChoice =
-  | "system"
-  | "light"
-  | "dark"
-  | "dopamine"
-  | "aurora"
-  | "obsidian"
-  | "celadon"
-  | "sandstone";
+const classic = ["system", "light", "dark"] as const;
+const more = ["dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const;
+export type ThemeChoice = typeof classic[number] | typeof more[number] | AtelierTheme;
 
 export type ResolvedTheme = Exclude<ThemeChoice, "system">;
 
-export const THEME_CHOICES: readonly ThemeChoice[] = [
-  "system",
-  "light",
-  "dark",
-  "dopamine",
-  "aurora",
-  "obsidian",
-  "celadon",
-  "sandstone",
+export const THEME_GROUPS = [
+  { zh: "经典黑白", en: "Classic", choices: classic },
+  { zh: "深色", en: "Dark", choices: atelierThemes.filter((name) => atelier[name].dark) },
+  { zh: "浅色", en: "Light", choices: atelierThemes.filter((name) => !atelier[name].dark) },
+  { zh: "更多", en: "More", choices: more },
 ];
+export const THEME_CHOICES: readonly ThemeChoice[] = THEME_GROUPS.flatMap<ThemeChoice>((group) => group.choices);
 
 const THEME_CHOICE_SET = new Set<string>(THEME_CHOICES);
 
 export function isDarkTheme(theme: ResolvedTheme): boolean {
+  if (isAtelier(theme)) return atelier[theme].dark;
   return theme === "dark" || theme === "aurora" || theme === "obsidian";
 }
 

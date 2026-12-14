@@ -3,6 +3,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "bun:test";
 
 import { T3_INJECT_SCRIPT, T3_THEME_CSS } from "../../src/deck/t3/inject.js";
+import atelier from "../../src/deck/atelier.json" with { type: "json" };
 
 interface Harness {
   storage: Map<string, string>;
@@ -76,6 +77,17 @@ function push(harness: Harness, theme: string): void {
 }
 
 describe("T3 inject 主题联动", () => {
+  it("样册配色可连续切换并恢复原生模式", () => {
+    const harness = run();
+    for (const [name, colors] of Object.entries(atelier)) {
+      push(harness, name);
+      expect(harness.dataset.ubTheme).toBe(name);
+      expect(harness.storage.get("t3code:theme-appearance-mode")).toBe(colors.dark ? "dark" : "light");
+    }
+    push(harness, "dark");
+    expect(harness.dataset.ubTheme).toBeUndefined();
+  });
+
   it("颜色覆盖不依赖 T3 当前明暗，且用 important 压过 T3 自己的主题变量", () => {
     for (const name of ["dopamine", "celadon", "sandstone", "aurora", "obsidian"]) {
       expect(T3_THEME_CSS).toContain(`html[data-ub-theme][data-ub-theme="${name}"],`);

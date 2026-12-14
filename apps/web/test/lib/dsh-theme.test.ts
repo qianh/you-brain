@@ -20,4 +20,7 @@ describe("isDshThemeRequest", () => {
 
 test("dshThemeMessage", () => {
   expect(dshThemeMessage("dopamine")).toEqual({ type: "u-brain:theme", theme: "dopamine" });
+  expect(dshThemeMessage("ebony").palette?.bg).toBe("#191918");
+  expect(dshThemeMessage("porcelain").palette?.dark).toBe(false);
+  expect(dshThemeMessage("light").palette).toBeUndefined();
 });

@@ -1,4 +1,5 @@
 import type { ResolvedTheme } from "./theme.js";
+import { atelier, isAtelier } from "./atelier.js";
 
 /**
  * DSH iframe 跨源，读不到宿主的主题；由 u-brain-brand 插件的浏览器半边开口要，宿主回 `u-brain:theme`。
@@ -13,6 +14,6 @@ export function isDshThemeRequest(
   return event.data?.type === "u-brain:theme:request";
 }
 
-export function dshThemeMessage(theme: ResolvedTheme): { type: "u-brain:theme"; theme: ResolvedTheme } {
-  return { type: "u-brain:theme", theme };
+export function dshThemeMessage(theme: ResolvedTheme) {
+  return { type: "u-brain:theme" as const, theme, ...(isAtelier(theme) ? { palette: atelier[theme] } : {}) };
 }

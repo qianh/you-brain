@@ -33,7 +33,9 @@
   min-width: 0;
 }
 
-.brand-mark { display: block; color: var(--text); }
+.brand-mark { display: block; flex: none; pointer-events: none; }
+:where([data-theme]:not([data-theme="light"], [data-theme="dark"])) .brand-mark { color: var(--accent); }
+.popup-brand-mark .brand-mark { color: inherit; }
 
 .top-left {
   display: flex;
@@ -235,26 +237,27 @@ html.shell-embedded { --h-topbar: 0px; }
   .workspace-rail {
     position: fixed; inset: 0 auto 0 0; z-index: 31; width: var(--rail-size);
     display: flex; flex-direction: column; padding: 0 10px 16px; gap: 14px;
-    background: var(--rail); color: #ffffffda; overflow-y: auto; scrollbar-width: thin;
+    --ink: var(--rail-ink, white);
+    background: var(--rail); color: var(--rail-text, #ffffffda); overflow-y: auto; scrollbar-width: thin;
   }
-  .workspace-logo { flex: none; height: var(--h-topbar); display: flex; align-items: center; gap: 10px; padding-inline: 12px; color: white; font-size: 17px; }
-  .workspace-logo .brand-mark { color: var(--highlight); }
+  .workspace-logo { flex: none; height: var(--h-topbar); display: flex; align-items: center; gap: 10px; padding-inline: 12px; color: var(--ink); font-size: 17px; }
+  :where([data-theme]:not([data-theme="light"], [data-theme="dark"])) .workspace-logo .brand-mark { color: var(--highlight); }
   .workspace-rail nav { display: grid; gap: 4px; }
-  .workspace-rail nav strong { padding: 6px 12px; font-size: 12px; font-weight: 500; color: #ffffffb8; }
+  .workspace-rail nav strong { padding: 6px 12px; font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--ink) 72%, transparent); }
   .workspace-rail a {
     display: flex; align-items: center; gap: 11px; min-height: 42px; padding-inline: 12px; border-radius: 7px;
     color: inherit; font-size: 14px; font-weight: 500; transition: background var(--ease-color), color var(--ease-color);
   }
-  .workspace-rail a:hover { background: #ffffff18; color: white; text-decoration: none; }
+  .workspace-rail a:hover { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink); text-decoration: none; }
   .workspace-rail a:focus-visible { outline-color: var(--highlight); }
   .workspace-rail a[aria-current] { background: var(--highlight); color: var(--rail); font-weight: 650; }
   .workspace-rail nav + nav a { font-size: 13px; min-height: 36px; }
-  .workspace-rail nav + nav a[aria-current] { color: var(--highlight); background: #ffffff14; }
+  .workspace-rail nav + nav a[aria-current] { color: var(--highlight); background: color-mix(in srgb, var(--ink) 8%, transparent); }
   [data-compact="true"] .workspace-rail :is(strong, a span) { display: none; }
   [data-compact="true"] .workspace-rail :is(a, .workspace-logo) { padding: 0; justify-content: center; }
-  [data-compact="true"] .workspace-rail nav + nav { border-top: 1px solid #ffffff29; padding-top: 14px; }
-  .shell-overlay .workspace-logo { justify-content: flex-end; }
-  .shell-overlay .workspace-logo .brand-mark, .top-left .brand, .top-nav { display: none; }
+  [data-compact="true"] .workspace-rail nav + nav { border-top: 1px solid color-mix(in srgb, var(--ink) 16%, transparent); padding-top: 14px; }
+  .shell-overlay .workspace-logo { justify-content: flex-end; padding-right: 6px; }
+  .shell-overlay [data-compact="true"] .workspace-logo .brand-mark, .top-left .brand, .top-nav { display: none; }
   .top-left .workspace-toggle { display: inline-flex; flex: none; }
   .workspace-title { display: block; white-space: nowrap; font-size: 17px; font-weight: 650; }
   .topbar, .shell-overlay .topbar { grid-template-columns: minmax(0, 1fr) auto; padding-left: 16px; background: var(--surface); }
@@ -357,7 +360,7 @@ html.shell-embedded { --h-topbar: 0px; }
 /* 窄窗口里别被挤扁，否则图标会和旁边的刷新叠在一起。 */
 .topbar .popover-root:has(> .tip-wrap > .icon-btn) { flex: none; }
 .popover.theme-pop {
-  width: 304px;
+  width: min(384px, calc(100vw - 24px));
   max-height: calc(100dvh - 64px);
   scroll-padding: 10px;
   padding: 12px;
@@ -370,11 +373,14 @@ html.shell-embedded { --h-topbar: 0px; }
   font-size: var(--fs-md);
   font-weight: 600;
 }
+.theme-groups { display: grid; gap: 15px; position: relative; container-type: inline-size; }
+.theme-group-title { margin-bottom: 7px; color: var(--text-2); font-size: var(--fs-sm); font-weight: 550; }
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sp-3);
 }
+@container (max-width: 305px) { .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .theme-option {
   display: flex;
   flex-direction: column;
@@ -404,11 +410,13 @@ html.shell-embedded { --h-topbar: 0px; }
   font-size: var(--fs-md);
   font-weight: 600;
   margin-top: 4px;
+  width: 100%;
 }
 .theme-sub { color: var(--text-2); font-size: var(--fs-sm); }
 .theme-preview {
   display: flex;
-  height: 76px;
+  width: 100%;
+  height: 64px;
   border-radius: 5px;
   border: 1px solid var(--border);
   overflow: hidden;
@@ -423,7 +431,8 @@ html.shell-embedded { --h-topbar: 0px; }
   height: 5px;
   background: var(--highlight);
   border-radius: 2px;
-  box-shadow: 0 11px #ffffff66, 0 22px #ffffff66;
+  color: color-mix(in srgb, var(--highlight) 40%, transparent);
+  box-shadow: 0 11px currentColor, 0 22px currentColor;
 }
 .theme-stage {
   flex: 1;
@@ -444,8 +453,13 @@ html.shell-embedded { --h-topbar: 0px; }
 .theme-toolbar::after { width: 16%; background: var(--success); }
 .theme-line { display: block; height: 5px; width: 72%; margin: 10px 0 0 10%; background: var(--surface-3); border-radius: 2px; }
 .theme-line.short { width: 42%; margin-top: 6px; background: var(--accent); }
-.theme-pop .theme-grid { gap: 8px; }
-.theme-pop .theme-option { padding: 6px; }
-.theme-pop .theme-preview { height: 52px; }
-.theme-pop .theme-line { margin-top: 5px; }
+.theme-pop .theme-grid { gap: 6px; }
+.theme-pop .theme-option { padding: 4px; }
+.theme-pop .theme-preview { height: 35px; }
+.theme-pop .theme-name { font-size: 12px; line-height: 17px; margin-top: 1px; }
+.theme-pop .theme-toolbar { height: 11px; }
+.theme-pop .theme-rail { width: 17px; }
+.theme-pop .theme-rail::before { width: 10px; }
+.theme-pop .theme-groups { gap: 8px; }
+.theme-pop .theme-line { margin-top: 4px; height: 4px; }
 .theme-pop .theme-sub { display: none; }

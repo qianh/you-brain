@@ -8,6 +8,7 @@ import { PALETTE_GROUP_LIMIT, matchTopics, oneLine } from "../lib/palette.js";
 import { searchHref, settingsHref, topicHref } from "../lib/route.js";
 import { useRoute } from "../router.js";
 import { useTheme } from "../theme-context.js";
+import { atelier, atelierThemes, isAtelier } from "../lib/atelier.js";
 import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icons.js";
 import { SearchField } from "./input.js";
@@ -219,6 +220,10 @@ export function CommandPalette({
         { id: "light", label: t("cmdThemeToLight"), icon: "sun", run: () => { setChoice("light"); onClose(); } },
         { id: "dark", label: t("cmdThemeToDark"), icon: "moon", run: () => { setChoice("dark"); onClose(); } },
         { id: "system", label: t("cmdThemeToSystem"), icon: "monitor", run: () => { setChoice("system"); onClose(); } },
+        ...atelierThemes.map((id) => ({
+          id, label: language === "zh" ? `切换到${atelier[id].zh}主题` : `Switch to ${atelier[id].en}`,
+          icon: "palette" as const, run: () => { setChoice(id); onClose(); },
+        })),
         { id: "dopamine", label: t("cmdThemeToDopamine"), icon: "sparkles", run: () => { setChoice("dopamine"); onClose(); } },
         { id: "aurora", label: t("cmdThemeToAurora"), icon: "sparkles", run: () => { setChoice("aurora"); onClose(); } },
         { id: "obsidian", label: t("cmdThemeToObsidian"), icon: "palette", run: () => { setChoice("obsidian"); onClose(); } },
@@ -227,7 +232,7 @@ export function CommandPalette({
       ];
       for (const action of actions) {
         const themeGroup = action.id !== "sync" && action.id !== "refresh" && matches(t("themeLabel"), q);
-        if (!themeGroup && !matches(action.label, q)) continue;
+        if (!themeGroup && !matches(action.label, q) && !(isAtelier(action.id) && matches(action.id, q))) continue;
         list.push({
           id: action.id,
           group: t("cmdActions"),

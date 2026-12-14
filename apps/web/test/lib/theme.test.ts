@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { atelier, atelierThemes } from "../../src/lib/atelier.js";
 
 import {
   applyTheme,
@@ -54,20 +55,26 @@ describe("theme", () => {
       "system",
       "light",
       "dark",
+      "ebony", "jade", "abyss", "bordeaux", "stardust", "darkroom",
+      "porcelain", "titanium", "bamboo", "iris", "glacier", "vermilion",
       "dopamine",
       "aurora",
       "obsidian",
       "celadon",
       "sandstone",
     ]);
-    for (const fixed of ["dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const) {
+    for (const fixed of [...atelierThemes, "dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const) {
       const env = memoryEnv("", true);
       env.setItem(THEME_STORAGE_KEY, fixed);
       expect(readThemeChoice(env)).toBe(fixed);
       expect(applyTheme(fixed, env)).toBe(fixed);
       expect(env.applied).toBe(fixed);
       expect(readThemeChoice(memoryEnv(`?theme=${fixed}`))).toBe(fixed);
+      expect(resolveTheme(fixed, false)).toBe(fixed);
+      expect(storeThemeChoice(fixed, env)).toBe(fixed);
+      expect(readThemeChoice(env)).toBe(fixed);
     }
+    for (const name of atelierThemes) expect(isDarkTheme(name)).toBe(atelier[name].dark);
     expect(isDarkTheme("dark")).toBe(true);
     expect(isDarkTheme("aurora")).toBe(true);
     expect(isDarkTheme("obsidian")).toBe(true);

@@ -9,7 +9,7 @@ import { Kbd } from "./components/kbd.js";
 import { Segmented } from "./components/segmented.js";
 import { useShortcuts } from "./components/shortcuts.js";
 import { StatusCapsule } from "./components/status-capsule.js";
-import { THEME_LABEL_KEYS, ThemeSwitcher } from "./components/theme-switcher.js";
+import { themeLabel, ThemeSwitcher } from "./components/theme-switcher.js";
 import { useToast } from "./components/toast.js";
 import { QuotaStrip } from "./components/quota-strip.js";
 import { DeckRail } from "./components/deck-rail.js";
@@ -215,7 +215,7 @@ export function Shell({ children }: { children: ReactNode }) {
       onTheme: () => {
         const next = THEME_CHOICES[(THEME_CHOICES.indexOf(choice) + 1) % THEME_CHOICES.length] ?? "system";
         setChoice(next);
-        push({ message: `${t("themeQuickSwitch")}：${t(THEME_LABEL_KEYS[next])}`, tone: "success" });
+        push({ message: `${t("themeQuickSwitch")}：${themeLabel(next, language, t)}`, tone: "success" });
       },
       onSlash: () => {
         document.querySelector<HTMLElement>("[data-page-search]")?.focus();
@@ -232,7 +232,7 @@ export function Shell({ children }: { children: ReactNode }) {
           }
         : {}),
     }),
-    [navigate, refresh, tabTarget, choice, setChoice, push, t],
+    [navigate, refresh, tabTarget, choice, setChoice, push, language, t],
   );
   useShortcuts(shortcuts);
 
@@ -248,7 +248,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       {!EMBEDDED && <aside className="workspace-rail" id="workspace-rail">
         <div className="workspace-logo" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
-          <BrandMark size={26} /><strong>{t("brand")}</strong>
+          {compact ? <BrandMark size={26} /> : <BrandMark size={overlayTitlebar ? 23 : 26} label={t("brand")} />}
         </div>
         <nav aria-label={t("workspaceNav")}>
           <strong>{t("workspaceNav")}</strong>

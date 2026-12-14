@@ -269,6 +269,7 @@ pub(crate) fn tile_colors(source: &str, theme: Resolved, colors: Palette) -> (u3
         Resolved::Obsidian => 4,
         Resolved::Celadon => 5,
         Resolved::Sandstone => 6,
+        Resolved::Atelier(_) => usize::from(theme.is_dark()),
     };
     let (tile, ink) = table[row][index];
     (tile << 8 | 0xff, ink << 8 | 0xff)

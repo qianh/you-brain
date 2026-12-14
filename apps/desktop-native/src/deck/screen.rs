@@ -10,13 +10,9 @@ use super::Deck;
 use crate::terminal::appearance::{FONT_MAX, FONT_MIN};
 use crate::topbar;
 
-/// 终端配色（`tokens.css` 的 `--term-*`，三套主题共用）。
-const TERM_FG: u32 = 0xd8d8dfff;
-const TERM_BORDER: u32 = 0x2c2c34ff;
-
 /// `color-mix(in srgb, var(--term-fg) N%, transparent)`。
 fn fg(percent: u32) -> u32 {
-    alpha(TERM_FG, (percent * 255 / 100) as u8)
+    alpha(crate::terminal::colors::theme().foreground_rgba(), (percent * 255 / 100) as u8)
 }
 
 impl Deck {
@@ -55,7 +51,7 @@ impl Deck {
                 }
             }))
             .bg(color(crate::terminal::colors::theme().background_rgba()))
-            .text_color(color(TERM_FG))
+            .text_color(color(fg(100)))
             .child(self.screen_bar(window, cx))
             .child(body)
     }
@@ -78,7 +74,7 @@ impl Deck {
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .hover(|button| button.bg(color(fg(10))))
-                .child(ui::icon("chevron-down", 16.0, TERM_FG))
+                .child(ui::icon("chevron-down", 16.0, fg(100)))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu_open = !menu_open;
@@ -159,7 +155,7 @@ impl Deck {
             .pl(px(100.0))
             .pr(px(8.0))
             .border_b_1()
-            .border_color(color(TERM_BORDER))
+            .border_color(color(fg(19)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, _| this.drag.press(event, window)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.release()))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| this.drag.moved(event, window)))
@@ -196,7 +192,7 @@ impl Deck {
             .opacity(0.7)
             .cursor_pointer()
             .hover(|button| button.opacity(1.0).bg(color(fg(16))))
-            .child(ui::icon("x", 12.0, if active { TERM_FG } else { fg(60) }))
+            .child(ui::icon("x", 12.0, fg(if active { 100 } else { 60 })))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.drag.press_on_control()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -217,9 +213,9 @@ impl Deck {
             .text_size(px(12.0))
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(color(if active { TERM_FG } else { fg(60) }))
+            .text_color(color(fg(if active { 100 } else { 60 })))
             .when(active, |tab| tab.bg(color(fg(14))))
-            .when(!active, |tab| tab.hover(|tab| tab.bg(color(fg(8))).text_color(color(TERM_FG))))
+            .when(!active, |tab| tab.hover(|tab| tab.bg(color(fg(8))).text_color(color(fg(100)))))
             .when(working, |tab| {
                 tab.shadow(vec![BoxShadow {
                     color: color(alpha(self.palette.accent, 0x24)).into(),

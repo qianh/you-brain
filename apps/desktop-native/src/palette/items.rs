@@ -343,28 +343,31 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         });
     }
     if !q.is_empty() {
-        let actions: [(&str, &str, &str, &'static str, Run); 10] = [
+        let actions = [
             ("sync", "立即同步", "Sync now", "refresh", Run::Sync),
             ("refresh", "刷新", "Reload", "refresh", Run::Refresh),
-            ("light", "切换到浅色", "Switch to light", "sun", Run::Theme(ThemeChoice::Light)),
-            ("dark", "切换到深色", "Switch to dark", "moon", Run::Theme(ThemeChoice::Dark)),
-            ("system", "跟随系统主题", "Follow the system theme", "monitor", Run::Theme(ThemeChoice::System)),
-            ("dopamine", "切换到多巴胺主题", "Switch to dopamine", "sparkles", Run::Theme(ThemeChoice::Dopamine)),
-            ("aurora", "切换到极光主题", "Switch to aurora", "sparkles", Run::Theme(ThemeChoice::Aurora)),
-            ("obsidian", "切换到黑金主题", "Switch to obsidian", "palette", Run::Theme(ThemeChoice::Obsidian)),
-            ("celadon", "切换到天青主题", "Switch to celadon", "palette", Run::Theme(ThemeChoice::Celadon)),
-            ("sandstone", "切换到砂岩主题", "Switch to sandstone", "palette", Run::Theme(ThemeChoice::Sandstone)),
         ];
-        for (id, label_zh, label_en, icon, run) in actions {
-            let label = if zh { label_zh } else { label_en };
+        let commands = actions.into_iter().map(|(id, label_zh, label_en, icon, run)| {
+            (id, (if zh { label_zh } else { label_en }).to_string(), icon, run)
+        });
+        let themes = ThemeChoice::ALL.into_iter().map(|choice| {
+            let (icon, title) = match choice {
+                ThemeChoice::System => ("monitor", if zh { "跟随系统主题" } else { "Follow the system theme" }.to_string()),
+                ThemeChoice::Light => ("sun", if zh { "切换到经典白 · 浅色" } else { "Switch to light" }.to_string()),
+                ThemeChoice::Dark => ("moon", if zh { "切换到经典黑 · 深色" } else { "Switch to dark" }.to_string()),
+                _ => ("palette", if zh { format!("切换到{}主题", choice.label(false)) } else { format!("Switch to {}", choice.label(true)) }),
+            };
+            (choice.as_str(), title, icon, Run::Theme(choice))
+        });
+        for (id, label, icon, run) in commands.chain(themes) {
             let theme_group = matches!(&run, Run::Theme(_)) && matches(if zh { "主题" } else { "Theme" }, q);
-            if !theme_group && !matches(label, q) {
+            if !theme_group && !matches(&label, q) && !(matches!(&run, Run::Theme(_)) && matches(id, q)) {
                 continue;
             }
             list.push(Item {
                 id: id.to_string(),
                 group: t.actions,
-                title: label.to_string(),
+                title: label,
                 hint: None,
                 aside: None,
                 glyph: Glyph::Icon(icon),

@@ -10,6 +10,8 @@
  *
  * 只接受父窗口、且父窗口是本机地址（127.0.0.1 / localhost / tauri）的消息。
  */
+import atelier from "../atelier.json" with { type: "json" };
+
 export const T3_INJECT_PATH = "/__u-brain/t3.js";
 
 // 选择器不再依赖 T3 当前是浅色还是深色：底色、文字色一并覆盖，T3 的明暗由下面脚本里的 syncMode 跟着宿主走。
@@ -104,6 +106,12 @@ export const T3_DOPAMINE_CSS = buildT3ThemeCss(DOPAMINE, {
 });
 
 export const T3_THEME_CSS =
+  Object.entries(atelier).map(([name, colors]) => buildT3ThemeCss(`html[data-ub-theme][data-ub-theme="${name}"]`, {
+    bg: colors.bg, surface: colors.surface, surface2: colors.surface2, surface3: colors.surface3,
+    fg: colors.text, mutedFg: colors.muted, primary: colors.solid, primaryFg: "#ffffff",
+    primaryHover: `color-mix(in srgb, ${colors.solid} 90%, black)`,
+    hover: `${colors.text}0f`, border: `${colors.text}1e`, input: `${colors.text}3a`,
+  })).join("") +
   T3_DOPAMINE_CSS +
   buildT3ThemeCss(CELADON, {
     bg: "#f6f9f8",
@@ -166,8 +174,8 @@ export const T3_INJECT_SCRIPT = `(() => {
   if (window.parent === window || window.__uBrainT3) return;
   window.__uBrainT3 = true;
   var EDITOR = '[data-testid="composer-editor"]';
-  var CUSTOM_THEMES = { dopamine: 1, celadon: 1, sandstone: 1, aurora: 1, obsidian: 1 };
-  var DARK_THEMES = { dark: 1, aurora: 1, obsidian: 1 };
+  var CUSTOM_THEMES = Object.assign(Object.create(null), { dopamine: 1, celadon: 1, sandstone: 1, aurora: 1, obsidian: 1 }, ${JSON.stringify(Object.fromEntries(Object.keys(atelier).map((name) => [name, 1])))});
+  var DARK_THEMES = Object.assign(Object.create(null), { dark: 1, aurora: 1, obsidian: 1 }, ${JSON.stringify(Object.fromEntries(Object.entries(atelier).map(([name, colors]) => [name, colors.dark])))});
   var MODE_KEY = "t3code:theme-appearance-mode";
   var HOST_THEME_KEY = "u-brain:host-theme";
   var root = document.documentElement;

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "bun:test";
 
 import { renderDshPatch } from "../../src/deck/dsh/patch.js";
+import atelier from "../../src/deck/atelier.json" with { type: "json" };
 
 const PLUGIN_DIR = join(import.meta.dirname, "..", "..", "..", "..", "sidecars", "dsh-host", "plugins", "u-brain-brand");
 
@@ -61,6 +62,7 @@ describe("u-brain-brand browser module", () => {
     expect(exports.inject).toEqual(["slots", "locale", "theme"]);
 
     const registered: string[] = [];
+    const artwork = JSON.parse(await readFile(join(PLUGIN_DIR, "../../../../apps/web/src/components/icon-markup.json"), "utf8")).brand;
     const disposers: Array<() => void> = [];
     const original = (_ns: string, key: string): string => `orig:${key}`;
     const locale = { snapshot: { active: "zh" }, translate: original };
@@ -72,7 +74,17 @@ describe("u-brain-brand browser module", () => {
           const result = factory();
           if (result !== undefined && typeof (result as Iterable<unknown>)[Symbol.iterator] === "function") for (const _ of result as Iterable<unknown>) void _;
         },
-        register: (options: { name: string }) => (registered.push(options.name), options),
+        register: (options: { name: string }, render: (props: { size: number }) => unknown[]) => {
+          registered.push(options.name);
+          if (options.name.endsWith(".mark")) {
+            const size = options.name === "sidebar.brand.mark" ? 24 : 48;
+            const [tag, props, child] = render({ size });
+            expect(tag).toBe("svg");
+            expect(props).toMatchObject({ width: size, height: size, fill: "currentColor", fillRule: "evenodd" });
+            expect(child).toEqual(["path", { d: size === 24 ? artwork.small : artwork.symbol }]);
+          }
+          return options;
+        },
       },
       locale,
       effect: (fn: () => () => void) => disposers.push(fn()),
@@ -102,9 +114,17 @@ describe("u-brain-brand browser module", () => {
     }
     // 自定义主题和 light / dark 都把 DSH 自己的明暗切到宿主的深浅。
     expect(modes).toEqual(["light", "dark", "dark", "light", "light"]);
+    for (const [theme, palette] of Object.entries(atelier)) {
+      for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme, palette } });
+      expect(dataset.ubTheme).toBe(theme);
+      expect(styles.join("")).toContain(`--dsw-alias-bg-base:${palette.bg};`);
+      expect(styles.join("")).toContain(`--ub-brand:${palette.accent};`);
+      expect(modes.at(-1)).toBe(palette.dark ? "dark" : "light");
+    }
     for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "light" } });
     expect(dataset.ubTheme).toBeUndefined();
     expect(modes.at(-1)).toBe("light");
+    expect(styles.join("")).not.toContain(atelier.vermilion.bg);
     for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "dark" } });
     expect(modes.at(-1)).toBe("dark");
 

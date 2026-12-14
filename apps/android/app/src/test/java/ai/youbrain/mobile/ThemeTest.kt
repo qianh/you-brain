@@ -33,6 +33,16 @@ class ThemeTest {
     }
 
     @Test
+    fun brandFollowsSystemAndContrastsWithOnboardingBackground() {
+        assertEquals(Color(0xFF101011), resolveThemeColors(ThemeMode.SYSTEM, false).brand)
+        assertEquals(Color.White, resolveThemeColors(ThemeMode.SYSTEM, true).brand)
+        ThemeMode.entries.forEach { mode ->
+            val colors = resolveThemeColors(mode, false)
+            assertTrue("$mode brand", contrast(colors.brand, colors.groupedBg) >= 4.5f)
+        }
+    }
+
+    @Test
     fun addedThemesKeepTextReadable() {
         added.forEach { mode ->
             val c = resolveThemeColors(mode, false)

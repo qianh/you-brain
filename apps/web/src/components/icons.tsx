@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import { BRAND_LOGO_SRC } from "./brand-logo.js";
 import artwork from "./icon-markup.json";
 
 /**
@@ -67,17 +66,23 @@ export function SourceIcon({ source, size = 16 }: { source: SourceIconName; size
   return <Artwork markup={artwork.sources[source]} size={size} stroke={1.5} />;
 }
 
-/** The app logo tile. It carries its own background, so it reads on light and dark themes. */
-export function BrandMark({ size = 22 }: { size?: number }) {
+export function BrandMark({ size = 22, label }: { size?: number; label?: string }) {
+  const micro = !label && size <= 16;
+  const mark = micro ? artwork.brand.micro : size <= 32 ? artwork.brand.small : artwork.brand.symbol;
   return (
-    <img
+    <svg
       className="brand-mark"
-      src={BRAND_LOGO_SRC}
-      width={size}
+      width={label ? size * 3.88 : size}
       height={size}
-      alt=""
-      aria-hidden="true"
-      draggable={false}
-    />
+      viewBox={label ? "0 0 388 100" : micro ? "0 0 16 16" : "0 0 100 100"}
+      fill="currentColor"
+      fillRule="evenodd"
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
+      <path d={mark} />
+      {label && <path transform="translate(114 14)" d={artwork.brand.word} />}
+    </svg>
   );
 }

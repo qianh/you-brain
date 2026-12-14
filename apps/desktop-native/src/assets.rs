@@ -1,5 +1,4 @@
-//! 界面用到的图标和品牌图。图标和网页读同一份 `apps/web/src/components/icon-markup.json`
-//! （极简单线矢量图标，24×24 视框、1.5px 精细笔重，对齐 Magpie / T3 Code 风格），品牌图就是网页顶栏那张 96px 的 PNG。
+//! 图标和品牌字标与网页共用 `apps/web/src/components/icon-markup.json`。
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -9,8 +8,9 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
+pub const BRAND_LOCKUP: &str = "brand-lockup.svg";
 
-/// `icons` 和 `sources` 两组，名字到图形内容。图标按透明度当蒙版画，层级明暗靠 `opacity` 体现，颜色由 `text_color` 决定。
+/// 图标按透明度当蒙版画，层级明暗靠 `opacity` 体现，颜色由 `text_color` 决定。
 static ARTWORK: LazyLock<HashMap<String, HashMap<String, String>>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../web/src/components/icon-markup.json")).expect("icon-markup.json 随程序编译，格式由测试保证")
 });
@@ -51,6 +51,14 @@ impl AssetSource for Assets {
         if path == BRAND {
             return Ok(Some(Cow::Borrowed(BRAND_PNG)));
         }
+        if path == BRAND_LOCKUP {
+            let mark = &ARTWORK["brand"]["small"];
+            let word = &ARTWORK["brand"]["word"];
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="388" height="100" viewBox="0 0 388 100" fill-rule="evenodd"><path d="{mark}"/><path transform="translate(114 14)" d="{word}"/></svg>"#
+            );
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         if let Some(name) = path.strip_prefix("icons/").and_then(|rest| rest.strip_suffix(".svg")) {
             if let Some(markup) = artwork("icons", name) {
                 return Ok(Some(Cow::Owned(icon_svg(markup, 1.5).into_bytes())));
@@ -80,6 +88,11 @@ mod tests {
         assert!(text.contains(r#"<circle cx="11" cy="11" r="8"/>"#));
         let brand = Assets.load(BRAND).unwrap().unwrap();
         assert_eq!(&brand[1..4], b"PNG");
+        let lockup = Assets.load(BRAND_LOCKUP).unwrap().unwrap();
+        let lockup = std::str::from_utf8(&lockup).unwrap();
+        assert!(lockup.contains(r#"fill-rule="evenodd""#));
+        assert!(lockup.contains(&ARTWORK["brand"]["small"]));
+        assert!(lockup.contains(&ARTWORK["brand"]["word"]));
         assert!(Assets.load("icons/none-such.svg").is_err());
         for name in ["claude-code", "codex", "grok-build", "cursor", "gemini-cli"] {
             let glyph = Assets.load(&source(name).unwrap()).unwrap().unwrap();

@@ -2,6 +2,8 @@
 
 :root,
 [data-theme="light"],
+[data-theme="porcelain"], [data-theme="titanium"], [data-theme="bamboo"],
+[data-theme="iris"], [data-theme="glacier"], [data-theme="vermilion"],
 [data-theme="dopamine"],
 [data-theme="celadon"],
 [data-theme="sandstone"] {
@@ -53,7 +55,8 @@
   --scrim: rgba(20, 20, 28, 0.38);
   --shadow-pop: 0 14px 38px rgba(15, 15, 28, 0.14), 0 2px 8px rgba(15, 15, 28, 0.06);
   --shadow-slider: 0 1px 3px rgba(15, 15, 28, 0.08);
-  /* 终端屏幕（tty7 弹框）固定深色，不随亮暗主题：终端就该是终端的样子。 */
+  --media-controls-bg: #101014;
+  --media-controls-fg: #d8d8df;
   --term-bg: #101014;
   --term-fg: #d8d8df;
   --term-border: #2c2c34;
@@ -378,6 +381,8 @@
 }
 
 [data-theme="dark"],
+[data-theme="ebony"], [data-theme="jade"], [data-theme="abyss"],
+[data-theme="bordeaux"], [data-theme="stardust"], [data-theme="darkroom"],
 [data-theme="aurora"],
 [data-theme="obsidian"] {
   color-scheme: dark;

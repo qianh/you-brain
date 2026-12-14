@@ -80,6 +80,7 @@ pub(super) fn swatch_8(p: Palette) -> (u32, u32) {
         crate::theme::Resolved::Dark => (0xe4e4e7ff, 0xe4e4e7ff),
         crate::theme::Resolved::Aurora => (0xcbd5e1ff, 0xcbd5e1ff),
         crate::theme::Resolved::Obsidian => (0xe2d8c9ff, 0xe2d8c9ff),
+        crate::theme::Resolved::Atelier(_) => (p.text_2, p.text),
     }
 }
 

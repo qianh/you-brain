@@ -4,6 +4,38 @@
 /// 网页保存主题选择的偏好键（`apps/web/src/lib/theme.ts` 的 `THEME_STORAGE_KEY`）。
 pub const THEME_PREF_KEY: &str = "you-brain-theme";
 
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Atelier(&'static str);
+
+static ATELIER: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../packages/core/src/deck/atelier.json")).expect("invalid atelier palette")
+});
+
+impl Atelier {
+    pub fn light_terminal(self) -> bool {
+        self.0 == "porcelain"
+    }
+
+    pub fn data(self) -> &'static serde_json::Value {
+        &ATELIER[self.0]
+    }
+
+    pub fn value(self, key: &str) -> &'static str {
+        self.data()[key].as_str().expect("missing atelier value")
+    }
+
+    pub fn color(self, key: &str) -> u32 {
+        let rgb = u32::from_str_radix(&self.value(key)[1..], 16).expect("invalid atelier color");
+        (rgb << 8) | 0xff
+    }
+
+    fn is_dark(self) -> bool {
+        self.data()["dark"].as_bool().expect("missing atelier appearance")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeChoice {
     System,
@@ -14,19 +46,37 @@ pub enum ThemeChoice {
     Obsidian,
     Celadon,
     Sandstone,
+    Atelier(Atelier),
 }
 
 impl ThemeChoice {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 20] = [
         Self::System,
         Self::Light,
         Self::Dark,
+        Self::Atelier(Atelier("ebony")),
+        Self::Atelier(Atelier("jade")),
+        Self::Atelier(Atelier("abyss")),
+        Self::Atelier(Atelier("bordeaux")),
+        Self::Atelier(Atelier("stardust")),
+        Self::Atelier(Atelier("darkroom")),
+        Self::Atelier(Atelier("porcelain")),
+        Self::Atelier(Atelier("titanium")),
+        Self::Atelier(Atelier("bamboo")),
+        Self::Atelier(Atelier("iris")),
+        Self::Atelier(Atelier("glacier")),
+        Self::Atelier(Atelier("vermilion")),
         Self::Dopamine,
         Self::Aurora,
         Self::Obsidian,
         Self::Celadon,
         Self::Sandstone,
     ];
+
+    pub fn groups(english: bool) -> [(&'static str, &'static [Self]); 4] {
+        let names = if english { ["Classic", "Dark", "Light", "More"] } else { ["经典黑白", "深色", "浅色", "更多"] };
+        [(names[0], &Self::ALL[..3]), (names[1], &Self::ALL[3..9]), (names[2], &Self::ALL[9..15]), (names[3], &Self::ALL[15..])]
+    }
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -38,24 +88,26 @@ impl ThemeChoice {
             Self::Obsidian => "obsidian",
             Self::Celadon => "celadon",
             Self::Sandstone => "sandstone",
+            Self::Atelier(preset) => preset.0,
         }
     }
 
-    pub const fn label_key(self) -> &'static str {
+    pub fn label(self, english: bool) -> &'static str {
         match self {
-            Self::System => "themeSystem",
-            Self::Light => "themeLight",
-            Self::Dark => "themeDark",
-            Self::Dopamine => "themeDopamine",
-            Self::Aurora => "themeAurora",
-            Self::Obsidian => "themeObsidian",
-            Self::Celadon => "themeCeladon",
-            Self::Sandstone => "themeSandstone",
+            Self::System => if english { "System" } else { "跟随系统" },
+            Self::Light => if english { "Light" } else { "经典白" },
+            Self::Dark => if english { "Dark" } else { "经典黑" },
+            Self::Dopamine => if english { "Dopamine" } else { "多巴胺" },
+            Self::Aurora => if english { "Aurora" } else { "极光" },
+            Self::Obsidian => if english { "Obsidian" } else { "黑金" },
+            Self::Celadon => if english { "Celadon" } else { "天青" },
+            Self::Sandstone => if english { "Sandstone" } else { "砂岩" },
+            Self::Atelier(preset) => preset.value(if english { "en" } else { "zh" }),
         }
     }
 
-    pub const fn sub_key(self) -> &'static str {
-        match self {
+    pub fn subtitle(self, language: crate::topbar::Language) -> String {
+        let key = match self {
             Self::System => "themeSubSystem",
             Self::Light => "themeSubLight",
             Self::Dark => "themeSubDark",
@@ -64,7 +116,9 @@ impl ThemeChoice {
             Self::Obsidian => "themeSubObsidian",
             Self::Celadon => "themeSubCeladon",
             Self::Sandstone => "themeSubSandstone",
-        }
+            Self::Atelier(preset) => return preset.value(if language == crate::topbar::Language::En { "detail" } else { "subtitle" }).to_string(),
+        };
+        crate::settings::t(language, key, &[])
     }
 }
 
@@ -77,22 +131,24 @@ pub enum Resolved {
     Obsidian,
     Celadon,
     Sandstone,
+    Atelier(Atelier),
 }
 
 impl Resolved {
-    #[cfg(test)]
-    pub const ALL: [Self; 7] = [
-        Self::Light,
-        Self::Dark,
-        Self::Dopamine,
-        Self::Aurora,
-        Self::Obsidian,
-        Self::Celadon,
-        Self::Sandstone,
-    ];
+    pub fn light_rail(self) -> bool {
+        matches!(self, Self::Atelier(preset) if !preset.is_dark() && preset.0 != "vermilion")
+    }
 
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark | Self::Aurora | Self::Obsidian)
+    #[cfg(test)]
+    fn all() -> impl Iterator<Item = Self> {
+        ThemeChoice::ALL.into_iter().skip(1).map(|choice| resolve(choice, false))
+    }
+
+    pub fn is_dark(self) -> bool {
+        match self {
+            Self::Atelier(preset) => preset.is_dark(),
+            _ => matches!(self, Self::Dark | Self::Aurora | Self::Obsidian),
+        }
     }
 
     /// 和网页 `ResolvedTheme`、T3 / DSH 注入脚本认的主题名一致。
@@ -105,6 +161,7 @@ impl Resolved {
             Self::Obsidian => "obsidian",
             Self::Celadon => "celadon",
             Self::Sandstone => "sandstone",
+            Self::Atelier(preset) => preset.0,
         }
     }
 }
@@ -119,16 +176,7 @@ impl ThemeChoice {
 
 /// 没设过或认不出的值按「跟随系统」，和网页的 `parseThemeChoice` 一致。
 pub fn parse_choice(value: Option<&str>) -> ThemeChoice {
-    match value {
-        Some("light") => ThemeChoice::Light,
-        Some("dark") => ThemeChoice::Dark,
-        Some("dopamine") => ThemeChoice::Dopamine,
-        Some("aurora") => ThemeChoice::Aurora,
-        Some("obsidian") => ThemeChoice::Obsidian,
-        Some("celadon") => ThemeChoice::Celadon,
-        Some("sandstone") => ThemeChoice::Sandstone,
-        _ => ThemeChoice::System,
-    }
+    ThemeChoice::ALL.into_iter().find(|choice| Some(choice.as_str()) == value).unwrap_or(ThemeChoice::System)
 }
 
 pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
@@ -140,6 +188,7 @@ pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
         ThemeChoice::Obsidian => Resolved::Obsidian,
         ThemeChoice::Celadon => Resolved::Celadon,
         ThemeChoice::Sandstone => Resolved::Sandstone,
+        ThemeChoice::Atelier(preset) => Resolved::Atelier(preset),
         ThemeChoice::System if system_dark => Resolved::Dark,
         ThemeChoice::System => Resolved::Light,
     }
@@ -187,6 +236,15 @@ pub struct Palette {
 
 pub fn palette(theme: Resolved) -> Palette {
     match theme {
+        Resolved::Atelier(preset) => {
+            static PALETTES: LazyLock<Vec<Palette>> = LazyLock::new(|| {
+                ThemeChoice::ALL.into_iter().filter_map(|choice| match choice {
+                    ThemeChoice::Atelier(preset) => Some(atelier_palette(preset)),
+                    _ => None,
+                }).collect()
+            });
+            *PALETTES.iter().find(|colors| colors.theme == Resolved::Atelier(preset)).unwrap()
+        }
         Resolved::Light => Palette {
             theme,
             chrome: 0xe7ebf1ff,
@@ -414,6 +472,25 @@ pub fn palette(theme: Resolved) -> Palette {
     }
 }
 
+fn atelier_palette(preset: Atelier) -> Palette {
+    let dark = preset.is_dark();
+    let base = palette(if dark { Resolved::Dark } else { Resolved::Light });
+    let color = |key| preset.color(key);
+    let tint = |key, alpha| (color(key) & 0xffffff00) | alpha;
+    Palette {
+        theme: Resolved::Atelier(preset),
+        chrome: color("chrome"), rail: color("rail"), highlight: color("highlight"),
+        bg: color("bg"), surface: color("surface"), surface_2: color("surface2"), surface_3: color("surface3"),
+        text: color("text"), text_2: color("secondary"), text_3: color("muted"),
+        accent: color("accent"), accent_solid: color("solid"), accent_soft: tint("accent", 26),
+        hover: tint("text", 15), pressed: tint("text", 26), border: tint("text", 30), border_strong: tint("text", 58),
+        success: color("success"), success_text: color("success"), success_soft: tint("success", 22),
+        danger: color("danger"), danger_text: color("danger"), danger_soft: tint("danger", 22),
+        warn_text: if dark { 0xffcb79ff } else { 0x824905ff },
+        ..base
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,16 +507,10 @@ mod tests {
 
     #[test]
     fn resolved_names_round_trip_and_choices_cycle() {
-        for theme in Resolved::ALL {
-            assert_eq!(parse_choice(Some(theme.as_str())), match theme {
-                Resolved::Light => ThemeChoice::Light,
-                Resolved::Dark => ThemeChoice::Dark,
-                Resolved::Dopamine => ThemeChoice::Dopamine,
-                Resolved::Aurora => ThemeChoice::Aurora,
-                Resolved::Obsidian => ThemeChoice::Obsidian,
-                Resolved::Celadon => ThemeChoice::Celadon,
-                Resolved::Sandstone => ThemeChoice::Sandstone,
-            });
+        for theme in Resolved::all() {
+            let choice = parse_choice(Some(theme.as_str()));
+            assert_eq!(resolve(choice, false), theme);
+            assert_eq!(resolve(choice, true), theme);
         }
         let mut choice = ThemeChoice::System;
         let mut seen = Vec::new();
@@ -473,7 +544,23 @@ mod tests {
         assert_eq!(palette(Resolved::Celadon).accent, 0x006653ff);
         assert_eq!(palette(Resolved::Sandstone).accent, 0xab3f1fff);
         assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
-        for theme in Resolved::ALL {
+        assert_eq!(ATELIER.as_object().unwrap().len(), 12);
+        let groups = ThemeChoice::groups(false);
+        for (index, (_, choices)) in groups.iter().enumerate() {
+            for &choice in *choices {
+                if let ThemeChoice::Atelier(preset) = choice {
+                    let colors = palette(resolve(choice, false));
+                    assert_eq!(colors.theme.is_dark(), index == 1);
+                    assert_eq!(colors.bg, preset.color("bg"));
+                    assert_eq!(colors.accent, preset.color("accent"));
+                    assert_eq!(colors.text_3, preset.color("muted"));
+                    assert_eq!(colors.accent_solid, preset.color("solid"));
+                    assert_eq!(colors.rail, preset.color("rail"));
+                    assert_eq!(colors.surface, preset.color("surface"));
+                }
+            }
+        }
+        for theme in Resolved::all() {
             assert_eq!(palette(theme).raised, !theme.is_dark(), "{theme:?}");
         }
     }
@@ -482,7 +569,7 @@ mod tests {
     #[test]
     fn chrome_sits_behind_the_content_card() {
         let luma = |value: u32| ((value >> 24) & 0xff) * 299 + ((value >> 16) & 0xff) * 587 + ((value >> 8) & 0xff) * 114;
-        for theme in Resolved::ALL {
+        for theme in Resolved::all() {
             let colors = palette(theme);
             assert!(luma(colors.chrome) < luma(colors.bg), "{theme:?}");
         }

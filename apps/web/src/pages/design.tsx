@@ -24,6 +24,7 @@ import { Toggle } from "../components/toggle.js";
 import { Tooltip } from "../components/tooltip.js";
 import { DeviceTile, ProviderTile, SourceTile } from "../components/tile.js";
 import { parseThemeChoice, type ResolvedTheme } from "../lib/theme.js";
+import { atelier, atelierThemes, isAtelier, type AtelierTheme } from "../lib/atelier.js";
 import { readQuery } from "../lib/route.js";
 import { useRoute } from "../router.js";
 
@@ -55,7 +56,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-const GALLERY_LABELS: Record<ResolvedTheme, string> = {
+const GALLERY_LABELS: Record<Exclude<ResolvedTheme, AtelierTheme>, string> = {
   dark: "深色",
   light: "浅色",
   dopamine: "多巴胺",
@@ -84,7 +85,7 @@ function Column({
   const [expanded, setExpanded] = useState(true);
   return (
     <div className="gallery-col" data-theme={theme}>
-      <h2>{GALLERY_LABELS[theme]}</h2>
+      <h2>{isAtelier(theme) ? atelier[theme].zh : GALLERY_LABELS[theme]}</h2>
       {show(part, "1") ? (
         <>
           <Block title="字号">
@@ -346,7 +347,7 @@ export function DesignPage() {
   const soloResolved: ResolvedTheme | null = parsedSolo && parsedSolo !== "system" ? parsedSolo : null;
   const themes: ResolvedTheme[] =
     solo === "all"
-      ? ["dark", "light", "dopamine", "aurora", "obsidian", "celadon", "sandstone"]
+      ? ["dark", "light", ...atelierThemes, "dopamine", "aurora", "obsidian", "celadon", "sandstone"]
       : soloResolved
         ? [soloResolved]
         : ["dark", "light"];

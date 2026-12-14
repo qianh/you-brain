@@ -1035,7 +1035,7 @@ impl Shell {
     fn cycle_theme(&mut self, cx: &mut Context<Self>) {
         let next = self.theme_choice.next();
         self.select_theme(next, true, cx);
-        let label = settings::t(self.language, next.label_key(), &[]);
+        let label = next.label(self.language == Language::En);
         let title = settings::t(self.language, "themeQuickSwitch", &[]);
         let toast = serde_json::json!({ "message": format!("{title}：{label}"), "tone": "success" });
         self.run_script(&page_event("you-brain:toast", &toast), cx);
@@ -1401,6 +1401,7 @@ impl Shell {
         let colors = self.palette();
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
+        crate::terminal::colors::set_appearance(resolved);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
         let choice = self.theme_choice.as_str();
         let resolved_name = resolved.as_str();

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import type { DeckTerminalSize } from "@you-brain/core/http/types.js";
 import "@xterm/xterm/css/xterm.css";
 
 import { useDaemon } from "../daemon-context.js";
+import { useTheme } from "../theme-context.js";
+import { atelier, isAtelier } from "../lib/atelier.js";
 import { isReferenceTrigger, preserveTerminalImeInput, terminalDroppedPaths } from "./deck-terminal-input.js";
 import { createOscLinkHandler, createUrlLinkProvider, openTerminalUrl } from "./deck-terminal-links.js";
 import { createLatencyProbe } from "./deck-terminal-latency.js";
@@ -15,6 +17,20 @@ import { muteReplayReplies } from "./deck-terminal-replies.js";
 import type { TerminalAppearance } from "./deck-terminal-font.js";
 
 type Status = "connecting" | "ready" | "disconnected" | "exited";
+
+function terminalTheme(host: HTMLElement): ITheme {
+  const name = document.documentElement.dataset.theme ?? "";
+  const background = getComputedStyle(host).getPropertyValue("--term-bg").trim();
+  if (!isAtelier(name)) {
+    return { ...(background && { background }), foreground: "#e4e4e7", cursor: "#f4f4f5", selectionBackground: "#53617f99" };
+  }
+  const colors = atelier[name];
+  const paper = name === "porcelain" ? {
+    black: "#252521", red: "#9f2f23", green: "#16623e", yellow: "#835607", blue: "#26599a", magenta: "#824880", cyan: "#006568", white: "#686760",
+    brightBlack: "#66655c", brightRed: "#ae3325", brightGreen: "#146c45", brightYellow: "#805403", brightBlue: "#275f9e", brightMagenta: "#894083", brightCyan: "#096366", brightWhite: "#363530",
+  } : {};
+  return { ...paper, background, foreground: colors.console, cursor: colors.signal, cursorAccent: background, selectionBackground: `${colors.signal}40` };
+}
 
 /** 回放期间这么久没有新数据，就当历史已放完。 */
 const REPLAY_QUIET_MS = 150;
@@ -57,6 +73,7 @@ export function DeckTty7Terminal({
   onReferenceKey?: ((typed: string) => void) | undefined;
 }) {
   const { client, t } = useDaemon();
+  const { resolved } = useTheme();
   const hostRef = useRef<HTMLDivElement>(null);
   // 建终端时读最新的外观；它不进建连 effect 的依赖，后续变化由下面单独的 effect 处理。
   const appearanceRef = useRef(appearance);
@@ -117,7 +134,6 @@ export function DeckTty7Terminal({
     setPasting(false);
     setRevealed(false);
     // 背景色只有一个来源：和屏幕、状态条同用 --term-bg，内边距处才不会出现色差。
-    const background = getComputedStyle(host).getPropertyValue("--term-bg").trim();
     const { fontFamily, fontSize, lineHeight } = appearanceRef.current;
     const openUrl = (url: string): void => openTerminalUrl(url, (target, name, features) => window.open(target, name, features));
     const terminal = new Terminal({
@@ -132,7 +148,7 @@ export function DeckTty7Terminal({
       minimumContrastRatio: 1,
       macOptionIsMeta: true,
       disableStdin: true,
-      theme: { ...(background === "" ? {} : { background }), foreground: "#e4e4e7", cursor: "#f4f4f5", selectionBackground: "#53617f99" },
+      theme: terminalTheme(host),
     });
     const replies = muteReplayReplies(terminal.parser, () => replaying);
     const fit = new FitAddon();
@@ -480,6 +496,11 @@ export function DeckTty7Terminal({
       terminal.dispose();
     };
   }, [client, pane, deviceId, revision]);
+
+  useEffect(() => {
+    const live = liveRef.current;
+    if (live && hostRef.current) live.terminal.options.theme = terminalTheme(hostRef.current);
+  }, [resolved]);
 
   useEffect(() => {
     if (!active) return;

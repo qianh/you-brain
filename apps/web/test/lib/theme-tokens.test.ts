@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { T3_THEME_CSS } from "../../../../packages/core/src/deck/t3/inject.js";
+import { atelierCss } from "../../atelier-css.js";
+import { atelier, atelierThemes, isAtelier } from "../../src/lib/atelier.js";
 
 const read = (path: string): string => readFileSync(fileURLToPath(new URL(`../../../../${path}`, import.meta.url)), "utf8");
-const css = read("apps/web/src/styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const css = read("apps/web/src/styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "") + atelierCss;
 const rust = read("apps/desktop-native/src/theme.rs");
 
-const THEMES = ["light", "dark", "dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const;
+const THEMES = ["light", "dark", "dopamine", "aurora", "obsidian", "celadon", "sandstone", ...atelierThemes] as const;
 
 function tokens(theme: string): Map<string, string> {
   const merged = new Map<string, string>();
@@ -69,6 +71,10 @@ describe("theme tokens", () => {
       }
       check("on-accent/accent-solid", contrast(color("on-accent"), color("accent-solid")));
       check("rail/highlight", contrast(color("rail"), color("highlight")));
+      if (isAtelier(theme)) {
+        check("rail/ink", contrast(color("rail"), color("rail-text")));
+        check("terminal", contrast(color("term-bg"), color("term-fg")));
+      }
       expect(low).toEqual([]);
     });
 
@@ -78,8 +84,14 @@ describe("theme tokens", () => {
       const native = (field: string): string | undefined =>
         palette.match(new RegExp(`\\b${field}: 0x([0-9a-f]{6})ff`))?.[1];
       const solid = ["chrome", "rail", "highlight", "bg", "surface", "surface-2", "surface-3", "text", "text-2", "text-3", "accent", "accent-solid", "success-text", "warn-text", "danger-text"];
-      for (const token of solid) {
-        expect(`${token} #${native(token.replace("-", "_"))}`).toBe(`${token} ${vars.get(token)}`);
+      if (isAtelier(theme)) {
+        expect(rust).toContain(`Self::Atelier(Atelier("${theme}"))`);
+        expect(vars.get("bg")).toBe(atelier[theme].bg);
+        expect(vars.get("accent")).toBe(atelier[theme].accent);
+      } else {
+        for (const token of solid) {
+          expect(`${token} #${native(token.replace("-", "_"))}`).toBe(`${token} ${vars.get(token)}`);
+        }
       }
       if (theme === "light" || theme === "dark") return;
       const t3 = T3_THEME_CSS.match(new RegExp(`data-ub-theme="${theme}"\\][^{]*\\{([^}]*)\\}`))?.[1] ?? "";

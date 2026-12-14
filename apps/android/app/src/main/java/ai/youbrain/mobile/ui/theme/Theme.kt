@@ -76,10 +76,12 @@ data class IosColors(
     val dangerText: Color,
     val scrim: Color,
     val shadow: Color,
+    val brand: Color = accentText,
 )
 
 private val LightIosColors = IosColors(
     isDark = false,
+    brand = Color(0xFF101011),
     groupedBg = Color(0xFFF2F2F5),
     cardBg = Color(0xFFFFFFFF),
     elevatedBg = Color(0xFFFFFFFF),
@@ -121,6 +123,7 @@ private val LightIosColors = IosColors(
 
 private val DarkIosColors = IosColors(
     isDark = true,
+    brand = Color.White,
     groupedBg = Color(0xFF0F0F12),
     cardBg = Color(0xFF1C1C21),
     elevatedBg = Color(0xFF26262C),

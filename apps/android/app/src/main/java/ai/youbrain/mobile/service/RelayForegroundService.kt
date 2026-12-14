@@ -175,7 +175,7 @@ class RelayForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_KEEPALIVE)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("U-Brain")
             .setContentText(contentText)
             .setOngoing(true)
@@ -210,7 +210,7 @@ class RelayForegroundService : Service() {
         val senderLabel = (application as UBrainApp).repository.resolveDisplayName(item.deviceId, item.deviceName)
         val bodyText = item.body.ifBlank { item.title }
         val builder = NotificationCompat.Builder(this, CHANNEL_PUSH)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$senderLabel · ${item.title}")
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))

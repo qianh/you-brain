@@ -46,8 +46,8 @@ fn mini(p: Palette) -> Div {
                 .pt(px(6.0))
                 .gap(px(4.0))
                 .child(div().w(px(14.0)).h(px(6.0)).rounded(px(2.0)).bg(color(p.highlight)))
-                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color(0xffffff66)))
-                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color(0xffffff66))),
+                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color((p.highlight & 0xffffff00) | 0x66)))
+                .child(div().w(px(10.0)).h(px(4.0)).rounded(px(2.0)).bg(color((p.highlight & 0xffffff00) | 0x66))),
         )
         .child(
             div()
@@ -94,7 +94,7 @@ fn mini(p: Palette) -> Div {
 }
 
 pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, language: Language, palette: Palette) -> Stateful<Div> {
-    let frame = div().h(px(if compact { 52.0 } else { 76.0 })).w_full().flex_none().flex().flex_row().overflow_hidden().rounded(px(5.0)).border_1().border_color(color(palette.border));
+    let frame = div().h(px(if compact { 35.0 } else { 64.0 })).w_full().flex_none().flex().flex_row().overflow_hidden().rounded(px(5.0)).border_1().border_color(color(palette.border));
     let preview = match choice {
         ThemeChoice::System => frame
             .child(div().flex_1().h_full().child(mini(theme::palette(Resolved::Light))))
@@ -102,16 +102,16 @@ pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, l
         other => frame.child(mini(theme::palette(theme::resolve(other, false)))),
     };
     let label = div()
-        .flex().items_center().justify_between().gap(px(4.0)).mt(px(4.0))
-        .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD)
+        .flex().items_center().justify_between().gap(px(4.0)).mt(px(if compact { 1.0 } else { 4.0 }))
+        .text_size(px(if compact { 12.0 } else { 13.0 })).line_height(px(17.0)).font_weight(FontWeight::SEMIBOLD)
         .text_color(color(if selected { palette.accent } else { palette.text }))
-        .child(super::t(language, choice.label_key(), &[]))
+        .child(choice.label(language == Language::En))
         .children(selected.then(|| icon("check", 14.0, palette.accent)));
     let scope = if compact { "rail-theme" } else { "settings-theme" };
     div()
         .id(SharedString::from(format!("{scope}-{}", choice.as_str())))
         .flex_1().min_w_0().flex().flex_col().gap(px(2.0))
-        .p(px(if compact { 6.0 } else { 8.0 })).rounded(px(8.0))
+        .p(px(if compact { 4.0 } else { 8.0 })).rounded(px(8.0))
         .cursor_pointer().border_1()
         .border_color(color(if selected { palette.accent } else { palette.border }))
         .bg(color(if selected { palette.accent_soft } else { palette.surface }))
@@ -119,7 +119,7 @@ pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, l
         .child(preview)
         .child(label)
         .when(!compact, |card| card.child(
-            div().text_size(px(11.0)).text_color(color(palette.text_2)).child(super::t(language, choice.sub_key(), &[])),
+            div().text_size(px(11.0)).text_color(color(palette.text_2)).child(choice.subtitle(language)),
         ))
 }
 
@@ -232,18 +232,24 @@ impl Settings {
         let entity = cx.entity();
 
         let available = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - NAV_WIDTH - 2.0 * PAGE_PAD - 34.0;
-        let columns = if available >= 600.0 { 4 } else if available >= 260.0 { 2 } else { 1 };
-        let mut grid = div().flex().flex_col().gap(px(12.0))
-            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("themeLabel")));
-        for row_choices in ThemeChoice::ALL.chunks(columns) {
-            let mut themes_row = div().flex().flex_row().gap(px(12.0));
-            for &choice in row_choices {
-                themes_row = themes_row.child(
-                    theme_option(choice, self.theme_choice == choice, false, self.language, p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice, cx))),
-                );
+        let columns = if available >= 870.0 { 6 } else if available >= 430.0 { 3 } else if available >= 260.0 { 2 } else { 1 };
+        let mut grid = div().flex().flex_col().gap(px(10.0));
+        for (title, group) in ThemeChoice::groups(self.language == Language::En) {
+            grid = grid.child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title));
+            let count = columns.min(group.len());
+            for choices in group.chunks(count) {
+                let mut row = div().flex_none().flex().flex_row().gap(px(10.0));
+                for &choice in choices {
+                    row = row.child(
+                        theme_option(choice, self.theme_choice == choice, false, self.language, p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice, cx))),
+                    );
+                }
+                for _ in choices.len()..count {
+                    row = row.child(div().flex_1());
+                }
+                grid = grid.child(row);
             }
-            grid = grid.child(themes_row);
         }
 
         let language_card = card(p).child(self.row(
