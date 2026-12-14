@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Canvas
+import ai.youbrain.mobile.ui.theme.TerminalPalette
 import android.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
@@ -157,7 +159,7 @@ class NativeTerminalCanvasView(
 
     private var fontSizeSp: Float = 10.5f
     private var widthMode: TerminalWidthMode = TerminalWidthMode.FIT
-    private var isDark: Boolean = true
+    private var theme = TerminalPalette()
 
     private val bgPaint = Paint()
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
@@ -391,9 +393,9 @@ class NativeTerminalCanvasView(
     private fun dp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 
-    fun setTheme(dark: Boolean) {
-        if (isDark == dark) return
-        isDark = dark
+    fun setTheme(next: TerminalPalette) {
+        if (theme == next) return
+        theme = next
         invalidate()
     }
 
@@ -1028,8 +1030,7 @@ class NativeTerminalCanvasView(
         // 严禁使用 canvas.drawColor()：在 Compose AndroidView 硬件画布中 drawColor 会越界覆盖父容器顶部导航栏！
         canvas.save()
         canvas.clipRect(0f, 0f, w, h)
-        val defaultBg = if (isDark) NativeTerminalSession.DARK_BG else NativeTerminalSession.LIGHT_BG
-        bgPaint.color = defaultBg
+        bgPaint.color = theme.background.toArgb()
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
         val s = session
@@ -1295,10 +1296,10 @@ class NativeTerminalCanvasView(
                 fallbackPaint.isFakeBoldText = false
                 fallbackPaint.textSkewX = 0f
                 val previewW = max(fontWidth, fallbackPaint.measureText(composing))
-                bgPaint.color = 0xEE22252E.toInt()
+                bgPaint.color = baseBgColor
                 canvas.drawRect(cx, cyTop, cx + previewW + dp(4f), cyBottom, bgPaint)
                 canvas.drawText(composing, cx + dp(2f), cBaseline, fallbackPaint)
-                cursorPaint.color = 0xFF0A84FF.toInt()
+                cursorPaint.color = cursorColor
                 val ulH = max(2f, fontLineSpacing * 0.1f)
                 canvas.drawRect(cx, cyBottom - ulH, cx + previewW + dp(4f), cyBottom, cursorPaint)
             }
@@ -1315,7 +1316,7 @@ class NativeTerminalCanvasView(
                 val progress = 1f - (clampedOffset.toFloat() / totalScrollRows.toFloat()).coerceIn(0f, 1f)
                 val top = dp(8f) + (trackH - thumbH) * progress
                 val barW = dp(3f)
-                scrollIndicatorPaint.color = if (isDark) 0x66FFFFFF else 0x55000000
+                scrollIndicatorPaint.color = if (theme.isDark) 0x66FFFFFF else 0x55000000
                 canvas.drawRoundRect(
                     width - barW - dp(2.5f),
                     top,
@@ -1336,7 +1337,7 @@ class NativeTerminalCanvasView(
                 val progress = (scrollXPx / maxX).coerceIn(0f, 1f)
                 val left = dp(12f) + (trackW - thumbW) * progress
                 val barH = dp(2.5f)
-                scrollIndicatorPaint.color = if (isDark) 0x55FFFFFF else 0x44000000
+                scrollIndicatorPaint.color = if (theme.isDark) 0x55FFFFFF else 0x44000000
                 canvas.drawRoundRect(
                     left,
                     height - barH - dp(2f),

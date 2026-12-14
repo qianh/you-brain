@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,12 +124,6 @@ private const val KEY_FONT_COMPACT = "font_sp_compact"
 private const val KEY_FONT_WIDE = "font_sp_wide"
 private const val KEY_WIDTH_MODE = "width_mode"
 
-// 终端画面与桌面端 tty7 对齐，始终保持深色，避免电脑端深色 TrueColor 输出在白底上错乱；外围栏跟随主题。
-private val TermCanvasBg = Color(NativeTerminalSession.DARK_BG)
-private val TermOverlayBg = Color(0xFF181A20)
-private val TermSecondaryText = Color(0xFF9CA3AF)
-private val TermOverlayAccent = Color(0xFF8B84F5)
-
 /**
  * 终端全屏页，左上角或系统返回键回到列表。
  * - embedded：T3「并排终端」时嵌在右半屏，不处理系统返回键；
@@ -147,6 +142,7 @@ fun TerminalLiveScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val c = IosTheme.colors
+    val terminal by rememberUpdatedState(c.terminal)
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val termPrefs = remember { context.getSharedPreferences(TERM_PREFS_NAME, Context.MODE_PRIVATE) }
@@ -178,7 +174,7 @@ fun TerminalLiveScreen(
     val suppressChoiceUntil = remember(target.deviceId, target.pane) { longArrayOf(0L) }
 
     var snapshot by remember(target.deviceId, target.pane) {
-        mutableStateOf(TerminalSessionSnapshot(isDark = true))
+        mutableStateOf(TerminalSessionSnapshot(isDark = terminal.isDark))
     }
     var canvasViewRef by remember { mutableStateOf<NativeTerminalCanvasView?>(null) }
     var sessionRef by remember { mutableStateOf<NativeTerminalSession?>(null) }
@@ -219,7 +215,7 @@ fun TerminalLiveScreen(
             scope = scope,
             pane = target.pane,
             initialSize = grid,
-            isDarkInitial = true,
+            initialPalette = terminal,
             openSocket = { listener ->
                 repository.openTty7TerminalSocket(target.deviceId, listener)
             },
@@ -239,6 +235,8 @@ fun TerminalLiveScreen(
         canvasViewRef?.session = created
         created.start()
     }
+
+    LaunchedEffect(terminal) { sessionRef?.setTheme(terminal) }
 
     LaunchedEffect(relayConnectionState) {
         if (relayConnectionState == ConnectionState.OK) {
@@ -477,7 +475,6 @@ fun TerminalLiveScreen(
             .then(if (embedded) Modifier else Modifier.navigationBarsPadding())
             .imePadding(),
     ) {
-        // 顶部细栏：返回 / 会话标题 + 设备 · 状态 / 更多菜单（外围栏跟随主题，终端画面保持深色）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -651,12 +648,11 @@ fun TerminalLiveScreen(
             }
         }
 
-        // 中间整屏原生深色 Canvas 终端视图（clipToBounds 严控绘制边界，绝不越界覆盖顶栏）
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(TermCanvasBg)
+                .background(terminal.background)
                 .clipToBounds(),
         ) {
             AndroidView(
@@ -669,7 +665,6 @@ fun TerminalLiveScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        setTheme(true)
                         setFontSizeSp(fontSizeSp, notify = false)
                         setWidthMode(widthMode)
                         onGridSizeMeasured = { grid ->
@@ -703,6 +698,7 @@ fun TerminalLiveScreen(
                         session = sessionRef
                     }
                 },
+                update = { it.setTheme(terminal) },
             )
 
             // 后台静默接收并解析完完整回放之前保持遮罩，彻底消除“从头滚到尾”。
@@ -710,7 +706,7 @@ fun TerminalLiveScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(TermCanvasBg),
+                        .background(terminal.background),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -720,7 +716,7 @@ fun TerminalLiveScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(26.dp),
                             strokeWidth = 2.4.dp,
-                            color = TermOverlayAccent,
+                            color = terminal.cursor,
                         )
                         val progressText = when {
                             snapshot.status != TerminalConnectionStatus.READY ->
@@ -730,7 +726,7 @@ fun TerminalLiveScreen(
                             else ->
                                 "正在读取 $deviceDisplayName 最新终端画面…"
                         }
-                        Text(text = progressText, fontSize = 13.sp, color = TermSecondaryText)
+                        Text(text = progressText, fontSize = 13.sp, color = terminal.foreground)
                     }
                 }
             }
@@ -749,10 +745,10 @@ fun TerminalLiveScreen(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(TermOverlayBg.copy(alpha = 0.92f))
+                                .background(terminal.background.copy(alpha = 0.96f))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         ) {
-                            Text(text = "正在加载更早历史…", fontSize = 11.5.sp, color = TermSecondaryText)
+                            Text(text = "正在加载更早历史…", fontSize = 11.5.sp, color = terminal.foreground)
                         }
                     }
                     copyToast?.let { tip ->
@@ -774,7 +770,7 @@ fun TerminalLiveScreen(
                         .align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = 12.dp)
                         .clip(CircleShape)
-                        .background(TermOverlayAccent.copy(alpha = 0.92f))
+                        .background(c.accentSolid)
                         .clickable { canvasViewRef?.scrollToBottom() }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {

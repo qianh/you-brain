@@ -188,8 +188,7 @@
 }
 
 @media (max-width: 959px) {
-  .segmented.nav-tabs button { padding-inline: 9px; }
-  .nav-tabs .seg-label { max-width: 96px; }
+  .segmented.nav-tabs button { padding-inline: 7px; }
   .brand span { display: none; }
 }
 

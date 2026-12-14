@@ -8,6 +8,11 @@ import ai.youbrain.mobile.ui.terminal.NativeTerminalSession
 import ai.youbrain.mobile.ui.terminal.TerminalConnectionStatus
 import ai.youbrain.mobile.ui.terminal.TerminalGridSize
 import ai.youbrain.mobile.ui.terminal.TerminalSessionSnapshot
+import ai.youbrain.mobile.ui.theme.TerminalPalette
+import ai.youbrain.mobile.ui.theme.ThemeMode
+import ai.youbrain.mobile.ui.theme.resolveThemeColors
+import androidx.compose.ui.graphics.toArgb
+import com.termux.terminal.TextStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -135,7 +140,7 @@ class NativeTerminalSessionTest {
             scope = scope,
             pane = 4,
             initialSize = TerminalGridSize(cols = 60, rows = 24, cellW = 12, cellH = 24),
-            isDarkInitial = true,
+            initialPalette = TerminalPalette(),
             openSocket = { listener ->
                 capturedListener = listener
                 if (reconnectCount.incrementAndGet() >= 2) {
@@ -214,6 +219,19 @@ class NativeTerminalSessionTest {
             assertTrue(visible.contains("第一行历史"))
             assertTrue(visible.contains("> 好, 最新提示"))
             assertFalse(visible.contains("> u"))
+
+            for (mode in listOf(ThemeMode.EBONY, ThemeMode.JADE, ThemeMode.PORCELAIN)) {
+                val palette = resolveThemeColors(mode, false).terminal
+                session.setTheme(palette)
+                session.withEmulator { emulator ->
+                    val colors = emulator.mColors.mCurrentColors
+                    assertEquals(palette.background.toArgb(), colors[TextStyle.COLOR_INDEX_BACKGROUND])
+                    assertEquals(palette.foreground.toArgb(), colors[TextStyle.COLOR_INDEX_FOREGROUND])
+                    assertEquals(palette.cursor.toArgb(), colors[TextStyle.COLOR_INDEX_CURSOR])
+                }
+                assertEquals(visible, session.copyVisibleScreen())
+                assertEquals(1, reconnectCount.get())
+            }
 
             // 启用括号粘贴后，多行粘贴应被 \x1b[200~...\x1b[201~ 包裹且保留换行
             firstListener.onMessageBinary("\u001b[?2004h".toByteArray(Charsets.US_ASCII))

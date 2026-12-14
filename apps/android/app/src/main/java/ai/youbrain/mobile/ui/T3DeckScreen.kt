@@ -48,11 +48,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +72,7 @@ import ai.youbrain.mobile.ui.components.IosIconBadge
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.UMenuItem
 import ai.youbrain.mobile.ui.theme.IosTheme
+import ai.youbrain.mobile.ui.theme.t3ThemeScript
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
@@ -104,6 +107,7 @@ fun T3DeckScreen(
 ) {
     val context = LocalContext.current
     val c = IosTheme.colors
+    val themeScript by rememberUpdatedState(remember(c) { c.t3ThemeScript() })
     val scope = rememberCoroutineScope()
     val devices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
         repository.managedDevices()
@@ -122,6 +126,12 @@ fun T3DeckScreen(
     val errorByDevice = remember { mutableStateMapOf<String, String?>() }
 
     val webViews = remember { LinkedHashMap<String, WebView>(8, 0.75f, true) }
+    LaunchedEffect(themeScript) {
+        webViews.values.forEach { view ->
+            view.setBackgroundColor(c.groupedBg.toArgb())
+            view.evaluateJavascript(themeScript, null)
+        }
+    }
     val refreshJobs = remember { HashMap<String, Job>() }
     var containerRef by remember { mutableStateOf<FrameLayout?>(null) }
 
@@ -421,6 +431,7 @@ fun T3DeckScreen(
                         }
                         val boundDeviceId = currentId
                         val wv = WebView(container.context).apply {
+                            setBackgroundColor(c.groupedBg.toArgb())
                             setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
@@ -449,7 +460,7 @@ fun T3DeckScreen(
                                             200,
                                             "OK",
                                             mapOf("Cache-Control" to "no-store"),
-                                            ByteArrayInputStream("/* u-brain mobile proxy */\n".toByteArray(Charsets.UTF_8)),
+                                            ByteArrayInputStream(themeScript.toByteArray(Charsets.UTF_8)),
                                         )
                                     }
                                     if (T3AssetCache.isImmutableAssetPath(path)) {
@@ -483,6 +494,7 @@ fun T3DeckScreen(
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
+                                    view?.evaluateJavascript(themeScript, null)
                                     progressByDevice[boundDeviceId] = 100
                                 }
 

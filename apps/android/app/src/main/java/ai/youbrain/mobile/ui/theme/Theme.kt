@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -49,6 +50,15 @@ enum class ThemeMode(val id: String, val label: String, val subtitle: String, va
     companion object {
         fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
     }
+}
+
+@Immutable
+data class TerminalPalette(
+    val background: Color = Color(0xFF111216),
+    val foreground: Color = Color(0xFFE4E4E7),
+    val cursor: Color = Color(0xFFF4F4F5),
+) {
+    val isDark = background.luminance() < foreground.luminance()
 }
 
 /**
@@ -99,6 +109,7 @@ data class IosColors(
     val shadow: Color,
     val brand: Color = accentText,
     val accentSolid: Color = accent,
+    val terminal: TerminalPalette = TerminalPalette(),
 )
 
 private val LightIosColors = IosColors(
@@ -414,6 +425,7 @@ private val atelierColors by lazy {
             text2 = color("secondary"), s2 = raised, s3 = outline, border = color("text").copy(alpha = 0.14f),
             blue = accent, accent = accent, accentText = accent, accentSolid = solid, accentSoft = accent.copy(alpha = 0.14f), brand = accent,
             sentBubble = solid, receivedBubble = surface, receivedBubbleBorder = outline,
+            terminal = TerminalPalette(color("term"), color("console"), color("signal")),
             success = success, successText = success, successSoft = success.copy(alpha = 0.12f),
             red = danger, dangerText = danger, dangerSoft = danger.copy(alpha = 0.12f),
         )

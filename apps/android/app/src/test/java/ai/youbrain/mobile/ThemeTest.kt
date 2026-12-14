@@ -3,6 +3,7 @@ package ai.youbrain.mobile
 import ai.youbrain.mobile.ui.theme.ThemeGroup
 import ai.youbrain.mobile.ui.theme.ThemeMode
 import ai.youbrain.mobile.ui.theme.resolveThemeColors
+import ai.youbrain.mobile.ui.theme.t3ThemeScript
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import kotlinx.serialization.json.Json
@@ -35,6 +36,23 @@ class ThemeTest {
         }
         assertEquals(Color(0xFFE7C486), resolveThemeColors(ThemeMode.EBONY, false).brand)
         assertEquals(Color(0xFF9E4433), resolveThemeColors(ThemeMode.PORCELAIN, true).brand)
+    }
+
+    @Test
+    fun terminalAndT3UseTheSharedPaletteWithoutChangingT3Preferences() {
+        assertEquals(Color(0xFF101210), resolveThemeColors(ThemeMode.EBONY, false).terminal.background)
+        assertEquals(false, resolveThemeColors(ThemeMode.PORCELAIN, true).terminal.isDark)
+        assertEquals(true, resolveThemeColors(ThemeMode.IRIS, false).terminal.isDark)
+        for (mode in ThemeMode.entries) {
+            val colors = resolveThemeColors(mode, false)
+            val terminal = colors.terminal
+            assertTrue("$mode terminal", contrast(terminal.background, terminal.foreground) >= 4.5f)
+            val script = colors.t3ThemeScript()
+            assertTrue(script.contains("toggle('dark', ${colors.isDark})"))
+            assertTrue(script.contains("--background:#"))
+            assertTrue(!script.contains("localStorage"))
+        }
+        assertEquals(12, atelier.map { resolveThemeColors(it, true).terminal }.distinct().size)
     }
 
     @Test

@@ -2,6 +2,8 @@ package ai.youbrain.mobile.ui.terminal
 
 import ai.youbrain.mobile.net.UpstreamWs
 import ai.youbrain.mobile.net.UpstreamWsListener
+import ai.youbrain.mobile.ui.theme.TerminalPalette
+import androidx.compose.ui.graphics.toArgb
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
@@ -302,7 +304,7 @@ class NativeTerminalSession(
     private val scope: CoroutineScope,
     private val pane: Int,
     private val initialSize: TerminalGridSize,
-    private val isDarkInitial: Boolean,
+    initialPalette: TerminalPalette,
     private val openSocket: suspend (UpstreamWsListener) -> UpstreamWs,
     private val onStateChanged: (TerminalSessionSnapshot) -> Unit,
     private val onScreenDirty: (scrollToBottom: Boolean) -> Unit,
@@ -368,14 +370,6 @@ class NativeTerminalSession(
             0xFF18181B.toInt(), // 15 bright white
         )
 
-        const val DARK_BG = 0xFF111216.toInt()
-        const val DARK_FG = 0xFFE4E4E7.toInt()
-        const val DARK_CURSOR = 0xFFF4F4F5.toInt()
-
-        const val LIGHT_BG = 0xFFF8F9FB.toInt()
-        const val LIGHT_FG = 0xFF18181B.toInt()
-        const val LIGHT_CURSOR = 0xFF0A84FF.toInt()
-
         /**
          * 将 `GET /api/deck/tty7/screen` 返回的完整纯文本历史与当前 `TerminalEmulator` 已有行按重叠锚点去重，
          * 仅返回位于当前实时缓冲区之前的更早历史行。
@@ -435,7 +429,7 @@ class NativeTerminalSession(
     private var pendingScreenSwap = false
     private var liveStarted = false
     private var replayEnded = false
-    private var isDark = isDarkInitial
+    private var palette = initialPalette
     private var reconnectAttempt = 0
     private var connectionGen = 0L
 
@@ -462,7 +456,7 @@ class NativeTerminalSession(
     private var autoReconnectJob: Job? = null
     private var silentHistoryJob: Job? = null
 
-    private var snapshot = TerminalSessionSnapshot(isDark = isDarkInitial)
+    private var snapshot = TerminalSessionSnapshot(isDark = palette.isDark)
 
     private val terminalOutput = object : TerminalOutput() {
         override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -507,9 +501,9 @@ class NativeTerminalSession(
         override fun logStackTrace(tag: String?, e: Exception?) = Unit
     }
 
-    private var emulator: TerminalEmulator = createEmulator(initialSize.cols, initialSize.rows, isDarkInitial)
+    private var emulator: TerminalEmulator = createEmulator(initialSize.cols, initialSize.rows)
 
-    private fun createEmulator(cols: Int, rows: Int, dark: Boolean): TerminalEmulator {
+    private fun createEmulator(cols: Int, rows: Int): TerminalEmulator {
         val em = TerminalEmulator(
             terminalOutput,
             cols.coerceIn(20, 400),
@@ -517,19 +511,19 @@ class NativeTerminalSession(
             TRANSCRIPT_ROWS,
             sessionClient,
         )
-        applyPaletteLocked(em, dark)
+        applyPaletteLocked(em)
         return em
     }
 
-    private fun applyPaletteLocked(em: TerminalEmulator, dark: Boolean) {
-        val ansi = if (dark) DARK_ANSI_16 else LIGHT_ANSI_16
+    private fun applyPaletteLocked(em: TerminalEmulator) {
+        val ansi = if (palette.isDark) DARK_ANSI_16 else LIGHT_ANSI_16
         val colors = em.mColors.mCurrentColors
         for (i in 0 until 16) {
             colors[i] = ansi[i]
         }
-        colors[TextStyle.COLOR_INDEX_FOREGROUND] = if (dark) DARK_FG else LIGHT_FG
-        colors[TextStyle.COLOR_INDEX_BACKGROUND] = if (dark) DARK_BG else LIGHT_BG
-        colors[TextStyle.COLOR_INDEX_CURSOR] = if (dark) DARK_CURSOR else LIGHT_CURSOR
+        colors[TextStyle.COLOR_INDEX_FOREGROUND] = palette.foreground.toArgb()
+        colors[TextStyle.COLOR_INDEX_BACKGROUND] = palette.background.toArgb()
+        colors[TextStyle.COLOR_INDEX_CURSOR] = palette.cursor.toArgb()
     }
 
     private fun appendSanitizedLocked(bytes: ByteArray, maxRuleCols: Int = emulator.mColumns) {
@@ -573,18 +567,15 @@ class NativeTerminalSession(
         }
     }
 
-    fun setTheme(dark: Boolean) {
-        val changed: Boolean
+    fun setTheme(next: TerminalPalette) {
         synchronized(lock) {
-            changed = (isDark != dark)
-            isDark = dark
-            applyPaletteLocked(emulator, dark)
-            snapshot = snapshot.copy(isDark = dark)
+            if (palette == next) return
+            palette = next
+            applyPaletteLocked(emulator)
+            snapshot = snapshot.copy(isDark = next.isDark)
         }
-        if (changed) {
-            emitState()
-            onScreenDirty(false)
-        }
+        emitState()
+        onScreenDirty(false)
     }
 
     fun start() {
@@ -642,7 +633,7 @@ class NativeTerminalSession(
                 earlierHistoryLines = emptyList()
                 earlierHistoryLoaded = false
                 earlierHistoryLoading = false
-                emulator = createEmulator(currentTargetSize.cols, currentTargetSize.rows, isDark)
+                emulator = createEmulator(currentTargetSize.cols, currentTargetSize.rows)
                 reconnectAttempt = 0
             }
             snapshot = snapshot.copy(
@@ -655,7 +646,7 @@ class NativeTerminalSession(
                 earlierHistoryLoading = earlierHistoryLoading,
                 earlierHistoryLoaded = earlierHistoryLoaded,
                 earlierHistoryLineCount = earlierHistoryLines.size,
-                isDark = isDark,
+                isDark = palette.isDark,
             )
         }
         runCatching { oldWs?.close(1000, "reconnect") }
@@ -1102,7 +1093,7 @@ class NativeTerminalSession(
 
         if (wasSwap) {
             csiSanitizer.reset()
-            emulator = createEmulator(replayAt.cols, replayAt.rows, isDark)
+            emulator = createEmulator(replayAt.cols, replayAt.rows)
         } else if (emulator.mColumns != replayAt.cols || emulator.mRows != replayAt.rows) {
             emulator.resize(replayAt.cols, replayAt.rows)
         }
