@@ -1056,7 +1056,7 @@ impl Deck {
     // ---- 画面 ----
 
     /// 标题栏里的设备下拉：当前设备（图标、在线点、名字），点开列出本机、手动端点和同账号设备。
-    pub(super) fn device_picker(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn device_picker(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let tab = self.active_tab();
         let device = tab.device().cloned();
@@ -1069,7 +1069,7 @@ impl Deck {
             .items_center()
             .gap(px(6.0))
             .h(px(30.0))
-            .max_w(px(220.0))
+            .max_w(px(if compact { 130.0 } else { 220.0 }))
             .pl(px(10.0))
             .pr(px(8.0))
             .rounded(px(8.0))

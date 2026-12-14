@@ -49,6 +49,7 @@ pub struct StatusPage {
     status: Option<Status>,
     /// 设置里各来源的开关；读不到时来源卡按固定来源列出。
     sources: Option<Vec<(String, bool)>>,
+    capture_filter: Option<bool>,
     loading: bool,
     error: Option<String>,
     refreshing: bool,
@@ -82,6 +83,7 @@ impl StatusPage {
             visible: false,
             status: None,
             sources: None,
+            capture_filter: None,
             loading: true,
             error: None,
             refreshing: false,
@@ -447,9 +449,8 @@ impl StatusPage {
             .gap(px(16.0))
             .min_w_0()
             .p(px(20.0))
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(color(p.border))
+            .border_l_4()
+            .border_color(color(ink))
             .bg(color(mix(p.surface, wash, 0.5)))
             .child(div().flex_none().size(px(48.0)).flex().items_center().justify_center().rounded_full().bg(color(wash)).child(icon(glyph, 20.0, ink)))
             .child(
@@ -653,14 +654,24 @@ impl StatusPage {
 
     fn captures(&self, status: &Status, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let rows = logic::capture_views(&status.captures, &status.capture_counts, self.sources.as_deref());
+        let mut rows = logic::capture_views(&status.captures, &status.capture_counts, self.sources.as_deref());
+        let mut filters = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        for (key, value) in [("filterAll", None), ("statusEnabled", Some(true)), ("disabledLabel", Some(false))] {
+            let count = rows.iter().filter(|row| value.is_none_or(|enabled| row.enabled == enabled)).count();
+            let label = format!("{} {count}", self.text(key));
+            let variant = if self.capture_filter == value { Variant::Secondary } else { Variant::Ghost };
+            filters = filters.child(button(key, label, variant, true, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.capture_filter = value;
+                cx.notify();
+            })));
+        }
+        rows.retain(|row| self.capture_filter.is_none_or(|enabled| row.enabled == enabled));
         let settings = button_with_icon("status-capture-settings", "chevron-right", self.text("statusCaptureSettings"), Variant::Ghost, true, p).on_click(cx.listener(|this, _, _, cx| this.open("/settings?section=capture", cx)));
         let body: AnyElement = if rows.is_empty() {
             self.empty_state("inbox", self.text("emptyCaptures"), None, None).into_any_element()
         } else {
-            // 网页：窗口宽 ≥900 三列，≥700 两列，否则一列。
-            let width = f32::from(window.viewport_size().width);
-            let columns = if width >= 900.0 { 3 } else if width >= 700.0 { 2 } else { 1 };
+            let width = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - PAGE_PAD * 2.0;
+            let columns = ((width / 300.0).floor() as usize).clamp(1, 4);
             let mut grid = div().flex().flex_col().gap(px(12.0));
             for chunk in rows.chunks(columns) {
                 let mut line = div().flex().flex_row().gap(px(12.0)).items_stretch();
@@ -674,7 +685,7 @@ impl StatusPage {
             }
             grid.into_any_element()
         };
-        section(self.text("statusSources"), Some(settings.into_any_element()), body)
+        section(self.text("statusSources"), Some(settings.into_any_element()), div().flex().flex_col().gap(px(10.0)).child(filters).child(body).into_any_element())
     }
 
     // ---- 错误日志 ----
@@ -755,7 +766,7 @@ impl Render for StatusPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let screen = logic::screen(self.loading, self.status.is_some(), self.error.as_deref());
-        let mut children: Vec<AnyElement> = vec![self.header(screen == Screen::Ready, cx).flex_none().into_any_element()];
+        let mut children: Vec<AnyElement> = Vec::new();
         match (screen, self.status.clone()) {
             (Screen::Offline, _) => {
                 let reconnect = button("status-reconnect", self.text("statusReconnect"), Variant::Primary, false, p);
@@ -800,7 +811,9 @@ impl Render for StatusPage {
             .bg(color(p.bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
-            .child(div().id("status-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(24.0)).px(px(PAGE_PAD)).py(px(12.0)).children(children))
+            .flex().flex_col()
+            .child(self.header(screen == Screen::Ready, cx).flex_none().px(px(PAGE_PAD)).py(px(14.0)).border_b_1().border_color(color(p.border)).bg(color(p.surface)))
+            .child(div().id("status-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(24.0)).px(px(PAGE_PAD)).py(px(16.0)).children(children))
             .children(self.toast_view(cx))
     }
 }

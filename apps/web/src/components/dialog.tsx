@@ -51,14 +51,15 @@ export function Dialog({
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const root = ref.current;
     const items = (): HTMLElement[] =>
-      root ? [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((node) => !node.hasAttribute("disabled")) : [];
+      root ? [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((node) => node.tabIndex >= 0 && !node.hasAttribute("disabled") && node.getClientRects().length > 0) : [];
     const cancel = root?.querySelector<HTMLElement>("[data-cancel]");
     const first = items()[0];
     (initialFocus === "cancel" ? cancel ?? first : first)?.focus();
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
         // 输入法组词时 Esc 是撤销组词，不是关弹框。
-        if (event.isComposing) return;
+        if (event.isComposing || event.keyCode === 229) return;
         if (!closeOnEscapeRef.current) return;
         event.preventDefault();
         event.stopPropagation();

@@ -33,7 +33,7 @@ use crate::topics::{Topics, TopicsEvent};
 use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
-actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, CycleTheme, OpenTab1, OpenTab2, OpenTab3]);
+actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, CycleTheme, OpenTab1, OpenTab2, OpenTab3, OpenTab4]);
 
 /// 顶栏快捷键，和网页一样（`lib/shortcuts.ts`）；焦点在网页里时由网页转过来（见 `Shortcut`）。
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -45,13 +45,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-1", OpenTab1, None),
         KeyBinding::new("cmd-2", OpenTab2, None),
         KeyBinding::new("cmd-3", OpenTab3, None),
+        KeyBinding::new("cmd-4", OpenTab4, None),
     ]
 }
-
-/// 内容卡片的圆角。
-const CARD_RADIUS: f32 = 12.0;
-/// 内容卡片离窗口右边、下边的距离。
-const CARD_INSET: f32 = 8.0;
 
 /// 界面轮询后台通道的间隔：daemon 状态、网页发来的消息。
 const POLL: Duration = Duration::from_millis(100);
@@ -174,6 +170,7 @@ pub struct Shell {
     messages: Receiver<PageMessage>,
     message_sender: mpsc::Sender<PageMessage>,
     theme_choice: ThemeChoice,
+    rail_expanded: Option<bool>,
     system_dark: bool,
     language: Language,
     /// 最后一次读到的 `/api/status`；读到过以后就不再算"未连接"（同网页）。
@@ -256,6 +253,9 @@ impl Shell {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.reload(true, cx).detach();
+            } else {
+                this.floats.close();
+                cx.notify();
             }
         })
         .detach();
@@ -303,6 +303,7 @@ impl Shell {
             messages,
             message_sender,
             theme_choice: ThemeChoice::System,
+            rail_expanded: None,
             system_dark: is_dark(window.appearance()),
             language: Language::Zh,
             status: None,
@@ -478,8 +479,6 @@ impl Shell {
             });
         match WebView::build(builder, window, cx) {
             Ok(webview) => {
-                // 内容卡片是圆角的，网页视图是盖在上面的原生视图，要自己切圆角（卡片 12，减去 1px 边线）。
-                crate::mac::round_webview(webview.raw(), CARD_RADIUS as f64 - 1.0);
                 let webview = cx.new(|_| webview);
                 webview.focus_handle(cx).focus(window, cx);
                 self.webview = Some(webview);
@@ -1025,8 +1024,7 @@ impl Shell {
     pub fn shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         match shortcut {
             Shortcut::Palette => self.open_palette(window, cx),
-            Shortcut::Tab(index) if index < nav::TABS.len() => self.open_tab(index, window, cx),
-            Shortcut::Tab(_) => {}
+            Shortcut::Tab(index) => self.open_rail(index, window, cx),
             Shortcut::Settings => self.navigate(nav::SETTINGS_TARGET, window, cx),
             Shortcut::Refresh => self.refresh(window, cx),
             Shortcut::CycleTheme => self.cycle_theme(cx),
@@ -1143,18 +1141,11 @@ impl Shell {
         self.run_script(script, cx);
     }
 
-    /// 点左侧导航栏：前三项和 ⌘1–3 一样回到各自上次的地址；「记忆」去今日。
     pub fn open_rail(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < nav::TABS.len() {
-            self.open_tab(index, window, cx);
-        } else if let Some(tab) = nav::RAIL.get(index) {
-            self.navigate(tab.path, window, cx);
+        if index < nav::RAIL.len() {
+            let target = self.last_by_tab.target(index);
+            self.navigate(&target, window, cx);
         }
-    }
-
-    pub fn open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.last_by_tab.target(index);
-        self.navigate(&target, window, cx);
     }
 
     /// 打开原生命令面板。键盘要从网页交回原生层：gpui-webview 在 macOS 上只在点击网页外时
@@ -1193,7 +1184,10 @@ impl Shell {
 
     fn run_palette(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         match run {
-            Run::Go(href) => self.navigate(&href, window, cx),
+            Run::Go(href) => match nav::active_tab(&href).filter(|index| nav::TABS[*index].path == href) {
+                Some(index) => self.open_rail(index, window, cx),
+                None => self.navigate(&href, window, cx),
+            },
             Run::Refresh => self.refresh(window, cx),
             Run::Theme(choice) => self.select_theme(choice, true, cx),
             Run::Sync => self.sync(cx),
@@ -1290,6 +1284,9 @@ impl Shell {
         if let Some(prefs) = fetched.prefs {
             let pref = |key: &str| prefs.pointer("/prefs").and_then(|prefs| prefs.get(key)).and_then(Value::as_str);
             let choice = theme::parse_choice(pref(theme::THEME_PREF_KEY));
+            if self.rail_expanded.is_none() {
+                self.rail_expanded = pref(topbar::RAIL_PREF).and_then(|stored| stored.parse().ok());
+            }
             if choice != self.theme_choice {
                 eprintln!("u-brain-native: 主题 {choice:?}");
                 self.theme_choice = choice;
@@ -1338,6 +1335,9 @@ impl Shell {
             None => HashSet::new(),
         };
         self.quota_cards = self.quota.as_ref().map(|quota| quota::cards(quota, &selected)).unwrap_or_default();
+        if self.quota_cards.is_empty() && self.floats.open() == Some(Float::Quota) {
+            self.floats.close();
+        }
         cx.notify();
     }
 
@@ -1353,6 +1353,22 @@ impl Shell {
         }
     }
 
+    pub(crate) fn set_rail_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.rail_expanded = Some(expanded);
+        self.floats.close();
+        self.save_appearance(topbar::RAIL_PREF, if expanded { "true" } else { "false" }, cx);
+        cx.notify();
+    }
+
+    fn save_appearance(&self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if let Some(endpoint) = self.endpoint.clone() {
+            let patch = settings::logic::pref_patch(key, Some(value));
+            cx.background_executor().spawn(async move {
+                let _ = LoopbackClient::new(endpoint.port, &endpoint.token).send_json("PUT", "/api/ui-prefs", &patch);
+            }).detach();
+        }
+    }
+
     /// 切换主题：原生外壳与各原生页立即刷新，内嵌网页同步更新；`persist` 为真时直接写回 daemon（无需依赖主网页是否已加载）。
     pub fn select_theme(&mut self, choice: ThemeChoice, persist: bool, cx: &mut Context<Self>) {
         if self.theme_choice == choice && !persist {
@@ -1363,14 +1379,7 @@ impl Shell {
         self.run_script(&page_event("you-brain:set-theme", &serde_json::json!(value)), cx);
         self.sync_palette_colors(cx);
         if persist {
-            if let Some(endpoint) = self.endpoint.clone() {
-                let patch = settings::logic::pref_patch(theme::THEME_PREF_KEY, Some(value));
-                cx.background_executor()
-                    .spawn(async move {
-                        let _ = LoopbackClient::new(endpoint.port, &endpoint.token).send_json("PUT", "/api/ui-prefs", &patch);
-                    })
-                    .detach();
-            }
+            self.save_appearance(theme::THEME_PREF_KEY, value, cx);
         }
         cx.notify();
     }
@@ -1593,6 +1602,8 @@ impl Render for Shell {
         let waiting = self.deck.as_ref().map(|deck| deck.read(cx).waiting()).unwrap_or(0);
         let view = topbar::View {
             palette,
+            expanded: topbar::expanded(f32::from(window.viewport_size().width), self.rail_expanded),
+            height: f32::from(window.viewport_size().height),
             theme_open: self.floats.open() == Some(Float::Theme),
             width: f32::from(window.viewport_size().width),
             path: &self.path,
@@ -1624,17 +1635,11 @@ impl Render for Shell {
             )
         });
 
-        // 内容卡片：比外框浅一档、圆角、细边线，和导航栏、标题栏分开。
         let mut content = div()
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .mr(px(CARD_INSET))
-            .mb(px(CARD_INSET))
-            .rounded(px(CARD_RADIUS))
-            .border_1()
-            .border_color(rgba(palette.border))
             .overflow_hidden()
             .bg(rgba(palette.bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
@@ -1676,14 +1681,15 @@ impl Render for Shell {
 
         div()
             .track_focus(&self.focus)
-            // ⌘⇧2：焦点不在指挥台里（点了空白处）时也要能打开引用选择器；焦点在 T3 里时由它的注入脚本转来。
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && this.floats.open().is_some() {
                     this.floats.close();
                     cx.notify();
                     cx.stop_propagation();
-                    return;
                 }
+            }))
+            // ⌘⇧2：焦点不在指挥台里（点了空白处）时也要能打开引用选择器；焦点在 T3 里时由它的注入脚本转来。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !crate::deck::is_reference_shortcut(event) || !nav::is_deck(&this.path) {
                     return;
                 }
@@ -1699,6 +1705,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenTab1, window, cx| this.native_shortcut(Shortcut::Tab(0), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab2, window, cx| this.native_shortcut(Shortcut::Tab(1), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab3, window, cx| this.native_shortcut(Shortcut::Tab(2), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab4, window, cx| this.native_shortcut(Shortcut::Tab(3), window, cx)))
             .size_full()
             .flex()
             .flex_col()

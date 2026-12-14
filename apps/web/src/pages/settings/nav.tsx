@@ -15,6 +15,17 @@ export function SettingsNav({
   const { t } = useDaemon();
   const refs = useRef<Array<HTMLAnchorElement | null>>([]);
   const [horizontal, setHorizontal] = useState(false);
+  const anchors = section === "capture" ? [
+    ["capture-sources", t("groupCapture")],
+    ["capture-memory", t("captureMemoryTitle")],
+    ["capture-alerts", t("captureAlertsTitle")],
+  ] as const : section === "integrations" ? [
+    ["integration-portrait", t("codingPortrait")],
+    ["integration-telegram", t("telegramTitle")],
+    ["integration-dispatch", t("dispatchTitle")],
+    ["integration-notion", "Notion"],
+    ["integration-search", t("searchTitle")],
+  ] as const : [];
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 759px)");
@@ -26,8 +37,11 @@ export function SettingsNav({
 
   useEffect(() => {
     const index = SETTINGS_SECTIONS.indexOf(section);
-    refs.current[index]?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, [section]);
+    const tab = refs.current[index];
+    if (!tab) return;
+    if (horizontal) tab.scrollIntoView({ inline: "center", block: "nearest" });
+    else tab.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [section, horizontal]);
 
   const move = (delta: number): void => {
     const next = nextSection(section, delta);
@@ -87,6 +101,17 @@ export function SettingsNav({
           );
         })}
       </div>
+      {anchors.length ? (
+        <div className="settings-jumps">
+          {anchors.map(([id, label]) => (
+            <button key={id} type="button" aria-controls={id} onClick={() => {
+              const target = document.getElementById(id);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "start" });
+            }}>{label}</button>
+          ))}
+        </div>
+      ) : null}
     </nav>
   );
 }

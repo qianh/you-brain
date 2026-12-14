@@ -20,7 +20,7 @@ fn fg(percent: u32) -> u32 {
 }
 
 impl Deck {
-    pub(super) fn screen(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn screen(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = div().relative().flex_1().min_h_0().min_w_0().flex().flex_col();
         if let Some((terminal, _)) = self.tabs.active.and_then(|pane| self.terminals.get(&pane)) {
             body = body.child(terminal.clone());
@@ -56,11 +56,11 @@ impl Deck {
             }))
             .bg(color(crate::terminal::colors::theme().background_rgba()))
             .text_color(color(TERM_FG))
-            .child(self.screen_bar(cx))
+            .child(self.screen_bar(window, cx))
             .child(body)
     }
 
-    fn screen_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn screen_bar(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let texts = self.texts();
         let mut tabs = div().id("term-tabs").flex_shrink(1.0).min_w_0().h(px(32.0)).flex().flex_row().items_stretch().gap(px(2.0)).overflow_x_scroll();
         for pane in self.tabs.open.clone() {
@@ -86,7 +86,7 @@ impl Deck {
                 })),
         );
         if menu_open {
-            trigger = trigger.child(deferred(self.all_sessions(cx)).with_priority(2));
+            trigger = trigger.child(deferred(self.all_sessions(window, cx)).with_priority(2));
         }
 
         let size = self.font_size(cx);
@@ -261,7 +261,7 @@ impl Deck {
     }
 
     /// 「全部会话」下拉：和右侧面板同一份列表，紧凑版（`.deck-term-popover`）。
-    fn all_sessions(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn all_sessions(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let texts = self.texts();
         let content: AnyElement = match &self.view {
@@ -279,7 +279,7 @@ impl Deck {
                 let mut column = div().w(px(360.0)).flex().flex_col().gap(px(8.0)).child(div().flex().child(new));
                 match self.new_form(cx) {
                     Some(form) => column = column.child(form),
-                    None => column = column.child(self.session_list(true, cx)),
+                    None => column = column.child(self.session_list(true, window, cx)),
                 }
                 column.into_any_element()
             }

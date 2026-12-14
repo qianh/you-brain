@@ -14,8 +14,7 @@
   flex-direction: column;
   /* .main 的 12px 顶 padding 叠在 topbar 下方显得空一格，这里收小；
      但完全去掉会让 T3 / DSH / Muse 切换栏贴着顶栏，留 8px。 */
-  padding-top: var(--sp-2);
-  padding-bottom: var(--sp-3);
+  padding: 0;
 }
 
 /* .keep-page 是常驻挂载的外壳（app.tsx KeepAlive），也要接上高度链；
@@ -33,10 +32,11 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: var(--sp-3, 12px);
+  gap: 0;
 }
 
 .dsh-deck-main {
+  padding: 6px;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -45,9 +45,10 @@
   gap: var(--sp-2, 8px);
 }
 
-.dsh-deck-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2, 8px); min-height: 32px; }
+.dsh-deck-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2, 8px); min-height: 40px; padding-inline: 6px; }
 .dsh-deck-toolbar .segmented { flex: none; }
-.dsh-deck-actions { display: flex; align-items: center; gap: var(--sp-2, 8px); }
+.dsh-deck-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2, 8px); }
+.dsh-deck-toolbar .dsh-deck-actions { margin-left: auto; }
 .dsh-deck-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 原生指挥台嵌入的单块网页（/deck-part）：占满整个网页视图。 */
 .deck-part { height: 100vh; display: flex; flex-direction: column; background: var(--bg); }
@@ -228,10 +229,18 @@
 }
 .deck-rd-toolbar-left,
 .deck-rd-toolbar-right {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+.deck-rd-device-pill { min-width: 0; max-width: 100%; }
+.deck-rd-device-pill > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 780px), (max-height: 480px) {
+  .deck-rd-toolbar { gap: var(--sp-1); }
+  .deck-rd-toolbar-right { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding: 3px; }
+  .deck-rd-toolbar-right > * { flex: none; }
 }
 .deck-rd-apps:not([open]) { display: none; }
 .deck-rd-apps {
@@ -783,17 +792,21 @@
 /* tty7 会话面板（ADR-0004）：指挥台右侧一栏，可收起。 */
 .deck-tty7 {
   flex: none;
-  width: 400px;
+  width: clamp(302px, 23vw, 364px);
   min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2, 8px);
-  padding: var(--sp-3, 12px);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 10px);
+  gap: 14px;
+  padding: 14px;
+  border-left: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-card);
   font-size: var(--fs-sm, 13px);
+}
+
+@media (max-width: 899px) {
+  .dsh-deck-main:has(+ .deck-tty7) { display: none; }
+  .deck-tty7 { width: 100%; }
 }
 
 /* 面板收起时没有竖边，入口在工具栏右上角的终端按钮上。 */
@@ -817,7 +830,7 @@
 }
 
 .deck-tty7-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.deck-tty7-head strong { flex: none; }
+.deck-tty7-head strong { flex: none; font-size: var(--fs-lg); font-weight: 600; }
 .deck-tty7-device-badge {
   flex: 0 1 auto;
   min-width: 0;
@@ -848,7 +861,8 @@
 
 .deck-tty7-new { display: flex; flex-direction: column; gap: var(--sp-2, 8px); padding-bottom: var(--sp-2, 8px); border-bottom: 1px solid var(--border); }
 
-.deck-tty7-filter { flex: none; }
+.deck-tty7-listbox > .search-field { flex: none; }
+.deck-tty7-listbox > .search-field input { height: 32px; }
 
 .deck-tty7-list {
   flex: 1 1 0;
@@ -911,9 +925,10 @@
 }
 .deck-tty7-row:hover { background: var(--hover); }
 .deck-tty7-row.is-selected { background: var(--accent-soft); }
+.deck-tty7-row.is-selected .deck-tty7-row-name { color: var(--accent); }
 
 .deck-tty7-row-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.deck-tty7-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.deck-tty7-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); font-weight: 600; }
 .deck-tty7-row-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; }
 .deck-tty7-row-cwd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--text-3); font-size: 12px; }
 .deck-tty7-empty { padding: 12px 8px; color: var(--text-3); }
@@ -1162,11 +1177,13 @@
   flex: none;
 }
 .deck-tty7-active .toggle { transform: scale(0.8); }
+.deck-tty7-fold { margin-left: auto; color: var(--accent); padding: 4px; cursor: pointer; }
+.deck-tty7-fold:hover { text-decoration: underline; }
 
 /* 项目分组头：底色胶囊 + 箭头 + 会话数，和会话行拉开层次；点击展开/收起。
    配了颜色的组用色点 + color-mix 底色，不同项目一眼区分。 */
 .deck-tty7-group-item { position: relative; }
-.deck-tty7-group-item + .deck-tty7-group-item { margin-top: 8px; }
+.deck-tty7-group-item + .deck-tty7-group-item { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
 .deck-tty7-group-head { display: flex; align-items: center; gap: 4px; }
 .deck-tty7-group-items { margin: 0; padding: 0; list-style: none; }
 .deck-tty7-group-new { color: var(--text-3); }
@@ -1177,13 +1194,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 8px;
   border: 0;
   border-radius: 6px;
-  background: var(--surface-2);
+  background: transparent;
   color: var(--text-2);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -1275,7 +1292,9 @@
 .deck-tty7-status.is-waiting { background: var(--danger-soft); color: var(--danger-text); font-weight: 600; }
 
 /* 跨端 @ 引用选择器（T3 / 整屏终端） */
-.dialog.deck-ref-dialog { width: min(820px, calc(100vw - 32px)); }
+.dialog.deck-ref-dialog { width: min(820px, 100%); max-height: min(80dvh, calc(100dvh - 40px)); }
+.deck-ref-dialog .dialog-body { min-height: 0; overflow-y: auto; }
+.deck-ref-dialog .dialog-head, .deck-ref-dialog .dialog-foot { flex: none; }
 .deck-ref-picker { display: flex; flex-direction: column; gap: var(--sp-3, 12px); }
 .deck-ref-split {
   display: grid;

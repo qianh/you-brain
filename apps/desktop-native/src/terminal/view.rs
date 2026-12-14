@@ -81,6 +81,7 @@ struct Texts {
     disconnected: &'static str,
     exited: &'static str,
     reconnect: &'static str,
+    latest: &'static str,
     pasting: &'static str,
     drop_invalid: &'static str,
     remote_files: &'static str,
@@ -98,6 +99,7 @@ fn texts(language: Language) -> Texts {
             disconnected: "连接已断开",
             exited: "终端会话已结束",
             reconnect: "重新连接",
+            latest: "↓ 回到最新输出",
             pasting: "正在保存图片…",
             drop_invalid: "文件路径含换行或其他控制字符，未粘贴。",
             remote_files: "这个会话在另一台设备上，本机文件只能粘贴图片。",
@@ -112,6 +114,7 @@ fn texts(language: Language) -> Texts {
             disconnected: "Disconnected",
             exited: "Terminal session ended",
             reconnect: "Reconnect",
+            latest: "↓ Latest output",
             pasting: "Saving image…",
             drop_invalid: "A file path contains a line break or another control character. Nothing was pasted.",
             remote_files: "This session runs on another device; only image files can be pasted from here.",
@@ -2097,6 +2100,19 @@ impl TerminalView {
         }
         if self.pasting {
             items.push(item(t.pasting.into(), colors::theme().foreground).into_any_element());
+        }
+        if connection.is_none() && self.engine.term.grid().display_offset() > 0 && self.menu.is_none() {
+            items.push(item(t.latest.into(), colors::theme().foreground)
+                .id("terminal-latest")
+                .cursor_pointer()
+                .hover(|button| button.border_color(hsla(colors::theme().foreground)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.scroll_to_bottom();
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }))
+                .into_any_element());
         }
         if let Some(error) = &self.error {
             items.push(item(error.clone().into(), self.danger).into_any_element());

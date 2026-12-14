@@ -464,7 +464,7 @@ impl Today {
             .min_w_0()
             .p(px(16.0))
             .when(!last, |block| block.border_r_1().border_color(color(p.border)))
-            .child(div().text_size(px(if compact { 14.0 } else { 24.0 })).line_height(px(if compact { 19.0 } else { 26.4 })).font_weight(FontWeight::SEMIBOLD).text_color(color(if zero { p.text_3 } else { p.text })).child(value))
+            .child(div().text_size(px(if compact { 15.0 } else { 25.0 })).line_height(px(if compact { 20.0 } else { 28.0 })).font_weight(FontWeight::SEMIBOLD).text_color(color(if zero { p.text_3 } else { p.accent })).child(value))
             .child(div().text_size(px(10.0)).line_height(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(label))
             .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(hint));
         match on_select {
@@ -483,7 +483,7 @@ impl Today {
         })
     }
 
-    fn stats_card(&self, day: &Day, cx: &mut Context<Self>) -> Div {
+    fn stats_card(&self, day: &Day, side: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let stat_sessions: Vec<logic::StatSession> = day.sessions.iter().map(|session| logic::StatSession { source: &session.source, topic_id: session.topic_id.as_deref(), todos: session.todos.iter().map(|todo| todo.status.as_str()).collect() }).collect();
         let stats = logic::summarize_today(&stat_sessions);
@@ -503,11 +503,14 @@ impl Today {
                 }
             })
         });
-        let grid = div()
+        let first = div()
             .flex()
             .flex_row()
+            .when(!side, |row| row.flex_1())
+            .when(side, |row| row.border_b_1().border_color(color(p.border)))
             .child(self.stat_block("today-stat-sessions", logic::format_count(stats.sessions), self.text("todayStatSessions"), self.text_with("todayStatSources", &[("count", &stats.sources.to_string())]), stats.sessions == 0, false, false, sessions_select, cx))
-            .child(self.stat_block("today-stat-topics", logic::format_count(stats.topics), self.text("todayStatTopics"), topics_hint, stats.topics == 0, false, false, Some(go_topics), cx))
+            .child(self.stat_block("today-stat-topics", logic::format_count(stats.topics), self.text("todayStatTopics"), topics_hint, stats.topics == 0, false, side, Some(go_topics), cx));
+        let second = div().flex().flex_row().when(!side, |row| row.flex_1())
             .child(self.stat_block(
                 "today-stat-todos",
                 logic::format_count(stats.open_todos),
@@ -520,6 +523,7 @@ impl Today {
                 cx,
             ))
             .child(self.stat_block("today-stat-sync", sync_value, self.text("todayStatSync"), self.drive_hint(), synced.is_none(), compact, true, Some(Box::new(|this, cx| this.open("/status".into(), cx))), cx));
+        let grid = div().flex().when(side, |grid| grid.flex_col()).child(first).child(second);
         let mut stats_card = card(p).child(grid);
         let (pending, parsed) = self.status.as_ref().map_or((0, 0), |status| (status.upload_pending, status.capture_parsed));
         if pending > 0 || parsed > 0 {
@@ -859,7 +863,7 @@ impl Today {
         let p = self.palette;
         let counts = logic::count_by_source(sessions.iter().map(|session| session.source.as_str()));
         let total: usize = counts.iter().map(|(_, count)| count).sum();
-        let mut tabs = div().flex().flex_row().gap(px(4.0)).flex_1().min_w_0().overflow_hidden().child(self.source_tab(0, None, self.text("todaySourceAll"), total, cx));
+        let mut tabs = div().flex().flex_row().flex_wrap().gap(px(4.0)).flex_1().min_w_0().child(self.source_tab(0, None, self.text("todaySourceAll"), total, cx));
         for (at, (source, count)) in counts.iter().enumerate() {
             tabs = tabs.child(self.source_tab(at + 1, Some(source), source_label(source).to_string(), *count, cx));
         }
@@ -872,7 +876,7 @@ impl Today {
             .flex()
             .items_center()
             .px(px(12.0))
-            .rounded_full()
+            .rounded(px(8.0))
             .border_1()
             .border_color(color(if focused { p.accent } else { p.border }))
             .bg(color(p.surface))
@@ -886,9 +890,16 @@ impl Today {
         let p = self.palette;
         let query = self.query.read(cx).value().to_string();
         let filtered: Vec<&Session> = day.sessions.iter().filter(|session| logic::session_matches(self.source_filter.as_deref(), &query, &session.source, &session.title, &session.summary)).collect();
-        let mut block = div().flex().flex_col().gap(px(24.0)).min_w_0();
-        if self.mode == TodayMode::Topic {
-            block = block.child(self.toolbar(&day.sessions, window, cx));
+        let mut block = div().flex().flex_col().gap(px(16.0)).min_w_0().child(self.toolbar(&day.sessions, window, cx));
+        if self.source_filter.is_some() || !query.trim().is_empty() {
+            let count = if filtered.is_empty() { self.text("todayNoMatch") } else { self.text_with("results", &[("count", &filtered.len().to_string())]) };
+            let clear = button("today-clear-filters", self.text("searchClearFilters"), Variant::Ghost, true, p)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.source_filter = None;
+                    this.query.update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }));
+            block = block.child(div().flex().justify_between().items_center().text_size(px(12.0)).text_color(color(p.text_2)).child(count).child(clear));
         }
         let timed: Vec<logic::Timed> = filtered.iter().map(|session| logic::Timed { session_key: &session.key, updated_at: session.updated_at.as_deref(), started_at: session.started_at.as_deref() }).collect();
         if self.mode == TodayMode::Time {
@@ -899,12 +910,8 @@ impl Today {
             }
             return block;
         }
-        let has_filters = self.source_filter.is_some() || !query.trim().is_empty();
         let groupable: Vec<logic::Groupable> = filtered.iter().map(|session| logic::Groupable { session_key: &session.key, topic_id: session.topic_id.as_deref(), topic_name: session.topic_name.as_deref(), updated_at: session.updated_at.as_deref() }).collect();
         let groups = logic::group_sessions_by_topic(&groupable, &self.text("unassigned"));
-        if groups.is_empty() && has_filters {
-            block = block.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text("todayNoMatch")));
-        }
         for group in groups {
             let members: Vec<&Session> = group.members.iter().map(|&at| filtered[at]).collect();
             let moments: Vec<logic::Timed> = members.iter().map(|session| logic::Timed { session_key: &session.key, updated_at: session.updated_at.as_deref(), started_at: session.started_at.as_deref() }).collect();
@@ -946,6 +953,8 @@ impl Render for Today {
             window.focus(&self.focus, cx);
         }
         self.visible_keys.borrow_mut().clear();
+        let wide = window.viewport_size().width >= px(1260.0);
+        let mut side = None;
         let mut children: Vec<AnyElement> = vec![self.memory_tabs(cx).flex_none().into_any_element(), self.header(cx).flex_none().into_any_element()];
         self.sessions_at = None;
         if self.offline && self.day.is_none() {
@@ -956,7 +965,12 @@ impl Render for Today {
             if let Some(guide) = self.guide(&steps, cx) {
                 children.push(guide.flex_none().into_any_element());
             }
-            children.push(self.stats_card(&day, cx).flex_none().into_any_element());
+            let stats = self.stats_card(&day, wide, cx).flex_none();
+            if wide {
+                side = Some(div().id("today-summary").flex_none().w(px(324.0)).h_full().overflow_y_scroll().pt(px(18.0)).pr(px(PAGE_PAD)).child(stats));
+            } else {
+                children.push(stats.into_any_element());
+            }
             if let Some(reminders) = self.reminders_block(window, cx) {
                 children.push(reminders.flex_none().into_any_element());
             }
@@ -990,6 +1004,8 @@ impl Render for Today {
             .font_family(".SystemUIFont")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
-            .child(div().id("today-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(20.0)).px(px(PAGE_PAD)).py(px(12.0)).children(children))
+            .flex().flex_row()
+            .child(div().id("today-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap(px(18.0)).px(px(PAGE_PAD)).py(px(18.0)).children(children))
+            .children(side)
     }
 }

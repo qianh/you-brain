@@ -29,7 +29,7 @@
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--bg));
   transition: visibility 0.24s;
 }
 
@@ -56,12 +56,16 @@
 }
 
 .knowledge-resizer:hover::after,
+.knowledge-resizer:focus-visible::after,
 .knowledge-resizer.is-dragging::after { background: var(--accent); }
 
 .knowledge-sidebar-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 12px 10px 8px;
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
 }
 
 .knowledge-search {
@@ -73,7 +77,7 @@
   height: 32px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--r-ctl);
   background: var(--surface);
   color: var(--text-3);
   cursor: text;
@@ -81,6 +85,7 @@
 }
 
 .knowledge-search:focus-within {
+  color: var(--accent);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -122,7 +127,7 @@
   width: 32px;
   height: 32px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--r-ctl);
   background: var(--surface);
   color: var(--text-2);
 }
@@ -136,7 +141,7 @@
 }
 
 .knowledge-new-page:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-.knowledge-bar-button.is-on { color: var(--accent); }
+.knowledge-bar-button.is-on { color: var(--accent); background: var(--accent-soft); }
 .knowledge-bar-button[data-syncing="true"] svg { animation: knowledge-spin 0.9s linear infinite; }
 
 .knowledge-tree {
@@ -170,6 +175,7 @@
 
 .knowledge-tree-row.is-active {
   background: var(--accent-soft);
+  box-shadow: inset 2.5px 0 0 var(--accent);
   color: var(--text);
   font-weight: 550;
 }
@@ -213,7 +219,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   text-align: left;
   padding: 0 4px;
   cursor: pointer;
@@ -250,7 +256,7 @@
   transition: opacity 0.2s;
 }
 
-.knowledge-tree:hover .knowledge-tree-children::before { opacity: 1; }
+.knowledge-tree:is(:hover, :focus-within) .knowledge-tree-children::before { opacity: 1; }
 
 /* 页面/数据库的小图标:emoji 或线性图标,统一占位和基线。 */
 .knowledge-glyph {
@@ -296,7 +302,7 @@
 }
 
 .knowledge-hit:hover { background: var(--hover); }
-.knowledge-hit.is-active { background: var(--accent-soft); }
+.knowledge-hit.is-active { background: var(--accent-soft); box-shadow: inset 2.5px 0 0 var(--accent); }
 
 .knowledge-hit-title {
   display: flex;
@@ -323,8 +329,7 @@
   line-height: 1.5;
 }
 
-.knowledge mark,
-.knowledge-switcher mark {
+.knowledge mark {
   background: var(--nb-bg-yellow);
   color: inherit;
   border-radius: 3px;
@@ -336,6 +341,7 @@
   padding: 10px 8px;
   color: var(--text-3);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-footer {
@@ -395,13 +401,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 44px;
-  padding: 0 12px;
-  border-bottom: 1px solid transparent;
+  height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
   transition: border-color 0.2s;
 }
 
-.knowledge-bar[data-scrolled="true"] { border-bottom-color: var(--border); }
+.knowledge-bar[data-scrolled="true"] { border-bottom-color: var(--border); background: var(--surface-2); }
 
 .knowledge-crumbs {
   flex: 1;
@@ -445,7 +451,7 @@
 }
 
 .knowledge-crumb:hover { background: var(--hover); color: var(--text); }
-.knowledge-crumb.is-current { color: var(--text); }
+.knowledge-crumb.is-current { color: var(--text); font-weight: 550; }
 .knowledge-crumb-sep { flex: none; color: var(--text-3); opacity: 0.55; font-size: 12px; }
 
 .knowledge-bar-side {
@@ -513,7 +519,9 @@
 }
 
 .knowledge-outline button:hover { color: var(--text); }
-.knowledge-outline button.is-active { color: var(--accent); }
+.knowledge-outline button.is-active { color: var(--accent); font-weight: 600; }
+.knowledge-outline-menu.nb-menu { width: min(320px, calc(100vw - 20px)); max-height: 65dvh; }
+.knowledge-outline-menu > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .knowledge-outline i {
   flex: none;
@@ -634,7 +642,7 @@
   margin-right: calc(var(--page-gap) + var(--outline-dock));
 }
 
-.knowledge-page-head { position: relative; margin-bottom: 14px; }
+.knowledge-page-head { position: relative; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 
 .knowledge-page-meta-actions {
   display: flex;
@@ -719,12 +727,14 @@
   font-size: 36px;
   font-weight: 700;
   line-height: 1.3;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 
 .knowledge-title-input { resize: none; overflow: hidden; }
 .knowledge-title-editable { cursor: text; }
+.knowledge-page-head .knowledge-title-editable:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.knowledge-title-input, .knowledge-blocks [contenteditable] { caret-color: var(--accent); }
 .knowledge-title-form { margin: 0; }
 
 .knowledge-properties {
@@ -846,6 +856,7 @@ body.nb-block-dragging * { cursor: grabbing !important; -webkit-user-select: non
 .nb-add-below { left: -47px; }
 
 .nb-row:hover:not(:has(.nb-row:hover)) > :is(.nb-handle, .nb-add-below),
+.nb-row:has(> .nb-row-main > .nb-editable:focus) > :is(.nb-handle, .nb-add-below),
 .nb-row > :is(.nb-handle, .nb-add-below):focus-visible,
 .nb-row:has(> .nb-menu) > .nb-handle { opacity: 1; }
 
@@ -2165,60 +2176,29 @@ a:is(.nb-file, .nb-bookmark):hover { border-color: var(--border-strong); box-sha
 
 /* —— 快速切换 ⌘P —— */
 
-.knowledge-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
+.knowledge-search-status {
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 13vh;
-  background: var(--scrim);
-  animation: knowledge-fade-in 0.14s ease-out;
-}
-
-.knowledge-switcher {
-  width: min(600px, calc(100vw - 32px));
-  max-height: 64vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
-  animation: knowledge-pop-in 0.16s ease-out;
-}
-
-.knowledge-switcher-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--border); color: var(--text-3); }
-.knowledge-switcher-head input { flex: 1; min-width: 0; height: 52px; border: none; outline: none; background: none; color: var(--text); font: inherit; font-size: 16px; }
-.knowledge-switcher-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; scroll-padding: 6px; }
-.knowledge-switcher-group { padding: 8px 10px 4px; color: var(--text-3); font-size: 11.5px; font-weight: 600; }
-
-.knowledge-switcher-list button {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 11px;
-  width: 100%;
-  border: none;
-  border-radius: 10px;
-  background: none;
-  color: var(--text);
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.knowledge-search-status button {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: var(--accent-soft);
+  color: var(--accent);
   font: inherit;
-  text-align: left;
-  padding: 7px 12px 7px 10px;
   cursor: pointer;
 }
 
-.knowledge-switcher-list button.is-active { background: var(--accent-soft); }
-.knowledge-switcher-list button > svg { flex: none; color: var(--text-3); }
-.knowledge-switcher-list .knowledge-glyph { font-size: 17px; }
-.knowledge-switcher-text { flex: 1; min-width: 0; }
-.knowledge-switcher-title,
-.knowledge-switcher-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.knowledge-switcher-title { font-size: 14px; font-weight: 500; line-height: 1.5; }
-.knowledge-switcher-detail { font-size: 12px; color: var(--text-3); line-height: 1.5; }
-.knowledge-switcher-foot { flex: none; display: flex; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--text-3); font-size: 11.5px; }
+.knowledge-search-status button:hover { background: var(--pressed); }
+.knowledge-switcher .palette-foot { flex-wrap: wrap; }
 
 /* —— 看大图 —— */
 
@@ -2269,14 +2249,13 @@ a:is(.nb-file, .nb-bookmark):hover { border-color: var(--border-strong); box-sha
 .knowledge-db-inline-title:hover { background: var(--hover); }
 
 .knowledge-db-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
-.knowledge-db-views { display: flex; gap: 2px; }
+.knowledge-db-views { display: flex; gap: 2px; min-width: 0; max-width: 100%; overflow-x: auto; scroll-padding-inline: 4px; }
+.knowledge .knowledge-db-views button:focus-visible { outline-offset: -3px; }
 .knowledge-db-views button:disabled { opacity: 0.4; cursor: default; }
-.knowledge-db-tools { display: flex; align-items: center; gap: 6px; padding-bottom: 6px; }
-.knowledge-db-tools select,
-.knowledge-db-search { height: 28px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; padding: 0 9px; outline: none; }
-.knowledge-db-search { width: 160px; }
-.knowledge-db-search:focus { border-color: var(--accent); }
-.knowledge-db-tools .nb-btn { height: 28px; padding: 0 13px; }
+.knowledge-db-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; padding-bottom: 6px; }
+.knowledge-db-tools select { max-width: 100%; height: 30px; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; padding: 0 9px; }
+.knowledge-db-search { flex: 1 1 160px; min-width: min(130px, 100%); height: 30px; }
+.knowledge-db-tools .nb-btn { height: 30px; padding: 0 13px; }
 
 .knowledge-db-type { display: inline-flex; color: var(--text-3); }
 .knowledge-db-table { min-width: max-content; border-top: 1px solid var(--border); }
@@ -2326,16 +2305,18 @@ tr:hover .knowledge-db-delete,
 .knowledge-db-add:hover { background: var(--hover); color: var(--text); }
 
 .knowledge-db-board { display: flex; align-items: flex-start; gap: 12px; overflow-x: auto; padding-bottom: 8px; }
-.knowledge-db-lane { flex: 0 0 256px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 70%, var(--surface)); padding: 10px; }
+.knowledge-db-lane { flex: 0 0 min(256px, 100%); display: flex; flex-direction: column; gap: 8px; border-radius: 8px; background: color-mix(in srgb, var(--surface-2) 70%, var(--surface)); padding: 10px; }
 .knowledge-db-lane-head { display: flex; align-items: center; justify-content: space-between; }
 .knowledge-db-lane-count { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .knowledge-db-lane .knowledge-db-add { margin: 0; }
-.knowledge-db-card { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; cursor: pointer; transition: border-color var(--ease-color), box-shadow 0.16s, transform 0.16s; }
-.knowledge-db-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-float); transform: translateY(-1px); }
+.knowledge-db-card { min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; padding: 10px 12px; cursor: pointer; transition: border-color var(--ease-color), background var(--ease-color); }
+.knowledge-db-card:is(:hover, :focus-visible) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 36%, var(--surface)); }
 .knowledge-db-card.is-dragging { opacity: 0.5; }
+.knowledge-db-card > span { display: block; }
+.knowledge-db-card .knowledge-db-chip { max-width: 100%; }
 .knowledge-db-card-title { font-size: 14px; font-weight: 550; line-height: 1.5; }
 .knowledge-db-card-prop { margin-top: 4px; color: var(--text-2); font-size: 12.5px; line-height: 1.5; }
-.knowledge-db-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; padding: 2px; }
+.knowledge-db-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 12px; padding: 3px; }
 .knowledge-db-gallery .knowledge-db-card { min-height: 92px; }
 .knowledge-db-list { display: flex; flex-direction: column; }
 .knowledge-db-list-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 38px; border: none; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; padding: 4px 8px; cursor: pointer; }
@@ -2438,10 +2419,10 @@ tr:hover .knowledge-db-delete,
     left: 0;
     width: min(300px, 84vw);
     box-shadow: var(--shadow-pop);
-    transition: transform 0.24s cubic-bezier(0.3, 0.7, 0.2, 1), visibility 0.24s;
+    transition: transform 0.24s cubic-bezier(0.3, 0.7, 0.2, 1);
   }
 
-  .knowledge[data-sidebar="closed"] .knowledge-sidebar { transform: translateX(-102%); box-shadow: none; }
+  .knowledge[data-sidebar="closed"] .knowledge-sidebar { visibility: visible; transform: translateX(-102%); box-shadow: none; }
   .knowledge-resizer,
   .knowledge-outline { display: none; }
   /* 左右留白只够放一个手柄,「新增一行」用回车或菜单。 */
@@ -2454,14 +2435,21 @@ tr:hover .knowledge-db-delete,
   .knowledge-save-state[data-state="idle"] { display: none; }
   .knowledge-crumb-item:not(:last-child) { display: none; }
   .knowledge-crumb-item:last-child { max-width: 100%; flex-shrink: 1; }
+  .knowledge-crumb-item > .popover-root { flex: none; }
   .knowledge-crumb-item:last-child .knowledge-crumb-sep { display: none; }
   .knowledge-property { grid-template-columns: 110px minmax(0, 1fr); }
+  .knowledge-db-views button { padding-inline: 6px; gap: 4px; }
+  .knowledge-db-tools { flex: 1 1 auto; }
   .nb-columns { flex-direction: column; gap: 0; }
   .knowledge-cover-panel { left: 16px; right: 16px; width: auto; }
 }
 
 /* 触屏没有悬停:常用的操作直接显示。 */
 @media (hover: none) {
+  .knowledge-tree-tools { display: flex; }
+  .knowledge-tree-tools button { width: 28px; height: 28px; }
+  .knowledge-tree-row { height: 36px; }
+  .knowledge-db-delete,
   .nb-code-tools,
   .nb-media-tools,
   .knowledge-page-meta-actions,
@@ -2474,8 +2462,8 @@ tr:hover .knowledge-db-delete,
   .knowledge *,
   .nb-menu,
   .nb-menu *,
-  .knowledge-scrim,
-  .knowledge-scrim *,
+  .knowledge-switcher,
+  .knowledge-switcher *,
   .knowledge-lightbox,
   .knowledge-lightbox * {
     animation-duration: 0.01ms !important;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SharedConfig } from "@you-brain/protocol";
 
 import { BrowserDaemonError } from "../../api/client.js";
@@ -74,9 +74,16 @@ export function ModelSection({
   const probe = cliProbe(provider, savedProvider, status?.warnings ?? []);
   const baseError = issues.includes("invalidBase") ? t("invalidBase") : undefined;
   const [testing, setTesting] = useState(false);
+  const testRevision = useRef(0);
   const [result, setResult] = useState<{ ok: boolean; message: string; at: number } | null>(null);
   /** magpie 网关的模型目录：null = 还在拉；[] = 没拉到（退回手动填写）。 */
   const [gatewayModels, setGatewayModels] = useState<Array<{ id: string; name?: string }> | null>(null);
+
+  useEffect(() => {
+    testRevision.current++;
+    setResult(null);
+    setTesting(false);
+  }, [provider, draft.llm.model, draft.llm.baseUrl, apiKey]);
 
   useEffect(() => {
     if (!result) return;
@@ -225,24 +232,27 @@ export function ModelSection({
           ))}
         </span>
       </SettingRow>
-      <div className="settings-actions">
+      <div className="settings-actions" aria-live="polite">
         <Button
           loading={testing}
           onClick={() => {
+            const revision = ++testRevision.current;
             setTesting(true);
             setResult(null);
             void client
               .testLlm({ provider, model: draft.llm.model, baseUrl: draft.llm.baseUrl })
               .then((response) => {
+                if (revision !== testRevision.current) return;
                 const ok = response.ok;
                 setResult({ ok, message: response.message || (ok ? t("testOk") : t("testFailed")), at: Date.now() });
                 if (ok && !cli && apiKey.trim() === "") onStored(provider);
               })
               .catch((caught: unknown) => {
+                if (revision !== testRevision.current) return;
                 const message = caught instanceof BrowserDaemonError ? caught.message : t("testFailed");
                 setResult({ ok: false, message, at: Date.now() });
               })
-              .finally(() => setTesting(false));
+              .finally(() => { if (revision === testRevision.current) setTesting(false); });
           }}
         >
           {t("testConnection")}

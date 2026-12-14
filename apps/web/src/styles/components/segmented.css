@@ -55,11 +55,11 @@
   transition: color var(--ease-color);
 }
 
+.segmented button:hover, .segmented a:hover { color: var(--text); }
 .segmented button[aria-selected="true"], .segmented a[aria-selected="true"],
 .segmented button[aria-checked="true"] {
-  color: var(--text);
+  color: var(--accent);
   font-weight: 600;
 }
 
-.segmented button:hover, .segmented a:hover { color: var(--text); }
 .segmented button:focus-visible, .segmented a:focus-visible { outline-offset: -2px; }

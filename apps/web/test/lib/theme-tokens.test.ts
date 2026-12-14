@@ -8,8 +8,7 @@ const read = (path: string): string => readFileSync(fileURLToPath(new URL(`../..
 const css = read("apps/web/src/styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const rust = read("apps/desktop-native/src/theme.rs");
 
-/** 后加的四套主题；颜色在网页、原生壳、T3 注入里各有一份，这里核对它们没有走样。 */
-const THEMES = ["aurora", "obsidian", "celadon", "sandstone"] as const;
+const THEMES = ["light", "dark", "dopamine", "aurora", "obsidian", "celadon", "sandstone"] as const;
 
 function tokens(theme: string): Map<string, string> {
   const merged = new Map<string, string>();
@@ -69,6 +68,7 @@ describe("theme tokens", () => {
         check(`${ink}/${tone}-soft`, contrast(color(ink), over(color(`${tone}-soft`), color("surface"))));
       }
       check("on-accent/accent-solid", contrast(color("on-accent"), color("accent-solid")));
+      check("rail/highlight", contrast(color("rail"), color("highlight")));
       expect(low).toEqual([]);
     });
 
@@ -77,10 +77,11 @@ describe("theme tokens", () => {
       const palette = rust.match(new RegExp(`Resolved::${name} => Palette \\{([\\s\\S]*?)\\n {8}\\}`))?.[1] ?? "";
       const native = (field: string): string | undefined =>
         palette.match(new RegExp(`\\b${field}: 0x([0-9a-f]{6})ff`))?.[1];
-      const solid = ["bg", "surface", "surface-2", "surface-3", "text", "text-2", "text-3", "accent", "accent-solid"];
+      const solid = ["chrome", "rail", "highlight", "bg", "surface", "surface-2", "surface-3", "text", "text-2", "text-3", "accent", "accent-solid", "success-text", "warn-text", "danger-text"];
       for (const token of solid) {
         expect(`${token} #${native(token.replace("-", "_"))}`).toBe(`${token} ${vars.get(token)}`);
       }
+      if (theme === "light" || theme === "dark") return;
       const t3 = T3_THEME_CSS.match(new RegExp(`data-ub-theme="${theme}"\\][^{]*\\{([^}]*)\\}`))?.[1] ?? "";
       expect(t3).toContain(`--background:${vars.get("bg")}`);
       expect(t3).toContain(`--primary:${vars.get("accent-solid")}`);

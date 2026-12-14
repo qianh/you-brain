@@ -102,19 +102,19 @@ pub fn search_active(path: &str) -> bool {
     pathname(path) == "/search"
 }
 
-/// 每个分段最后停留的完整地址，切回时回到那里（网页的 `primaryNavTarget`）。
+/// 侧栏每个入口最后停留的完整地址。
 #[derive(Default)]
-pub struct LastByTab([Option<String>; 3]);
+pub struct LastByTab([Option<String>; RAIL.len()]);
 
 impl LastByTab {
     pub fn remember(&mut self, path: &str) {
-        if let Some(index) = active_tab(path) {
+        if let Some(index) = rail_active(path) {
             self.0[index] = Some(path.to_string());
         }
     }
 
     pub fn target(&self, index: usize) -> String {
-        self.0[index].clone().unwrap_or_else(|| TABS[index].path.to_string())
+        self.0[index].clone().unwrap_or_else(|| RAIL[index].path.to_string())
     }
 }
 
@@ -161,9 +161,12 @@ mod tests {
     fn returns_to_the_last_address_of_each_tab() {
         let mut last = LastByTab::default();
         assert_eq!(last.target(2), "/knowledge");
+        assert_eq!(last.target(3), "/today");
+        last.remember("/topics/history?id=topic-7");
         last.remember("/knowledge?id=abc");
         last.remember("/settings?section=model");
         assert_eq!(last.target(2), "/knowledge?id=abc");
+        assert_eq!(last.target(3), "/topics/history?id=topic-7");
         assert_eq!(last.target(0), "/deck");
     }
 

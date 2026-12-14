@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CAPTURE_SOURCE_IDS, type CaptureSourceId, type Roles, type SharedConfig } from "@you-brain/protocol";
+import { CAPTURE_SOURCE_IDS, type Roles, type SharedConfig } from "@you-brain/protocol";
 
 import { BrowserDaemonError } from "../../api/client.js";
 import { Button } from "../../components/button.js";
@@ -21,10 +21,6 @@ import { consolidateGate, formatConsolidationRun } from "./consolidation-status.
 import { isTimeOfDay, numberOrZero } from "./logic.js";
 import { SettingRow } from "./setting-row.js";
 
-const ACTIVE_CAPTURE_SOURCES: readonly CaptureSourceId[] = CAPTURE_SOURCE_IDS.filter(
-  (source): source is CaptureSourceId => source !== "deck",
-);
-
 export function CaptureSection({
   draft,
   roles,
@@ -45,6 +41,8 @@ export function CaptureSection({
   const [notifyOn, setNotifyOn] = useState(() => terminalNotifyOn(prefs.getItem(TERMINAL_NOTIFY_KEY)));
 
   const counts = readCaptureCounts(status);
+  const sources = CAPTURE_SOURCE_IDS.filter((source) => source !== "deck" && draft.capture.sources[source]);
+  const enabled = sources.filter((source) => draft.capture.sources[source].enabled).length;
   const limitError = issues.includes("invalidLimit") ? t("invalidLimit") : undefined;
   const timeError =
     issues.includes("invalidTime") && !isTimeOfDay(roles.consolidation.time)
@@ -102,9 +100,9 @@ export function CaptureSection({
 
   return (
     <div className="settings-stack">
-      <Section title={t("groupCapture")}>
+      <Section id="capture-sources" title={t("groupCapture")} hint={`${enabled} / ${sources.length}`}>
         <Card>
-          {ACTIVE_CAPTURE_SOURCES.map((source) => {
+          {sources.map((source) => {
             const item = draft.capture.sources[source];
             const count = counts.get(source);
             return (
@@ -147,7 +145,7 @@ export function CaptureSection({
         </Card>
       </Section>
 
-      <Section title={t("captureMemoryTitle")}>
+      <Section id="capture-memory" title={t("captureMemoryTitle")}>
         <Card>
           <SettingRow title={t("activeLimit")} hint={t("topicsHint")}>
             <Input
@@ -227,7 +225,7 @@ export function CaptureSection({
         </Card>
       </Section>
 
-      <Section title={t("captureAlertsTitle")} hint={t("remindersHint")}>
+      <Section id="capture-alerts" title={t("captureAlertsTitle")} hint={t("remindersHint")}>
         <Card>
           <SettingRow title={t("notifications")} control="toggle">
             <Toggle

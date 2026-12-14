@@ -37,13 +37,14 @@ export function PortraitEditor({
   const dirty = draft !== source;
   const bytes = encoder.encode(draft).length;
   const limit = BUDGET[variant];
+  const overLimit = limit !== undefined && bytes > limit;
 
   useEffect(() => {
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
   async function save(): Promise<void> {
-    if (saving) return;
+    if (saving || overLimit) return;
     if (!dirty) {
       push({ message: t("portraitEditUnchanged"), tone: "info" });
       onCancel();
@@ -77,20 +78,27 @@ export function PortraitEditor({
       <p className="portrait-note">{t("portraitEditHint")}</p>
       <textarea
         className="field-control portrait-editor-text"
+        autoFocus
+        aria-invalid={overLimit}
+        aria-describedby="portrait-size"
         value={draft}
         disabled={saving}
         spellCheck={false}
         aria-label={t("portraitEdit")}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onCancel();
+          } else if ((event.metaKey || event.ctrlKey) && event.key === "s") {
             event.preventDefault();
             void save();
           }
         }}
       />
       <div className="portrait-editor-bar">
-        <span className={limit !== undefined && bytes >= limit ? "portrait-editor-size is-over" : "portrait-editor-size"}>
+        <span id="portrait-size" className={overLimit ? "portrait-editor-size is-over" : "portrait-editor-size"}>
           {limit === undefined
             ? t("portraitEditBytes", { count: bytes })
             : t("portraitEditBytesLimit", { count: bytes, limit })}
@@ -104,7 +112,7 @@ export function PortraitEditor({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={saving}
+            disabled={saving || overLimit || !dirty}
             onClick={() => {
               void save();
             }}

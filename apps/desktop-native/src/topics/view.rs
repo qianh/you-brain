@@ -35,9 +35,9 @@ const SLOW_POLL: Duration = Duration::from_secs(30);
 const PAGE_PAD: f32 = 20.0;
 /// 窄于这个宽度就一次只显示列表或详情。
 const NARROW: f32 = 859.0;
-const RAIL_WIDTH: f32 = 320.0;
-const ROW_HEIGHT: f32 = 60.0;
-const READ_WIDTH: f32 = 720.0;
+const RAIL_WIDTH: f32 = 308.0;
+const ROW_HEIGHT: f32 = 66.0;
+const READ_WIDTH: f32 = 796.0;
 /// 话题页折叠时显示的行数。
 const FOLDED_LINES: usize = 14;
 /// 摘要折叠成几行；估算超过才给「展开」（网页按实际溢出判断）。
@@ -109,6 +109,10 @@ impl Topics {
             if let InputEvent::Change = event {
                 this.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
+            } else if let InputEvent::PressEnter { .. } = event {
+                if let Some(id) = this.rows.first().and_then(|index| this.topics.get(*index)).map(|topic| topic.id.clone()) {
+                    this.open_topic(&id, cx);
+                }
             }
         })
         .detach();
@@ -184,6 +188,7 @@ impl Topics {
         }
         self.route = route;
         if topic_changed {
+            self.detail_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             self.detail = None;
             self.phase = if self.route.id.is_some() { Phase::Loading } else { Phase::Idle };
             self.summary_open = false;
@@ -339,6 +344,7 @@ impl Topics {
     }
 
     fn back_to_list(&mut self, cx: &mut Context<Self>) {
+        self.cursor = self.route.id.clone();
         self.navigate(logic::topic_href(self.route.zone, None, None), cx);
     }
 
@@ -420,7 +426,7 @@ fn chip(text: impl Into<SharedString>, tone: Option<(u32, u32)>, p: Palette) -> 
 }
 
 fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().min_h_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    div().flex().flex_col().min_w_0().min_h_0().overflow_hidden().bg(color(p.surface))
 }
 
 fn status_tint(status: Status, p: Palette) -> u32 {
@@ -595,28 +601,31 @@ impl Topics {
     fn list_rail(&mut self, highlighted: Option<String>, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let query = self.query.read(cx).value().to_string();
-        let query_for_zone = if self.route.zone == Zone::History { query.as_str() } else { "" };
-        let counts = logic::status_counts(&logic::visible_topics(&self.topics, self.route.zone, StatusFilter::All, query_for_zone));
-        let mut rail = card(p).w(px(RAIL_WIDTH)).flex_none().h_full().child(self.filters(counts, cx));
-        if self.route.zone == Zone::History {
-            rail = rail.child(div().px(px(12.0)).pb(px(8.0)).child(
+        let counts = logic::status_counts(&logic::visible_topics(&self.topics, self.route.zone, StatusFilter::All, &query));
+        let rail = card(p).w(px(RAIL_WIDTH)).flex_none().h_full().border_r_1().border_color(color(p.border)).bg(color(p.bg))
+            .child(div().px(px(12.0)).pt(px(12.0)).child(
                 div()
                     .id("topics-search")
-                    .h(px(28.0))
+                    .h(px(30.0))
                     .flex()
                     .items_center()
-                    .px(px(12.0))
-                    .rounded_full()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
                     .border_1()
                     .border_color(color(p.border))
                     .bg(color(p.surface))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.query.update(cx, |input, cx| input.focus(window, cx))))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).px_0().text_size(px(12.0)).text_color(color(p.text)))),
-            ));
-        }
+                    .child(icon("search", 14.0, p.text_3))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).px_0().text_size(px(12.0)).text_color(color(p.text))))
+                    .when(!query.is_empty(), |row| row.child(div().id("topics-clear-query").p(px(4.0)).cursor_pointer()
+                        .child(icon("x", 12.0, p.text_2))
+                        .on_click(cx.listener(|this, _, window, cx| this.query.update(cx, |state, cx| state.set_value("", window, cx)))))),
+            ))
+            .child(self.filters(counts, cx));
         let body: AnyElement = if self.rows.is_empty() {
-            self.list_empty(query_for_zone, cx).into_any_element()
+            self.list_empty(&query, cx).into_any_element()
         } else {
             let selected = highlighted;
             uniform_list(
@@ -658,7 +667,7 @@ impl Topics {
             .border_b_1()
             .border_color(color(p.border))
             .cursor_pointer()
-            .when(is_selected, |row| row.bg(color(p.accent_soft)))
+            .when(is_selected, |row| row.bg(color(p.accent_soft)).child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(color(p.accent))))
             .hover(move |row| row.bg(color(if is_selected { p.accent_soft } else { p.hover })))
             .child(dot(topic.status, p))
             .child(
@@ -668,7 +677,7 @@ impl Topics {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(13.0)).line_height(px(18.0)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(topic.name.clone()))
+                    .child(div().text_size(px(14.0)).line_height(px(21.0)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(topic.name.clone()))
                     .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(subline.join(" · "))),
             )
             .when(topic.status != Status::Active, |row| row.child(status_chip(self.text(topic.status.label_key()), topic.status, p)))
@@ -1038,8 +1047,7 @@ impl Render for Topics {
         let detail_open = logic::shows_narrow_detail(narrow, self.route.id.as_deref());
         // 先算列表，高亮要用。
         let query = self.query.read(cx).value().to_string();
-        let query_for_zone = if self.route.zone == Zone::History { query.as_str() } else { "" };
-        self.rows = logic::visible_indices(&self.topics, self.route.zone, self.filter, query_for_zone);
+        self.rows = logic::visible_indices(&self.topics, self.route.zone, self.filter, &query);
         let ids: Vec<&str> = self.rows.iter().map(|at| self.topics[*at].id.as_str()).collect();
         let highlighted = logic::highlight_id(&ids, self.route.id.as_deref(), self.cursor.as_deref(), narrow && !detail_open).map(str::to_string);
 
@@ -1055,7 +1063,7 @@ impl Render for Topics {
         } else if self.route.id.is_none() && in_zone == 0 {
             div().flex_1().flex().items_center().justify_center().child(self.zone_blank(cx)).into_any_element()
         } else {
-            let mut grid = div().flex_1().min_h_0().flex().flex_row().gap(px(16.0));
+            let mut grid = div().flex_1().min_h_0().flex().flex_row().border_t_1().border_color(color(p.border));
             if !narrow || !detail_open {
                 let rail = self.list_rail(highlighted, cx);
                 grid = grid.child(if narrow { rail.w_full() } else { rail });

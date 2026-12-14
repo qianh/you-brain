@@ -25,7 +25,7 @@ import { MeetingImportDialog } from "./tasks/meeting-import.js";
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const TASK_METRICS = [
-  ["all", "tasksAll"], ["queued", "tasksQueued"], ["active", "tasksActive"], ["review", "tasksReview"], ["done", "tasksDone"],
+  ["all", "tasksAll"], ["queued", "tasksQueued"], ["active", "tasksActive"], ["review", "tasksReview"], ["failed", "tasksFailed"], ["done", "tasksDone"],
 ] as const;
 const REPOSITORY_PHASE_KEYS = {
   pending: "tasksRepoPending", merged: "tasksRepoMerged", published: "tasksRepoPublished",
@@ -333,16 +333,22 @@ export function TasksPage() {
           {[0, 1, 2, 3].map((index) => <div className="tasks-project is-skeleton" key={index} aria-hidden="true"><Skeleton width="55%" height={14} /><Skeleton width="80%" height={10} /><Skeleton width="40%" height={10} /></div>)}
         </>}
         {!loading && projects.length === 0 && <div className="tasks-no-projects" style={{ gridColumn: "1 / -1" }}><strong>{t("tasksNoProjects")}</strong><p>{t("tasksNoProjectsHint")}</p></div>}
-      </div> : <>
-        <div className="tasks-flow"><span className="tasks-flow-label">T3 → develop</span><span>{t("tasksWorkflow")}</span></div>
-        <div className="tasks-metrics">
+      </div> : <div className="task-workspace">
+        <div className="tasks-metrics" role="group" aria-label={t("tasksStatusFilter")}>
           {TASK_METRICS.map(([key, label]) => <button type="button" className={`tasks-metric is-${key}${status === key ? " is-selected" : ""}`} key={key} onClick={() => setStatus(status === key ? "all" : key)} aria-pressed={status === key}>
             <span>{t(label)}</span><strong className={pendingBoard ? "is-pending" : undefined}>{shown(counts[key])}</strong>
           </button>)}
         </div>
         <section className="tasks-queue" aria-label={t("navTasks")}>
           <div className="tasks-toolbar">
-            <span>{t("tasksCount", { count: shown(filtered.length) })}</span>
+            <div className="tasks-toolbar-count">
+              <span>{t("tasksCount", { count: shown(filtered.length) })}</span>
+              {project !== "all" || status !== "all" ? (
+                <Button size="sm" variant="ghost" icon={<Icon name="x" size={13} />} onClick={() => { setProject("all"); setStatus("all"); }}>
+                  {t("searchClearFilters")}
+                </Button>
+              ) : null}
+            </div>
             <div className="tasks-toolbar-filters">
               <Select label={t("tasksProjectFilter")} value={project} onChange={setProject} options={[
                 { value: "all", label: t("tasksAllProjects") },
@@ -393,7 +399,7 @@ export function TasksPage() {
           </ul>}
           <p className="tasks-queue-note"><Icon name="info" size={13} />{t("tasksQueueHint")}</p>
         </section>
-      </>}
+      </div>}
     </div>
     {pageActive && !isRemote && meetingImport && <MeetingImportDialog projects={projects} inbox={inbox} inboxBusy={busy} onInboxAction={(input) => mutate(
       () => client.taskAction(input), input.action === "dingtalk-confirm" ? t("tasksMeetingAdded", { count: input.ids.length }) : undefined,

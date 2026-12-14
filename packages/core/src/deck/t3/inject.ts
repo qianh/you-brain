@@ -94,7 +94,7 @@ export const T3_DOPAMINE_CSS = buildT3ThemeCss(DOPAMINE, {
   surface2: "#fbe7ec",
   surface3: "#f6d7e1",
   fg: "#2b1a33",
-  mutedFg: "#8e7b95",
+  mutedFg: "#755d7c",
   primary: "#cc2f69",
   primaryFg: "#ffffff",
   primaryHover: "#b5285c",
@@ -106,18 +106,18 @@ export const T3_DOPAMINE_CSS = buildT3ThemeCss(DOPAMINE, {
 export const T3_THEME_CSS =
   T3_DOPAMINE_CSS +
   buildT3ThemeCss(CELADON, {
-    bg: "#ecf3f0",
-    surface: "#f9fcfb",
-    surface2: "#e2ece7",
-    surface3: "#d3e2db",
-    fg: "#152621",
-    mutedFg: "#587068",
-    primary: "#0f766e",
+    bg: "#f6f9f8",
+    surface: "#ffffff",
+    surface2: "#e7efec",
+    surface3: "#d1e4dc",
+    fg: "#112a29",
+    mutedFg: "#526c66",
+    primary: "#00745b",
     primaryFg: "#ffffff",
     primaryHover: "#0b5c56",
-    hover: "rgba(15,118,110,0.055)",
-    border: "rgba(20,64,54,0.11)",
-    input: "rgba(20,64,54,0.21)",
+    hover: "rgba(0,104,83,0.065)",
+    border: "rgba(20,63,56,0.14)",
+    input: "rgba(20,63,56,0.25)",
   }) +
   buildT3ThemeCss(SANDSTONE, {
     bg: "#f4ede3",

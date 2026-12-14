@@ -86,6 +86,12 @@
   border-top: 1px solid var(--border);
 }
 .panel-page .panel-actions { justify-content: flex-end; flex: none; }
+@media (max-width: 410px) {
+  .panel-page .panel-footer, .panel-page .panel-notification-setting { flex-wrap: wrap; gap: var(--sp-1); }
+  .panel-page .panel-actions, .panel-page .panel-notification-controls { margin-left: auto; }
+  .panel-page .panel-tools { gap: var(--sp-1); }
+  .panel-page .capsule { max-width: 110px; }
+}
 
 .panel-card-head {
   display: flex;

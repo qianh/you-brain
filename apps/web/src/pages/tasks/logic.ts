@@ -26,12 +26,12 @@ function matchesProject(task: DevelopmentTask, project: string): boolean {
 }
 
 export function taskCounts(tasks: readonly DevelopmentTask[], project: string) {
-  const counts = { all: 0, queued: 0, active: 0, review: 0, done: 0 };
+  const counts = { all: 0, queued: 0, active: 0, review: 0, failed: 0, done: 0 };
   for (const task of tasks) {
     if (!matchesProject(task, project)) continue;
     counts.all += 1;
     if (isTaskActive(task.status)) counts.active += 1;
-    else if (task.status !== "failed") counts[task.status] += 1;
+    else counts[task.status] += 1;
   }
   return counts;
 }

@@ -23,18 +23,20 @@ export function CardHead({ title, hint }: { title: string; hint?: string }) {
 }
 
 export function Section({
+  id,
   title,
   hint,
   actions,
   children,
 }: {
+  id?: string;
   title: ReactNode;
   hint?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className="section">
+    <section className="section" id={id} tabIndex={id ? -1 : undefined}>
       <header className="section-head">
         <div className="section-title">
           <span>{title}</span>

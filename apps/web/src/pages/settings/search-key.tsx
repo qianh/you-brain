@@ -70,7 +70,7 @@ export function SearchKeySection() {
   const activeName = PROVIDERS.find((item) => item.id === settings?.active)?.name;
 
   return (
-    <Section title={t("searchTitle")}>
+    <Section id="integration-search" title={t("searchTitle")}>
       <Card>
         <div className="notion-form">
           <div className="notion-status">

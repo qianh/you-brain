@@ -2247,13 +2247,13 @@ export function DeckRemoteDesktopPane({
             <button
               type="button"
               className={["deck-rd-telemetry", "deck-rd-telemetry-btn", healthClass].filter(Boolean).join(" ")}
-              aria-live="polite"
+              aria-expanded={showStats}
               title={t("deckRdStats")}
               onClick={() => setShowStats((value) => !value)}
             >
               <span className="deck-rd-dot is-live" />
               {rttMs !== null ? <span>{rttMs} ms</span> : null}
-              <span>{stats?.fps ?? 60} fps</span>
+              {stats ? <span>{stats.fps} fps</span> : <span>{t("deckRdStats")}</span>}
               {stats?.bitrateBps ? <span>{formatBitrate(stats.bitrateBps)}</span> : null}
               {stats?.relay ? <span>{t("deckRdStatsPathRelay")}</span> : null}
             </button>
@@ -2278,10 +2278,11 @@ export function DeckRemoteDesktopPane({
             </Button>
           ) : null}
           {displays.length > 1 ? (
-            <div className="deck-rd-segmented" role="group" aria-label="Displays">
+            <div className="deck-rd-segmented" role="group" aria-label={t("deckRdDisplays")}>
               {displays.map((disp, idx) => (
                 <button
                   key={disp.id}
+                  aria-pressed={disp.id === activeDisplayId}
                   type="button"
                   className={["deck-rd-seg-btn", disp.id === activeDisplayId ? "is-active" : ""].filter(Boolean).join(" ")}
                   onClick={() => switchDisplay(disp.id)}
@@ -2293,10 +2294,11 @@ export function DeckRemoteDesktopPane({
             </div>
           ) : null}
 
-          <div className="deck-rd-segmented" role="group" aria-label="Quality">
+          <div className="deck-rd-segmented" role="group" aria-label={t("deckRdQuality")}>
             {(["smooth", "hd", "ultra"] as const).map((preset) => (
               <button
                 key={preset}
+                aria-pressed={quality === preset}
                 type="button"
                 className={["deck-rd-seg-btn", quality === preset ? "is-active" : ""].filter(Boolean).join(" ")}
                 onClick={() => switchQuality(preset)}

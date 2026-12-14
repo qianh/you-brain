@@ -112,7 +112,14 @@ export const PageTree = memo(function PageTree({
               type="button"
               className="knowledge-tree-item"
               aria-current={node.id === selectedId ? "page" : undefined}
+              aria-expanded={hasChildren ? open : undefined}
               title={node.title || untitled}
+              onKeyDown={(event) => {
+                if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMenu({ node, x: rect.left, y: rect.bottom + 4 });
+              }}
               onClick={() => actions.open(node.id)}
               onPointerDown={(event) => actions.dragStart(event, node)}
             >
@@ -123,6 +130,8 @@ export const PageTree = memo(function PageTree({
               <button
                 type="button"
                 aria-label={t("knowledgePageMenu")}
+                aria-haspopup="menu"
+                aria-expanded={menu?.node.id === node.id}
                 title={t("knowledgePageMenu")}
                 onClick={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();

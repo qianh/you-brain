@@ -19,7 +19,7 @@ import { Button, IconButton } from "../components/button.js";
 import { Dialog } from "../components/dialog.js";
 import { Icon } from "../components/icons.js";
 import { InlineRename, type InlineRenameHandle } from "../components/inline-rename.js";
-import { Input } from "../components/input.js";
+import { Input, SearchField } from "../components/input.js";
 import { Select } from "../components/select.js";
 import { Spinner } from "../components/spinner.js";
 import { useToast } from "../components/toast.js";
@@ -115,6 +115,7 @@ export function DeckMusePanel({
 
   const [session, setSession] = useState<DeckMuseSessionResponse | null>(null);
   const [filter, setFilter] = useState("");
+  const [showSessions, setShowSessions] = useState(false);
   const [draft, setDraft] = useState("");
   const [images, setImages] = useState<PendingImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -135,6 +136,7 @@ export function DeckMusePanel({
   const renameHandles = useRef(new Map<string, InlineRenameHandle | null>());
 
   const selectSession = useCallback((id: string) => {
+    setShowSessions(false);
     setSelectedId(id);
     try {
       prefs.setItem(MUSE_SESSION_PREF_KEY, id);
@@ -655,7 +657,12 @@ export function DeckMusePanel({
 
   return (
     <div
-      className="muse-deck"
+      className={showSessions ? "muse-deck is-browsing" : "muse-deck"}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !showSessions) return;
+        if (event.target instanceof HTMLInputElement && filter) setFilter("");
+        else setShowSessions(false);
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault();
       }}
@@ -663,6 +670,9 @@ export function DeckMusePanel({
     >
       <aside className="muse-sidebar" aria-label={t("deckMuseSidebarTitle")}>
         <div className="muse-sidebar-head">
+          <IconButton className="muse-switch" label={t("backToList")} onClick={() => setShowSessions(false)}>
+            <Icon name="chevron-left" />
+          </IconButton>
           <div className="muse-brand">
             <span className={`muse-conn-dot ${connectionTone}`} aria-hidden="true" />
             <span className="muse-brand-name">Muse</span>
@@ -673,13 +683,14 @@ export function DeckMusePanel({
           </IconButton>
         </div>
 
-        {(overview.sessions.length ?? 0) > 4 ? (
+        {overview.sessions.length > 4 || filter ? (
           <div className="muse-sidebar-filter">
-            <Input
+            <SearchField
               value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              onChange={setFilter}
+              onSubmit={() => { if (sideSessions[0]) selectSession(sideSessions[0].id); }}
               placeholder={t("deckMuseSearchPlaceholder")}
-              aria-label={t("deckMuseSearchPlaceholder")}
+              label={t("deckMuseSearchPlaceholder")}
             />
           </div>
         ) : null}
@@ -691,6 +702,7 @@ export function DeckMusePanel({
               <button
                 type="button"
                 className={selectedId === "main" ? "muse-session-item is-active" : "muse-session-item"}
+                aria-current={selectedId === "main" ? "page" : undefined}
                 onClick={() => selectSession("main")}
               >
                 <div className="muse-session-top">
@@ -708,7 +720,7 @@ export function DeckMusePanel({
           <div className="muse-nav-group">
             <div className="muse-nav-label">{t("deckMuseSectionSide")}</div>
             {sideSessions.length === 0 ? (
-              <p className="muse-sidebar-empty">{t("deckMuseNoSideSessions")}</p>
+              <p className="muse-sidebar-empty" role="status">{t(filter.trim() ? "emptySearch" : "deckMuseNoSideSessions")}</p>
             ) : (
               <ul className="muse-side-list">
                 {sideSessions.map((item) => {
@@ -718,6 +730,7 @@ export function DeckMusePanel({
                       <button
                         type="button"
                         className="muse-side-select"
+                        aria-current={selected ? "page" : undefined}
                         onClick={() => selectSession(item.id)}
                       >
                         <div className="muse-session-top">
@@ -791,6 +804,9 @@ export function DeckMusePanel({
 
       <section className="muse-stage" aria-label={activeSession.title}>
         <header className="muse-stage-head">
+          <IconButton className="muse-switch" label={t("deckMuseSidebarTitle")} onClick={() => setShowSessions(true)}>
+            <Icon name="panel-left" />
+          </IconButton>
           <div className="muse-stage-meta">
             <h2 className="muse-stage-title">{activeSession.title}</h2>
             <span className="muse-stage-sub">

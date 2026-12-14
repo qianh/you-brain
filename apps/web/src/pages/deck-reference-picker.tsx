@@ -56,6 +56,8 @@ export function DeckReferencePicker({
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<ReferenceCandidateView[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [preview, setPreview] = useState<PreviewState>(null);
@@ -72,6 +74,7 @@ export function DeckReferencePicker({
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setCandidates([]);
     setActiveIndex(0);
     setPreview(null);
     setSubmitting(false);
@@ -81,6 +84,7 @@ export function DeckReferencePicker({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
+    setFailed(false);
     const delay = query.trim() === "" ? 0 : 150;
     const timer = window.setTimeout(() => {
       void client
@@ -91,7 +95,10 @@ export function DeckReferencePicker({
           setActiveIndex(0);
         })
         .catch(() => {
-          if (!cancelled) setCandidates([]);
+          if (!cancelled) {
+            setCandidates([]);
+            setFailed(true);
+          }
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -101,7 +108,7 @@ export function DeckReferencePicker({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, client]);
+  }, [open, query, client, attempt]);
 
   const groups = useMemo(() => groupReferenceCandidates(candidates), [candidates]);
   const flat = useMemo(() => flattenReferenceGroups(groups), [groups]);
@@ -204,7 +211,12 @@ export function DeckReferencePicker({
   }, [open, selected?.uri]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if ((event.key === "Home" || event.key === "End") && flat.length && !(event.target instanceof HTMLInputElement)) {
+      event.preventDefault();
+      setActiveIndex(event.key === "Home" ? 0 : flat.length - 1);
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((current) => moveReferenceSelection(current, flat.length, 1));
@@ -261,18 +273,34 @@ export function DeckReferencePicker({
               onPassthrough();
               return;
             }
-            setQuery(value);
+            if (value !== query) {
+              setQuery(value);
+              setCandidates([]);
+              setPreview(null);
+              setLoading(true);
+            }
           }}
           placeholder={t("deckRefSearchPlaceholder")}
           label={t("deckRefSearchLabel")}
+          inputProps={{
+            role: "combobox",
+            "aria-controls": "deck-reference-options",
+            "aria-expanded": true,
+            "aria-activedescendant": selected ? `deck-reference-${activeIndex}` : undefined,
+          }}
           autoFocus
         />
         <div className="deck-ref-split">
-          <div className="deck-ref-list" role="listbox" aria-label={t("deckRefSearchLabel")}>
+          <div className="deck-ref-list" id="deck-reference-options" role="listbox" aria-busy={loading} aria-label={t("deckRefSearchLabel")}>
             {loading && flat.length === 0 ? (
               <div className="deck-ref-status" role="status">
                 <Spinner />
                 <span>{t("deckRefLoading")}</span>
+              </div>
+            ) : failed ? (
+              <div className="deck-ref-status" role="alert">
+                {t("loadFailed")}
+                <Button size="sm" onClick={() => setAttempt((value) => value + 1)}>{t("retry")}</Button>
               </div>
             ) : flat.length === 0 ? (
               <p className="deck-ref-empty">{t("deckRefEmpty")}</p>
@@ -290,6 +318,8 @@ export function DeckReferencePicker({
                       >
                         <button
                           ref={isSelected ? activeItemRef : undefined}
+                          id={`deck-reference-${index}`}
+                          tabIndex={isSelected ? 0 : -1}
                           type="button"
                           role="option"
                           aria-selected={isSelected}

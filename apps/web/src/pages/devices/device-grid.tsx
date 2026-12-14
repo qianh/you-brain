@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DispatchDeviceView } from "@you-brain/core/http/types.js";
 import type { DeviceRecord } from "@you-brain/protocol";
 
@@ -5,6 +6,7 @@ import { Button, IconButton } from "../../components/button.js";
 import { Card } from "../../components/card.js";
 import { Chip } from "../../components/chip.js";
 import { Icon } from "../../components/icons.js";
+import { SearchField } from "../../components/input.js";
 import { Skeleton } from "../../components/skeleton.js";
 import { DeviceTile } from "../../components/tile.js";
 import type { MessageKey } from "../../i18n/messages.js";
@@ -43,10 +45,20 @@ export function DeviceGrid({
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
 }) {
   const totalCount = devices.length + (relayTrust?.extraRelayPeers.length ?? 0);
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const visible = devices.filter((device) => (relayTrust?.relayById.get(device.deviceId)?.name || device.displayName).toLowerCase().includes(term));
+  const peers = relayTrust?.extraRelayPeers.filter((peer) => peer.name.toLowerCase().includes(term)) ?? [];
   return (
     <>
+      {totalCount > 3 || query ? (
+        <div className="devices-filter">
+          <SearchField label={t("settingsFindDevice")} placeholder={t("settingsFindDevice")} value={query} onChange={setQuery} />
+          <span role="status">{visible.length + peers.length} / {totalCount}</span>
+        </div>
+      ) : null}
       <div className="devices-grid">
-        {devices.map((device) => {
+        {visible.map((device) => {
           const relayPeer = relayTrust?.relayById.get(device.deviceId);
           const local = device.deviceId === localId;
           const trusted = !local && relayTrust?.trustedIds !== null && relayTrust?.trustedIds.has(device.deviceId) === true;
@@ -78,7 +90,7 @@ export function DeviceGrid({
             />
           );
         })}
-        {relayTrust?.extraRelayPeers.map((peer) => {
+        {relayTrust && peers.map((peer) => {
           const trusted = !peer.self && relayTrust.trustedIds !== null && relayTrust.trustedIds.has(peer.id);
           const showTrustBtn =
             !peer.self &&

@@ -1,4 +1,4 @@
-import { useId, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 
 import { useDaemon } from "../daemon-context.js";
 import { Chip } from "./chip.js";
@@ -102,6 +102,7 @@ export function SearchField({
   autoFocus = false,
   onSubmit,
   clearLabel,
+  inputProps,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -112,15 +113,19 @@ export function SearchField({
   autoFocus?: boolean;
   onSubmit?: () => void;
   clearLabel?: string;
+  inputProps?: Pick<InputHTMLAttributes<HTMLInputElement>, "role" | "aria-expanded" | "aria-controls" | "aria-activedescendant" | "aria-autocomplete" | "spellCheck">;
 }) {
   const { t } = useDaemon();
   const clear = clearLabel ?? t("clearInput");
+  const input = useRef<HTMLInputElement>(null);
   return (
     <label className={["search-field", size === "lg" ? "lg" : "", value ? "has-value" : ""].filter(Boolean).join(" ")}>
       <span className="search-icon">
         <Icon name="search" />
       </span>
       <input
+        {...inputProps}
+        ref={input}
         className="field-control"
         value={value}
         placeholder={placeholder}
@@ -129,12 +134,12 @@ export function SearchField({
         data-page-search=""
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") onSubmit?.();
+          if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) onSubmit?.();
         }}
       />
       <span className="input-affix">
         <span className="search-clear">
-          <IconButton label={clear} onClick={() => onChange("")} tabIndex={value ? 0 : -1}>
+          <IconButton label={clear} onClick={() => { onChange(""); input.current?.focus(); }} tabIndex={value ? 0 : -1}>
             <Icon name="x" />
           </IconButton>
         </span>

@@ -53,7 +53,16 @@ export const TopicList = forwardRef<HTMLDivElement, {
   }));
   return (
     <div className="topics-list">
-      <div className="topics-filters" role="toolbar" aria-label={t("filterAll")}>
+      <div className="topics-search">
+        <SearchField
+          label={t("searchTopicsLabel")}
+          placeholder={t("searchTopics")}
+          value={query}
+          onChange={onQuery}
+          onSubmit={() => { if (topics[0]) onOpen(topics[0].topicId); }}
+        />
+      </div>
+      <div className="topics-filters" role="group" aria-label={t("filterAll")}>
         {filters.map((item) => {
           const pressed = filter === item.id;
           return (
@@ -64,11 +73,6 @@ export const TopicList = forwardRef<HTMLDivElement, {
           );
         })}
       </div>
-      {zone === "history" ? (
-        <div className="topics-search">
-          <SearchField label={t("searchTopicsLabel")} placeholder={t("searchTopics")} value={query} onChange={onQuery} />
-        </div>
-      ) : null}
       <div className="topics-list-scroll" ref={ref} role="list" aria-label={t("listLabel")} aria-busy={loading} onScroll={onScroll}>
         {loading ? (
           <>

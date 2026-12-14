@@ -9,7 +9,7 @@ import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
 import { deckPaneHref, topicHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
-import { buildPopupQueue, type PopupItem } from "./popup-queue.js";
+import { buildPopupQueue, popupSelection, type PopupItem } from "./popup-queue.js";
 import { reminderToTaskInput } from "./reminders/model.js";
 
 const POLL_MS = 2_000;
@@ -37,7 +37,8 @@ export function ReminderPopupPage() {
   const [language, setLanguage] = useState<Language>("zh");
   const [queue, setQueue] = useState<PopupItem[] | null>(null);
   const [offline, setOffline] = useState(false);
-  const [reply, setReply] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<BusyAction>(null);
   const [settled, setSettled] = useState<SettledAction>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,15 +120,26 @@ export function ReminderPopupPage() {
     };
   }, [refresh]);
 
-  const current = queue?.[0] ?? null;
+  const { index, current } = popupSelection(queue, selectedKey);
   const activeKey = current?.key ?? null;
-  const lastKeyRef = useRef<string | null>(null);
+  const reply = activeKey ? drafts[activeKey] ?? "" : "";
+  function editReply(value: string): void {
+    if (!activeKey) return;
+    setSelectedKey(activeKey);
+    setDrafts((previous) => ({ ...previous, [activeKey]: value }));
+  }
+
   useEffect(() => {
-    if (lastKeyRef.current !== activeKey) {
-      lastKeyRef.current = activeKey;
-      setReply("");
-      setError(null);
-    }
+    if (!queue) return;
+    const keys = new Set(queue.map((item) => item.key));
+    if (selectedKey && !keys.has(selectedKey)) setSelectedKey(null);
+    setDrafts((previous) => Object.keys(previous).some((key) => !keys.has(key))
+      ? Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key)))
+      : previous);
+  }, [queue, selectedKey]);
+
+  useEffect(() => {
+    setError(null);
   }, [activeKey]);
 
   useEffect(() => {
@@ -137,7 +149,7 @@ export function ReminderPopupPage() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
       event.preventDefault();
       hideWindow();
     };
@@ -147,7 +159,7 @@ export function ReminderPopupPage() {
 
   const settle = useCallback(
     async (done: Exclude<SettledAction, null>): Promise<void> => {
-      setReply("");
+      if (activeKey) setDrafts((previous) => ({ ...previous, [activeKey]: "" }));
       setSettled(done);
       await new Promise<void>((resolve) => setTimeout(resolve, done === "todo" ? 1_350 : 850));
       setSettled(null);
@@ -156,7 +168,7 @@ export function ReminderPopupPage() {
         hideWindow();
       }
     },
-    [hideWindow, refresh],
+    [activeKey, hideWindow, refresh],
   );
 
   const sendReminderReply = useCallback(
@@ -316,7 +328,15 @@ export function ReminderPopupPage() {
             {current?.type === "terminal" ? t("popupTerminalTitle") : t("popupTitle")}
           </span>
           {queue !== null && queue.length > 1 ? (
-            <span className="popup-count">1 / {queue.length}</span>
+            <span className="popup-navigation">
+              <IconButton label={t("popupPrevious")} disabled={index === 0 || busy !== null} onClick={() => setSelectedKey(queue[index - 1]?.key ?? null)}>
+                <Icon name="chevron-left" size={14} />
+              </IconButton>
+              <span className="popup-count" aria-live="polite">{index + 1} / {queue.length}</span>
+              <IconButton label={t("popupNext")} disabled={index === queue.length - 1 || busy !== null} onClick={() => setSelectedKey(queue[index + 1]?.key ?? null)}>
+                <Icon name="chevron-right" size={14} />
+              </IconButton>
+            </span>
           ) : null}
         </span>
         <IconButton className="popup-close" label={t("popupHide")} shortcut="Esc" onClick={hideWindow}>
@@ -325,8 +345,9 @@ export function ReminderPopupPage() {
       </header>
 
       {offline && queue === null ? (
-        <p className="popup-state">
+        <p className="popup-state" role="status">
           <Spinner /> {t("popupOffline")}
+          <Button variant="ghost" size="sm" onClick={() => void refresh({ withConfig: true })}>{t("retry")}</Button>
         </p>
       ) : current === null && queue !== null && !offline ? (
         <p className="popup-state">{t("popupEmpty")}</p>
@@ -392,9 +413,10 @@ export function ReminderPopupPage() {
                 }
                 rows={1}
                 disabled={busy !== null}
-                onChange={(event) => setReply(event.target.value)}
+                aria-label={t("popupTerminalTitle")}
+                onChange={(event) => editReply(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                     event.preventDefault();
                     if (reply.trim() !== "") {
                       void sendTerminalReply(current.notice);
@@ -523,9 +545,10 @@ export function ReminderPopupPage() {
                 placeholder={t("popupReplyPlaceholder")}
                 rows={2}
                 disabled={busy !== null}
-                onChange={(event) => setReply(event.target.value)}
+                aria-label={t("popupReplyPlaceholder")}
+                onChange={(event) => editReply(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                     event.preventDefault();
                     if (reply.trim() !== "") {
                       void sendReminderReply(current.reminder);

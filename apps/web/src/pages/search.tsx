@@ -45,6 +45,7 @@ export function SearchPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cursor, setCursor] = useState(-1);
+  const [expanded, setExpanded] = useState<number | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
   const generation = useRef(0);
   const sourcesRef = useRef(sources);
@@ -54,6 +55,18 @@ export function SearchPage() {
   const showSkeleton = useDelayed(busy);
   const suggestions = suggestionNames(topics);
 
+  function editQuery(text: string): void {
+    setQuery(text);
+    if (text.trim()) return;
+    generation.current++;
+    setBusy(false);
+    setError(null);
+    setResult(null);
+    setCursor(-1);
+    setExpanded(null);
+    setNotesOpen(false);
+  }
+
   function run(text: string, sourceIds: readonly string[], nextRange: SearchRange): void {
     const trimmed = text.trim();
     if (trimmed === "") return;
@@ -61,6 +74,8 @@ export function SearchPage() {
     generation.current = id;
     setBusy(true);
     setError(null);
+    setExpanded(null);
+    setNotesOpen(false);
     const bounds = rangeBounds(nextRange, new Date(), timeZone);
     void client
       .search({
@@ -76,6 +91,8 @@ export function SearchPage() {
       })
       .catch((caught: unknown) => {
         if (generation.current !== id) return;
+        setResult(null);
+        setCursor(-1);
         setError(caught instanceof BrowserDaemonError ? caught.message : t("actionFailed"));
       })
       .finally(() => {
@@ -96,12 +113,12 @@ export function SearchPage() {
   }, [location.q]);
 
   useEffect(() => {
-    const hits = result?.results.length ?? 0;
+    const hits = busy ? 0 : result?.results.length ?? 0;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (!target) return;
-      if (target.closest("input, textarea, select, [role=dialog]")) {
+      if (!target || target.closest("[role=dialog]")) return;
+      if (target.closest("input, textarea, select")) {
         if (event.key === "ArrowDown" && target.matches("[data-page-search]") && hits > 0) {
           event.preventDefault();
           setCursor(0);
@@ -111,19 +128,23 @@ export function SearchPage() {
       }
       const inList = target === document.body || target === document.documentElement || target.closest(".search-stage") !== null;
       if (!inList || hits === 0) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (expanded !== null) setExpanded(null);
+        else document.querySelector<HTMLInputElement>(".search-bar input")?.focus();
+        return;
+      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End" || event.key === "j" || event.key === "k") {
         event.preventDefault();
         const key: ListKey = event.key === "j" ? "ArrowDown" : event.key === "k" ? "ArrowUp" : event.key;
-        setCursor((current) => {
-          const next = nextIndex(current, hits, key);
-          document.getElementById(`search-hit-${next}`)?.focus();
-          return next;
-        });
+        const next = nextIndex(cursor, hits, key);
+        setCursor(next);
+        document.getElementById(`search-hit-${next}`)?.focus();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [result]);
+  }, [result, busy, expanded, cursor]);
 
   const hits = result?.results ?? [];
   const notices = result
@@ -172,7 +193,7 @@ export function SearchPage() {
               size="lg"
               autoFocus
               value={query}
-              onChange={setQuery}
+              onChange={editQuery}
               label={t("searchQuery")}
               placeholder={t("searchPlaceholder")}
             />
@@ -201,6 +222,9 @@ export function SearchPage() {
               })}
             </div>
             <div className="search-range">
+              {filtered && !showNone ? (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>{t("searchClearFilters")}</Button>
+              ) : null}
               <span className="search-range-label" id="search-range-label">
                 {t("searchRangeShort")}
               </span>
@@ -228,7 +252,7 @@ export function SearchPage() {
               ) : (
                 <span />
               )}
-              <span className="search-count">{t("results", { count: hits.length })}</span>
+              <span className="search-count" role="status">{t("results", { count: hits.length })}</span>
             </div>
           ) : null}
           {notesOpen && notices.length > 0 ? (
@@ -262,8 +286,9 @@ export function SearchPage() {
           ) : null}
           {hits.length > 0 ? (
             <Card>
-              <SearchResults hits={hits} query={query} cursor={cursor} pending={busy} onSelect={(index) => {
+              <SearchResults hits={hits} query={result?.query ?? ""} cursor={cursor} expanded={expanded} pending={busy} onSelect={(index) => {
                 setCursor(index);
+                setExpanded((current) => current === index ? null : index);
                 document.getElementById(`search-hit-${index}`)?.focus();
               }} />
             </Card>
@@ -303,7 +328,7 @@ export function SearchPage() {
             <div className="search-empty">
               <EmptyState
                 icon="search-x"
-                title={t("searchNoneTitle", { query: query.trim() })}
+                title={t("searchNoneTitle", { query: result.query })}
                 description={t(filtered ? "searchNoneBody" : "searchNoneKeywordBody")}
                 action={
                   filtered ? (

@@ -32,7 +32,7 @@ export function TopicPageSection({ topicId, page }: { topicId: string; page: { m
           }
         : {})}
     >
-      <div className={`topics-page${folded ? " is-folded" : ""}`}>
+      <div className={`topics-article${folded ? " is-folded" : ""}`}>
         <MarkdownView source={folded ? lines.slice(0, FOLDED_LINES).join("\n") : body} />
       </div>
     </Section>

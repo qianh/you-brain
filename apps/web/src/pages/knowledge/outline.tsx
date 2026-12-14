@@ -3,7 +3,9 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type React
 import type { NotionBlockModel } from "@you-brain/core/http/types.js";
 
 import type { MessageKey } from "../../i18n/messages.js";
+import { Icon } from "../../components/icons.js";
 import { collectHeadings } from "./logic.js";
+import { MenuPanel } from "./menu-panel.js";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -26,6 +28,44 @@ export function jumpToBlock(id: string): void {
   void row.offsetWidth;
   row.classList.add("is-flash");
   setTimeout(() => row.classList.remove("is-flash"), 1600);
+}
+
+export function CompactOutline({ headings, t }: { headings: ReturnType<typeof collectHeadings>; t: Translate }): ReactNode {
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className="knowledge-bar-button"
+        title={t("knowledgeOutline")}
+        aria-label={t("knowledgeOutline")}
+        aria-expanded={anchor !== null}
+        aria-haspopup="menu"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          setAnchor({ x: rect.left, y: rect.bottom + 4 });
+        }}
+      >
+        <Icon name="outline" size={16} />
+      </button>
+      {anchor ? (
+        <MenuPanel at={anchor} className="knowledge-outline-menu" label={t("knowledgeOutline")} onClose={() => setAnchor(null)}>
+          {headings.map((heading) => (
+            <button
+              type="button"
+              key={heading.id}
+              role="menuitem"
+              title={heading.text}
+              style={{ paddingLeft: `${heading.level * 12}px` }}
+              onClick={() => { setAnchor(null); jumpToBlock(heading.id); }}
+            >
+              <span>{heading.text}</span>
+            </button>
+          ))}
+        </MenuPanel>
+      ) : null}
+    </>
+  );
 }
 
 /** 右侧悬浮大纲:跟着滚动高亮当前小节,点击跳转。 */
@@ -104,6 +144,8 @@ export const Outline = memo(function Outline({
             key={heading.id}
             type="button"
             className={heading.id === active ? "is-active" : ""}
+            aria-current={heading.id === active ? "location" : undefined}
+            aria-label={heading.text}
             data-level={heading.level - shallowest}
             title={heading.text}
             onClick={() => jumpToBlock(heading.id)}

@@ -72,10 +72,6 @@ impl Todos {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let entity = Self::entity(cx);
-        let title = match self.device_name() {
-            Some(name) => format!("{} · {name}", self.text("navTasks")),
-            None => self.text("navTasks"),
-        };
         let tabs = [(Tab::Tasks, self.text("tasksTabTasks")), (Tab::Projects, self.text("tasksTabProjects"))];
         let switch = segmented("todos-tab", &tabs, &self.tab, p, {
             let entity = entity.clone();
@@ -92,7 +88,10 @@ impl Todos {
             let views = [(TasksView::Board, self.text("tasksViewBoard")), (TasksView::List, self.text("tasksViewList"))];
             segmented("todos-view", &views, &self.view, p, move |view, _, cx| entity.update(cx, |this, cx| this.set_view(view, cx)))
         });
-        let refresh = button_with_icon("todos-refresh", "refresh", self.text("reload"), Variant::Ghost, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let reload = self.text("reload");
+        let refresh = ui::icon_button("todos-refresh", "refresh", p, true)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reload.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let create = button_with_icon("todos-new", "plus", self.text("tasksNew"), Variant::Primary, false, p);
         // 需求来源的角标：听记和聊天里待确认的事项合计。
         let pending = self.board().map_or(0, |board| board.inbox.as_ref().map_or(0, |inbox| inbox.pending()) + board.chat.as_ref().map_or(0, |chat| chat.pending()));
@@ -107,20 +106,15 @@ impl Todos {
         div()
             .flex()
             .flex_row()
-            .items_start()
+            .flex_wrap()
+            .items_center()
             .justify_between()
-            .gap(px(16.0))
+            .gap(px(8.0))
             .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .min_h(px(17.0 * 1.25 + 2.0 + 12.0 * 1.5))
-                    .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(title))
-                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("tasksLead"))),
+                div().flex().items_center().gap(px(8.0)).child(switch).children(views)
+                    .children(self.device_name().map(|name| div().max_w(px(160.0)).truncate().text_size(px(12.0)).text_color(color(p.text_2)).child(name.to_string()))),
             )
-            .child(div().flex_none().flex().flex_row().items_center().justify_end().gap(px(8.0)).h(px(21.25)).children(views).child(switch).child(refresh).children(import).child(create))
+            .child(div().flex().flex_wrap().items_center().justify_end().ml_auto().gap(px(8.0)).child(refresh).children(import).child(create))
     }
 
     fn device_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -212,48 +206,46 @@ impl Todos {
     }
 
     /// 按状态分的视图卡片，点一下筛选、再点回到全部。`failed` 是当前项目里失败的任务数。
-    fn metrics(&self, counts: Counts, failed: usize, cx: &mut Context<Self>) -> Div {
+    fn metrics(&self, counts: Counts, failed: usize, compact: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let pending = self.board().is_none();
         let cells = [
-            ("review", "tasksReview", counts.review, p.warn_text),
-            ("active", "tasksActive", counts.active, p.text),
-            ("queued", "tasksQueued", counts.queued, p.text),
-            ("failed", "tasksFailed", failed, p.danger_text),
-            ("done", "tasksDone", counts.done, p.success_text),
-            ("all", "tasksAll", counts.all, p.text),
+            ("all", "tasksAll", counts.all, p.text_2, p.surface_3),
+            ("queued", "tasksQueued", counts.queued, p.text_2, p.surface_3),
+            ("active", "tasksActive", counts.active, p.accent, p.accent_soft),
+            ("review", "tasksReview", counts.review, p.warn_text, p.warn_soft),
+            ("failed", "tasksFailed", failed, p.danger_text, p.danger_soft),
+            ("done", "tasksDone", counts.done, p.success_text, p.success_soft),
         ];
-        let mut row = div().flex().flex_row().gap(px(12.0));
-        for (key, label, value, tint) in cells {
+        let mut row = div().flex_none().flex().flex_row().flex_wrap().gap(px(4.0)).border_b_1().border_color(color(p.border));
+        for (key, label, value, tint, background) in cells {
             let selected = self.status == key;
+            let highlight = selected && matches!(key, "all" | "queued");
             row = row.child(
                 div()
                     .id(SharedString::from(format!("todos-metric-{key}")))
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(8.0))
-                    .p(px(16.0))
-                    .rounded(px(14.0))
-                    .border_1()
-                    .border_color(color(if selected { p.accent } else { p.border }))
-                    .bg(color(if selected { p.accent_soft } else { p.surface }))
+                    .items_center()
+                    .gap(px(if compact { 4.0 } else { 8.0 }))
+                    .h(px(if compact { 34.0 } else { 40.0 }))
+                    .px(px(if compact { 5.0 } else { 12.0 }))
+                    .border_b_2()
+                    .border_color(color(if selected { p.accent } else { 0x00000000 }))
                     .cursor_pointer()
-                    .hover(move |cell| cell.border_color(color(p.accent)).bg(color(p.accent_soft)))
+                    .hover(move |cell| cell.bg(color(p.hover)))
+                    .active(move |cell| cell.bg(color(p.pressed)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.status = if this.status == key { "all".to_string() } else { key.to_string() };
                         cx.notify();
                     }))
-                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text(label)))
+                    .child(div().text_size(px(if compact { 12.0 } else { 13.0 })).font_weight(FontWeight::MEDIUM).text_color(color(if selected { p.accent } else { p.text_2 })).child(self.text(label)))
                     .child(
                         div()
-                            .font_family(MONO)
-                            .text_size(px(24.0))
-                            .line_height(px(26.4))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color(if pending { p.text_3 } else { tint }))
+                            .min_w(px(22.0)).px(px(5.0)).rounded(px(5.0)).text_center()
+                            .bg(color(if highlight { p.accent_soft } else { background }))
+                            .text_size(px(12.0)).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(if pending { p.text_3 } else if highlight { p.accent } else { tint }))
                             .child(if pending { "—".to_string() } else { value.to_string() }),
                     ),
             );
@@ -350,7 +342,17 @@ impl Todos {
             .border_color(color(p.border))
             .text_size(px(12.0))
             .text_color(color(p.text_2))
-            .child(self.text_with("tasksCount", &[("count", &shown)]))
+            .child(div().flex().items_center().gap(px(8.0)).min_h(px(24.0))
+                .child(self.text_with("tasksCount", &[("count", &shown)]))
+                .when(self.project != "all" || self.status != "all", |group| group.child(
+                    button_with_icon("tasks-reset", "x", crate::settings::t(self.language, "searchClearFilters", &[]), Variant::Ghost, true, p)
+                        .text_color(color(p.accent))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.project = "all".into();
+                            this.status = "all".into();
+                            cx.notify();
+                        })),
+                )))
             .when(!wide, |toolbar| toolbar.child(
                 div()
                     .flex()
@@ -399,32 +401,13 @@ impl Todos {
 
         // 只有任务行滚动：卡片随剩余高度收缩，筛选栏和底部说明固定。
         let rows = div().id("todos-list").min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(body);
-        let queue = div().min_w_0().min_h_0().flex().flex_col().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(rows).child(note);
-        let flow = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.0))
-            .text_size(px(11.0))
-            .text_color(color(p.text_2))
-            .child(
-                div()
-                    .font_family(MONO)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(p.accent))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
-                    .bg(color(p.accent_soft))
-                    .child("T3 → develop"),
-            )
-            .child(self.text("tasksWorkflow"));
+        let queue = div().min_w_0().min_h_0().flex().flex_col().flex_1().border_t_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(rows).child(note);
+        let compact = f32::from(window.viewport_size().width) < 920.0;
+        let main = div().min_w_0().min_h_0().flex_1().flex().flex_col().child(self.metrics(counts, failed, compact, cx)).child(queue);
         if wide {
-            let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().gap(px(16.0)).child(self.metrics(counts, failed, cx)).child(queue);
-            return div().flex_1().min_h_0().flex().flex_row().gap(px(16.0)).child(self.sidebar(tasks, projects, cx)).child(main);
+            return div().flex_1().min_h_0().flex().flex_row().gap(px(16.0)).child(self.sidebar(tasks, projects, cx)).child(main.flex_1());
         }
-        div().min_h_0().flex().flex_col().gap(px(16.0)).child(flow).child(self.metrics(counts, failed, cx)).child(queue)
+        main
     }
 
     /// 宽窗口的左栏：按项目筛选。
@@ -440,11 +423,11 @@ impl Todos {
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .h(px(32.0))
+                .h(px(38.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(px(14.0))
                 .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .text_color(color(if selected { p.accent } else { p.text }))
                 .when(selected, |entry| entry.bg(color(p.accent_soft)))
@@ -470,6 +453,7 @@ impl Todos {
             .id("todos-sidebar")
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
+            .pr(px(12.0)).border_r_1().border_color(color(p.border))
             .min_h_0()
             .overflow_y_scroll()
             .child(column)
@@ -500,7 +484,7 @@ impl Todos {
                 }
                 cx.notify();
             }))
-            .child(crate::deck::ui::mono_icon("chevron-right", 14.0, p.text_3).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
+            .child(crate::deck::ui::mono_icon("chevron-right", 14.0, if expanded { p.accent } else { p.text_3 }).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
             .child(priority_badge(task.priority, p))
             .child(
                 div()
@@ -515,6 +499,8 @@ impl Todos {
             .child(
                 div()
                     .flex_none()
+                    .ml_auto()
+                    .px(px(8.0))
                     .whitespace_nowrap()
                     .text_size(px(11.0))
                     .text_color(color(status_tint(task.status, worktree_block.is_some(), p)))
@@ -718,7 +704,7 @@ impl Todos {
         let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
         let connection_error = self.board().is_some_and(|board| board.connection_error.is_some());
         let can_write = self.can_write();
-        let available = f32::from(window.viewport_size().width) - PAGE_PAD * 2.0;
+        let available = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - PAGE_PAD * 2.0;
         let columns = (((available + 16.0) / (280.0 + 16.0)).floor() as usize).max(1);
         let width = (available - 16.0 * (columns as f32 - 1.0)) / columns as f32;
         let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));

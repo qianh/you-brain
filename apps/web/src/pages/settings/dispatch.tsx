@@ -153,7 +153,7 @@ export function DispatchSection(props: DispatchSectionProps = {}) {
   const policy = policyData?.policy ?? null;
 
   return (
-    <Section title={t("dispatchTitle")}>
+    <Section id="integration-dispatch" title={t("dispatchTitle")}>
       <Card>
         <CardHead title={t("dispatchPolicyTitle")} />
         {devicesState !== null && !devicesState.enrolled ? (

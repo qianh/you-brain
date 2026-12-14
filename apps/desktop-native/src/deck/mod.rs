@@ -230,6 +230,7 @@ pub struct Deck {
     error: Option<String>,
     order: Order,
     filter: Entity<InputState>,
+    filter_language: Language,
     filter_text: String,
     active_only: bool,
     /// 展开的组（白名单），默认全部收起。
@@ -341,6 +342,7 @@ impl Deck {
             error: None,
             order: Order::default(),
             filter,
+            filter_language: language,
             filter_text: String::new(),
             active_only: true,
             expanded: Vec::new(),
@@ -970,51 +972,49 @@ impl Deck {
     }
 
     /// 标题栏左边（页面名之后）：T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
-    pub fn title_left(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn title_left(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
+        let compact = f32::from(window.viewport_size().width) < 1160.0;
         let pages = self.enabled_pages();
         let mut row = div().flex().flex_row().items_center().gap(px(8.0));
         if pages.len() > 1 {
-            let mut tabs = div().flex().flex_row().items_center().gap(px(2.0)).p(px(2.0)).rounded(px(9.0)).bg(color(palette.surface_3));
+            let mut tabs = div().flex().flex_row().items_center().gap(px(2.0));
             for page in pages {
                 let selected = page == self.page;
-                let mut item = div()
+                let glyph = match page { Page::T3 => "code", Page::Dsh => "terminal", Page::Muse => "sparkles" };
+                let tint = if selected { palette.accent } else { palette.text_2 };
+                let item = div()
                     .id(("deck-page", page as usize))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(26.0))
-                    .px(px(12.0))
-                    .rounded(px(7.0))
-                    .text_size(px(12.0))
+                    .h(px(crate::topbar::HEIGHT))
+                    .px(px(if compact { 7.0 } else { 12.0 }))
+                    .gap(px(6.0))
+                    .relative()
+                    .text_size(px(13.0))
                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .cursor_pointer()
-                    .text_color(color(if selected { palette.text } else { palette.text_2 }))
-                    .hover(|item| item.text_color(color(palette.text)))
+                    .text_color(color(tint))
+                    .when(selected, |item| item.child(div().absolute().bottom_0().left(px(5.0)).right(px(5.0)).h(px(3.0)).bg(color(palette.accent))))
+                    .when(!selected, |item| item.hover(|item| item.text_color(color(palette.text)).bg(color(palette.hover))))
+                    .when(!compact, |item| item.child(ui::icon(glyph, 16.0, tint)))
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
-                if selected {
-                    item = item.bg(color(if palette.raised { palette.surface } else { palette.surface_2 })).shadow(vec![BoxShadow {
-                        color: hsla(0.0, 0.0, 0.0, 0.08),
-                        offset: point(px(0.0), px(1.0)),
-                        blur_radius: px(2.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }]);
-                }
                 tabs = tabs.child(item);
             }
             row = row.child(tabs);
         }
         if self.page == Page::T3 {
-            row = row.child(self.device_picker(cx));
+            row = row.child(div().w(px(1.0)).h(px(20.0)).bg(color(palette.border))).child(self.device_picker(compact, cx));
         }
         row.into_any_element()
     }
 
     /// 标题栏右边（搜索框之前）：当前页面的操作，最后是终端会话面板开关（带等你回复的角标）。
-    pub fn title_right(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn title_right(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
+        let compact = f32::from(window.viewport_size().width) < 1160.0;
         let texts = self.texts();
         let mut actions = div().flex().flex_row().items_center().gap(px(4.0));
         let reload_tip = if self.page == Page::Muse { self.t3_texts().muse_reconnect } else { if self.language == Language::Zh { "刷新当前页面" } else { "Reload this page" } };
@@ -1038,7 +1038,7 @@ impl Deck {
                         .cursor_pointer()
                         .hover(|button| button.bg(color(palette.hover)).text_color(color(palette.text)))
                         .child(texts.reference)
-                        .child(crate::topbar::kbd("⌘⇧2", palette))
+                        .when(!compact, |button| button.child(crate::topbar::kbd("⌘⇧2", palette)))
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcut).build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| this.open_reference_here(window, cx))),
                 )
@@ -1069,20 +1069,21 @@ impl Deck {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .h(px(30.0))
+            .h(px(34.0))
             .px(px(10.0))
             .ml(px(4.0))
             .rounded(px(8.0))
             .border_1()
             .border_color(color(if open { ui::alpha(palette.accent, 0x52) } else { palette.border }))
-            .bg(color(if open { palette.accent_soft } else { palette.surface }))
+            .bg(color(if open { palette.accent_solid } else { palette.surface }))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(color(if open { palette.accent } else { palette.text_2 }))
+            .text_color(color(if open { 0xffffffff } else { palette.text_2 }))
             .cursor_pointer()
             .hover(|button| button.border_color(color(palette.border_strong)))
-            .child(ui::icon("terminal", 15.0, if open { palette.accent } else { palette.text_2 }))
-            .child(texts.terminal)
+            .child(ui::icon("terminal", 16.0, if open { 0xffffffff } else { palette.text_2 }))
+            .when(!compact, |button| button.child(texts.terminal))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(texts.terminal).build(window, cx))
             .when(waiting > 0, |button| {
                 button.child(
                     div()
@@ -1090,8 +1091,8 @@ impl Deck {
                         .h(px(18.0))
                         .px(px(5.0))
                         .rounded(px(9.0))
-                        .bg(color(palette.warn))
-                        .text_color(color(0xffffffff))
+                        .bg(color(palette.warn_text))
+                        .text_color(color(if palette.theme.is_dark() { palette.chrome } else { palette.surface }))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(px(18.0))
@@ -1107,7 +1108,7 @@ impl Deck {
     /// 内容区没有页面时的提示（`.dsh-deck-state`）。
     fn state(&self, lines: Vec<(String, u32, f32)>, _cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let mut column = div().flex_1().flex().flex_col().items_center().justify_center().gap(px(12.0)).text_color(color(palette.text_2));
+        let mut column = div().flex_1().flex().flex_col().items_center().justify_center().px(px(16.0)).gap(px(12.0)).text_center().text_color(color(palette.text_2));
         for (text, tint, size) in lines {
             column = column.child(div().max_w(px(640.0)).text_size(px(size)).text_color(color(tint)).child(text));
         }
@@ -1164,6 +1165,11 @@ impl EventEmitter<DeckEvent> for Deck {}
 
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.filter_language != self.language {
+            self.filter_language = self.language;
+            let placeholder = self.texts().filter;
+            self.filter.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         let overlays: Vec<AnyElement> = [
             self.delete_dialog(window, cx).map(IntoElement::into_any_element),
             self.settings_dialog(window, cx).map(IntoElement::into_any_element),
@@ -1189,9 +1195,8 @@ impl Render for Deck {
             .size_full()
             .flex()
             .flex_row()
-            .gap(px(8.0))
-            .p(px(8.0))
-            .child(main)
+            .bg(color(self.palette.bg))
+            .child(main.p(px(6.0)))
             .when(self.panel_open, |row| row.child(self.panel(window, cx)))
             .children(overlays)
             .into_any_element()

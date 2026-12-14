@@ -5,16 +5,7 @@ html, body, #root {
   max-width: 100%;
 }
 
-html {
-  background-color: var(--bg);
-  background-image:
-    radial-gradient(60vw 50vh at 0% 0%, var(--bg-glow-1), transparent 70%),
-    radial-gradient(50vw 45vh at 100% 10%, var(--bg-glow-2), transparent 70%),
-    radial-gradient(60vw 50vh at 60% 100%, var(--bg-glow-3), transparent 70%);
-  background-attachment: fixed;
-  transition: background-color 220ms ease;
-}
-/* body 默认透明以透出 html 上的氛围光晕。 */
+html { background-color: var(--bg); }
 html[data-theme] body { background: transparent; }
 
 /* The menu-bar panel is a transparent window; its frame draws the rounded corners. */
@@ -77,7 +68,7 @@ h3 {
   outline-offset: 2px;
 }
 
-::selection { background: var(--accent-soft); }
+::selection { background: color-mix(in srgb, var(--accent) 23%, transparent); }
 
 * {
   scrollbar-width: thin;
@@ -123,7 +114,6 @@ h3 {
   padding: var(--sp-3) var(--page-pad) var(--sp-3);
 }
 
-/* 左右也退掉，否则页面两侧会露出背景光晕，像两条色带。 */
 .main-bleed { padding: 0; }
 .main-bleed > .banner { margin: var(--sp-3) var(--page-pad); }
 
@@ -359,6 +349,7 @@ h3 {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root { --ease-color: 0s; --ease-pop: 0s; --ease-spring: 0s; --ease-exit: 0s; }
   .route-fade, .route-fade.is-entering, .popover, .menu, .dialog, .toast, .tooltip {
     animation: none;
     opacity: 1;

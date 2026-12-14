@@ -169,7 +169,7 @@ pub fn field(focused: bool, error: bool, palette: Palette) -> Div {
         } else if focused {
             color(palette.accent)
         } else {
-            rgba(0x00000000)
+            color(palette.border)
         })
         .bg(color(if focused { palette.surface } else { palette.surface_2 }))
         .text_size(px(12.0))
@@ -191,10 +191,16 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, variant:
 }
 
 fn button_base(id: impl Into<ElementId>, variant: Variant, small: bool, palette: Palette) -> Stateful<Div> {
-    let (bg, fg, hover) = match variant {
-        Variant::Secondary => (palette.surface_2, palette.text, palette.surface_3),
-        Variant::Ghost => (0x00000000, palette.text, palette.hover),
-        Variant::Primary => (palette.accent_solid, 0xffffffff, palette.accent_solid),
+    let (bg, fg, hover, pressed) = match variant {
+        Variant::Secondary => (palette.surface_2, palette.text, palette.surface_3, palette.pressed),
+        Variant::Ghost => (0x00000000, palette.text, palette.hover, palette.pressed),
+        Variant::Primary => {
+            let shade = |percent: u32| {
+                let channel = |shift: u32| (((palette.accent_solid >> shift) & 0xff) * percent / 100) << shift;
+                channel(24) | channel(16) | channel(8) | 0xff
+            };
+            (palette.accent_solid, 0xffffffff, shade(92), shade(84))
+        }
     };
     div()
         .id(id)
@@ -208,13 +214,14 @@ fn button_base(id: impl Into<ElementId>, variant: Variant, small: bool, palette:
         .px(px(if small { 10.0 } else { 12.0 }))
         .rounded(px(8.0))
         .bg(color(bg))
+        .when(variant == Variant::Secondary, |button| button.border_1().border_color(color(palette.border)))
         .text_color(color(fg))
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |button| button.bg(color(hover)))
-        .active(|button| button.bg(color(palette.pressed)))
+        .active(move |button| button.bg(color(pressed)))
 }
 
 /// 带图标的按钮（图标在文字左边，网页 `<Button icon=…>`）。
@@ -240,7 +247,7 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, palette: Palette) -> Stateful<
         .left(px(if on { 18.0 } else { 2.0 } * scale))
         .size(px(16.0 * scale))
         .rounded_full()
-        .bg(color(palette.surface))
+        .bg(color(0xffffffff))
         .shadow(vec![BoxShadow {
             color: hsla(0.0, 0.0, 0.0, 0.06),
             offset: point(px(0.0), px(1.0)),

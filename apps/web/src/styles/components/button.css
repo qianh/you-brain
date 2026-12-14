@@ -25,12 +25,12 @@
     opacity var(--ease-color);
 }
 
-.btn:hover, .button:hover, .btn.is-hover, .button.is-hover {
+.btn:enabled:hover, .button:enabled:hover, .btn.is-hover, .button.is-hover {
   background: var(--surface-3);
   border-color: var(--border-strong);
 }
 
-.btn:active, .button:active, .btn.is-active, .button.is-active {
+.btn:enabled:active, .button:enabled:active, .btn.is-active, .button.is-active {
   transform: scale(0.975);
   background: var(--pressed);
 }
@@ -50,10 +50,14 @@
     var(--shadow-btn-primary);
 }
 
-.btn.primary:hover, .button.primary:hover, .button.primary.is-hover {
-  filter: brightness(1.07);
-  background: var(--accent-solid);
+.btn.primary:enabled:hover, .button.primary:enabled:hover, .button.primary.is-hover {
+  background: color-mix(in srgb, var(--accent-solid) 92%, black);
   border-color: color-mix(in srgb, var(--on-accent) 24%, transparent);
+}
+
+.btn.primary:enabled:active, .button.primary:enabled:active, .button.primary.is-active {
+  background: color-mix(in srgb, var(--accent-solid) 84%, black);
+  box-shadow: none;
 }
 
 .btn.quiet, .btn.text, .button.ghost, .button[data-variant="ghost"] {
@@ -63,7 +67,7 @@
   box-shadow: none;
 }
 
-.btn.quiet:hover, .btn.text:hover, .button.ghost:hover, .button.ghost.is-hover {
+.btn.quiet:enabled:hover, .btn.text:enabled:hover, .button.ghost:enabled:hover, .button.ghost.is-hover {
   background: var(--hover);
   border-color: transparent;
 }
@@ -75,7 +79,7 @@
   box-shadow: none;
 }
 
-.button.danger:hover, .button.danger.is-hover {
+.button.danger:enabled:hover, .button.danger.is-hover {
   background: var(--danger-soft);
   border-color: color-mix(in srgb, var(--danger) 24%, transparent);
 }
@@ -105,8 +109,8 @@
   transition: background var(--ease-color), color var(--ease-color), transform var(--ease-color);
 }
 
-.icon-btn:hover, .icon-btn.is-hover { background: var(--hover); color: var(--text); }
-.icon-btn:active, .icon-btn.is-active { background: var(--pressed); transform: scale(0.98); }
+.icon-btn:not(:disabled):hover, .icon-btn.is-hover { background: var(--hover); color: var(--text); }
+.icon-btn:not(:disabled):active, .icon-btn.is-active { background: var(--pressed); transform: scale(0.98); }
 .icon-btn:disabled, .icon-btn.is-disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .icon-btn[aria-current="page"], .icon-btn.is-active-pop { background: var(--accent-soft); color: var(--accent); }
 .icon-btn.sm { width: 24px; height: 24px; border-radius: var(--r-chip); }

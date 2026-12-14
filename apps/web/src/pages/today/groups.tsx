@@ -4,6 +4,9 @@ import type { TopicListItem } from "@you-brain/core/http/types.js";
 
 import { useDaemon } from "../../daemon-context.js";
 import { Card, Section } from "../../components/card.js";
+import { Button } from "../../components/button.js";
+import { SearchField } from "../../components/input.js";
+import { usePageActive } from "../../page-active.js";
 import { Chip } from "../../components/chip.js";
 import { Icon } from "../../components/icons.js";
 import { SessionRow, toSessionCard } from "../../components/session-row.js";
@@ -58,10 +61,10 @@ export function TodayGroups({
   useSessionArrows();
   const { t } = useDaemon();
   const hasFilters = sourceFilter !== "all" || query.trim() !== "";
-  const toolbar =
-    mode === "topic" ? (
+  const toolbar = (
+    <>
       <div className="today-toolbar">
-        <div className="today-source-tabs" role="tablist" aria-label={t("todaySourceFilter")}>
+        <div className="today-source-tabs" role="group" aria-label={t("todaySourceFilter")}>
           <SourceTab
             active={sourceFilter === "all"}
             count={sourceCounts.reduce((sum, entry) => sum + entry.count, 0)}
@@ -79,15 +82,18 @@ export function TodayGroups({
             />
           ))}
         </div>
-        <input
-          className="today-session-search"
-          type="search"
-          placeholder={t("searchPlaceholder")}
-          value={query}
-          onChange={(event) => onQuery(event.target.value)}
-        />
+        <SearchField label={t("todayStatSessions")} placeholder={t("searchPlaceholder")} value={query} onChange={onQuery} />
       </div>
-    ) : null;
+      {hasFilters ? (
+        <div className="today-quiet">
+          <span role="status">{sessions.length ? t("results", { count: sessions.length }) : t("todayNoMatch")}</span>
+          <Button variant="ghost" size="sm" onClick={() => { onSourceFilter("all"); onQuery(""); }}>
+            {t("searchClearFilters")}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
   if (mode === "time") {
     const groups = groupSessionsByHour(sessions, timeZone, t("todayUnknownHour"));
     return (
@@ -120,9 +126,6 @@ export function TodayGroups({
   return (
     <div className="today-groups">
       {toolbar}
-      {groups.length === 0 && hasFilters ? (
-        <p className="today-quiet">{t("todayNoMatch")}</p>
-      ) : null}
       {groups.map((group) => (
         <TopicGroup
           key={group.topicId ?? "none"}
@@ -156,8 +159,7 @@ function SourceTab({
   return (
     <button
       type="button"
-      role="tab"
-      aria-selected={active}
+      aria-pressed={active}
       className={active ? "today-source-tab is-active" : "today-source-tab"}
       onClick={onClick}
     >
@@ -215,7 +217,7 @@ function TopicGroup({
         aria-expanded={!collapsed}
         onClick={() => setCollapsed((value) => !value)}
       >
-        ▾
+        <Icon name="chevron-down" size={14} />
       </button>
       {title}
     </>
@@ -260,8 +262,11 @@ function listKey(key: string): ListKey | null {
 }
 
 function useSessionArrows(): void {
+  const pageActive = usePageActive();
   useEffect(() => {
+    if (!pageActive) return;
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const key = listKey(event.key);
       if (!key) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -286,5 +291,5 @@ function useSessionArrows(): void {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [pageActive]);
 }

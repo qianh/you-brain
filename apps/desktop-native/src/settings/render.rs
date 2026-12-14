@@ -23,9 +23,8 @@ pub(super) const SEARCH_RENDERER_PREF: &str = "you-brain.native.search";
 pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
-/// `.card`：面板底、描边、14 圆角。
 pub(super) fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(8.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
 /// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
@@ -38,15 +37,17 @@ fn mini(p: Palette) -> Div {
         .bg(color(p.chrome))
         .child(
             div()
-                .w(px(16.0))
+                .w(px(22.0))
                 .h_full()
+                .bg(color(p.rail))
                 .flex()
                 .flex_col()
                 .items_center()
                 .pt(px(6.0))
                 .gap(px(4.0))
-                .child(div().size(px(7.0)).rounded(px(2.5)).bg(color(p.accent_soft)))
-                .child(div().size(px(7.0)).rounded(px(2.5)).bg(color(p.surface_3))),
+                .child(div().w(px(14.0)).h(px(6.0)).rounded(px(2.0)).bg(color(p.highlight)))
+                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color(0xffffff66)))
+                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color(0xffffff66))),
         )
         .child(
             div()
@@ -76,7 +77,7 @@ fn mini(p: Palette) -> Div {
                         .bg(color(p.surface))
                         .border_b_1()
                         .border_color(color(p.border))
-                        .child(div().h(px(4.0)).w(px(20.0)).rounded(px(2.0)).bg(color(p.surface_3)))
+                        .child(div().h(px(4.0)).w(relative(0.32)).rounded(px(2.0)).bg(color(p.text_2)))
                         .child(div().flex().flex_row().gap(px(3.0)).child(dot(p.accent)).child(dot(p.success))),
                 )
                 .child(
@@ -92,14 +93,34 @@ fn mini(p: Palette) -> Div {
         )
 }
 
-fn preview(choice: ThemeChoice, p: Palette) -> Div {
-    let frame = div().h(px(76.0)).w_full().flex().flex_row().overflow_hidden().rounded(px(9.0)).border_1().border_color(color(p.border));
-    match choice {
+pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, language: Language, palette: Palette) -> Stateful<Div> {
+    let frame = div().h(px(if compact { 52.0 } else { 76.0 })).w_full().flex_none().flex().flex_row().overflow_hidden().rounded(px(5.0)).border_1().border_color(color(palette.border));
+    let preview = match choice {
         ThemeChoice::System => frame
             .child(div().flex_1().h_full().child(mini(theme::palette(Resolved::Light))))
-            .child(div().flex_1().h_full().border_l_1().border_color(color(p.border)).child(mini(theme::palette(Resolved::Dark)))),
+            .child(div().flex_1().h_full().child(mini(theme::palette(Resolved::Dark)))),
         other => frame.child(mini(theme::palette(theme::resolve(other, false)))),
-    }
+    };
+    let label = div()
+        .flex().items_center().justify_between().gap(px(4.0)).mt(px(4.0))
+        .text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(if selected { palette.accent } else { palette.text }))
+        .child(super::t(language, choice.label_key(), &[]))
+        .children(selected.then(|| icon("check", 14.0, palette.accent)));
+    let scope = if compact { "rail-theme" } else { "settings-theme" };
+    div()
+        .id(SharedString::from(format!("{scope}-{}", choice.as_str())))
+        .flex_1().min_w_0().flex().flex_col().gap(px(2.0))
+        .p(px(if compact { 6.0 } else { 8.0 })).rounded(px(8.0))
+        .cursor_pointer().border_1()
+        .border_color(color(if selected { palette.accent } else { palette.border }))
+        .bg(color(if selected { palette.accent_soft } else { palette.surface }))
+        .when(!selected, |card| card.hover(move |card| card.border_color(color(palette.border_strong)).bg(color(palette.hover))))
+        .child(preview)
+        .child(label)
+        .when(!compact, |card| card.child(
+            div().text_size(px(11.0)).text_color(color(palette.text_2)).child(super::t(language, choice.sub_key(), &[])),
+        ))
 }
 
 impl Settings {
@@ -111,6 +132,7 @@ impl Settings {
             .flex_col()
             .gap(px(2.0))
             .w(px(NAV_WIDTH))
+            .pr(px(16.0)).border_r_1().border_color(color(p.border))
             .flex_none()
             .track_focus(&self.nav_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -137,13 +159,13 @@ impl Settings {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(28.0))
+                    .h(px(42.0))
                     .px(px(12.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(color(if selected { p.text } else { p.text_2 }))
+                    .text_size(px(13.0))
+                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(color(if selected { p.accent } else { p.text_2 }))
                     .when(selected, |item| item.bg(color(p.accent_soft)))
                     .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
                     .child(icon(section.icon(), 16.0, if selected { p.accent } else { p.text_3 }))
@@ -164,8 +186,8 @@ impl Settings {
             .flex_col()
             .gap(px(2.0))
             .min_w_0()
-            .child(div().text_size(px(14.0)).line_height(px(18.9)).font_weight(FontWeight::SEMIBOLD).child(self.text(section.label_key())))
-            .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(self.text(section.hint_key())))
+            .child(div().text_size(px(20.0)).line_height(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(self.text(section.label_key())))
+            .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text(section.hint_key())))
     }
 
     /// `SettingRow`：左边标题加说明，右边控件；第二行起上面一条分隔线。
@@ -205,66 +227,24 @@ impl Settings {
         self.prefs.get(key).map(String::as_str) == Some(value)
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> Div {
+    fn appearance(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let entity = cx.entity();
 
-        let mut grid = div().flex().flex_col().gap(px(12.0)).px(px(16.0)).pt(px(12.0)).pb(px(8.0));
-        for row_choices in ThemeChoice::ALL.chunks(4) {
+        let available = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - NAV_WIDTH - 2.0 * PAGE_PAD - 34.0;
+        let columns = if available >= 600.0 { 4 } else if available >= 260.0 { 2 } else { 1 };
+        let mut grid = div().flex().flex_col().gap(px(12.0))
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("themeLabel")));
+        for row_choices in ThemeChoice::ALL.chunks(columns) {
             let mut themes_row = div().flex().flex_row().gap(px(12.0));
             for &choice in row_choices {
-                let selected = self.theme_choice == choice;
-                let label = choice.label_key();
-                let sub = choice.sub_key();
-                let head = div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(4.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(if selected { p.accent } else { p.text }))
-                    .child(self.text(label))
-                    .children(selected.then(|| icon("check", 15.0, p.accent)));
-                let subtitle = div()
-                    .w_full()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(10.5))
-                    .text_color(color(p.text_3))
-                    .child(self.text(sub));
                 themes_row = themes_row.child(
-                    div()
-                        .id(SharedString::from(format!("settings-theme-{}", choice.as_str())))
-                        .flex_1()
-                        .flex_basis(px(0.0))
-                        .min_w(px(116.0))
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(6.0))
-                        .p(px(10.0))
-                        .rounded(px(14.0))
-                        .cursor_pointer()
-                        .bg(color(if selected { p.accent_soft } else { p.surface }))
-                        .border_1()
-                        .border_color(color(if selected { p.accent } else { p.border }))
-                        .when(!selected, |card| {
-                            card.hover(move |card| card.border_color(color(p.border_strong)).bg(color(p.hover)))
-                        })
-                        .child(preview(choice, p))
-                        .child(div().w_full().flex().flex_col().gap(px(1.0)).child(head).child(subtitle))
+                    theme_option(choice, self.theme_choice == choice, false, self.language, p)
                         .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(choice, cx))),
                 );
             }
             grid = grid.child(themes_row);
         }
-        let theme_card = card(p).child(self.block_label("themeLabel")).child(grid).child(
-            div().px(px(16.0)).pb(px(12.0)).text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(self.text("themeHint")),
-        );
 
         let language_card = card(p).child(self.row(
             true,
@@ -362,7 +342,7 @@ impl Settings {
                 renderer("settings-search-renderer", SEARCH_RENDERER_PREF, search_native, "native", "web", entity),
             ));
 
-        div().flex().flex_col().gap(px(24.0)).min_w_0().child(theme_card).child(language_card).child(views_card)
+        div().flex().flex_col().gap(px(24.0)).min_w_0().child(grid).child(language_card).child(views_card)
     }
 
     fn toast_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -424,13 +404,7 @@ impl Settings {
 
 impl Settings {
     fn page_title(&self) -> Div {
-        let p = self.palette;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("settings")))
-            .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("settingsLead")))
+        div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(self.palette.text_2)).child(self.text("settingsLead"))
     }
 }
 
@@ -447,7 +421,7 @@ impl Render for Settings {
                 Section::Capture => self.capture_section(window, cx),
                 Section::Integrations => self.integrations_section(window, cx),
                 Section::Portrait => self.portrait_page(window, cx),
-                _ => self.appearance(cx),
+                _ => self.appearance(window, cx),
             });
         }
         let dirty = Self::section_has_draft(self.section) && self.is_dirty(cx);
@@ -479,15 +453,10 @@ impl Render for Settings {
                     .child(div().flex().flex_row().items_stretch().gap(px(24.0)).flex_1().min_h_0().child(div().flex_none().child(self.nav(cx))).child(main.min_h_0()))
                     .into_any_element()
             } else {
-                div()
-                    .id("settings-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(PAGE_PAD))
-                    .pt(px(12.0))
-                    .pb(px(if dirty { 96.0 } else { 12.0 }))
-                    .child(div().flex().flex_col().gap(px(16.0)).child(self.page_title()).child(div().flex().flex_row().items_start().gap(px(24.0)).child(self.nav(cx)).child(main)))
+                div().size_full().flex().flex_row().gap(px(24.0)).pl(px(PAGE_PAD))
+                    .child(div().id("settings-sections").w(px(NAV_WIDTH)).h_full().flex_none().overflow_y_scroll().py(px(20.0)).child(self.nav(cx)))
+                    .child(div().id("settings-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll)
+                        .pr(px(PAGE_PAD)).pt(px(20.0)).pb(px(if dirty { 96.0 } else { 20.0 })).child(main))
                     .into_any_element()
             })
             .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })

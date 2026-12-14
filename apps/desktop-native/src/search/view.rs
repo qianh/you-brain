@@ -41,6 +41,8 @@ pub struct SearchPage {
     range: SearchRange,
     range_open: bool,
     result: Option<Response>,
+    result_query: String,
+    expanded: Option<usize>,
     error: Option<String>,
     busy: bool,
     generation: u64,
@@ -59,7 +61,17 @@ impl SearchPage {
     pub fn new(endpoint: Endpoint, language: Language, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(t(language, "searchPlaceholder", &[])));
         cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                if this.query_text(cx).trim().is_empty() {
+                    this.generation += 1;
+                    this.busy = false;
+                    this.error = None;
+                    this.result = None;
+                    this.expanded = None;
+                    this.cursor = None;
+                }
+                cx.notify();
+            }
             InputEvent::PressEnter { .. } => this.submit(cx),
             _ => {}
         })
@@ -76,6 +88,8 @@ impl SearchPage {
             range: SearchRange::All,
             range_open: false,
             result: None,
+            result_query: String::new(),
+            expanded: None,
             error: None,
             busy: false,
             generation: 0,
@@ -201,6 +215,8 @@ impl SearchPage {
         self.generation += 1;
         let mine = self.generation;
         self.busy = true;
+        self.expanded = None;
+        self.notes_open = false;
         self.error = None;
         let mut path = format!("/api/search?q={}", encode_component(&trimmed));
         for source in &sources {
@@ -222,9 +238,14 @@ impl SearchPage {
                     Ok(value) => {
                         let response = model::parse(&value);
                         this.cursor = (!response.hits.is_empty()).then_some(0);
+                        this.result_query = trimmed;
                         this.result = Some(response);
                     }
-                    Err(message) => this.error = Some(if message.trim().is_empty() { this.text("actionFailed") } else { message }),
+                    Err(message) => {
+                        this.result = None;
+                        this.cursor = None;
+                        this.error = Some(if message.trim().is_empty() { this.text("actionFailed") } else { message });
+                    }
                 }
                 cx.notify();
             });
@@ -303,7 +324,19 @@ impl SearchPage {
             }
             return;
         }
-        if hits == 0 {
+        if hits == 0 || self.busy {
+            return;
+        }
+        if key == "enter" || key == "space" || key == "escape" {
+            if key == "escape" {
+                if self.expanded.take().is_none() {
+                    self.query.update(cx, |input, cx| input.focus(window, cx));
+                }
+            } else {
+                self.expanded = self.cursor.filter(|index| Some(*index) != self.expanded);
+            }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let list_key = match key {
@@ -379,7 +412,7 @@ impl SearchPage {
             .id("search-field")
             .flex_1()
             .min_w_0()
-            .h(px(40.0))
+            .h(px(44.0))
             .flex()
             .flex_row()
             .items_center()
@@ -531,6 +564,7 @@ impl SearchPage {
     fn hit_row(&self, index: usize, hit: &Hit, query: &str, last: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let current = self.cursor == Some(index);
+        let expanded = self.expanded == Some(index);
         let flat = logic::flatten_excerpt(&hit.excerpt);
         let text = if flat.is_empty() { logic::search_title(&hit.excerpt, &hit.source, &hit.conversation_id) } else { flat };
         let when = logic::format_date_time(hit.updated_at.as_deref(), self.language, local_offset);
@@ -545,7 +579,7 @@ impl SearchPage {
             .gap(px(2.0))
             .flex_1()
             .min_w_0()
-            .child(div().text_size(px(13.0)).line_height(px(20.0)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(highlighted(&text, query, p, current)))
+            .child(div().text_size(px(13.0)).line_height(px(20.0)).font_weight(FontWeight::MEDIUM).when(!expanded, |line| line.line_clamp(2)).child(highlighted(&text, query, p, current)))
             .child(meta);
         div()
             .id(SharedString::from(format!("search-hit-{index}")))
@@ -567,8 +601,11 @@ impl SearchPage {
             .child(source_tile_sized(&hit.source, p, 32.0, 8.0, 16.0))
             .child(copy)
             .child(self.meter(hit.score, current))
+            .child(icon(if expanded { "chevron-up" } else { "chevron-down" }, 14.0, p.text_3))
             .on_click(cx.listener(move |this, _, window, cx| {
+                if this.busy { return; }
                 this.cursor = Some(index);
+                this.expanded = (this.expanded != Some(index)).then_some(index);
                 window.focus(&this.list_focus, cx);
                 cx.notify();
             }))
@@ -620,12 +657,14 @@ impl Render for SearchPage {
             self.focus_input = false;
             self.query.update(cx, |input, cx| input.focus(window, cx));
         }
-        let query = self.query_text(cx).trim().to_string();
+        let query = self.result_query.clone();
         let block = |element: Div| element.flex_none().pb(px(20.0)).into_any_element();
-        let mut children: Vec<AnyElement> = vec![
-            block(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("search"))),
-            block(self.panel(window, cx)),
-        ];
+        let fixed = window.viewport_size().height >= px(600.0);
+        let mut panel = Some(self.panel(window, cx).flex_none().p(px(PAGE_PAD)).bg(color(p.surface_2)).border_b_1().border_color(color(p.border)));
+        let mut children: Vec<AnyElement> = Vec::new();
+        if !fixed {
+            children.extend(panel.take().map(block));
+        }
         if let Some(error) = self.error.clone() {
             let retry = button("search-retry", self.text("retry"), Variant::Ghost, true, p).on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
             children.push(block(banner(Tone::Danger, error, Some(retry.into_any_element()), p)));
@@ -657,6 +696,8 @@ impl Render for SearchPage {
             .font_family(".SystemUIFont")
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
-            .child(div().id("search-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().px(px(PAGE_PAD)).pt(px(12.0)).pb(px(24.0)).children(children))
+            .flex().flex_col()
+            .children(panel)
+            .child(div().id("search-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().px(px(PAGE_PAD)).pt(px(12.0)).pb(px(24.0)).children(children))
     }
 }

@@ -36,6 +36,7 @@ type DshWebView =
 
 const POLL_MS = 1_000;
 const TTY7_OPEN_KEY = "you-brain.deck.tty7-open";
+const compactDeck = () => window.matchMedia("(max-width: 899px)").matches;
 
 /**
  * 指挥台：左边切换 T3 / DSH / Muse，右边共用可收起的 tty7 会话面板（ADR-0004）。
@@ -249,7 +250,9 @@ export function DshDeckPage() {
   const prepareCookies = useMemo(() => createDshCookiePreparer(
     typeof window === "undefined" ? undefined : window.__TAURI__?.core?.invoke,
   ), []);
+  const deck = useRef<HTMLDivElement>(null);
   const [tty7Open, setTty7Open] = useState(() => {
+    if (compactDeck()) return false;
     try {
       return prefs.getItem(TTY7_OPEN_KEY) !== "0";
     } catch {
@@ -373,6 +376,12 @@ export function DshDeckPage() {
 
   const toggleTty7 = (open: boolean): void => {
     setTty7Open(open);
+    if (compactDeck()) {
+      requestAnimationFrame(() => {
+        deck.current?.querySelector<HTMLElement>(open ? ".deck-tty7-head .icon-btn" : ".deck-tty7-toggle")?.focus();
+      });
+      return;
+    }
     try {
       prefs.setItem(TTY7_OPEN_KEY, open ? "1" : "0");
     } catch {
@@ -422,7 +431,7 @@ export function DshDeckPage() {
   // 三个页面保留挂载，切换只隐藏；tty7 面板独立于页面和连接状态。
   return (
     <Page>
-      <div className="dsh-deck">
+      <div className="dsh-deck" ref={deck}>
         <div className="dsh-deck-main">
           <div className="dsh-deck-toolbar">
             {enabledViews.length > 1 ? (
@@ -456,8 +465,8 @@ export function DshDeckPage() {
               ) : null}
               <IconButton
                 className="deck-tty7-toggle"
-                label={!tty7Open && waiting > 0 ? `${t("deckTty7Show")} · ${t("deckTty7WaitingBadge", { count: waiting })}` : t("deckTty7Show")}
-                aria-pressed={tty7Open}
+                label={tty7Open ? t("deckTty7Hide") : waiting > 0 ? `${t("deckTty7Show")} · ${t("deckTty7WaitingBadge", { count: waiting })}` : t("deckTty7Show")}
+                aria-expanded={tty7Open}
                 onClick={() => toggleTty7(!tty7Open)}
               >
                 <Icon name="terminal" />

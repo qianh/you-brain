@@ -1,3 +1,9 @@
+.dialog.lg.palette-dialog {
+  width: min(600px, calc(100vw - 32px));
+  overflow: hidden;
+  background: var(--surface);
+}
+.scrim.top:has(.palette-dialog) { padding: 12dvh 16px 0; }
 .dialog.palette-dialog .dialog-head {
   position: absolute;
   width: 1px;
@@ -11,18 +17,27 @@
 .dialog.palette-dialog .dialog-body,
 .dialog.palette-dialog .dialog-foot { padding: 0; }
 
-.palette { display: flex; flex-direction: column; max-height: min(520px, 70vh); overflow: hidden; }
-.palette-search { padding: var(--sp-3) var(--sp-3) 0; }
-.palette-list { overflow: auto; padding: var(--sp-2); }
-.palette-group { margin: var(--sp-2) var(--sp-2) var(--sp-1); color: var(--text-3); font-size: var(--fs-micro); font-weight: 600; }
+.palette { display: flex; flex-direction: column; max-height: min(520px, 70dvh); overflow: hidden; }
+.palette-search { flex: none; border-bottom: 1px solid var(--border); padding: 0 var(--sp-2); }
+.palette-search .search-field input {
+  height: 54px;
+  padding-inline: 40px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+}
+.palette-search .search-icon svg { width: 19px; height: 19px; }
+.palette-list { overflow: auto; overscroll-behavior: contain; padding: var(--sp-2); scroll-padding-block: 8px; }
+.palette-group { margin: var(--sp-2) var(--sp-3) var(--sp-1); color: var(--text-3); font-size: var(--fs-sm); font-weight: 600; }
 .palette-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   align-items: center;
   width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
   border: 0;
   border-radius: var(--r-ctl);
   background: transparent;
@@ -32,23 +47,23 @@
   transition: background var(--ease-color), box-shadow var(--ease-color);
 }
 .palette-item > svg { color: var(--text-2); transition: color var(--ease-color); }
-.palette-item:hover { background: var(--hover); }
 .palette-item.is-active {
   background: var(--accent-soft);
   box-shadow: inset 2.5px 0 0 var(--accent);
 }
 .palette-item.is-active > svg { color: var(--accent); }
 .palette-item .palette-copy { min-width: 0; display: flex; flex-direction: column; }
-.palette-item strong { font-size: var(--fs-base); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item strong { font-size: var(--fs-md); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-item small { color: var(--text-2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-item mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; padding: 0 1px; }
+.palette-item mark { background: none; color: var(--accent); font-weight: 600; }
 .palette-foot {
   display: flex;
   gap: var(--sp-3);
   align-items: center;
   padding: var(--sp-2) var(--sp-4);
   border-top: 1px solid var(--border);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 .palette-empty { padding: var(--sp-6) var(--sp-4); text-align: center; color: var(--text-2); }

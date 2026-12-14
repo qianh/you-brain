@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DeckSessionNotice, ReminderView } from "@you-brain/core/http/types.js";
 
-import { buildPopupQueue } from "../../src/pages/popup-queue.js";
+import { buildPopupQueue, popupSelection } from "../../src/pages/popup-queue.js";
 
 function reminder(id: string, issuedAt: string, overrides: Partial<ReminderView> = {}): ReminderView {
   return {
@@ -36,6 +36,20 @@ function notice(seq: number, at: string, overrides: Partial<DeckSessionNotice> =
 }
 
 describe("buildPopupQueue", () => {
+  test("keeps the selected reply target when a newer terminal notice arrives", () => {
+    const pending = reminder("1", "2026-11-18T08:00:00.000Z");
+    const queue = buildPopupQueue([pending], [notice(1, "2026-11-18T08:02:00.000Z")]);
+    expect(popupSelection(queue, null).current?.key).toBe("terminal:1");
+    const selected = popupSelection(queue, "reminder:1");
+    expect(selected.index).toBe(1);
+    expect(selected.current?.key).toBe("reminder:1");
+    const fallback = popupSelection(queue.slice(0, 1), "reminder:1");
+    expect(fallback.index).toBe(0);
+    expect(fallback.current?.key).toBe("terminal:1");
+    expect(popupSelection([], "reminder:1").current).toBeNull();
+    expect(popupSelection(null, null).current).toBeNull();
+  });
+
   test("merges open recall reminders and open terminal notices in newest-first order", () => {
     const queue = buildPopupQueue(
       [

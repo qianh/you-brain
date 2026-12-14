@@ -10,15 +10,14 @@ use super::float::{Float, Measured};
 use super::quota::{self, Card, Tone};
 use super::{Language, color, kbd};
 use crate::app::Shell;
-use crate::deck::ui::icon;
 use crate::settings;
-use crate::theme::{self, Palette, Resolved, ThemeChoice};
+use crate::theme::{Palette, ThemeChoice};
 
 /// 浮层和控件之间的空隙，以及离窗口边的最小距离。
 const GAP: f32 = 6.0;
 const MARGIN: f32 = 8.0;
 const QUOTA_WIDTH: f32 = 360.0;
-const THEME_WIDTH: f32 = 236.0;
+const THEME_WIDTH: f32 = 304.0;
 
 fn shadow(palette: Palette) -> Vec<BoxShadow> {
     vec![BoxShadow {
@@ -122,30 +121,6 @@ pub struct Overlay<'a> {
     pub status_label: String,
 }
 
-fn swatch_orb(choice: ThemeChoice, border: u32) -> Div {
-    let frame = div().flex_none().size(px(22.0)).rounded(px(7.0)).overflow_hidden().border_1().border_color(color(border)).flex().flex_row();
-    match choice {
-        ThemeChoice::System => {
-            let light = theme::palette(Resolved::Light);
-            let dark = theme::palette(Resolved::Dark);
-            frame
-                .child(div().flex_1().h_full().bg(color(light.bg)).flex().items_end().justify_end().p(px(2.0)).child(div().size(px(5.0)).rounded_full().bg(color(light.accent))))
-                .child(div().flex_1().h_full().bg(color(dark.bg)).flex().items_start().justify_start().p(px(2.0)).child(div().size(px(5.0)).rounded_full().bg(color(dark.accent))))
-        }
-        other => {
-            let p = theme::palette(theme::resolve(other, false));
-            frame.bg(color(p.bg)).items_center().justify_center().child(
-                div()
-                    .size(px(10.0))
-                    .rounded_full()
-                    .bg(color(p.accent))
-                    .border_1()
-                    .border_color(color(p.surface)),
-            )
-        }
-    }
-}
-
 fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, window_height: f32, cx: &mut Context<Shell>) -> Stateful<Div> {
     let mut list = div()
         .id("theme-pop")
@@ -155,8 +130,8 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(2.0))
-        .p(px(6.0))
+        .gap(px(8.0))
+        .p(px(12.0))
         .rounded(px(12.0))
         .border_1()
         .border_color(color(palette.border_strong))
@@ -166,61 +141,23 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
         .shadow(shadow(palette))
         .child(
             div()
-                .px(px(8.0))
-                .pt(px(4.0))
-                .pb(px(4.0))
-                .text_size(px(10.5))
+                .flex_none()
+                .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(palette.text_3))
                 .child(settings::t(language, "themeQuickSwitch", &[])),
         );
-    for choice in ThemeChoice::ALL {
-        let selected = choice == current;
-        let title = settings::t(language, choice.label_key(), &[]);
-        let sub = settings::t(language, choice.sub_key(), &[]);
-        list = list.child(
-            div()
-                .id(SharedString::from(format!("rail-theme-{}", choice.as_str())))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .when(selected, |item| item.bg(color(palette.accent_soft)))
-                .when(!selected, |item| item.hover(move |item| item.bg(color(palette.hover))))
-                .child(swatch_orb(choice, if selected { palette.accent } else { palette.border_strong }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .text_color(color(if selected { palette.accent } else { palette.text }))
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(10.5))
-                                .text_color(color(palette.text_3))
-                                .child(sub),
-                        ),
-                )
-                .children(selected.then(|| icon("check", 14.0, palette.accent)))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.select_theme(choice, true, cx);
-                })),
-        );
+    for choices in ThemeChoice::ALL.chunks(2) {
+        let mut row = div().flex_none().flex().gap(px(8.0));
+        for &choice in choices {
+            row = row.child(
+                settings::theme_option(choice, choice == current, true, language, palette)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.floats.close();
+                        shell.select_theme(choice, true, cx);
+                    })),
+            );
+        }
+        list = list.child(row);
     }
     list
 }
@@ -280,7 +217,15 @@ pub fn render(view: Overlay<'_>, cx: &mut Context<Shell>) -> Option<AnyElement> 
     } else {
         (point(anchor.center().x, anchor.bottom() + px(GAP)), Anchor::TopCenter)
     };
+    let float = view.float;
     let wrapper = div()
+        .when(panel, |wrapper| {
+            wrapper.on_mouse_down_out(cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
+                if shell.floats.dismiss_outside(float, event.position) {
+                    cx.notify();
+                }
+            }))
+        })
         .on_children_prepainted(move |bounds, _, _| {
             if panel {
                 measured.borrow_mut().popup = bounds.first().copied();

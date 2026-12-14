@@ -25,7 +25,7 @@ import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleS
 import { prefs } from "./lib/prefs.js";
 import { applyShellPref } from "./lib/shell-pref.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
-import { MEMORY_TAB_KEY, isMemoryPath, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
+import { MEMORY_NAV, MEMORY_TAB_KEY, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
 import { modLabel, shortcutMod } from "./lib/shortcuts.js";
 import { isUnreachableError } from "./pages/status/logic.js";
 import { useRoute } from "./router.js";
@@ -35,7 +35,15 @@ const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
   { key: "navDeck", href: "/deck", icon: "command" },
   { key: "navTasks", href: "/todos", icon: "check-circle" },
   { key: "navKnowledge", href: "/knowledge", icon: "book-open" },
+  { key: "navMemory", href: MEMORY_NAV, icon: "sparkles" },
 ];
+
+const QUICK_LINKS = [
+  { key: "navSearch", href: "/search", icon: "search" },
+  { key: "navToday", href: "/today", icon: "calendar" },
+  { key: "navTopicsActive", href: "/topics", icon: "book" },
+  { key: "navTopicsHistory", href: "/topics/history", icon: "clock" },
+] as const;
 
 
 function RouteFade({ pathname, children }: { pathname: string; children: ReactNode }) {
@@ -77,6 +85,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const { choice, setChoice } = useTheme();
   const { href, location, navigate } = useRoute();
   const [refreshing, setRefreshing] = useState(false);
+  const [compact, setCompact] = useState(() => prefs.getItem("you-brain.nav.expanded") === "false");
   const overlay = devOverlayAllowed(location.pathname, import.meta.env.DEV);
   const offlineHome =
     (location.pathname === "/" || location.pathname === "/today") && status === null && isUnreachableError(error);
@@ -88,8 +97,7 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (palette) warmSearch(client);
   }, [palette, client]);
-  // 记忆放进了设置，在今日 / 话题册页面时设置按钮也算当前页。
-  const settings = location.pathname === "/settings" || isMemoryPath(location.pathname);
+  const settings = location.pathname === "/settings";
   const knowledge = location.pathname === "/knowledge";
   const deck = location.pathname === "/deck";
   const overlayTitlebar = !EMBEDDED && typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
@@ -228,27 +236,69 @@ export function Shell({ children }: { children: ReactNode }) {
   );
   useShortcuts(shortcuts);
 
-  const current = TABS.find((tab) => isPrimaryNavActive(location.pathname, tab.href))?.href ?? "";
+  const current = activeTab ?? "";
   // The search page has no tab of its own; the top-bar trigger is where it lives now.
   const onSearch = location.pathname === "/search";
   const kind = shellCapsuleKind({ loading, status });
 
   return (
-    <div className={deck ? "app app-deck" : "app"}>
+    <div className={deck ? "app app-deck" : "app"} data-compact={compact}>
       <a className="skip" href="#content">
         {t("skip")}
       </a>
+      {!EMBEDDED && <aside className="workspace-rail" id="workspace-rail">
+        <div className="workspace-logo" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
+          <BrandMark size={26} /><strong>{t("brand")}</strong>
+        </div>
+        <nav aria-label={t("workspaceNav")}>
+          <strong>{t("workspaceNav")}</strong>
+          {TABS.map((tab, index) => (
+            <a key={tab.href} href={tabTarget(tab.href)} aria-label={t(tab.key)} title={`${t(tab.key)}  ${chord(String(index + 1))}`}
+              aria-current={current === tab.href ? "page" : undefined}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                navigate(tabTarget(tab.href));
+              }}>
+              <Icon name={tab.icon} size={19} /><span>{t(tab.key)}</span>
+            </a>
+          ))}
+        </nav>
+        <nav aria-label={t("quickAccess")}>
+          <strong>{t("quickAccess")}</strong>
+          {QUICK_LINKS.map((item) => (
+            <a key={item.href} href={item.href} aria-label={t(item.key)} title={t(item.key)}
+              aria-current={location.pathname === item.href ? "page" : undefined}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                navigate(item.href);
+              }}>
+              <Icon name={item.icon} size={16} /><span>{t(item.key)}</span>
+            </a>
+          ))}
+        </nav>
+      </aside>}
       {EMBEDDED ? null : <header className={scrolled ? "topbar is-scrolled" : "topbar"} {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <div className="top-left" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
+        <button type="button" className="icon-btn workspace-toggle" aria-label={t(compact ? "expandNav" : "collapseNav")}
+          title={t(compact ? "expandNav" : "collapseNav")} aria-expanded={!compact} aria-controls="workspace-rail" onClick={() => {
+            prefs.setItem("you-brain.nav.expanded", String(compact));
+            setCompact(!compact);
+          }}>
+          <Icon name="panel-left" size={18} />
+        </button>
+        {deck || knowledge ? <strong className="workspace-title">{t(deck ? "navDeck" : "navKnowledge")}</strong> : null}
         <a
           className="brand"
+          aria-label={t("brand")}
           href="/today"
           onClick={(event) => {
             event.preventDefault();
             navigate("/today");
           }}
         >
-          <BrandMark size={20} />
+          <BrandMark size={22} />
           <span>{t("brand")}</span>
         </a>
         <QuotaStrip cards={quotaCards} nowMs={quotaNow} language={language} />
@@ -332,7 +382,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <RouteFade pathname={location.pathname}>{children}</RouteFade>
       </main>
       {deck ? null : <DeckRail label={t("navDeck")} moveLabel={t("navDeckRailMove")} onOpen={(target) => navigate(target)} />}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} initialQuery={preset} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} initialQuery={preset} tabTarget={tabTarget} />
     </div>
   );
 }

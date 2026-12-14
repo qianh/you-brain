@@ -1,9 +1,8 @@
 import type { SharedConfig } from "@you-brain/protocol";
 
 import { Card } from "../../components/card.js";
-import { Icon } from "../../components/icons.js";
 import { Segmented } from "../../components/segmented.js";
-import { THEME_LABEL_KEYS, THEME_SUB_KEYS } from "../../components/theme-switcher.js";
+import { ThemeGrid } from "../../components/theme-switcher.js";
 import { Toggle } from "../../components/toggle.js";
 import { useDaemon } from "../../daemon-context.js";
 import { setDeckRenderer, useDeckRenderer } from "../../lib/deck-renderer.js";
@@ -15,8 +14,6 @@ import { setSearchRenderer, useSearchRenderer } from "../../lib/search-renderer.
 import { setStatusRenderer, useStatusRenderer } from "../../lib/status-renderer.js";
 import { setTopicsRenderer, useTopicsRenderer } from "../../lib/topics-renderer.js";
 import { setTodosRenderer, useTodosRenderer } from "../../lib/todos-renderer.js";
-import { THEME_CHOICES } from "../../lib/theme.js";
-import { useTheme, type ThemeChoice } from "../../theme-context.js";
 import { SettingRow } from "./setting-row.js";
 
 export function AppearanceSection({
@@ -25,7 +22,6 @@ export function AppearanceSection({
   onAppearance: (patch: Partial<SharedConfig["ui"]>) => Promise<void>;
 }) {
   const { t, language } = useDaemon();
-  const { choice, setChoice } = useTheme();
   const enabledViews = useEnabledDeckViews();
   const dshEnabled = enabledViews.some((item) => item.value === "dsh");
   const museEnabled = enabledViews.some((item) => item.value === "muse");
@@ -37,69 +33,12 @@ export function AppearanceSection({
   const statusRenderer = useStatusRenderer();
   const searchRenderer = useSearchRenderer();
 
-  const moveTheme = (grid: HTMLElement, delta: number): void => {
-    const index = (THEME_CHOICES.indexOf(choice) + delta + THEME_CHOICES.length) % THEME_CHOICES.length;
-    const next = THEME_CHOICES[index];
-    if (!next) return;
-    setChoice(next);
-    grid.querySelectorAll<HTMLElement>('[role="radio"]')[index]?.focus();
-  };
-
   return (
     <div className="settings-stack">
-      <Card>
-        <div className="settings-block-label" id="settings-theme-label">
-          {t("themeLabel")}
-        </div>
-        <div
-          className="settings-themes"
-          role="radiogroup"
-          aria-labelledby="settings-theme-label"
-          onKeyDown={(event) => {
-            if (
-              event.key !== "ArrowRight" &&
-              event.key !== "ArrowLeft" &&
-              event.key !== "ArrowDown" &&
-              event.key !== "ArrowUp"
-            ) {
-              return;
-            }
-            event.preventDefault();
-            // 上下键按实际列数走（宽窗口 4 列，窄窗口 2 列）。
-            const columns = getComputedStyle(event.currentTarget).gridTemplateColumns.split(" ").length;
-            const delta =
-              event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? columns : -columns;
-            moveTheme(event.currentTarget, delta);
-          }}
-        >
-          {THEME_CHOICES.map((theme) => {
-            const selected = choice === theme;
-            const label = t(THEME_LABEL_KEYS[theme]);
-            const subtitle = t(THEME_SUB_KEYS[theme]);
-            return (
-              <button
-                key={theme}
-                type="button"
-                className="settings-theme"
-                role="radio"
-                aria-checked={selected}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setChoice(theme)}
-              >
-                <ThemePreview theme={theme} />
-                <span className="settings-theme-meta">
-                  <span className="settings-theme-name">
-                    <span>{label}</span>
-                    {selected ? <Icon name="check" size={15} /> : null}
-                  </span>
-                  <span className="settings-theme-sub">{subtitle}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <p className="settings-theme-hint">{t("themeHint")}</p>
-      </Card>
+      <section className="settings-themes">
+        <h3>{t("themeLabel")}</h3>
+        <ThemeGrid />
+      </section>
       <Card>
         <SettingRow title={t("language")} control="wide">
           <Segmented
@@ -225,49 +164,5 @@ export function AppearanceSection({
         ) : null}
       </Card>
     </div>
-  );
-}
-
-function ThemePreview({ theme }: { theme: ThemeChoice }) {
-  if (theme === "system") {
-    return (
-      <span className="settings-preview split">
-        <span className="settings-preview-pane" data-theme="light">
-          <Mini />
-        </span>
-        <span className="settings-preview-pane" data-theme="dark">
-          <Mini />
-        </span>
-      </span>
-    );
-  }
-  return (
-    <span className="settings-preview" data-theme={theme}>
-      <Mini />
-    </span>
-  );
-}
-
-function Mini() {
-  return (
-    <span className="settings-mini">
-      <span className="settings-mini-rail">
-        <span className="settings-mini-nav is-on" />
-        <span className="settings-mini-nav" />
-      </span>
-      <span className="settings-mini-stage">
-        <span className="settings-mini-bar">
-          <span className="settings-mini-pill" />
-          <span className="settings-mini-swatches">
-            <span className="settings-mini-dot is-accent" />
-            <span className="settings-mini-dot is-secondary" />
-          </span>
-        </span>
-        <span className="settings-mini-body">
-          <span className="settings-mini-line" />
-          <span className="settings-mini-line short" />
-        </span>
-      </span>
-    </span>
   );
 }

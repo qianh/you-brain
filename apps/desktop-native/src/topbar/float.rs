@@ -58,14 +58,28 @@ impl Measured {
         self.anchors[float as usize] = Some(bounds);
     }
 
-    fn contains(&self, float: Float, point: Point<Pixels>) -> bool {
-        [self.anchor(float), self.popup].into_iter().flatten().any(|bounds| bounds.contains(&point))
+    fn over_button(&self, float: Float, position: Point<Pixels>) -> bool {
+        self.anchor(float).is_some_and(|bounds| bounds.contains(&position))
     }
+
+    fn contains(&self, float: Float, point: Point<Pixels>) -> bool {
+        if self.over_button(float, point) || self.popup.is_some_and(|bounds| bounds.contains(&point)) {
+            return true;
+        }
+        let (Some(button), Some(panel)) = (self.anchor(float), self.popup) else { return false };
+        float.is_panel() && point.x >= button.right() && point.x <= panel.left() && point.y >= button.top() && point.y <= button.bottom()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenedBy {
+    Hover(u64),
+    Click,
 }
 
 #[derive(Default)]
 pub struct Floats {
-    open: Option<Float>,
+    open: Option<(Float, OpenedBy)>,
     /// 等着到点打开的浮层和它的编号；移开或换目标就作废。
     pending: Option<(Float, u64)>,
     ticket: u64,
@@ -74,12 +88,13 @@ pub struct Floats {
 
 impl Floats {
     pub fn open(&self) -> Option<Float> {
-        self.open
+        self.open.map(|(float, _)| float)
     }
 
     /// 指针进了控件：返回要等待的编号；已经开着就不用等。
     fn request(&mut self, float: Float) -> Option<u64> {
-        if self.open == Some(float) {
+        if self.open() == Some(float) || matches!(self.open, Some((_, OpenedBy::Click))) {
+            self.pending = None;
             return None;
         }
         self.ticket += 1;
@@ -102,11 +117,40 @@ impl Floats {
         })
     }
 
-    pub fn close(&mut self) {
-        self.open = None;
+    fn show(&mut self, float: Float, source: OpenedBy) {
         self.pending = None;
-        self.ticket += 1;
+        self.open = Some((float, source));
         self.measured.borrow_mut().popup = None;
+    }
+
+    fn is_preview(&self, float: Float, ticket: u64) -> bool {
+        self.open == Some((float, OpenedBy::Hover(ticket)))
+    }
+
+    fn toggle(&mut self, float: Float) {
+        if self.open == Some((float, OpenedBy::Click)) {
+            self.close();
+        } else {
+            self.show(float, OpenedBy::Click);
+        }
+    }
+
+    fn hide_current(&mut self) {
+        self.open = None;
+        self.measured.borrow_mut().popup = None;
+    }
+
+    pub fn close(&mut self) {
+        self.pending = None;
+        self.hide_current();
+    }
+
+    pub fn dismiss_outside(&mut self, float: Float, position: Point<Pixels>) -> bool {
+        if self.open() != Some(float) || self.measured.borrow().over_button(float, position) {
+            return false;
+        }
+        self.close();
+        true
     }
 }
 
@@ -124,59 +168,42 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(float.open_delay()).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(float) = this.floats.due(ticket) {
-                    this.show_float(float, window, cx);
+                if let Some(float) = this.floats.due(ticket)
+                    && window.is_window_active()
+                    && pointer(window).is_none_or(|position| this.floats.measured.borrow().over_button(float, position))
+                {
+                    this.preview_float(float, ticket, window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// 点用量条：开着就收，收着就开（标题栏上 macOS 有时吞掉悬停）。
-    pub fn toggle_quota(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.floats.open == Some(Float::Quota) {
-            self.floats.close();
-            cx.notify();
-        } else {
-            self.floats.close();
-            self.show_float(Float::Quota, window, cx);
-        }
+    pub fn toggle_panel(&mut self, float: Float, cx: &mut Context<Self>) {
+        self.floats.toggle(float);
+        cx.notify();
     }
 
-    /// 点主题按钮：开着就收，收着就开。
-    pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.floats.open == Some(Float::Theme) {
-            self.floats.close();
-            cx.notify();
-        } else {
-            self.floats.close();
-            self.show_float(Float::Theme, window, cx);
-        }
-    }
-
-    fn show_float(&mut self, float: Float, window: &mut Window, cx: &mut Context<Self>) {
-        self.floats.open = Some(float);
-        self.floats.measured.borrow_mut().popup = None;
-        self.floats.ticket += 1;
-        let ticket = self.floats.ticket;
+    fn preview_float(&mut self, float: Float, ticket: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.floats.show(float, OpenedBy::Hover(ticket));
         cx.spawn_in(window, async move |this, cx| {
             let mut away = Duration::ZERO;
             loop {
                 cx.background_executor().timer(WATCH).await;
                 let watching = this.update_in(cx, |this, window, cx| {
-                    if this.floats.open != Some(float) {
+                    if !this.floats.is_preview(float, ticket) {
                         return false;
                     }
                     let inside = pointer(window).is_none_or(|point| this.floats.measured.borrow().contains(float, point));
                     away = if inside { Duration::ZERO } else { away + WATCH };
                     if away > float.close_delay() {
-                        this.floats.close();
+                        this.floats.hide_current();
                         cx.notify();
                         return false;
                     }
                     true
                 });
-                if !matches!(watching, Ok(true)) || this.update(cx, |this, _| this.floats.ticket != ticket).unwrap_or(true) {
+                if !matches!(watching, Ok(true)) {
                     return;
                 }
             }
@@ -188,7 +215,76 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{Float, Floats};
+    use super::{Float, Floats, Measured, OpenedBy};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn crossing_the_gap_from_a_rail_button_keeps_its_panel_open() {
+        let mut measured = Measured::default();
+        measured.set_anchor(Float::Theme, Bounds::new(point(px(18.0), px(400.0)), size(px(36.0), px(36.0))));
+        measured.popup = Some(Bounds::new(point(px(78.0), px(36.0)), size(px(304.0), px(400.0))));
+        assert!(measured.contains(Float::Theme, point(px(64.0), px(418.0))));
+        assert!(!measured.contains(Float::Theme, point(px(64.0), px(380.0))));
+    }
+
+    #[test]
+    fn outside_press_dismisses_panels_but_the_trigger_keeps_its_toggle() {
+        for panel in [Float::Theme, Float::Quota] {
+            let mut floats = Floats::default();
+            floats.toggle(panel);
+            floats.measured.borrow_mut().set_anchor(panel, Bounds::new(point(px(10.0), px(400.0)), size(px(164.0), px(36.0))));
+            floats.measured.borrow_mut().popup = Some(Bounds::new(point(px(180.0), px(36.0)), size(px(304.0), px(400.0))));
+            assert!(!floats.dismiss_outside(panel, point(px(80.0), px(418.0))));
+            assert_eq!(floats.open(), Some(panel));
+            assert!(floats.request(Float::Status).is_none());
+            assert!(floats.dismiss_outside(panel, point(px(177.0), px(418.0))));
+            assert_eq!(floats.open(), None);
+            assert!(floats.measured.borrow().popup.is_none());
+        }
+    }
+
+    #[test]
+    fn a_brief_hover_elsewhere_does_not_cancel_the_panel_watcher() {
+        let mut floats = Floats::default();
+        let current = floats.request(Float::Theme).unwrap();
+        floats.show(Float::Theme, OpenedBy::Hover(current));
+        floats.request(Float::Quota);
+        floats.leave(Float::Quota);
+        assert!(floats.is_preview(Float::Theme, current));
+        floats.close();
+        let reopened = floats.request(Float::Theme).unwrap();
+        floats.show(Float::Theme, OpenedBy::Hover(reopened));
+        assert!(!floats.is_preview(Float::Theme, current));
+        assert!(floats.is_preview(Float::Theme, reopened));
+    }
+
+    #[test]
+    fn first_click_keeps_a_preview_open_and_the_next_closes_it() {
+        for panel in [Float::Theme, Float::Quota] {
+            let mut floats = Floats::default();
+            let ticket = floats.request(panel).unwrap();
+            floats.show(panel, OpenedBy::Hover(ticket));
+            let pending = floats.request(Float::Settings).unwrap();
+            floats.toggle(panel);
+            assert_eq!(floats.open(), Some(panel));
+            assert!(!floats.is_preview(panel, ticket));
+            assert_eq!(floats.due(pending), None);
+            floats.toggle(panel);
+            assert_eq!(floats.open(), None);
+        }
+    }
+
+    #[test]
+    fn timing_out_does_not_cancel_the_next_tooltip_but_dismissal_does() {
+        let mut floats = Floats::default();
+        floats.show(Float::Quota, OpenedBy::Hover(0));
+        let next = floats.request(Float::Settings).unwrap();
+        floats.hide_current();
+        assert_eq!(floats.due(next), Some(Float::Settings));
+        let cancelled = floats.request(Float::Theme).unwrap();
+        floats.close();
+        assert_eq!(floats.due(cancelled), None);
+    }
 
     #[test]
     fn leaving_before_the_delay_cancels() {

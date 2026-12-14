@@ -319,7 +319,7 @@ function consolidationHint(
 function sourceEnabled(config: SharedConfig | null): Record<string, boolean> | null {
   if (!config) return null;
   const sources = config.capture.sources;
-  return Object.fromEntries(CAPTURE_SOURCE_IDS.filter((id) => id !== "deck").map((id) => [id, sources[id].enabled]));
+  return Object.fromEntries(CAPTURE_SOURCE_IDS.filter((id) => id !== "deck" && sources[id]).map((id) => [id, sources[id].enabled]));
 }
 
 function LogRow({

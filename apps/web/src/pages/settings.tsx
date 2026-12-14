@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "../components/button.js";
-import { ConfirmDialog } from "../components/dialog.js";
+import { Dialog } from "../components/dialog.js";
 import { EmptyState } from "../components/empty.js";
 import { Page, PageHeader } from "../components/page.js";
 import { SkeletonRow } from "../components/skeleton.js";
@@ -34,22 +34,32 @@ export function SettingsPage() {
   const pendingLoad = !draft || !rolesDraft;
   const showSkeleton = useDelayed(pendingLoad && !loadError, 150);
 
+  async function saveChanges(destination: string | null = null) {
+    if (busy) return;
+    const saved = await save();
+    setPending(null);
+    if (saved && destination) {
+      allowNext();
+      navigate(destination);
+    } else if (!saved) {
+      requestAnimationFrame(() => mainRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+    }
+  }
+
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [section]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return;
       if (event.key.toLowerCase() !== "s") return;
       event.preventDefault();
-      if (dirty) void save().then((ok) => {
-        if (ok) setPending(null);
-      });
+      if (dirty && !pending) void saveChanges();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dirty, save]);
+  }, [dirty, save, busy, pending]);
 
   const openSection = (next: SettingsSection): void => {
     let stored: string | null = null;
@@ -77,6 +87,7 @@ export function SettingsPage() {
           <div
             id="settings-panel"
             role="tabpanel"
+            aria-label={t(meta.label)}
             ref={mainRef}
             className={["settings-main", dirty ? "has-dirty" : ""]
               .filter(Boolean)
@@ -117,25 +128,24 @@ export function SettingsPage() {
                   setPending(null);
                   revert();
                 }}
-                onSave={() => {
-                  void save().then((ok) => {
-                    if (ok) setPending(null);
-                  });
-                }}
+                onSave={() => void saveChanges()}
               />
             ) : null}
           </div>
         </div>
       </div>
-      <ConfirmDialog
+      <Dialog
         open={pending !== null}
-        tone="danger"
-        title={t("settingsDiscardTitle")}
-        description={t("settingsDiscardBody")}
-        confirmLabel={t("settingsDiscard")}
-        cancelLabel={t("settingsStay")}
-        onClose={() => setPending(null)}
-        onConfirm={confirmLeave}
+        title={t("settingsDirty")}
+        initialFocus="cancel"
+        onClose={() => { if (!busy) setPending(null); }}
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} data-cancel="" onClick={() => setPending(null)}>{t("settingsStay")}</Button>
+            <Button variant="danger" disabled={busy} onClick={confirmLeave}>{t("settingsDiscard")}</Button>
+            <Button variant="primary" loading={busy} onClick={() => void saveChanges(pending)}>{t("settingsSaveLeave")}</Button>
+          </>
+        }
       />
     </Page>
   );

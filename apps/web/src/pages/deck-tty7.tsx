@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useDaemon } from "../daemon-context.js";
+import { Button, IconButton } from "../components/button.js";
 import { ConfirmDialog } from "../components/dialog.js";
 import { Icon } from "../components/icons.js";
 import { Spinner } from "../components/spinner.js";
@@ -92,15 +93,19 @@ export function DeckTty7Panel({ sessions: shared, device = null, onClose, onOpen
           </span>
         )}
         <span className="deck-tty7-count">{view?.available === true ? sessions.length : ""}</span>
-        <button type="button" className="btn small quiet" disabled={busy || view?.available !== true} onClick={() => {
-          setActionError(null);
-          setCreating(creating === null ? { label: null } : null);
-        }}>
+        <Button
+          size="sm"
+          variant={creating === null ? "primary" : "secondary"}
+          icon={creating === null ? <Icon name="plus" /> : null}
+          disabled={busy || view?.available !== true}
+          onClick={() => {
+            setActionError(null);
+            setCreating(creating === null ? { label: null } : null);
+          }}
+        >
           {creating !== null ? t("deckTty7Cancel") : t("deckTty7New")}
-        </button>
-        <button type="button" className="btn small quiet" onClick={onClose} aria-label={t("deckTty7Hide")}>
-          ✕
-        </button>
+        </Button>
+        <IconButton label={t("deckTty7Hide")} onClick={onClose}><Icon name="x" /></IconButton>
       </header>
 
       {loadError !== null && <p className="deck-tty7-error">{loadError}</p>}

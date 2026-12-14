@@ -1,7 +1,7 @@
 .topics-page {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-5);
+  gap: var(--sp-3);
   height: calc(100dvh - var(--h-topbar) - var(--sp-3) - var(--sp-3));
   min-height: 420px;
 }
@@ -19,9 +19,14 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: calc(var(--sp-10) * 8) minmax(0, 1fr);
-  gap: var(--sp-4);
+  grid-template-columns: clamp(284px, 28%, 388px) minmax(0, 1fr);
+  gap: 0;
+  border-block: 1px solid var(--border);
+  background: var(--surface);
 }
+
+.topics-grid :is(.topics-rail,.topics-detail) { border: 0; box-shadow: none; border-radius: 0; }
+.topics-grid .topics-rail { border-right: 1px solid var(--border); background: var(--bg); }
 
 .topics-rail,
 .topics-detail {
@@ -41,8 +46,9 @@
 .topics-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-bottom: 1px solid var(--border);
 }
 
 .topics-filters > .chip { flex: none; }
@@ -55,7 +61,7 @@
 .topics-filters .chip.accent .topics-count,
 .topics-filters .chip[data-tone="accent"] .topics-count { color: inherit; }
 
-.topics-search { padding: 0 var(--sp-3) var(--sp-2); }
+.topics-search { padding: var(--sp-3) var(--sp-3) 0; }
 .topics-search .search-field { width: 100%; }
 
 .topics-list-scroll {
@@ -495,9 +501,9 @@
 }
 
 /* Topic page (you-brain wiki-topics): folded to its first sections until opened. */
-.topics-page { position: relative; }
-.topics-page.is-folded { max-height: 22em; overflow: hidden; }
-.topics-page.is-folded::after {
+.topics-article { position: relative; overflow-wrap: anywhere; }
+.topics-article.is-folded { max-height: 22em; overflow: hidden; }
+.topics-article.is-folded::after {
   content: "";
   position: absolute;
   inset: auto 0 0 0;

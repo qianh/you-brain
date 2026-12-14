@@ -12,7 +12,7 @@ use super::{Deck, keys};
 /// 组色板：和网页 `GROUP_PALETTE` 一样。
 const GROUP_PALETTE: [&str; 8] = ["#e5534b", "#de7d38", "#daaa3f", "#4cb782", "#39c5cf", "#539bf5", "#b083f0", "#ee5bc0"];
 /// 右侧会话面板宽度。
-const PANEL_WIDTH: f32 = 340.0;
+const PANEL_WIDTH: f32 = 364.0;
 /// 等你回复卡片里最多显示几行终端说的话。
 const ASK_LINES: usize = 3;
 
@@ -48,19 +48,21 @@ pub(super) fn tail(text: &str, max: usize) -> String {
 }
 
 impl Deck {
-    pub(super) fn panel(&self, _window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let texts = self.texts();
         let available = self.view.as_ref().is_some_and(|view| view.available);
         let count = if available { self.view.as_ref().map(|view| view.sessions.len().to_string()).unwrap_or_default() } else { String::new() };
-        let close = ui::button("deck-panel-close", "✕", ui::Variant::Ghost, true, palette)
+        let close_label = if self.language == crate::topbar::Language::Zh { "收起会话" } else { "Hide sessions" };
+        let close = ui::icon_button("deck-panel-close", "x", palette, true)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(close_label).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)));
         let creating = self.creating.is_some();
         let new = available.then(|| {
             let button = if creating {
                 ui::button("deck-panel-new", texts.cancel, ui::Variant::Ghost, true, palette)
             } else {
-                ui::button_with_icon("deck-panel-new", "plus", texts.new, ui::Variant::Ghost, true, palette)
+                ui::button_with_icon("deck-panel-new", "plus", texts.new, ui::Variant::Primary, true, palette)
             };
             button.on_click(cx.listener(|this, _, window, cx| this.toggle_create(None, window, cx)))
         });
@@ -71,22 +73,23 @@ impl Deck {
             .items_center()
             .gap(px(6.0))
             .min_w_0()
-            .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(color(palette.text)).child(texts.sessions))
-            .child(div().flex_1().text_color(color(palette.text_3)).child(count))
+            .child(ui::icon("terminal", 18.0, palette.accent))
+            .child(div().flex_none().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(palette.text)).child(texts.sessions))
+            .when(available, |row| row.child(div().px(px(6.0)).rounded(px(5.0)).bg(color(palette.surface_2)).text_color(color(palette.text_2)).child(count)))
+            .child(div().flex_1())
             .children(new)
             .child(close);
         let mut aside = div()
             .id("deck-panel")
             .flex_none()
-            .w(px(PANEL_WIDTH))
+            .w(px((f32::from(window.viewport_size().width) * 0.225).clamp(302.0, PANEL_WIDTH)))
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(12.0))
-            .border_1()
+            .gap(px(14.0))
+            .p(px(14.0))
+            .border_l_1()
             .border_color(color(palette.border))
-            .rounded(px(10.0))
             .bg(color(palette.surface))
             .text_size(px(11.0))
             .text_color(color(palette.text))
@@ -109,30 +112,43 @@ impl Deck {
             Some(view) if !view.available => {
                 aside = aside.child(div().text_color(color(palette.danger_text)).child(format!("{}{}", texts.unavailable, view.detail)));
             }
-            Some(_) => aside = aside.child(self.session_list(false, cx)),
+            Some(_) => aside = aside.child(self.session_list(false, window, cx)),
             None => {}
         }
         aside
     }
 
     /// 筛选框、只看活跃、分组列表。`compact` 用于整屏终端的下拉。
-    pub(super) fn session_list(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn session_list(&self, compact: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let texts = self.texts();
         let sessions: &[Session] = self.view.as_ref().map(|view| view.sessions.as_slice()).unwrap_or(&[]);
+        let zh = self.language == crate::topbar::Language::Zh;
+        let focused = self.filter.focus_handle(cx).is_focused(window);
         let filter = div()
             .flex_none()
-            .h(px(28.0))
-            .px(px(12.0))
+            .h(px(32.0))
+            .pl(px(9.0)).pr(px(3.0))
             .flex()
             .items_center()
+            .gap(px(6.0))
             .rounded(px(8.0))
-            .bg(color(palette.surface_2))
-            .child(Input::new(&self.filter).appearance(false).px_0().text_size(px(12.0)).text_color(color(palette.text)));
+            .border_1().border_color(color(if focused { palette.accent } else { palette.border }))
+            .bg(color(if focused { palette.surface } else { palette.surface_2 }))
+            .child(ui::icon("search", 14.0, if focused { palette.accent } else { palette.text_3 }))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.filter).appearance(false).px_0().text_size(px(12.0)).text_color(color(palette.text))))
+            .when(!self.filter_text.is_empty(), |field| field.child(
+                ui::icon_button("deck-clear-filter", "x", palette, true)
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if zh { "清除筛选" } else { "Clear filter" }).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.filter.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                        input.focus(window, cx);
+                    }))),
+            ));
         let current = if self.needs_only { Filter::Needs } else if self.active_only { Filter::Active } else { Filter::All };
         let waiting = sessions::waiting_count(sessions);
-        let zh = self.language == crate::topbar::Language::Zh;
-        let mut segments = div().flex_none().flex().flex_row().items_center().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(color(palette.surface_2));
+        let active = sessions.iter().filter(|session| session.status.is_some() || !session.hibernated).count();
+        let mut segments = div().flex_none().flex().flex_row().items_center().gap(px(2.0)).border_b_1().border_color(color(palette.border));
         for (index, (filter, label)) in [
             (Filter::Needs, if zh { "需要我" } else { "Needs me" }),
             (Filter::Active, if zh { "活跃" } else { "Active" }),
@@ -142,20 +158,22 @@ impl Deck {
         .enumerate()
         {
             let selected = filter == current;
-            let count = (filter == Filter::Needs && waiting > 0).then(|| {
+            let total = match filter { Filter::Needs => waiting, Filter::Active => active, Filter::All => sessions.len() };
+            let urgent = filter == Filter::Needs && waiting > 0;
+            let count = (zh || filter != Filter::Needs || urgent).then(|| {
                 div()
                     .min_w(px(16.0))
                     .h(px(16.0))
                     .px(px(4.0))
                     .rounded(px(8.0))
-                    .bg(color(palette.warn))
-                    .text_color(color(0xffffffff))
+                    .bg(color(if urgent { palette.warn_soft } else if selected { palette.accent_soft } else { palette.surface_2 }))
+                    .text_color(color(if urgent { palette.warn_text } else if selected { palette.accent } else { palette.text_2 }))
                     .text_size(px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(16.0))
                     .flex()
                     .justify_center()
-                    .child(waiting.to_string())
+                    .child(total.to_string())
             });
             segments = segments.child(
                 div()
@@ -166,14 +184,13 @@ impl Deck {
                     .items_center()
                     .justify_center()
                     .gap(px(5.0))
-                    .h(px(24.0))
-                    .rounded(px(6.0))
+                    .h(px(34.0))
+                    .border_b_2().border_color(color(if selected { palette.accent } else { 0 }))
                     .text_size(px(12.0))
                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(color(if selected { palette.text } else { palette.text_2 }))
+                    .text_color(color(if selected { palette.accent } else { palette.text_2 }))
                     .cursor_pointer()
-                    .when(selected, |item| item.bg(color(if palette.raised { palette.surface } else { palette.surface_3 })))
-                    .when(!selected, |item| item.hover(|item| item.text_color(color(palette.text))))
+                    .when(!selected, |item| item.hover(|item| item.bg(color(palette.hover)).text_color(color(palette.text))))
                     .child(label)
                     .children(count)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx))),
@@ -182,6 +199,24 @@ impl Deck {
 
         let filtering = !self.filter_text.trim().is_empty();
         let groups = if self.needs_only { Vec::new() } else { sessions::visible_groups(sessions, &self.order, &self.filter_text, self.active_only) };
+        let tools = (!filtering && groups.len() > 1).then(|| {
+            let labels: Vec<_> = groups.iter().map(|(group, _)| if group.is_empty() { texts.other.to_string() } else { group.clone() }).collect();
+            let collapse = labels.iter().all(|label| self.expanded.contains(label));
+            let action = match (zh, collapse) {
+                (true, true) => "全部收起", (true, false) => "全部展开",
+                (false, true) => "Collapse all", (false, false) => "Expand all",
+            };
+            div().flex_none().flex().items_center().px(px(3.0)).text_size(px(12.0)).text_color(color(palette.text_3))
+                .child(if zh { format!("{} 个项目组", labels.len()) } else { format!("{} groups", labels.len()) })
+                .child(div().flex_1())
+                .child(div().id(if compact { "menu-fold" } else { "panel-fold" }).cursor_pointer().py(px(3.0)).text_color(color(palette.accent))
+                    .hover(|button| button.underline()).child(action)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded.retain(|name| !labels.contains(name));
+                        if !collapse { this.expanded.extend(labels.iter().cloned()); }
+                        this.save_expanded(cx);
+                    })))
+        });
         let mut list = div()
             .id(if compact { "deck-session-list-menu" } else { "deck-session-list" })
             .flex_1()
@@ -216,7 +251,7 @@ impl Deck {
             let open = filtering || self.expanded.contains(&label);
             let working = sessions.iter().filter(|session| sessions::group_key(session) == group && sessions::is_working(session)).count();
             let tint = self.colors.get(&label).and_then(|value| hex(value));
-            let mut block = div().flex().flex_col().when(index > 0, |block| block.mt(px(8.0)));
+            let mut block = div().flex_none().flex().flex_col().when(index > 0, |block| block.mt(px(4.0)).pt(px(4.0)).border_t_1().border_color(color(palette.border)));
             let can_start = items.iter().any(|session| !session.cwd.is_empty());
             block = block.child(self.group_head(&group, &label, items.len(), working, tint, open, compact, can_start, cx));
             if self.picking_color.as_deref() == Some(label.as_str()) {
@@ -232,10 +267,14 @@ impl Deck {
             list = list.child(block);
         }
         if empty {
-            let message = if self.needs_only { if zh { "没有等你回复的会话" } else { "Nothing needs you right now" } } else { texts.empty };
+            let message = if filtering {
+                if zh { "没有匹配的会话" } else { "No matching sessions" }
+            } else if self.needs_only {
+                if zh { "没有等你回复的会话" } else { "Nothing needs you right now" }
+            } else { texts.empty };
             list = list.child(div().py(px(12.0)).px(px(8.0)).text_size(px(12.0)).text_color(color(palette.text_3)).child(message));
         }
-        let column = div().flex().flex_col().gap(px(8.0)).min_h_0().child(segments).child(filter).child(list);
+        let column = div().flex().flex_col().gap(px(10.0)).min_h_0().child(segments).child(filter).children(tools).child(list);
         if compact { column.w(px(360.0)).max_h(px(480.0)) } else { column.flex_1() }
     }
 
@@ -284,17 +323,17 @@ impl Deck {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .py(px(5.0))
+            .py(px(8.0))
             .px(px(8.0))
             .rounded(px(6.0))
-            .text_color(color(palette.text_2))
-            .text_size(px(12.0))
+            .text_color(color(if open { palette.text } else { palette.text_2 }))
+            .text_size(px(13.0))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(move |button| button.bg(color(hover)).text_color(color(palette.text)))
             .when(working > 0, |button| button.shadow(working_tint(palette.accent)))
             .child(dot)
-            .child(div().flex_none().text_size(px(10.0)).text_color(color(palette.text_3)).child(if open { "▾" } else { "▸" }))
+            .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }, 14.0, palette.text_3))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name.clone()))
             .child(div().flex_none().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(color(palette.text_3)).child(count.to_string()))
             .on_click(cx.listener({
@@ -372,6 +411,8 @@ impl Deck {
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
+                .text_size(px(13.0))
+                .text_color(color(if selected { palette.accent } else { palette.text }))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.clone())
                 .into_any_element(),
@@ -558,6 +599,11 @@ impl Deck {
             }
             None => self.expanded.push(label.to_string()),
         }
+        self.save_expanded(cx);
+    }
+
+    fn save_expanded(&mut self, cx: &mut Context<Self>) {
+        self.picking_color = None;
         let stored = serde_json::to_string(&self.expanded).unwrap_or_else(|_| "[]".into());
         self.save_pref(keys::EXPANDED, Some(stored), cx);
         cx.notify();

@@ -26,6 +26,9 @@ export function PageBar({
   scrolled,
   sidebarHidden,
   onToggleSidebar,
+  compact,
+  compactOutline,
+  onSearch,
   outline,
   onToggleOutline,
   wide,
@@ -42,6 +45,9 @@ export function PageBar({
   scrolled: boolean;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
+  compact: boolean;
+  compactOutline: ReactNode;
+  onSearch: () => void;
   /** null:这一页没有大纲(标题太少、数据库),不显示开关。 */
   outline: boolean | null;
   onToggleOutline: () => void;
@@ -52,9 +58,9 @@ export function PageBar({
   onOpen: (id: string) => void;
   t: Translate;
 }): ReactNode {
-  const hidden = path.length > MAX_CRUMBS ? path.slice(1, -2) : [];
+  const hidden = compact ? path.slice(0, -1) : path.length > MAX_CRUMBS ? path.slice(1, -2) : [];
   const crumb = (node: Crumb, last: boolean): ReactNode => (
-    <button key={node.id} type="button" className={"knowledge-crumb" + (last ? " is-current" : "")} title={node.title || untitled} onClick={() => onOpen(node.id)}>
+    <button key={node.id} type="button" aria-current={last ? "page" : undefined} className={"knowledge-crumb" + (last ? " is-current" : "")} title={node.title || untitled} onClick={() => onOpen(node.id)}>
       <PageGlyph icon={node.icon} object={node.object} />
       <span>{node.title || untitled}</span>
     </button>
@@ -64,19 +70,22 @@ export function PageBar({
       <Icon name={icon} size={16} />
     </button>
   );
-  const visible = hidden.length > 0 ? [path[0]!, ...path.slice(-2)] : path;
+  const visible = compact ? path.slice(-1) : hidden.length > 0 ? [path[0]!, ...path.slice(-2)] : path;
+  const sidebarLabel = t(sidebarHidden ? "knowledgeSidebarShow" : "knowledgeSidebarHide");
   return (
     <header className="knowledge-bar" data-scrolled={scrolled ? "true" : "false"}>
-      {tool("panel-left", `${t(sidebarHidden ? "knowledgeSidebarShow" : "knowledgeSidebarHide")} ⌘\\`, false, onToggleSidebar)}
+      <button type="button" className="knowledge-bar-button" aria-controls="knowledge-sidebar" aria-expanded={!sidebarHidden} aria-label={sidebarLabel} title={`${sidebarLabel} ⌘\\`} onClick={onToggleSidebar}>
+        <Icon name="panel-left" size={16} />
+      </button>
       <nav className="knowledge-crumbs" aria-label={t("knowledgeTypeBreadcrumb")}>
         {visible.map((node, index) => (
           <span key={node.id} className="knowledge-crumb-item">
             {index > 0 ? <span className="knowledge-crumb-sep" aria-hidden="true">/</span> : null}
-            {index === 1 && hidden.length > 0 ? (
+            {index === (compact ? 0 : 1) && hidden.length > 0 ? (
               <>
                 <Menu
                   label={t("knowledgeTypeBreadcrumb")}
-                  trigger={<button type="button" className="knowledge-crumb" aria-label={t("knowledgeCrumbMore")}>…</button>}
+                  trigger={<button type="button" className="knowledge-crumb" aria-label={t("knowledgeCrumbMore")} title={t("knowledgeCrumbMore")}><Icon name="more" size={14} /></button>}
                   items={hidden.map((entry) => ({ id: entry.id, label: entry.title || untitled, icon: <PageGlyph icon={entry.icon} object={entry.object} />, onSelect: () => onOpen(entry.id) }))}
                 />
                 <span className="knowledge-crumb-sep" aria-hidden="true">/</span>
@@ -90,6 +99,12 @@ export function PageBar({
         <span className="knowledge-save-state" data-state={saveState} role="status">
           {saveState === "saving" ? t("knowledgeSaving") : saveState === "error" ? t("knowledgeSaveFailed") : editedAt}
         </span>
+        {sidebarHidden ? (
+          <button type="button" className="knowledge-bar-button" aria-label={t("knowledgeSwitcherTitle")} title={`${t("knowledgeSwitcherTitle")} ⌘P`} onClick={onSearch}>
+            <Icon name="search" size={16} />
+          </button>
+        ) : null}
+        {compactOutline}
         {outline === null ? null : tool("outline", t(outline ? "knowledgeOutlineHide" : "knowledgeOutlineShow"), outline, onToggleOutline)}
         {wide === null ? null : tool("width", t(wide ? "knowledgeWideOff" : "knowledgeWideOn"), wide, onToggleWide)}
         {menu.length > 0 ? (

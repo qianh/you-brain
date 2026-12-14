@@ -74,11 +74,14 @@
   display: inline-flex;
   pointer-events: none;
 }
-.search-field .field-control { padding-left: 32px; }
+.search-field .field-control { padding-inline: 32px; }
+.search-field:has(.kbd) .field-control { padding-right: 72px; }
+.search-field:focus-within .search-icon { color: var(--accent); }
 .search-field.lg .field-control { height: var(--h-ctl-lg); }
 .search-clear {
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--ease-color);
 }
-.search-field.has-value .search-clear { opacity: 1; pointer-events: auto; }
+.search-field.has-value .search-clear { visibility: visible; opacity: 1; pointer-events: auto; }

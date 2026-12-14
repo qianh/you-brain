@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { NotionSearchHitView, SearchHit } from "@you-brain/core/http/types.js";
 
 import { useDaemon } from "../daemon-context.js";
@@ -50,10 +50,12 @@ export function CommandPalette({
   open,
   onClose,
   initialQuery = "",
+  tabTarget,
 }: {
   open: boolean;
   onClose: () => void;
   initialQuery?: string;
+  tabTarget: (href: string) => string;
 }) {
   const { client, language, timeZone, topics, t } = useDaemon();
   const { navigate } = useRoute();
@@ -62,16 +64,25 @@ export function CommandPalette({
   const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [pages, setPages] = useState<NotionSearchHitView[]>([]);
-  const [active, setActive] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  const keyboard = useRef(true);
+
+  const changeQuery = (value: string): void => {
+    if (value === query) return;
+    setQuery(value);
+    setHits([]);
+    setPages([]);
+    setSelectedId(null);
+    keyboard.current = true;
+    listRef.current?.scrollTo(0, 0);
+  };
 
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
-    if (q.length < 2) {
-      setHits([]);
-      setPages([]);
-      return;
-    }
+    if (q.length < 2) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void client
@@ -161,13 +172,16 @@ export function CommandPalette({
       }
     }
     const jumps: Array<{ href: string; label: string; icon: IconName }> = [
+      { href: "/deck", label: t("navDeck"), icon: "command" },
       { href: "/todos", label: t("navTasks"), icon: "check-circle" },
+      { href: "/knowledge", label: t("navKnowledge"), icon: "book-open" },
       { href: "/today", label: t("navToday"), icon: "calendar" },
       { href: "/topics", label: t("topicsBook"), icon: "book" },
       { href: settingsHref("portrait"), label: t("navPortrait"), icon: "user" },
       { href: "/search", label: t("navSearch"), icon: "search" },
       { href: "/status", label: t("navStatus"), icon: "activity" },
       { href: settingsHref("account"), label: t("navSettings"), icon: "settings" },
+      { href: settingsHref("appearance"), label: t("navAppearance"), icon: "palette" },
     ];
     for (const jump of jumps) {
       if (!matches(jump.label, q)) continue;
@@ -176,7 +190,7 @@ export function CommandPalette({
         group: t("cmdJumps"),
         title: jump.label,
         icon: <Icon name={jump.icon} />,
-        run: () => go(jump.href),
+        run: () => go(tabTarget(jump.href)),
       });
     }
     if (q !== "") {
@@ -212,7 +226,8 @@ export function CommandPalette({
         { id: "sandstone", label: t("cmdThemeToSandstone"), icon: "palette", run: () => { setChoice("sandstone"); onClose(); } },
       ];
       for (const action of actions) {
-        if (!matches(action.label, q)) continue;
+        const themeGroup = action.id !== "sync" && action.id !== "refresh" && matches(t("themeLabel"), q);
+        if (!themeGroup && !matches(action.label, q)) continue;
         list.push({
           id: action.id,
           group: t("cmdActions"),
@@ -225,25 +240,31 @@ export function CommandPalette({
     return list;
     // go closes over navigate; listed below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, hits, pages, topics, t, language, timeZone, client, navigate, onClose, push, setChoice]);
+  }, [query, hits, pages, topics, t, language, timeZone, client, navigate, onClose, push, setChoice, tabTarget]);
 
-  useEffect(() => {
-    setActive(0);
-  }, [query, hits, pages]);
+  const active = Math.max(0, items.findIndex((item) => item.id === selectedId));
+  useLayoutEffect(() => {
+    if (!open || !keyboard.current) return;
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [open, active, selectedId, query]);
 
   // 面板关掉再打开时，上次的词还在：全选它，直接输入就是换词，不会接在后面。
   useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      document.querySelector<HTMLInputElement>(".palette-search input")?.select();
-    });
-    return () => cancelAnimationFrame(frame);
+    if (!open) {
+      setSelectedId(null);
+      keyboard.current = true;
+      return;
+    }
+    const input = document.activeElement;
+    if (input instanceof HTMLInputElement && input.closest(".palette-search")) input.select();
   }, [open]);
 
   const onKey = (event: ReactKeyboardEvent): void => {
+    if (!(event.target instanceof HTMLInputElement) || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      setActive((index) => nextIndex(index, items.length, event.key as ListKey));
+      keyboard.current = true;
+      setSelectedId(items[nextIndex(active, items.length, event.key as ListKey)]?.id ?? null);
       return;
     }
     if (event.key === "Enter") {
@@ -265,9 +286,21 @@ export function CommandPalette({
     >
       <div className="palette" onKeyDown={onKey}>
         <div className="palette-search">
-          <SearchField value={query} onChange={setQuery} placeholder={t("cmdPlaceholder")} label={t("cmdPlaceholder")} autoFocus />
+          <SearchField
+            value={query}
+            onChange={changeQuery}
+            placeholder={t("cmdPlaceholder")}
+            label={t("cmdPlaceholder")}
+            inputProps={{
+              role: "combobox",
+              "aria-controls": listId,
+              "aria-expanded": true,
+              "aria-autocomplete": "list",
+              "aria-activedescendant": items.length ? `${listId}-${active}` : undefined,
+            }}
+          />
         </div>
-        <div className="palette-list" role="listbox" aria-label={t("openPalette")}>
+        <div className="palette-list" ref={listRef} id={listId} role="listbox" aria-label={t("openPalette")}>
           {items.length === 0 ? <p className="palette-empty">{t("cmdEmpty")}</p> : null}
           {items.map((item, index) => {
             const header = item.group !== lastGroup ? item.group : null;
@@ -278,9 +311,15 @@ export function CommandPalette({
                 <button
                   type="button"
                   role="option"
+                  id={`${listId}-${index}`}
+                  tabIndex={-1}
                   aria-selected={index === active}
                   className={index === active ? "palette-item is-active" : "palette-item"}
-                  onMouseEnter={() => setActive(index)}
+                  onMouseMove={() => {
+                    keyboard.current = false;
+                    setSelectedId(item.id);
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={item.run}
                 >
                   {item.icon}

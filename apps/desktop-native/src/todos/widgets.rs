@@ -63,11 +63,11 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
             .px(px(12.0))
             .rounded(px(8.0))
             .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(color(if selected { palette.text } else { palette.text_2 }))
-            .hover(move |item| item.text_color(color(palette.text)))
+            .text_color(color(if selected { palette.accent } else { palette.text_2 }))
+            .when(!selected, |item| item.hover(move |item| item.text_color(color(palette.text))))
             .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx))
             .child(label.clone());
         if selected {

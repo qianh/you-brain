@@ -1,10 +1,11 @@
 import { prefs } from "../../lib/prefs.js";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { NotionDatabaseView } from "@you-brain/core/http/types.js";
 
 import { Icon, type IconName } from "../../components/icons.js";
 import type { MessageKey } from "../../i18n/messages.js";
+import { nextIndex } from "../../lib/list-nav.js";
 import { normalizeUrl } from "./block-media.js";
 import { MenuPanel } from "./menu-panel.js";
 import { PageGlyph } from "./page-tree.js";
@@ -310,6 +311,8 @@ export function DatabaseView({
     [rawDatabase],
   );
   const [view, setViewState] = useState<ViewState>(() => readView(rawDatabase.databaseId));
+  const panelId = useId();
+  const searchField = useRef<HTMLInputElement>(null);
   const setView = (patch: Partial<ViewState>): void => {
     setViewState((current) => {
       const next = { ...current, ...patch };
@@ -325,10 +328,15 @@ export function DatabaseView({
     return { year: now.getFullYear(), month: now.getMonth() };
   });
   const [dragRow, setDragRow] = useState<string | null>(null);
+  const clearSearch = (): void => {
+    setView({ search: "" });
+    searchField.current?.focus();
+  };
 
   const groupable = database.columns.filter((column) => column.type === "select" || column.type === "status");
   const dateColumn = database.columns.find((column) => column.type === "date");
   const groupBy = groupable.find((column) => column.name === view.groupBy) ?? groupable[0] ?? null;
+  const activeView = (view.kind === "board" && !groupBy) || (view.kind === "calendar" && !dateColumn) ? "table" : view.kind;
 
   const rows = useMemo(() => {
     const needle = view.search.trim().toLowerCase();
@@ -352,7 +360,8 @@ export function DatabaseView({
 
   const cardProps = database.columns.filter((column) => column.type !== "title").slice(0, 3);
   const card = (row: Row): ReactNode => (
-    <div
+    <button
+      type="button"
       key={row.id}
       className={"knowledge-db-card" + (dragRow === row.id ? " is-dragging" : "")}
       draggable={view.kind === "board"}
@@ -364,18 +373,18 @@ export function DatabaseView({
       onDragEnd={() => setDragRow(null)}
       onClick={() => onOpen(row.id)}
     >
-      <div className="knowledge-db-card-title">
+      <span className="knowledge-db-card-title">
         <PageGlyph icon={row.icon} object="page" /> {row.title || untitled}
-      </div>
+      </span>
       {cardProps.map((column) => {
         const text = cellText(row, column);
         return text ? (
-          <div key={column.name} className="knowledge-db-card-prop">
+          <span key={column.name} className="knowledge-db-card-prop">
             {CHIP_TYPES.has(column.type) ? splitOptions(text).map((part) => <OptionChip key={part} column={column} name={part} />) : text}
-          </div>
+          </span>
         ) : null;
       })}
-    </div>
+    </button>
   );
 
   const viewLabels: Record<ViewKind, MessageKey> = {
@@ -509,7 +518,7 @@ export function DatabaseView({
           <tr>
             <th />
             {database.columns.map((column) => (
-              <th key={column.name} className="knowledge-db-th">
+              <th key={column.name} className="knowledge-db-th" aria-sort={view.sort?.column === column.name ? (view.sort.dir === "asc" ? "ascending" : "descending") : undefined}>
                 {renaming === column.name ? (
                   <input
                     autoFocus
@@ -645,7 +654,21 @@ export function DatabaseView({
         </header>
       )}
       <div className="knowledge-db-toolbar">
-        <div className="knowledge-db-views" role="tablist">
+        <div
+          className="knowledge-db-views"
+          role="tablist"
+          aria-label={t("knowledgeDbViews")}
+          onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+            const index = tabs.indexOf(document.activeElement as HTMLButtonElement);
+            const key = event.key === "ArrowLeft" ? "ArrowUp" : event.key === "ArrowRight" ? "ArrowDown" : event.key === "Home" ? "Home" : "End";
+            const target = tabs[nextIndex(index, tabs.length, key)];
+            target?.focus();
+            target?.click();
+          }}
+        >
           {(Object.keys(viewLabels) as ViewKind[]).map((kind) => {
             const unavailable = (kind === "board" && groupable.length === 0) || (kind === "calendar" && !dateColumn);
             return (
@@ -653,8 +676,11 @@ export function DatabaseView({
                 key={kind}
                 type="button"
                 role="tab"
-                aria-selected={view.kind === kind}
-                className={view.kind === kind ? "is-on" : ""}
+                id={`${panelId}-${kind}`}
+                aria-controls={panelId}
+                tabIndex={activeView === kind ? 0 : -1}
+                aria-selected={activeView === kind}
+                className={activeView === kind ? "is-on" : ""}
                 disabled={unavailable}
                 title={unavailable ? t(kind === "board" ? "knowledgeDbBoardNeedsSelect" : "knowledgeDbCalendarNeedsDate") : undefined}
                 onClick={() => setView({ kind })}
@@ -675,20 +701,41 @@ export function DatabaseView({
               ))}
             </select>
           ) : null}
-          <input
-            className="knowledge-db-search"
-            value={view.search}
-            placeholder={t("knowledgeDbSearch")}
-            onChange={(event) => setView({ search: event.target.value })}
-          />
+          <div className="knowledge-search knowledge-db-search">
+            <Icon name="search" size={14} />
+            <input
+              ref={searchField}
+              value={view.search}
+              aria-label={t("knowledgeDbSearch")}
+              placeholder={t("knowledgeDbSearch")}
+              onChange={(event) => setView({ search: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || !view.search || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                event.preventDefault();
+                event.stopPropagation();
+                clearSearch();
+              }}
+            />
+            {view.search ? (
+              <button type="button" aria-label={t("knowledgeClearSearch")} title={t("knowledgeClearSearch")} onClick={clearSearch}>
+                <Icon name="x" size={13} />
+              </button>
+            ) : null}
+          </div>
           <button type="button" className="nb-btn primary" onClick={() => onAddRow()}>
             {t("knowledgeDbNew")}
           </button>
         </div>
       </div>
-      <div className="knowledge-db">
+      <div className="knowledge-db" role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${activeView}`}>
+        {view.search.trim() && rows.length === 0 ? (
+          <div className="knowledge-search-status" role="status">
+            {t("knowledgeDbNoMatch")}
+            <button type="button" onClick={clearSearch}>{t("knowledgeClearSearch")}</button>
+          </div>
+        ) : null}
         {body}
-        {view.kind === "table" || view.kind === "list" || view.kind === "gallery" ? (
+        {activeView === "table" || activeView === "list" || activeView === "gallery" ? (
           <button type="button" className="knowledge-db-add" onClick={() => onAddRow()}>
             <Icon name="plus" size={14} /> {t("knowledgeDbAddRow")}
           </button>

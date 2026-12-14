@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PortraitResponse, PortraitSnapshot } from "@you-brain/core/http/types.js";
 
 import { useDaemon } from "../daemon-context.js";
@@ -7,6 +7,8 @@ import { BrowserDaemonError } from "../api/client.js";
 import { Banner } from "../components/banner.js";
 import { Button } from "../components/button.js";
 import { Card } from "../components/card.js";
+import { ConfirmDialog } from "../components/dialog.js";
+import { useLeaveGuard } from "./settings/use-leave-guard.js";
 import { EmptyState } from "../components/empty.js";
 import { Page, PageHeader } from "../components/page.js";
 import { Segmented } from "../components/segmented.js";
@@ -77,18 +79,23 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
-  const dirtyRef = useRef(false);
-  const onDirtyChange = useCallback((dirty: boolean) => {
-    dirtyRef.current = dirty;
-  }, []);
+  const [dirty, setDirty] = useState(false);
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  const { allowNext } = useLeaveGuard(editing && dirty, (href) => setPending(() => () => {
+    allowNext();
+    navigate(href);
+  }));
   const showSkeleton = useDelayed(loading);
 
   /** 有未保存的修改时先确认；确认放弃或没有修改才退出编辑。 */
-  function leaveEditing(): boolean {
-    if (editing && dirtyRef.current && !window.confirm(t("portraitEditLeave"))) return false;
-    dirtyRef.current = false;
-    setEditing(false);
-    return true;
+  function leaveEditing(after?: () => void): void {
+    const leave = () => {
+      setDirty(false);
+      setEditing(false);
+      after?.();
+    };
+    if (editing && dirty) setPending(() => leave);
+    else leave();
   }
 
   useEffect(() => {
@@ -143,13 +150,23 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
       value={variant}
       options={variants.map((item) => ({ value: item.id, label: variantName(item.id, language) }))}
       onChange={(next) => {
-        if (next !== variant && leaveEditing()) setVariant(next);
+        if (next !== variant) leaveEditing(() => setVariant(next));
       }}
     />
   );
 
   const pageBody = (
     <div className={`portrait-page${embedded ? " is-embedded" : ""}`}>
+      <ConfirmDialog
+        open={pending !== null}
+        title={t("settingsDiscardTitle")}
+        description={t("portraitEditLeave")}
+        confirmLabel={t("settingsDiscard")}
+        cancelLabel={t("settingsStay")}
+        tone="danger"
+        onClose={() => setPending(null)}
+        onConfirm={() => { setPending(null); pending?.(); }}
+      />
         {/* 独立路由用完整页头;嵌入设置页时区块标题在外层,这里只补变体切换器。 */}
         {embedded ? (
           <div className="portrait-embedded-head">{variantSwitcher}</div>
@@ -219,17 +236,14 @@ export function PortraitPage({ embedded = false, fileSettings }: { embedded?: bo
                     key={`${variant}:${body.updatedAt ?? ""}`}
                     variant={variant}
                     source={body.content}
-                    onDirtyChange={onDirtyChange}
+                    onDirtyChange={setDirty}
                     onCancel={() => {
                       leaveEditing();
                     }}
-                    onReload={() => {
-                      dirtyRef.current = false;
-                      setEditing(false);
-                      setAttempt((value) => value + 1);
-                    }}
+                    onReload={() => leaveEditing(() => setAttempt((value) => value + 1))}
                     onSaved={(saved) => {
-                      dirtyRef.current = false;
+                      setDirty(false);
+                      setPending(null);
                       setEditing(false);
                       setBody(saved);
                       setAttempt((value) => value + 1);

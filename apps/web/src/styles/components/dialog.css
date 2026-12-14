@@ -3,6 +3,9 @@
   inset: 0;
   z-index: 60;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   place-items: center;
   padding: var(--sp-6);
   background: var(--scrim);
@@ -51,8 +54,16 @@
 .dialog-foot { width: 100%; }
 .dialog-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-2);
   margin-top: var(--sp-2);
   padding: 0 var(--sp-5) var(--sp-5);
+}
+
+@media (max-width: 540px), (max-height: 540px) {
+  .scrim { padding: var(--sp-3); }
+  .scrim.top { padding-top: min(6dvh, 32px); }
+  .dialog { max-width: 100%; }
+  .dialog-foot { gap: var(--sp-1); }
 }

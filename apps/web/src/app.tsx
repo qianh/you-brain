@@ -10,7 +10,6 @@ import { EMBEDDED } from "./lib/embedded.js";
 import { loadChunk } from "./lib/load-chunk.js";
 import { prefs } from "./lib/prefs.js";
 import { MEMORY_TAB_KEY, memoryHref, readQuery, settingsHref } from "./lib/route.js";
-import { SettingsMemoryFrame } from "./pages/settings/memory-frame.js";
 import { FrozenRoute, Router, useRoute } from "./router.js";
 import { Shell } from "./shell.js";
 import { ThemeProvider } from "./theme-context.js";
@@ -206,11 +205,11 @@ function renderKeepPage(pathname: string): ReactNode {
     case "/deck":
       return <DeckRoute />;
     case "/today":
-      return <SettingsMemoryFrame><TodayPage /></SettingsMemoryFrame>;
+      return <TodayPage />;
     case "/topics":
-      return <SettingsMemoryFrame topics><TopicsPage zone="active" /></SettingsMemoryFrame>;
+      return <TopicsPage zone="active" />;
     case "/topics/history":
-      return <SettingsMemoryFrame topics><TopicsPage zone="history" /></SettingsMemoryFrame>;
+      return <TopicsPage zone="history" />;
     case "/knowledge":
       return <KnowledgePage />;
     case "/todos":

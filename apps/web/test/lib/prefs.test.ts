@@ -137,6 +137,7 @@ describe("prefs", () => {
 
   test("isPrefKey 认得精确键和三个前缀，不认两个缓存键", () => {
     expect(isPrefKey("you-brain-theme")).toBe(true);
+    expect(isPrefKey("you-brain.nav.expanded")).toBe(true);
     expect(isPrefKey("knowledge-sidebar-w")).toBe(true);
     expect(isPrefKey("you-brain:knowledge:db-view:abc")).toBe(true);
     expect(isPrefKey("you-brain.deck.terminal-font")).toBe(true);

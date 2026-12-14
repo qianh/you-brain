@@ -26,6 +26,7 @@ function run(action: ShortcutAction, handlers: ShortcutHandlers): void {
 export function useShortcuts(handlers: ShortcutHandlers): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const action = matchShortcut(
         {
           key: event.key,

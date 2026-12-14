@@ -30,53 +30,84 @@ export const THEME_SUB_KEYS: Record<ThemeChoice, MessageKey> = {
   sandstone: "themeSubSandstone",
 };
 
-function SwatchOrb({ theme }: { theme: ThemeChoice }) {
-  if (theme === "system") {
-    return (
-      <span className="theme-orb is-split" aria-hidden="true">
-        <span className="theme-orb-half" data-theme="light">
-          <span className="theme-orb-dot" />
-        </span>
-        <span className="theme-orb-half" data-theme="dark">
-          <span className="theme-orb-dot" />
-        </span>
-      </span>
-    );
-  }
+function ThemePreview({ theme }: { theme: ThemeChoice }) {
+  const panes = theme === "system" ? ["light", "dark"] : [theme];
   return (
-    <span className="theme-orb" data-theme={theme} aria-hidden="true">
-      <span className="theme-orb-dot" />
+    <span className="theme-preview" aria-hidden="true">
+      {panes.map((pane) => (
+        <span key={pane} className="theme-window" data-theme={pane}>
+          <span className="theme-rail" />
+          <span className="theme-stage">
+            <span className="theme-toolbar" />
+            <span className="theme-line" />
+            <span className="theme-line short" />
+          </span>
+        </span>
+      ))}
     </span>
   );
 }
 
-export function ThemeSwitcher({ shortcut }: { shortcut: string }) {
+export function ThemeGrid({ focusSelected = false }: { focusSelected?: boolean }) {
   const { t } = useDaemon();
   const { choice, setChoice } = useTheme();
-  const [open, setOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  // 引用要稳定：Popover 在 onClose 变化时会把焦点还给触发按钮，切一次主题就丢焦点。
-  const close = useCallback(() => setOpen(false), []);
 
-  // 打开后焦点落在当前主题上，上下键直接可用。面板先隐藏定位，下一帧才能拿焦点。
   useEffect(() => {
-    if (!open) return undefined;
+    if (!focusSelected) return;
     const frame = window.requestAnimationFrame(() => {
       listRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open]);
+  }, [focusSelected]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const columns = getComputedStyle(event.currentTarget).gridTemplateColumns.split(" ").length;
+    const count = THEME_CHOICES.length;
+    const current = THEME_CHOICES.indexOf(choice);
+    const targets: Record<string, number> = {
+      ArrowUp: current - columns, ArrowDown: current + columns,
+      ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: count - 1,
+    };
+    const target = targets[event.key];
+    if (target === undefined) return;
     event.preventDefault();
-    const delta = event.key === "ArrowDown" ? 1 : -1;
-    const index = (THEME_CHOICES.indexOf(choice) + delta + THEME_CHOICES.length) % THEME_CHOICES.length;
+    const index = (target + count) % count;
     const next = THEME_CHOICES[index];
     if (!next) return;
     setChoice(next);
     event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')[index]?.focus();
   };
+
+  return (
+    <div ref={listRef} className="theme-grid" role="radiogroup" aria-label={t("themeLabel")} onKeyDown={onKeyDown}>
+      {THEME_CHOICES.map((theme) => (
+        <button
+          key={theme}
+          type="button"
+          role="radio"
+          aria-checked={choice === theme}
+          tabIndex={choice === theme ? 0 : -1}
+          className="theme-option"
+          onClick={() => setChoice(theme)}
+        >
+          <ThemePreview theme={theme} />
+          <span className="theme-name">
+            {t(THEME_LABEL_KEYS[theme])}
+            {choice === theme ? <Icon name="check" size={14} /> : null}
+          </span>
+          <span className="theme-sub">{t(THEME_SUB_KEYS[theme])}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ThemeSwitcher({ shortcut }: { shortcut: string }) {
+  const { t } = useDaemon();
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
 
   return (
     <Popover
@@ -99,35 +130,7 @@ export function ThemeSwitcher({ shortcut }: { shortcut: string }) {
       }
     >
       <div className="theme-pop-head">{t("themeQuickSwitch")}</div>
-      <div ref={listRef} className="theme-pop-list" role="radiogroup" aria-label={t("themeLabel")} onKeyDown={onKeyDown}>
-        {THEME_CHOICES.map((theme) => {
-          const selected = choice === theme;
-          return (
-            <button
-              key={theme}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              tabIndex={selected ? 0 : -1}
-              className={selected ? "theme-pop-item is-selected" : "theme-pop-item"}
-              onClick={() => {
-                setChoice(theme);
-              }}
-            >
-              <SwatchOrb theme={theme} />
-              <span className="theme-pop-copy">
-                <span className="theme-pop-name">{t(THEME_LABEL_KEYS[theme])}</span>
-                <span className="theme-pop-sub">{t(THEME_SUB_KEYS[theme])}</span>
-              </span>
-              {selected ? (
-                <span className="theme-pop-check">
-                  <Icon name="check" size={14} />
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
+      <ThemeGrid focusSelected />
     </Popover>
   );
 }

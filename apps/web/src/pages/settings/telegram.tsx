@@ -249,7 +249,7 @@ export function TelegramSection(props: TelegramSectionProps = {}) {
   const hasDirectBot = relay === null && Boolean(status?.configured);
 
   return (
-    <Section title={t("telegramTitle")}>
+    <Section id="integration-telegram" title={t("telegramTitle")}>
       <Card>
         <div className="notion-form">
           <span className="notion-label">{t("telegramRelayTitle")}</span>

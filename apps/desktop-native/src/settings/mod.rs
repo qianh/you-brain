@@ -19,6 +19,7 @@ pub mod text;
 mod view;
 
 pub use view::{Settings, SettingsEvent};
+pub(crate) use render::theme_option;
 
 use crate::topbar::Language;
 

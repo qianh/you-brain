@@ -2,7 +2,6 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-card);
-  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-card);
   overflow: hidden;
   min-width: 0;
   transition: border-color var(--ease-color), box-shadow var(--ease-color), background-color var(--ease-color);
@@ -17,7 +16,7 @@
   padding: var(--sp-3) var(--sp-4) 0;
 }
 
-.card-head h2 { font-size: var(--fs-base); font-weight: 600; }
+.card-head h2 { font-size: var(--fs-md); font-weight: 600; }
 .card-head p { color: var(--text-3); font-size: var(--fs-sm); }
 
 .card-body { min-width: 0; }

@@ -37,9 +37,10 @@ describe("TODO queue presentation", () => {
 
   test("all counts every status within the selected project", () => {
     const tasks = [task("queued"), task("failed", { status: "failed" }), task("review", { status: "review" }), task("merging", { status: "merging" }), task("done", { status: "done", projectId: "two" }), task("unassigned", { projectId: null })];
-    expect(taskCounts(tasks, "all")).toEqual({ all: 6, queued: 2, active: 1, review: 1, done: 1 });
-    expect(taskCounts(tasks, "one")).toEqual({ all: 4, queued: 1, active: 1, review: 1, done: 0 });
-    expect(taskCounts(tasks, "unassigned")).toEqual({ all: 1, queued: 1, active: 0, review: 0, done: 0 });
+    expect(taskCounts(tasks, "all")).toEqual({ all: 6, queued: 2, active: 1, review: 1, failed: 1, done: 1 });
+    expect(taskCounts(tasks, "one")).toEqual({ all: 4, queued: 1, active: 1, review: 1, failed: 1, done: 0 });
+    expect(taskCounts(tasks, "unassigned")).toEqual({ all: 1, queued: 1, active: 0, review: 0, failed: 0, done: 0 });
+    expect(visibleTasks(tasks, "one", "failed").map((item) => item.id)).toEqual(["failed"]);
     expect(visibleTasks(tasks, "one", "all").map((item) => item.id)).toContain("failed");
   });
 

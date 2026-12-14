@@ -44,10 +44,11 @@ import { createFocusStore } from "./knowledge/focus-store.js";
 import { EmojiPicker, UPLOADING_PREFIX } from "./knowledge/block-media.js";
 import { Lightbox, type LightboxState } from "./knowledge/lightbox.js";
 import { MenuPanel } from "./knowledge/menu-panel.js";
-import { Outline } from "./knowledge/outline.js";
+import { CompactOutline, Outline } from "./knowledge/outline.js";
 import { PageBar, type Crumb } from "./knowledge/page-bar.js";
 import { isFolderIcon, PageBlocksContext, PageGlyph, PageIndexContext, PageTree, type PageTreeActions } from "./knowledge/page-tree.js";
 import { Switcher } from "./knowledge/switcher.js";
+import { usePageSearch } from "./knowledge/use-page-search.js";
 import { ColumnIcon, DatabaseView, PropertyCell } from "./knowledge/database-view.js";
 import { useBlockInteractions } from "./knowledge/block-interactions.js";
 import { caretOffsetIn, setCaretAtOffset } from "./knowledge/dom-text.js";
@@ -280,7 +281,10 @@ export function KnowledgePage() {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<Array<{ pageId: string; title: string; excerpt: string }> | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchIme = useImeGuard();
+  const searchContent = useCallback(async (needle: string) => (await client.notionSearch(needle, 20)).hits, [client]);
+  const { hits, pending, failed, retry } = usePageSearch(query, searchContent, 250);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // 侧栏折叠状态要记住:重新进入知识库时保持上次收起/展开的样子。
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(readCollapsed);
@@ -321,6 +325,18 @@ export function KnowledgePage() {
   const narrow = useNarrow();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const sidebarShown = narrow ? drawerOpen : !sidebarHidden;
+  useEffect(() => {
+    if (!pageActive || !narrow) {
+      setDrawerOpen(false);
+      return;
+    }
+    if (!drawerOpen) return;
+    const toggle = rootRef.current?.querySelector<HTMLButtonElement>(".knowledge-bar [aria-controls='knowledge-sidebar']");
+    searchInput.current?.focus({ preventScroll: true });
+    return () => {
+      if (document.activeElement === document.body || document.activeElement?.closest(".knowledge-sidebar")) toggle?.focus({ preventScroll: true });
+    };
+  }, [drawerOpen, narrow, pageActive]);
   const toggleSidebar = useCallback((): void => {
     if (narrow) setDrawerOpen((value) => !value);
     else toggleSidebarPref();
@@ -329,26 +345,28 @@ export function KnowledgePage() {
   const [scrolled, setScrolled] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const [recents, setRecents] = useState<readonly string[]>(readRecents);
+  const clampWidth = (value: number): number => Math.min(520, Math.max(200, value));
+  const saveSidebarWidth = (width: number): void => {
+    setSidebarWidth(width);
+    try {
+      prefs.setItem("knowledge-sidebar-w", String(width));
+    } catch {
+      return;
+    }
+  };
   const startResize = (event: ReactMouseEvent<HTMLDivElement>): void => {
     event.preventDefault();
     const startX = event.clientX;
     const startWidth = sidebarWidth;
-    const clamp = (value: number): number => Math.min(520, Math.max(200, value));
     // 拖动中只改 CSS 变量,不 setState,正文区不跟着重渲染;松手才落 state 和 localStorage。
     const onMove = (move: MouseEvent): void => {
-      rootRef.current?.style.setProperty("--knowledge-sidebar-w", `${clamp(startWidth + move.clientX - startX)}px`);
+      rootRef.current?.style.setProperty("--knowledge-sidebar-w", `${clampWidth(startWidth + move.clientX - startX)}px`);
     };
     const onUp = (move: MouseEvent): void => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
-      const finalWidth = clamp(startWidth + move.clientX - startX);
-      setSidebarWidth(finalWidth);
+      saveSidebarWidth(clampWidth(startWidth + move.clientX - startX));
       setResizing(false);
-      try {
-        prefs.setItem("knowledge-sidebar-w", String(finalWidth));
-      } catch {
-        // 写不进只影响下次的宽度。
-      }
     };
     setResizing(true);
     window.addEventListener("mousemove", onMove);
@@ -545,26 +563,14 @@ export function KnowledgePage() {
     }
   }, [client, push, refreshMeta, t]);
 
-  // 侧栏搜索:防抖走 daemon FTS。
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed === "") {
-      setHits(null);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void client
-        .notionSearch(trimmed, 20)
-        .then((result) => setHits(result.hits))
-        .catch(() => setHits([]));
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [client, query]);
-
   // ⌘P / ⌘O 快速切换,⌘\\ 收起侧栏。页面常驻挂载,切到别的菜单时不接管按键。
   useEffect(() => {
-    if (!pageActive) return;
+    if (!pageActive) {
+      setSwitcherOpen(false);
+      return;
+    }
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       if (event.key === "p" || event.key === "o") {
         event.preventDefault();
@@ -2066,7 +2072,6 @@ export function KnowledgePage() {
   const flat = useMemo(() => flattenTree(roots ?? []), [roots]);
   const pageIndex = useMemo(() => new Map(flat.map((node) => [node.id, node])), [flat]);
   const paths = useMemo(() => parentPaths(roots ?? []), [roots]);
-  const searchContent = useCallback(async (needle: string) => (await client.notionSearch(needle, 20)).hits, [client]);
 
   const toggleCollapse = useCallback((id: string) => {
     setCollapsed((current) => {
@@ -2259,7 +2264,8 @@ export function KnowledgePage() {
     // 内容变化不影响菜单项,复制时再读最新内容。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, createPage, duplicatePage, push, shownId, page === null, t]);
-  const hasOutline = useMemo(() => collectHeadings(page?.blocks ?? []).filter((heading) => heading.text.trim() !== "").length >= 2, [page?.blocks]);
+  const headings = useMemo(() => collectHeadings(page?.blocks ?? []).filter((heading) => heading.text.trim() !== ""), [page?.blocks]);
+  const hasOutline = headings.length >= 2;
   const hosted = page?.coverUrl ? /[?&]X-Amz-/iu.test(page.coverUrl) : false;
 
   if (status !== null && !status.hasToken) {
@@ -2286,35 +2292,71 @@ export function KnowledgePage() {
             style={{ "--knowledge-sidebar-w": `${sidebarWidth}px` } as CSSProperties}
           >
             {narrow && drawerOpen ? <div className="knowledge-drawer-scrim" role="presentation" onClick={() => setDrawerOpen(false)} /> : null}
-            <aside className="knowledge-sidebar" inert={!sidebarShown}>
+            <aside
+              id="knowledge-sidebar"
+              className="knowledge-sidebar"
+              inert={!sidebarShown}
+              onKeyDown={(event) => {
+                if (!drawerOpen || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (!event.currentTarget.contains(event.target as Node) || dragUi) return;
+                event.preventDefault();
+                setDrawerOpen(false);
+              }}
+            >
               <div
                 className={"knowledge-resizer" + (resizing ? " is-dragging" : "")}
                 onMouseDown={startResize}
+                onDoubleClick={() => saveSidebarWidth(264)}
                 role="separator"
+                tabIndex={0}
+                aria-label={t("knowledgeResizeSidebar")}
+                title={t("knowledgeResizeSidebar")}
                 aria-orientation="vertical"
+                aria-valuemin={200}
+                aria-valuemax={520}
+                aria-valuenow={sidebarWidth}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                    event.preventDefault();
+                    saveSidebarWidth(clampWidth(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16)));
+                  } else if (event.key === "Home" || event.key === "End") {
+                    event.preventDefault();
+                    saveSidebarWidth(event.key === "Home" ? 200 : 520);
+                  }
+                }}
               />
               <div className="knowledge-sidebar-actions">
                 <label className="knowledge-search">
                   <Icon name="search" size={14} />
                   <input
+                    ref={searchInput}
+                    data-page-search={pageActive && sidebarShown ? "" : undefined}
                     type="text"
+                    aria-label={t("knowledgeSidebarSearch")}
                     placeholder={t("knowledgeSidebarSearch")}
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
+                    onCompositionStart={searchIme.onCompositionStart}
+                    onCompositionEnd={searchIme.onCompositionEnd}
                     onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing) return;
-                      if (event.key === "Escape") {
+                      if (searchIme.isComposing(event) || event.nativeEvent.keyCode === 229) {
+                        event.stopPropagation();
+                        return;
+                      }
+                      if (event.key === "Escape" && query) {
+                        event.preventDefault();
                         setQuery("");
+                      } else if (event.key === "Escape" && !drawerOpen) {
                         event.currentTarget.blur();
                       } else if (event.key === "Enter" && hits?.[0]) open(hits[0].pageId);
                       else if (event.key === "ArrowDown") {
                         event.preventDefault();
-                        document.querySelector<HTMLElement>(".knowledge-tree .knowledge-hit, .knowledge-tree .knowledge-tree-item")?.focus();
+                        rootRef.current?.querySelector<HTMLElement>(".knowledge-tree .knowledge-hit, .knowledge-tree .knowledge-tree-item")?.focus();
                       }
                     }}
                   />
                   {query !== "" ? (
-                    <button type="button" aria-label={t("knowledgeClearSearch")} onClick={() => setQuery("")}>
+                    <button type="button" aria-label={t("knowledgeClearSearch")} onClick={() => { setQuery(""); searchInput.current?.focus(); }}>
                       <Icon name="x" size={13} />
                     </button>
                   ) : null}
@@ -2322,39 +2364,58 @@ export function KnowledgePage() {
                 <button type="button" className="knowledge-new-page" aria-label={t("knowledgeNewPage")} title={t("knowledgeNewPage")} disabled={busy} onClick={() => createPage()}>
                   <Icon name="plus" size={16} />
                 </button>
+                {narrow ? (
+                  <button type="button" className="knowledge-bar-button" aria-label={t("knowledgeSidebarHide")} onClick={toggleSidebar}>
+                    <Icon name="x" size={16} />
+                  </button>
+                ) : null}
               </div>
               <nav
                 className="knowledge-tree"
                 aria-label={t("navKnowledge")}
                 onKeyDown={(event) => {
+                  if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return;
+                  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                   // ↑↓ 在条目间移动,←→ 收起/展开。
                   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".knowledge-hit, .knowledge-tree-item"));
                   const current = items.indexOf(document.activeElement as HTMLElement);
                   if (current < 0) return;
-                  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-                  if (step !== 0) {
-                    event.preventDefault();
-                    items[current + step]?.focus();
+                  event.preventDefault();
+                  if (event.key === "Home" || event.key === "End") {
+                    items.at(event.key === "Home" ? 0 : -1)?.focus();
                     return;
                   }
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                  const caret = items[current]?.parentElement?.querySelector<HTMLElement>("button.knowledge-caret");
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    if (current === 0 && event.key === "ArrowUp") searchInput.current?.focus();
+                    else items[current + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                    return;
+                  }
+                  const row = items[current]?.closest(".knowledge-tree-row");
+                  const caret = row?.querySelector<HTMLElement>("button.knowledge-caret");
                   if (caret && (caret.getAttribute("aria-expanded") === "true") === (event.key === "ArrowLeft")) {
-                    event.preventDefault();
                     caret.click();
+                  } else if (event.key === "ArrowLeft") {
+                    row?.closest(".knowledge-tree-children")?.previousElementSibling?.querySelector<HTMLElement>(".knowledge-tree-item")?.focus();
+                  } else if (caret) {
+                    items[current + 1]?.focus();
                   }
                 }}
               >
-                {hits !== null ? (
+                {pending || failed ? (
+                  <div className="knowledge-search-status" role="status">
+                    {t(pending ? "knowledgeSearching" : "knowledgeSearchFailed")}
+                    {failed ? <button type="button" onClick={() => { searchInput.current?.focus(); retry(); }}>{t("retry")}</button> : null}
+                  </div>
+                ) : hits ? (
                   <>
                     <div className="knowledge-tree-section">{t("knowledgeSearchResults")}</div>
                     {hits.length === 0 ? (
-                      <p className="knowledge-hint">{t("knowledgeSearchNoHits", { query: query.trim() })}</p>
+                      <p className="knowledge-hint" role="status">{t("knowledgeSearchNoHits", { query: query.trim() })}</p>
                     ) : (
                       hits.map((hit) => (
-                        <button key={hit.pageId} type="button" className={"knowledge-hit" + (hit.pageId === selectedId ? " is-active" : "")} onClick={() => open(hit.pageId)}>
+                        <button key={hit.pageId} type="button" aria-current={hit.pageId === selectedId ? "page" : undefined} className={"knowledge-hit" + (hit.pageId === selectedId ? " is-active" : "")} onClick={() => open(hit.pageId)}>
                           <span className="knowledge-hit-title">
-                            <PageGlyph icon={findNode(roots ?? [], hit.pageId)?.icon} object="page" />
+                            <PageGlyph icon={pageIndex.get(hit.pageId)?.icon} object={pageIndex.get(hit.pageId)?.object ?? "page"} />
                             <span>
                               <Highlight text={hit.title || t("knowledgeUntitled")} query={query} />
                             </span>
@@ -2500,7 +2561,7 @@ export function KnowledgePage() {
                 </button>
               </footer>
             </aside>
-            <section className="knowledge-main" data-wide={wide || database ? "true" : "false"}>
+            <section className="knowledge-main" data-wide={wide || database ? "true" : "false"} inert={narrow && drawerOpen}>
               <PageBar
                 path={crumbs}
                 untitled={t("knowledgeUntitled")}
@@ -2509,6 +2570,9 @@ export function KnowledgePage() {
                 scrolled={scrolled}
                 sidebarHidden={!sidebarShown}
                 onToggleSidebar={toggleSidebar}
+                compact={narrow}
+                compactOutline={hasOutline && narrow && pageActive ? <CompactOutline key={shownId} headings={headings} t={t} /> : null}
+                onSearch={() => setSwitcherOpen(true)}
                 outline={hasOutline && !narrow ? !outlineHidden : null}
                 onToggleOutline={toggleOutline}
                 wide={narrow || database ? null : wide}
@@ -2704,6 +2768,13 @@ export function KnowledgePage() {
                         ) : (
                           <h1
                             className="knowledge-title-editable"
+                            tabIndex={0}
+                            title={t("knowledgeRename")}
+                            onKeyDown={(event) => {
+                              if (event.key !== "Enter" && event.key !== "F2") return;
+                              event.preventDefault();
+                              beginTitleEdit(page.id, page.title);
+                            }}
                             onClick={(event) => beginTitleEdit(page.id, page.title, clickedOffset(event, page.title.length))}
                           >
                             {page.title || t("knowledgeUntitled")}
@@ -2816,14 +2887,14 @@ export function KnowledgePage() {
                   </div>
                 ) : null}
               </div>
-              {page && !outlineHidden ? <Outline blocks={page.blocks} scroller={scroller} wide={wide} t={t} /> : null}
+              {page && !narrow && !outlineHidden ? <Outline blocks={page.blocks} scroller={scroller} wide={wide} t={t} /> : null}
             </section>
             {dragUi !== null ? (
               <div className="knowledge-drag-ghost" style={{ left: dragUi.x + 12, top: dragUi.y + 10 }}>
                 {dragUi.title || t("knowledgeUntitled")}
               </div>
             ) : null}
-            {switcherOpen ? (
+            {pageActive && switcherOpen ? (
               <Switcher
                 pages={flat}
                 paths={paths}

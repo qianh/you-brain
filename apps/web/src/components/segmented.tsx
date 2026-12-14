@@ -40,13 +40,16 @@ export function Segmented({
         update(0, 0);
         return;
       }
-      const parentBox = parent.getBoundingClientRect();
-      const currentBox = current.getBoundingClientRect();
-      update(currentBox.left - parentBox.left, currentBox.width);
+      update(current.offsetLeft, current.offsetWidth);
+      if (current.offsetLeft < parent.scrollLeft) parent.scrollLeft = current.offsetLeft;
+      else if (current.offsetLeft + current.offsetWidth > parent.scrollLeft + parent.clientWidth) {
+        parent.scrollLeft = current.offsetLeft + current.offsetWidth - parent.clientWidth;
+      }
     };
     measure();
     const observer = new ResizeObserver(measure);
     if (root.current) observer.observe(root.current);
+    for (const button of buttons.current) if (button) observer.observe(button);
     return () => observer.disconnect();
   }, [options, value]);
 
@@ -68,6 +71,16 @@ export function Segmented({
       role={role}
       aria-label={label}
       onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === "Home" || event.key === "End") {
+          const index = event.key === "Home" ? 0 : options.length - 1;
+          const option = options[index];
+          if (!option) return;
+          event.preventDefault();
+          onChange(option.value);
+          buttons.current[index]?.focus();
+          return;
+        }
         if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
         event.preventDefault();
         move(event.key === "ArrowRight" ? 1 : -1);
@@ -83,6 +96,8 @@ export function Segmented({
               buttons.current[index] = node;
             }}
             type="button"
+            aria-label={option.label}
+            title={option.label}
             role={role === "radiogroup" ? "radio" : "tab"}
             {...(role === "tablist" ? { "aria-selected": selected } : { "aria-checked": selected })}
             tabIndex={selected || (selectedIndex < 0 && index === 0) ? 0 : -1}

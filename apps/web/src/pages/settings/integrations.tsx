@@ -32,7 +32,7 @@ export function IntegrationsSection({
 
   return (
     <div className="settings-stack">
-      <Section title={t("codingPortrait")}>
+      <Section id="integration-portrait" title={t("codingPortrait")}>
         <Card>
           {PORTRAIT_INJECTABLE_CLIENTS.map((source) => (
             <Row

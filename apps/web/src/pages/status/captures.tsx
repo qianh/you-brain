@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "../../components/button.js";
 import { Card, Section } from "../../components/card.js";
 import { Chip } from "../../components/chip.js";
@@ -22,6 +23,9 @@ export function CaptureGrid({
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
   onSettings: () => void;
 }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const visible = rows.filter((row) => enabled === null || row.enabled === enabled);
+  const active = rows.filter((row) => row.enabled).length;
   return (
     <Section
       title={t("statusSources")}
@@ -31,11 +35,20 @@ export function CaptureGrid({
         </Button>
       }
     >
-      {rows.length === 0 ? (
+      {rows.length > 0 ? (
+        <div className="status-filters" role="group" aria-label={t("statusSources")}>
+          {([null, true, false] as const).map((value) => (
+            <Chip key={String(value)} tone={value === enabled ? "accent" : "neutral"} pressed={value === enabled} onClick={() => setEnabled(value)}>
+              {t(value === null ? "filterAll" : value ? "statusEnabled" : "disabledLabel")} {value === null ? rows.length : value ? active : rows.length - active}
+            </Chip>
+          ))}
+        </div>
+      ) : null}
+      {visible.length === 0 ? (
         <EmptyState icon="inbox" title={t("emptyCaptures")} />
       ) : (
         <div className="status-captures">
-          {rows.map((row) => (
+          {visible.map((row) => (
             <CaptureCard key={row.source} row={row} language={language} timeZone={timeZone} t={t} />
           ))}
         </div>

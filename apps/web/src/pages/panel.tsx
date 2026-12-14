@@ -78,17 +78,23 @@ export function PanelPage() {
   );
 
   const refresh = useCallback(async () => {
+    if (refreshing) return;
     setRefreshing(true);
     const ok = await reload("all");
     void loadQuota();
     setRefreshing(false);
     if (!ok) push({ message: t("refreshFailed"), tone: "danger" });
-  }, [loadQuota, push, reload, t]);
+  }, [refreshing, loadQuota, push, reload, t]);
 
   const sync = useCallback(async () => {
+    if (syncing) return;
     setSyncing(true);
     try {
-      await client.sync();
+      const result = await client.sync();
+      if (!result.started) {
+        push({ message: t("syncFailed"), tone: "danger" });
+        return;
+      }
       push({ message: t("syncStarted"), tone: "success" });
       await reload("status");
     } catch {
@@ -96,10 +102,11 @@ export function PanelPage() {
     } finally {
       setSyncing(false);
     }
-  }, [client, push, reload, t]);
+  }, [syncing, client, push, reload, t]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('[role="dialog"]')) return;
       const action = panelShortcut(
         {
           key: event.key,
@@ -130,10 +137,10 @@ export function PanelPage() {
         </span>
         <span className="panel-tools">
           <StatusCapsule kind={kind} label={capsuleText(kind, capsuleWarningCount(status), t)} onClick={() => openMain("/status")} />
-          <IconButton label={t("panelOpenMain")} shortcut={chord("O")} onClick={() => openMain("/")}>
-            <Icon name="external-link" />
+          <IconButton label={t("search")} onClick={() => openMain("/search")}>
+            <Icon name="search" />
           </IconButton>
-          <IconButton label={t("reload")} shortcut={chord("R")} className={refreshing ? "is-spinning" : ""} onClick={() => void refresh()}>
+          <IconButton label={t("reload")} shortcut={chord("R")} disabled={refreshing} className={refreshing ? "is-spinning" : ""} onClick={() => void refresh()}>
             <Icon name="refresh" />
           </IconButton>
         </span>
@@ -220,7 +227,7 @@ export function PanelPage() {
           {t("cmdSync")}
         </Button>
         <div className="panel-actions">
-          <Button size="sm" variant="secondary" onClick={() => openMain("/")}>
+          <Button size="sm" variant="secondary" title={chord("O")} onClick={() => openMain("/")}>
             {t("openWindow")}
           </Button>
           <Button

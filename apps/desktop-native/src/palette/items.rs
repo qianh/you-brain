@@ -315,14 +315,17 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         recent.sort_by(|a, b| b.last_active.cmp(&a.last_active));
         list.extend(recent.into_iter().take(3).map(|topic| topic_item(topic, t.recent)));
     }
-    let jumps: [(&str, &str, &str, &'static str); 7] = [
+    let jumps = [
+        ("/deck", "指挥台", "Command Deck", "command"),
         ("/todos", "TODO", "TODO", "check-circle"),
+        ("/knowledge", "知识库", "Knowledge", "book-open"),
         ("/today", "今日", "Today", "calendar"),
         ("/topics", "话题册", "Topics", "book"),
         ("/settings?section=portrait", "数字分身", "Portrait", "user"),
         ("/search", "搜索", "Search", "search"),
         ("/status", "状态", "Status", "activity"),
         ("/settings?section=account", "设置", "Settings", "settings"),
+        ("/settings?section=appearance", "外观", "Appearance", "palette"),
     ];
     for (href, label_zh, label_en, icon) in jumps {
         let label = if zh { label_zh } else { label_en };
@@ -354,7 +357,8 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         ];
         for (id, label_zh, label_en, icon, run) in actions {
             let label = if zh { label_zh } else { label_en };
-            if !matches(label, q) {
+            let theme_group = matches!(&run, Run::Theme(_)) && matches(if zh { "主题" } else { "Theme" }, q);
+            if !theme_group && !matches(label, q) {
                 continue;
             }
             list.push(Item {
@@ -369,6 +373,10 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         }
     }
     list
+}
+
+pub fn active_index(list: &[Item], selected: Option<&str>) -> usize {
+    selected.and_then(|id| list.iter().position(|item| item.id == id)).unwrap_or(0)
 }
 
 /// 上下键、Home、End 在列表里移动，上下键到头绕回（网页 `lib/list-nav.ts`）。
@@ -582,8 +590,19 @@ mod tests {
         assert_eq!(list[0].run, Run::Go("/topics/history?id=b".into()));
         assert_eq!(list[0].hint.as_deref(), Some("概要"));
         assert_eq!(list[1].hint, None);
-        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 7);
+        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 10);
         assert!(list.iter().all(|item| item.group != "操作"));
+    }
+
+    #[test]
+    fn new_results_keep_the_selected_command() {
+        let list = items("主题", &[], &[], &[], Language::Zh, &no_time);
+        assert_eq!(list.iter().filter(|item| matches!(item.run, Run::Theme(_))).count(), ThemeChoice::ALL.len());
+        let page = Page { id: "p1".into(), title: "主题".into(), excerpt: String::new() };
+        let updated = items("主题", &[], &[page], &[], Language::Zh, &no_time);
+        assert_eq!(active_index(&updated, Some("dark")), active_index(&list, Some("dark")) + 1);
+        assert_eq!(active_index(&updated, None), 0);
+        assert_eq!(active_index(&updated, Some("removed")), 0);
     }
 
     #[test]

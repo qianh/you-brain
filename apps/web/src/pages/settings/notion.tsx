@@ -95,7 +95,7 @@ export function NotionSection() {
   };
 
   return (
-    <Section title="Notion">
+    <Section id="integration-notion" title="Notion">
       <Card>
         <div className="notion-form">
           <label className="notion-label" htmlFor="notion-token">

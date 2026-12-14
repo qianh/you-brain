@@ -46,7 +46,7 @@ pub struct CommandPalette {
     hits: Vec<Hit>,
     pages: Vec<Page>,
     topics: Vec<Topic>,
-    active: usize,
+    active: Option<String>,
     language: Language,
     colors: Palette,
     theme: Resolved,
@@ -73,7 +73,7 @@ impl CommandPalette {
             hits: Vec::new(),
             pages: Vec::new(),
             topics: Vec::new(),
-            active: 0,
+            active: None,
             language: Language::Zh,
             colors,
             theme,
@@ -99,7 +99,8 @@ impl CommandPalette {
         self.language = language;
         self.colors = colors;
         self.theme = theme;
-        self.active = 0;
+        self.active = None;
+        self.scroll.scroll_to_item(0);
         let placeholder = items::texts(language).placeholder;
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
@@ -127,6 +128,7 @@ impl CommandPalette {
             let Some(body) = read.await else { return };
             let _ = this.update(cx, |this, cx| {
                 this.topics = items::parse_topics(&body);
+                this.reveal_selection();
                 cx.notify();
             });
         })
@@ -139,13 +141,14 @@ impl CommandPalette {
             return;
         }
         self.query = query;
-        self.active = 0;
+        self.active = None;
+        self.scroll.scroll_to_item(0);
         self.search = None;
         self.page_search = None;
+        self.hits.clear();
+        self.pages.clear();
+        cx.notify();
         let Some(text) = items::search_query(&self.query).map(str::to_string) else {
-            self.hits.clear();
-            self.pages.clear();
-            cx.notify();
             return;
         };
         let Some(client) = self.client() else { return };
@@ -162,7 +165,7 @@ impl CommandPalette {
                 let _ = this.update(cx, |this, cx| {
                     // 没接知识库时这个接口会报错，那一组不出现就行。
                     this.pages = body.as_ref().map(items::parse_pages).unwrap_or_default();
-                    this.active = 0;
+                    this.reveal_selection();
                     cx.notify();
                 });
             })
@@ -174,11 +177,10 @@ impl CommandPalette {
             let _ = this.update(cx, |this, cx| {
                 // 搜不到（或出错）就清空命中，和网页一样。
                 this.hits = body.as_ref().map(items::parse_hits).unwrap_or_default();
-                this.active = 0;
+                this.reveal_selection();
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 
     fn items(&self) -> Vec<Item> {
@@ -189,21 +191,25 @@ impl CommandPalette {
         })
     }
 
+    fn reveal_selection(&self) {
+        if self.active.is_some() {
+            self.scroll.scroll_to_item(items::active_index(&self.items(), self.active.as_deref()));
+        }
+    }
+
     fn move_active(&mut self, key: ListKey, cx: &mut Context<Self>) {
-        let count = self.items().len();
-        self.active = items::next_index(self.active, count, key);
-        self.scroll.scroll_to_item(self.active);
+        let list = self.items();
+        let current = items::active_index(&list, self.active.as_deref());
+        let index = items::next_index(current, list.len(), key);
+        self.active = list.get(index).map(|item| item.id.clone());
+        self.scroll.scroll_to_item(index);
         cx.notify();
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(item) = self.items().into_iter().nth(self.active) {
-            cx.emit(PaletteEvent::Run(item.run));
-        }
-    }
-
-    fn run(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.items().into_iter().nth(index) {
+        let list = self.items();
+        let index = items::active_index(&list, self.active.as_deref());
+        if let Some(item) = list.into_iter().nth(index) {
             cx.emit(PaletteEvent::Run(item.run));
         }
     }
@@ -321,7 +327,7 @@ fn highlighted(text: &str, query: &str, colors: Palette) -> StyledText {
     match items::highlight(text, query) {
         Some(range) => styled.with_highlights([(
             range,
-            HighlightStyle { background_color: Some(color(colors.accent_soft).into()), ..Default::default() },
+            HighlightStyle { color: Some(color(colors.accent).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
         )]),
         None => styled,
     }
@@ -332,29 +338,28 @@ impl Render for CommandPalette {
         let colors = self.colors;
         let texts = items::texts(self.language);
         let list = self.items();
+        let selected = items::active_index(&list, self.active.as_deref());
         let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 32.0).min(560.0);
+        let width = (f32::from(viewport.width) - 32.0).min(600.0);
         let body_max = (f32::from(viewport.height) * 0.7).min(520.0);
 
         let has_value = !self.query.is_empty();
         let search = div()
-            .px(px(12.0))
-            .pt(px(12.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(color(colors.border))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(28.0))
-                    .pl(px(10.0))
-                    .border_1()
-                    .border_color(color(colors.accent))
-                    .rounded(px(8.0))
+                    .h(px(54.0))
+                    .pl(px(18.0)).pr(px(10.0))
                     .bg(color(colors.surface))
-                    .child(svg().path(assets::icon("search")).size(px(16.0)).flex_none().text_color(color(colors.text_3)))
+                    .child(svg().path(assets::icon("search")).size(px(19.0)).flex_none().text_color(color(colors.accent)))
                     .child(
                         div().flex_1().min_w_0().ml(px(6.0)).child(
-                            Input::new(&self.input).appearance(false).text_size(px(12.0)).text_color(color(colors.text)),
+                            Input::new(&self.input).appearance(false).text_size(px(15.0)).text_color(color(colors.text)),
                         ),
                     )
                     .when(has_value, |field| {
@@ -383,6 +388,7 @@ impl Render for CommandPalette {
 
         let mut rows = div()
             .id("palette-list")
+            .min_h_0()
             .flex()
             .flex_col()
             .p(px(8.0))
@@ -398,7 +404,9 @@ impl Render for CommandPalette {
             // 第一行"查看全部会话"的分组名是空的，不画标题。
             let header = (item.group != last_group).then_some(item.group);
             last_group = item.group;
-            let active = index == self.active;
+            let active = index == selected;
+            let id = item.id.clone();
+            let run = item.run.clone();
             let glyph: AnyElement = match &item.glyph {
                 Glyph::Icon(name) => assets::render_icon(name, 16.0, if active { colors.accent } else { colors.text_2 }),
                 Glyph::Source(source) => source_tile(source, self.theme, colors).into_any_element(),
@@ -413,7 +421,7 @@ impl Render for CommandPalette {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.0))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(highlighted(&item.title, &self.query, colors)),
                 );
@@ -434,9 +442,9 @@ impl Render for CommandPalette {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
-                .min_h(px(34.0))
-                .px(px(10.0))
+                .gap(px(12.0))
+                .min_h(px(38.0))
+                .px(px(12.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
@@ -453,13 +461,13 @@ impl Render for CommandPalette {
                             .bg(color(colors.accent)),
                     )
                 })
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered && this.active != index {
-                        this.active = index;
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.active.as_ref() != Some(&id) {
+                        this.active = Some(id.clone());
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| this.run(index, cx)))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaletteEvent::Run(run.clone()))))
                 .child(glyph)
                 .child(copy)
                 .when_some(item.aside.clone(), |row, aside| {
@@ -468,13 +476,14 @@ impl Render for CommandPalette {
             // 分组标题和条目放在同一个子元素里，列表第 N 个子元素就是第 N 条，滚动定位才对得上。
             rows = rows.child(
                 div()
+                    .flex_none()
                     .when_some(header, |wrap, header| {
                         wrap.child(
                             div()
                                 .mx(px(8.0))
                                 .mt(px(8.0))
                                 .mb(px(4.0))
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color(colors.text_3))
                                 .child(header),
@@ -493,8 +502,9 @@ impl Render for CommandPalette {
             .py(px(8.0))
             .border_t_1()
             .border_color(color(colors.border))
-            .text_size(px(10.0))
-            .text_color(color(colors.text_3))
+            .bg(color(colors.surface_2))
+            .text_size(px(11.0))
+            .text_color(color(colors.text_2))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("↑↓", colors)).child(texts.select))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("↵", colors)).child(texts.open))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("esc", colors)).child(texts.close));
@@ -531,8 +541,8 @@ impl Render for CommandPalette {
             .flex()
             .flex_col()
             .items_center()
-            .pt(viewport.height * 0.16)
-            .px(px(24.0))
+            .pt(viewport.height * 0.12)
+            .px(px(16.0))
             .bg(scrim(colors))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss)))
             .child(dialog)

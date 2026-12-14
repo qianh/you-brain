@@ -15,6 +15,7 @@ import { useDaemon } from "../daemon-context.js";
 import { topicHref } from "../lib/route.js";
 import { isTextEntry } from "../lib/shortcuts.js";
 import { useRoute } from "../router.js";
+import { usePageActive } from "../page-active.js";
 import { applyListPatch, highlightId, moveInList, showsNarrowDetail, statusCounts, visibleTopics, type StatusFilter } from "./topics/logic.js";
 import { TopicDetailPane } from "./topics/topic-detail.js";
 import { ReorganizeDialog } from "./topics/reorganize-dialog.js";
@@ -66,20 +67,20 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
   const wasDetail = useRef(false);
   const actions = useTopicActions(detail, setDetail, zone, epoch, busyRef);
 
-  const queryForZone = zone === "history" ? query : "";
+  const pageActive = usePageActive();
   // 话题有上千条；只在列表、乐观更新、分区、筛选或搜索词变化时重算，键盘移动光标等不重算。
   const { patch } = actions;
   const { patched, inZone, counts, visible, visibleIds } = useMemo(() => {
     const patched = topics.map((topic) => applyListPatch(topic, patch));
-    const shown = visibleTopics(patched, zone, filter, queryForZone);
+    const shown = visibleTopics(patched, zone, filter, query);
     return {
       patched,
       inZone: patched.filter((topic) => topic.zone === zone),
-      counts: statusCounts(visibleTopics(patched, zone, "all", queryForZone)),
+      counts: statusCounts(visibleTopics(patched, zone, "all", query)),
       visible: shown,
       visibleIds: shown.map((topic) => topic.topicId),
     };
-  }, [topics, patch, zone, filter, queryForZone]);
+  }, [topics, patch, zone, filter, query]);
   const detailOpen = showsNarrowDetail(narrow, selected);
   const highlighted = highlightId(visibleIds, selected, cursor, narrow && !detailOpen);
   const sessionCount = detail !== null && detail.topicId === highlighted ? detail.sessions.length : null;
@@ -101,6 +102,7 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
   // 只读 ref，引用保持稳定，列表行的 memo 才不会每次都失效。
   const openTopic = useCallback((id: string): void => {
     if (narrowRef.current) {
+      setCursor(id);
       if (listRef.current) savedScroll.current = listRef.current.scrollTop;
       navigate(topicHref(zoneRef.current, id));
       return;
@@ -132,15 +134,15 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
   }, [highlighted, detailOpen]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!pageActive || !selected) return;
     const listed = topics.find((topic) => topic.topicId === selected);
     if (listed && listed.zone !== zone) navigate(topicHref(listed.zone, listed.topicId, location.session), "replace");
-  }, [navigate, selected, topics, zone, location.session]);
+  }, [pageActive, navigate, selected, topics, zone, location.session]);
 
   useEffect(() => {
-    if (!detail || detail.topicId !== selected) return;
+    if (!pageActive || !detail || detail.topicId !== selected) return;
     if (detail.zone !== zone) navigate(topicHref(detail.zone, detail.topicId, location.session), "replace");
-  }, [detail, navigate, selected, zone, location.session]);
+  }, [pageActive, detail, navigate, selected, zone, location.session]);
 
   useEffect(() => {
     if (!selected) {
@@ -180,12 +182,18 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
   }, [client, detailRevision, retryToken, selected]);
 
   useEffect(() => {
+    if (!pageActive) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       if (isTextEntry(event.target)) return;
       if (document.querySelector(".scrim, .popover")) return;
       const state = keyboardRef.current;
       const key = event.key;
+      if (key === "Escape" && state.detailOpen) {
+        event.preventDefault();
+        navigate(topicHref(state.zone), "replace");
+        return;
+      }
       if (key === "ArrowDown" || key === "ArrowUp" || key === "j" || key === "k") {
         event.preventDefault();
         const direction = key === "ArrowDown" || key === "j" ? "next" : "prev";
@@ -210,7 +218,7 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate]);
+  }, [pageActive, navigate]);
 
   const header = (
     <>
@@ -377,7 +385,7 @@ export function TopicsPage({ zone }: { zone: "active" | "history" }) {
           />
         </Card>
         <Card className="topics-detail">
-          <div className="topics-detail-scroll">
+          <div className="topics-detail-scroll" key={selected}>
             <div className={centered ? "topics-read is-fill" : "topics-read"}>
               <button type="button" className="topics-back" onClick={backToList}>
                 <Icon name="chevron-left" size={16} />

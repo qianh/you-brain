@@ -32,6 +32,18 @@
   width: 100%;
 }
 
+.devices-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.devices-filter .search-field { width: min(100%, 320px); min-width: 0; }
+
 .devices-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

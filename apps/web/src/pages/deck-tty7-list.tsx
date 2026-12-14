@@ -4,6 +4,7 @@ import type { DeckTty7SessionsResponse } from "@you-brain/core/http/types.js";
 import { Button, IconButton } from "../components/button.js";
 import { Icon } from "../components/icons.js";
 import { InlineRename, type InlineRenameHandle } from "../components/inline-rename.js";
+import { SearchField } from "../components/input.js";
 import { Toggle } from "../components/toggle.js";
 import { useDaemon } from "../daemon-context.js";
 import { prefs } from "../lib/prefs.js";
@@ -118,6 +119,8 @@ export function DeckTty7SessionList({ sessions, order, onMove, filter, onFilterC
   const [drop, setDrop] = useState<{ target: Tty7OrderTarget; placement: Tty7DropPlacement } | null>(null);
 
   const groups = useMemo(() => visibleTty7Groups(sessions, order, filter, activeOnly), [sessions, order, filter, activeOnly]);
+  const visibleLabels = groups.map(([group]) => group || t("deckTty7GroupOther"));
+  const allOpen = visibleLabels.every((name) => expanded.has(name));
   // 项目运行状态不受搜索条件影响，收起分组后也保留提示。
   const workingCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -277,12 +280,12 @@ export function DeckTty7SessionList({ sessions, order, onMove, filter, onFilterC
 
   return (
     <div className={compact ? "deck-tty7-listbox is-compact" : "deck-tty7-listbox"}>
-      <input
-        className="field-control deck-tty7-filter"
+      <SearchField
         value={filter}
-        onChange={(event) => onFilterChange(event.target.value)}
+        onChange={onFilterChange}
+        label={t("deckTty7Filter")}
         placeholder={t("deckTty7Filter")}
-        spellCheck={false}
+        inputProps={{ spellCheck: false }}
       />
       <div className="deck-tty7-active">
         <Toggle
@@ -294,6 +297,18 @@ export function DeckTty7SessionList({ sessions, order, onMove, filter, onFilterC
           }}
         />
         <span>{t("deckTty7ActiveOnly")}</span>
+        {groups.length > 1 && !filter.trim() && (
+          <button type="button" className="deck-tty7-fold" onClick={() => {
+            const next = new Set(expanded);
+            for (const name of visibleLabels) {
+              if (allOpen) next.delete(name);
+              else next.add(name);
+            }
+            setColorPickerFor(null);
+            setExpanded(next);
+            writeStored(EXPANDED_KEY, JSON.stringify([...next]));
+          }}>{t(allOpen ? "deckCollapseGroups" : "deckExpandGroups")}</button>
+        )}
       </div>
       <ul className="deck-tty7-list">
         {groups.map(([group, items]) => {
@@ -372,7 +387,7 @@ export function DeckTty7SessionList({ sessions, order, onMove, filter, onFilterC
             </li>
           );
         })}
-        {groups.length === 0 && <li className="deck-tty7-empty">{t("deckTty7Empty")}</li>}
+        {groups.length === 0 && <li className="deck-tty7-empty">{t(filter.trim() ? "cmdEmpty" : "deckTty7Empty")}</li>}
       </ul>
     </div>
   );

@@ -1,7 +1,3 @@
-//! 窗口外框：顶上一条 48px 的标题栏（红绿灯、页面名、指挥台的控件、搜索），左边一条 72px 的导航栏
-//! （指挥台 / TODO / 知识库 / 记忆，底部是用量、运行状态、设置）。内容放在右下方的圆角卡片里（见 `app.rs`）。
-//! 颜色取自 `theme.rs`，外框用 `chrome`，比内容卡片深一档。
-
 pub mod capsule;
 pub mod float;
 pub mod popups;
@@ -34,21 +30,30 @@ impl Language {
 }
 
 /// 标题栏高度；独立的终端窗口顶栏也用它，红绿灯在两种窗口里位置一样。
-pub const HEIGHT: f32 = 48.0;
-/// 红绿灯位置：在 48px 标题栏里竖直居中（按钮 14 高，系统会再往右下偏 1px）。
-pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 16.0);
-/// 左侧导航栏宽度；红绿灯正好落在它上方。
-pub const RAIL_WIDTH: f32 = 72.0;
+pub const HEIGHT: f32 = 54.0;
+pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 19.0);
+pub const RAIL_WIDTH: f32 = 184.0;
+pub const RAIL_PREF: &str = "you-brain.nav.expanded";
+const COMPACT_WIDTH: f32 = 76.0;
+const MIN_EXPANDED: f32 = 1040.0;
+const RAIL_TEXT: u32 = 0xffffffd9;
+const RAIL_MUTED: u32 = 0xffffffad;
 const PAD_RIGHT: f32 = 12.0;
 const GAP: f32 = 10.0;
 /// 窄窗口时搜索框只留图标。
-const ICON_SEARCH_BELOW: f32 = 900.0;
+const ICON_SEARCH_BELOW: f32 = 1080.0;
+
+pub fn expanded(width: f32, preference: Option<bool>) -> bool {
+    width >= MIN_EXPANDED && preference.unwrap_or(width >= 1100.0)
+}
 
 /// 这一帧外框要显示的东西，由 `Shell` 组装。
 pub struct View<'a> {
     pub palette: Palette,
     pub theme_open: bool,
     pub width: f32,
+    pub height: f32,
+    pub expanded: bool,
     pub path: &'a str,
     pub language: Language,
     /// 用量图标的颜色（最紧张的窗口）；没有要显示的模型时不画图标。
@@ -96,7 +101,7 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     let palette = view.palette;
     let title = div()
         .flex_none()
-        .text_size(px(14.0))
+        .text_size(px(17.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(palette.text))
         .whitespace_nowrap()
@@ -106,6 +111,21 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     };
     let left = left.map(|element| wrap("title-left", element, cx));
     let right = right.map(|element| wrap("title-right", element, cx));
+    let width = if view.expanded { RAIL_WIDTH } else { COMPACT_WIDTH };
+    let leading = div().flex_none().w(px(width)).h_full().bg(color(palette.rail)).flex().items_center().justify_end().pr(px(16.0))
+        .when(view.expanded, |area| area.child(div().text_color(color(0xffffffff)).font_weight(FontWeight::BOLD).text_size(px(17.0)).child("U-Brain")));
+    let wide = view.expanded;
+    let toggle = (view.width >= MIN_EXPANDED).then(|| {
+        let tip = match (view.language, wide) {
+            (Language::Zh, true) => "收起导航",
+            (Language::Zh, false) => "展开导航",
+            (Language::En, true) => "Collapse sidebar",
+            (Language::En, false) => "Expand sidebar",
+        };
+        control(icon_button("rail-toggle", palette, false).child(icon("panel-left", 18.0, palette.text_2))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+            .on_click(cx.listener(move |shell, _, _, cx| shell.set_rail_expanded(!wide, cx))), cx)
+    });
     div()
         .id("topbar")
         .flex_none()
@@ -115,20 +135,24 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
         .flex_row()
         .items_center()
         .gap(px(GAP))
-        .pl(px(RAIL_WIDTH + 8.0))
         .pr(px(PAD_RIGHT))
-        .bg(color(palette.chrome))
+        .bg(color(palette.surface))
+        .relative()
+        .child(div().absolute().bottom_0().left(px(width)).right_0().h(px(1.0)).bg(color(palette.border)))
         // 空白处拖动窗口、双击缩放。
         .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, window, _| {
             shell.press_on_bar(event, window);
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(|shell, _, _, _| shell.release_bar()))
         .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, _| shell.drag_bar(event, window)))
-        .child(title)
+        .child(leading)
+        .children(toggle)
+        .when(!view.deck, |bar| bar.child(title))
         .children(left)
         .child(div().flex_1().min_w(px(8.0)))
-        .children(right)
         .child(measure(div().flex_none(), Float::Search, &view.measured, search(view, cx)))
+        .when(view.deck, |bar| bar.child(div().flex_1().min_w_0()))
+        .children(right)
         .when(!view.deck, |bar| bar.child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx))))
 }
 
@@ -136,26 +160,34 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
 pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     let palette = view.palette;
     let active = nav::rail_active(view.path);
-    let mut column = div().flex_none().w(px(RAIL_WIDTH)).h_full().flex().flex_col().items_center().gap(px(4.0)).pt(px(4.0)).pb(px(10.0)).bg(color(palette.chrome));
+    let wide = view.expanded;
+    let width = if wide { RAIL_WIDTH } else { COMPACT_WIDTH };
+    let zh = view.language == Language::Zh;
+    let short = view.height < 510.0;
+    let section = |label: &'static str| div().flex_none().w_full().pl(px(22.0)).py(px(8.0))
+        .text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(RAIL_MUTED)).child(label);
+    let mut column = div().flex_none().w(px(width)).h_full().flex().flex_col().items_center().gap(px(4.0)).pt(px(8.0)).pb(px(10.0)).bg(color(palette.rail))
+        .when(wide && !short, |column| column.child(section(if zh { "工作区" } else { "Workspace" })));
     for (index, tab) in nav::RAIL.iter().enumerate() {
         let selected = active == Some(index);
         let label = match view.language {
             Language::Zh => tab.label_zh,
+            Language::En if index == 0 => "Deck",
             Language::En => tab.label_en,
         };
-        let tint = if selected { palette.accent } else { palette.text_2 };
+        let tint = if selected { palette.rail } else { RAIL_TEXT };
         let group: SharedString = format!("rail-{index}").into();
         let badge = (index == 0 && view.waiting > 0).then(|| {
             div()
                 .absolute()
-                .top(px(2.0))
+                .top(px(if wide { 12.0 } else { 2.0 }))
                 .right(px(8.0))
                 .min_w(px(16.0))
                 .h(px(16.0))
                 .px(px(4.0))
                 .rounded(px(8.0))
-                .bg(color(palette.warn))
-                .text_color(color(0xffffffff))
+                .bg(color(0xffc278ff))
+                .text_color(color(0x382416ff))
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(16.0))
@@ -167,28 +199,56 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             .id(("rail", index))
             .group(group.clone())
             .relative()
-            .w(px(60.0))
-            .py(px(7.0))
+            .w(px(width - 20.0))
+            .h(px(if wide { 41.0 } else if short { 34.0 } else { 54.0 }))
+            .flex_none()
             .flex()
-            .flex_col()
+            .when(wide, |row| row.flex_row().px(px(12.0)).gap(px(11.0)))
+            .when(!wide, |row| row.flex_col().justify_center().gap(px(3.0)))
             .items_center()
-            .gap(px(3.0))
-            .rounded(px(10.0))
+            .rounded(px(8.0))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .whitespace_nowrap()
+            .text_size(px(if wide { 14.0 } else if zh { 12.0 } else { 10.5 }))
             .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(color(tint))
-            .when(selected, |item| item.bg(color(palette.accent_soft)))
-            .when(!selected, |item| item.hover(|item| item.bg(color(palette.hover)).text_color(color(palette.text))))
-            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, |icon| icon.text_color(color(palette.text)))))
-            .child(label)
+            .when(selected, |item| item.bg(color(palette.highlight)))
+            .when(!selected, |item| item.hover(|item| item.bg(color(0xffffff18)).text_color(color(0xffffffff))).active(|item| item.bg(color(0xffffff26))))
+            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, |icon| icon.text_color(color(0xffffffff)))))
+            .when(wide || !short, |item| item.child(label))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{label}  ⌘{}", index + 1)).build(window, cx))
             .children(badge)
             .on_click(cx.listener(move |shell, _, window, cx| shell.open_rail(index, window, cx)));
         column = column.child(item);
     }
-    column = column.child(div().flex_1());
+    if wide && view.height >= 680.0 {
+        column = column.child(div().h(px(12.0))).child(section(if zh { "快速访问" } else { "Quick access" }));
+        for (index, (target, glyph, label)) in [
+            ("/search", "search", if zh { "全局搜索" } else { "Search" }),
+            ("/today", "calendar", if zh { "今日" } else { "Today" }),
+            ("/topics", "book", if zh { "话题册" } else { "Topics" }),
+            ("/topics/history", "clock", if zh { "历史话题" } else { "History" }),
+        ].into_iter().enumerate() {
+            let current = view.path.split(['?', '#']).next() == Some(target);
+            column = column.child(div().id(("quick", index)).w(px(width - 20.0)).h(px(34.0)).flex_none().flex().items_center()
+                .gap(px(12.0)).px(px(13.0)).rounded(px(7.0)).text_size(px(13.0)).cursor_pointer()
+                .text_color(color(if current { palette.highlight } else { RAIL_TEXT }))
+                .when(current, |row| row.bg(color(0xffffff14)))
+                .hover(|row| row.bg(color(0xffffff1c)))
+                .child(icon(glyph, 16.0, if current { palette.highlight } else { RAIL_MUTED })).child(label)
+                .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(target, window, cx))));
+        }
+    }
+    column = column.child(div().flex_1()).child(div().flex_none().w(px(width - 32.0)).h(px(1.0)).mb(px(4.0)).bg(color(0xffffff26)));
+    let rail_palette = Palette {
+        text: 0xffffffff, text_2: RAIL_TEXT, accent: palette.highlight, accent_soft: 0xffffff1f,
+        chrome: palette.rail, hover: 0xffffff18, pressed: 0xffffff26, success: 0x5ce3aaff,
+        warn: 0xffc278ff, danger: 0xff8e8eff, ..palette
+    };
+    let actions = View { palette: rail_palette, measured: view.measured.clone(), ..*view };
+    let view = &actions;
     if let Some(tone) = view.quota {
-        column = column.child(measure(div().flex_none(), Float::Quota, &view.measured, quota_button(tone, palette, cx)));
+        column = column.child(measure(div().flex_none(), Float::Quota, &view.measured, quota_button(tone, view, cx)));
     }
     column
         .child(measure(div().flex_none(), Float::Theme, &view.measured, theme_button(view, cx)))
@@ -204,14 +264,14 @@ fn theme_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let glyph = icon("palette", 17.0, tint).when(!open, |icon| {
         icon.group_hover("theme", |icon| icon.text_color(color(palette.text)))
     });
-    rail_button("theme", palette, open)
-        .child(glyph)
+    rail_button("theme", view, open, glyph)
         .on_hover(cx.listener(|shell, hovered: &bool, window, cx| shell.hover_float(Float::Theme, *hovered, window, cx)))
-        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_theme(window, cx)))
+        .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Float::Theme, cx)))
 }
 
 /// 导航栏底部的用量：一个仪表盘图标，颜色跟着最紧张的窗口走；停一下或点一下弹出各模型明细。
-fn quota_button(tone: quota::Tone, palette: Palette, cx: &mut Context<Shell>) -> Stateful<Div> {
+fn quota_button(tone: quota::Tone, view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = view.palette;
     let (tint, hover) = match tone {
         quota::Tone::Ok => (palette.text_2, Some(palette.text)),
         quota::Tone::Warn => (palette.warn, None),
@@ -219,24 +279,23 @@ fn quota_button(tone: quota::Tone, palette: Palette, cx: &mut Context<Shell>) ->
     };
     let glyph = icon("gauge", 17.0, tint)
         .when_some(hover, |icon, hover| icon.group_hover("quota", |icon| icon.text_color(color(hover))));
-    rail_button("quota", palette, false)
-        .child(glyph)
+    rail_button("quota", view, false, glyph)
         .on_hover(cx.listener(|shell, hovered: &bool, window, cx| shell.hover_float(Float::Quota, *hovered, window, cx)))
-        .on_click(cx.listener(|shell, _, window, cx| shell.toggle_quota(window, cx)))
+        .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Float::Quota, cx)))
 }
 
 fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
     let current = nav::search_active(view.path);
-    let compact = view.width < ICON_SEARCH_BELOW;
+    let compact = view.width < if view.deck { ICON_SEARCH_BELOW + if view.expanded { 110.0 } else { 0.0 } } else { 580.0 };
     let (bg, border, tint) = if current {
         (palette.accent_soft, with_alpha(palette.accent, 0x52), palette.accent)
     } else {
-        (palette.surface, palette.border, palette.text_3)
+        (palette.bg, palette.border, palette.text_3)
     };
     let text = match view.language {
-        Language::Zh => "搜索、跳转、执行命令…",
-        Language::En => "Search or run a command…",
+        Language::Zh => "搜索或跳转…",
+        Language::En => "Search or jump…",
     };
     let trigger = div()
         .id("search")
@@ -246,7 +305,7 @@ fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .h(px(30.0))
+        .h(px(34.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(color(border))
@@ -265,7 +324,7 @@ fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
         trigger.w(px(30.0)).justify_center()
     } else {
         trigger
-            .w(px(240.0))
+            .w(px(if view.width >= 1440.0 { 324.0 } else { 218.0 }))
             .pl(px(10.0))
             .pr(px(6.0))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
@@ -283,7 +342,9 @@ pub(crate) fn kbd(text: &'static str, palette: Palette) -> Div {
         .h(px(18.0))
         .px(px(5.0))
         .rounded(px(4.0))
-        .bg(color(palette.surface_3))
+        .border_1()
+        .border_color(color(palette.border))
+        .bg(color(palette.surface_2))
         .text_color(color(palette.text_2))
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
@@ -301,15 +362,15 @@ fn status_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     };
     let current = nav::is_status(view.path);
     let tint = if current { palette.accent } else { palette.text_2 };
-    let button = rail_button("status", palette, current)
+    let glyph = icon("activity", 17.0, tint).when(!current, |icon| icon.group_hover("status", |icon| icon.text_color(color(palette.text))));
+    let button = rail_button("status", view, current, glyph)
         .relative()
-        .child(icon("activity", 17.0, tint).when(!current, |icon| icon.group_hover("status", |icon| icon.text_color(color(palette.text)))))
         .child(
             div()
                 .absolute()
-                .top(px(7.0))
-                .right(px(8.0))
-                .size(px(8.0))
+                .top(px(if view.expanded { 13.0 } else { 7.0 }))
+                .right(px(if view.expanded { 12.0 } else { 8.0 }))
+                .size(px(if view.expanded { 10.0 } else { 8.0 }))
                 .rounded_full()
                 .border_2()
                 .border_color(color(palette.chrome))
@@ -319,17 +380,27 @@ fn status_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     hoverable(button, Float::Status, cx)
 }
 
-/// 导航栏底部的方形图标按钮：36 见方，`current` 时是强调色。
-fn rail_button(id: &'static str, palette: Palette, current: bool) -> Stateful<Div> {
+fn rail_button(id: &'static str, view: &View<'_>, current: bool, glyph: Svg) -> Stateful<Div> {
+    let palette = view.palette;
+    let zh = view.language == Language::Zh;
+    let label = match id {
+        "theme" => if zh { "主题" } else { "Theme" },
+        "quota" => if zh { "模型用量" } else { "Usage" },
+        "status" => if zh { "运行状态" } else { "Status" },
+        _ => if zh { "设置" } else { "Settings" },
+    };
     div()
         .id(id)
         .group(id)
         .flex_none()
         .flex()
         .items_center()
-        .justify_center()
-        .size(px(36.0))
-        .rounded(px(10.0))
+        .h(px(36.0))
+        .child(glyph)
+        .when(!view.expanded, |row| row.w(px(36.0)).justify_center())
+        .when(view.expanded, |row| row.w(px(RAIL_WIDTH - 20.0)).px(px(13.0)).gap(px(12.0)).flex_row()
+            .text_size(px(13.0)).text_color(color(if current { palette.accent } else { RAIL_TEXT })).child(label))
+        .rounded(px(7.0))
         .cursor_pointer()
         .when(current, |button| button.bg(color(palette.accent_soft)))
         .when(!current, |button| {
@@ -386,8 +457,7 @@ fn settings_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let glyph = icon("settings", 17.0, tint).when(!current, |icon| {
         icon.group_hover("settings", |icon| icon.text_color(color(palette.text)))
     });
-    let button = rail_button("settings", palette, current)
-        .child(glyph)
+    let button = rail_button("settings", view, current, glyph)
         .on_click(cx.listener(|shell, _, window, cx| shell.navigate(nav::SETTINGS_TARGET, window, cx)));
     hoverable(button, Float::Settings, cx)
 }
@@ -400,7 +470,15 @@ fn with_alpha(value: u32, alpha: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     // 不能 `use super::*`：那会把 GPUI 的 `test` 宏带进来，盖掉标准库的 `#[test]`。
-    use super::{with_alpha, Language};
+    use super::{expanded, with_alpha, Language};
+
+    #[test]
+    fn navigation_respects_choice_and_reserves_working_space() {
+        assert!(expanded(1100.0, None));
+        assert!(!expanded(960.0, Some(true)));
+        assert!(!expanded(1600.0, Some(false)));
+        assert!(expanded(1080.0, Some(true)));
+    }
 
     #[test]
     fn reads_the_ui_language() {

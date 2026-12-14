@@ -130,6 +130,8 @@ export function TodayPage() {
         {today ? (
           <>
             <StartGuide steps={steps} variant="page" onOpen={(section) => navigate(settingsHref(section))} />
+            <div className="today-workspace">
+            <div className="today-summary">
             <Card>
               <StatGrid>
                 <StatBlock
@@ -141,7 +143,7 @@ export function TodayPage() {
                   {...(sessions.length > 0
                     ? {
                         onSelect: () =>
-                          sessionsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+                          sessionsRef.current?.scrollIntoView({ block: "start" }),
                       }
                     : {})}
                 />
@@ -194,6 +196,7 @@ export function TodayPage() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      aria-expanded={showAllReminders}
                       onClick={() => setShowAllReminders((current) => !current)}
                     >
                       {showAllReminders
@@ -227,6 +230,7 @@ export function TodayPage() {
                 </div>
               </div>
             ) : null}
+            </div>
             {sessions.length === 0 ? (
               <EmptyState
                 icon="sparkles"
@@ -252,7 +256,7 @@ export function TodayPage() {
                 }
               />
             ) : (
-              <div ref={sessionsRef}>
+              <div ref={sessionsRef} className="today-feed">
                 <TodayGroups
                   mode={mode}
                   sessions={filteredSessions}
@@ -269,6 +273,7 @@ export function TodayPage() {
                 />
               </div>
             )}
+            </div>
           </>
         ) : null}
       </Page>
