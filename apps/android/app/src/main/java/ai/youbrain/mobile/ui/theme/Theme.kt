@@ -1,5 +1,6 @@
 package ai.youbrain.mobile.ui.theme
 
+import ai.youbrain.mobile.BuildConfig
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -13,17 +14,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+enum class ThemeGroup(val label: String) {
+    CLASSIC("经典"), DARK("深色"), LIGHT("浅色"), MORE("更多"),
+}
+
+private val atelier by lazy { Json.parseToJsonElement(BuildConfig.ATELIER_THEMES).jsonObject }
 
 /** 主题选择，名称、副标题和顺序与电脑端 U-Brain 同一套。 */
-enum class ThemeMode(val id: String, val label: String, val subtitle: String) {
-    SYSTEM("system", "跟随系统", "随昼夜自动切换"),
-    LIGHT("light", "浅色", "矿物靛蓝 · 纯净"),
-    DARK("dark", "深色", "曜夜紫晶 · 沉稳"),
+enum class ThemeMode(val id: String, val label: String, val subtitle: String, val group: ThemeGroup = ThemeGroup.MORE) {
+    SYSTEM("system", "跟随系统", "随昼夜自动切换", ThemeGroup.CLASSIC),
+    LIGHT("light", "经典白", "矿物靛蓝 · 纯净", ThemeGroup.CLASSIC),
+    DARK("dark", "经典黑", "曜夜紫晶 · 沉稳", ThemeGroup.CLASSIC),
+    EBONY("ebony"), JADE("jade"), ABYSS("abyss"), BORDEAUX("bordeaux"), STARDUST("stardust"), DARKROOM("darkroom"),
+    PORCELAIN("porcelain"), TITANIUM("titanium"), BAMBOO("bamboo"), IRIS("iris"), GLACIER("glacier"), VERMILION("vermilion"),
     DOPAMINE("dopamine", "多巴胺", "蜜桃汽水 · 活力"),
     AURORA("aurora", "极光", "北境流光 · 通透"),
     OBSIDIAN("obsidian", "黑金", "曜石鎏金 · 尊享"),
     CELADON("celadon", "天青", "汝窑雅宋 · 书卷"),
     SANDSTONE("sandstone", "砂岩", "旷野暖石 · 温润");
+
+    constructor(id: String, preset: JsonObject = atelier.getValue(id).jsonObject) : this(
+        id,
+        preset.getValue("zh").jsonPrimitive.content,
+        preset.getValue("subtitle").jsonPrimitive.content,
+        if (preset.getValue("dark").jsonPrimitive.boolean) ThemeGroup.DARK else ThemeGroup.LIGHT,
+    )
 
     companion object {
         fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
@@ -77,6 +98,7 @@ data class IosColors(
     val scrim: Color,
     val shadow: Color,
     val brand: Color = accentText,
+    val accentSolid: Color = accent,
 )
 
 private val LightIosColors = IosColors(
@@ -372,6 +394,32 @@ private val SandstoneIosColors = IosColors(
     shadow = Color(0x26422A16),
 )
 
+private val atelierColors by lazy {
+    atelier.mapValues { (_, entry) ->
+        val preset = entry.jsonObject
+        fun color(key: String) = Color(0xff000000L or preset.getValue(key).jsonPrimitive.content.removePrefix("#").toLong(16))
+        val dark = preset.getValue("dark").jsonPrimitive.boolean
+        val base = if (dark) DarkIosColors else LightIosColors
+        val accent = color("accent")
+        val solid = color("solid")
+        val surface = color("surface")
+        val raised = color("surface2")
+        val outline = color("surface3")
+        val success = color("success")
+        val danger = color("danger")
+        base.copy(
+            groupedBg = color("bg"), cardBg = surface, elevatedBg = raised, chromeBg = color("chrome"),
+            tertiaryFill = raised, quaternaryFill = surface, separator = outline,
+            label = color("text"), secondaryLabel = color("muted"), tertiaryLabel = color("muted").copy(alpha = 0.76f),
+            text2 = color("secondary"), s2 = raised, s3 = outline, border = color("text").copy(alpha = 0.14f),
+            blue = accent, accent = accent, accentText = accent, accentSolid = solid, accentSoft = accent.copy(alpha = 0.14f), brand = accent,
+            sentBubble = solid, receivedBubble = surface, receivedBubbleBorder = outline,
+            success = success, successText = success, successSoft = success.copy(alpha = 0.12f),
+            red = danger, dangerText = danger, dangerSoft = danger.copy(alpha = 0.12f),
+        )
+    }
+}
+
 val LocalIosColors = staticCompositionLocalOf { LightIosColors }
 
 object IosTheme {
@@ -382,7 +430,7 @@ object IosTheme {
 
 private fun schemeOf(t: IosColors) = if (t.isDark) {
     darkColorScheme(
-        primary = t.accent,
+        primary = t.accentSolid,
         onPrimary = Color.White,
         primaryContainer = t.accentSoft,
         onPrimaryContainer = t.accentText,
@@ -404,7 +452,7 @@ private fun schemeOf(t: IosColors) = if (t.isDark) {
     )
 } else {
     lightColorScheme(
-        primary = t.accent,
+        primary = t.accentSolid,
         onPrimary = Color.White,
         primaryContainer = t.accentSoft,
         onPrimaryContainer = t.accentText,
@@ -450,6 +498,7 @@ fun resolveThemeColors(mode: ThemeMode, systemDark: Boolean): IosColors = when (
     ThemeMode.OBSIDIAN -> ObsidianIosColors
     ThemeMode.CELADON -> CeladonIosColors
     ThemeMode.SANDSTONE -> SandstoneIosColors
+    else -> atelierColors.getValue(mode.id)
 }
 
 @Composable

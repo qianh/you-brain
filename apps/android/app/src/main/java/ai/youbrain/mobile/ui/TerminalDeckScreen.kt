@@ -233,7 +233,7 @@ fun TerminalDeckScreen(
                         modifier = Modifier
                             .height(28.dp)
                             .clip(CircleShape)
-                            .background(if (isAllMode) c.blue else c.tertiaryFill)
+                            .background(if (isAllMode) c.accentSolid else c.tertiaryFill)
                             .clickable { internalFilterDeviceId = ALL_DEVICES_FILTER }
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -268,7 +268,7 @@ fun TerminalDeckScreen(
                         val isSelected = dev.id == filterDeviceId
                         val devBoard = state.tty7Boards[dev.id]
                         val devWaiting = devBoard?.data?.sessions.orEmpty().count { !it.hibernated && it.status == "waiting" }
-                        val pillBg = if (isSelected) c.blue else c.tertiaryFill
+                        val pillBg = if (isSelected) c.accentSolid else c.tertiaryFill
                         val textColor = if (isSelected) Color.White else c.label
                         val dotColor = when {
                             isSelected && dev.online -> Color(0xFF9DF7B2)
@@ -424,7 +424,7 @@ fun TerminalDeckScreen(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (activeOnly) c.blue else c.tertiaryFill)
+                        .background(if (activeOnly) c.accentSolid else c.tertiaryFill)
                         .clickable { activeOnly = !activeOnly }
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -1059,7 +1059,7 @@ private fun TerminalEmptyCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IosIconBadge(icon = IosIcons.TerminalWindow, background = c.blue)
+            IosIconBadge(icon = IosIcons.TerminalWindow, background = c.accentSolid)
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.label, textAlign = TextAlign.Center)
             Text(
                 text = subtitle,
@@ -1073,7 +1073,7 @@ private fun TerminalEmptyCard(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(c.blue)
+                        .background(c.accentSolid)
                         .clickable(onClick = onAction)
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                 ) {
@@ -1141,7 +1141,7 @@ private fun CreateTerminalSessionDialog(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (selected) c.blue else c.tertiaryFill)
+                            .background(if (selected) c.accentSolid else c.tertiaryFill)
                             .clickable { pickedDeviceId = dev.id }
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                     ) {
@@ -1199,7 +1199,7 @@ private fun CreateTerminalSessionDialog(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (selected) c.blue else c.tertiaryFill)
+                            .background(if (selected) c.accentSolid else c.tertiaryFill)
                             .clickable { pickedHarness = h.id }
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                     ) {

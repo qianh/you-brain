@@ -353,7 +353,7 @@ private fun MarkdownList(
                             .padding(top = 3.dp)
                             .size(15.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (checked) c.blue else Color.Transparent)
+                            .background(if (checked) c.accentSolid else Color.Transparent)
                             .border(
                                 width = 1.2.dp,
                                 color = if (checked) c.blue else c.secondaryLabel.copy(alpha = 0.7f),

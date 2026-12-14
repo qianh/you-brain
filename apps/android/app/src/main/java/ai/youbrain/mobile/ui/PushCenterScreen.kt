@@ -590,7 +590,7 @@ private fun ReplyInputRow(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (canSend) c.accent else c.s3)
+                    .background(if (canSend) c.accentSolid else c.s3)
                     .clickable(enabled = canSend) { send() },
                 contentAlignment = Alignment.Center,
             ) {

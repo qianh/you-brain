@@ -1,19 +1,40 @@
 package ai.youbrain.mobile
 
+import ai.youbrain.mobile.ui.theme.ThemeGroup
 import ai.youbrain.mobile.ui.theme.ThemeMode
 import ai.youbrain.mobile.ui.theme.resolveThemeColors
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
+    private val atelier = ThemeMode.entries.filter { it.group == ThemeGroup.DARK || it.group == ThemeGroup.LIGHT }
     private val added = listOf(ThemeMode.AURORA, ThemeMode.OBSIDIAN, ThemeMode.CELADON, ThemeMode.SANDSTONE)
 
     private fun contrast(a: Color, b: Color): Float {
         val (dark, light) = listOf(a.luminance(), b.luminance()).sorted()
         return (light + 0.05f) / (dark + 0.05f)
+    }
+
+    @Test
+    fun galleryMatchesDesktopPresetsAndOrdering() {
+        val presets = Json.parseToJsonElement(BuildConfig.ATELIER_THEMES).jsonObject
+        assertEquals(presets.keys.toList(), atelier.map { it.id })
+        assertEquals(ThemeMode.entries, ThemeGroup.entries.flatMap { group -> ThemeMode.entries.filter { it.group == group } })
+        atelier.forEach { mode ->
+            val colors = resolveThemeColors(mode, false)
+            assertEquals(mode.group == ThemeGroup.DARK, colors.isDark)
+            assertEquals(colors, resolveThemeColors(mode, true))
+            assertEquals(colors.accentText, colors.brand)
+            assertTrue("$mode link", contrast(colors.blue, colors.cardBg) >= 4.5f)
+            assertTrue("$mode button", contrast(Color.White, colors.accentSolid) >= 4.5f)
+        }
+        assertEquals(Color(0xFFE7C486), resolveThemeColors(ThemeMode.EBONY, false).brand)
+        assertEquals(Color(0xFF9E4433), resolveThemeColors(ThemeMode.PORCELAIN, true).brand)
     }
 
     @Test
@@ -44,7 +65,7 @@ class ThemeTest {
 
     @Test
     fun addedThemesKeepTextReadable() {
-        added.forEach { mode ->
+        (added + atelier).forEach { mode ->
             val c = resolveThemeColors(mode, false)
             listOf(c.label, c.text2, c.secondaryLabel, c.accentText, c.warnText, c.successText, c.dangerText).forEach {
                 assertTrue("$mode $it", contrast(it, c.cardBg) >= 4.5f)

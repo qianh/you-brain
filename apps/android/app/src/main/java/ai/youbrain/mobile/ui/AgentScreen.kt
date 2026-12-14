@@ -554,7 +554,7 @@ fun AgentScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            IosIconBadge(icon = IosIcons.Server, background = c.blue)
+                            IosIconBadge(icon = IosIcons.Server, background = c.accentSolid)
                             Text("等待发现主控设备…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.label)
                             Text(
                                 text = "请确认 VPS 或电脑端 U-Brain daemon 已入网，并开启了「接收跨设备派活」。",
@@ -582,7 +582,7 @@ fun AgentScreen(
                                     .size(48.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(
-                                        Brush.linearGradient(listOf(c.blue, c.indigo)),
+                                        Brush.linearGradient(listOf(c.accentSolid, c.indigo)),
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -695,7 +695,7 @@ fun AgentScreen(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (canSend) c.blue else c.tertiaryFill)
+                        .background(if (canSend) c.accentSolid else c.tertiaryFill)
                         .clickable(enabled = canSend) {
                             val text = input.trim()
                             if (text.isEmpty()) return@clickable
@@ -813,7 +813,7 @@ private fun HeaderPillButton(
 ) {
     val c = IosTheme.colors
     val bg = when {
-        active -> c.blue
+        active -> c.accentSolid
         tinted -> c.blue.copy(alpha = if (c.isDark) 0.24f else 0.12f)
         else -> c.tertiaryFill
     }
@@ -1281,7 +1281,7 @@ private fun DirectDispatchDialog(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (picked) c.blue else c.tertiaryFill)
+                                .background(if (picked) c.accentSolid else c.tertiaryFill)
                                 .clickable { mode = m }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {

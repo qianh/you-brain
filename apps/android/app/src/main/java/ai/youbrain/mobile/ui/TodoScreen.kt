@@ -311,7 +311,7 @@ fun TodoScreen(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(if (canWrite) c.blue else c.tertiaryFill)
+                                .background(if (canWrite) c.accentSolid else c.tertiaryFill)
                                 .clickable(enabled = canWrite) {
                                     editorTarget = Pair(true, null)
                                 },
@@ -353,7 +353,7 @@ fun TodoScreen(
             devices.isEmpty() -> {
                 TodoEmptyCard(
                     icon = IosIcons.Checklist,
-                    iconBg = c.blue,
+                    iconBg = c.accentSolid,
                     title = "暂无可管理 TODO 的设备",
                     subtitle = "先让你的电脑或服务器入网并开启「接收派活」，就能在这里直接查看和维护各设备的开发 TODO。",
                 )
@@ -361,7 +361,7 @@ fun TodoScreen(
             activeDeviceId == null || activeDevice == null -> {
                 TodoEmptyCard(
                     icon = IosIcons.Checklist,
-                    iconBg = c.blue,
+                    iconBg = c.accentSolid,
                     title = "请选择一个设备",
                     subtitle = "点击上方设备胶囊即可查看它的 TODO 列表。",
                 )
@@ -406,7 +406,7 @@ fun TodoScreen(
             board == null -> {
                 TodoEmptyCard(
                     icon = IosIcons.Checklist,
-                    iconBg = c.blue,
+                    iconBg = c.accentSolid,
                     title = "尚未加载 TODO",
                     subtitle = "点击下方按钮从 ${state.displayName(activeDevice)} 拉取 TODO 列表。",
                     actionLabel = "立即拉取",
@@ -729,7 +729,7 @@ private fun DeviceTodoPill(
     onClick: () -> Unit,
 ) {
     val c = IosTheme.colors
-    val pillBg = if (selected) c.blue else c.tertiaryFill
+    val pillBg = if (selected) c.accentSolid else c.tertiaryFill
     val textColor = if (selected) Color.White else c.label
     val dotColor = when {
         selected && online -> Color(0xFF9DF7B2)
@@ -900,7 +900,7 @@ private fun TasksTabContent(
             val isEmptyBoard = board.tasks.isEmpty()
             TodoEmptyCard(
                 icon = IosIcons.Checklist,
-                iconBg = c.blue,
+                iconBg = c.accentSolid,
                 title = if (isEmptyBoard) "把下一件事交给 T3" else "没有符合筛选条件的 TODO",
                 subtitle = if (isEmptyBoard) {
                     "创建 TODO 后可逐项启动，也可在「项目」中开启自动处理。"
@@ -1145,7 +1145,7 @@ private fun TodoTaskCard(
                         TaskActionButton(
                             label = if (launching) "启动中…" else "开始",
                             icon = IosIcons.Play,
-                            bg = c.blue,
+                            bg = c.accentSolid,
                             fg = Color.White,
                             enabled = canWrite && !launching,
                             loading = launching,
@@ -1200,7 +1200,7 @@ private fun TodoTaskCard(
                         TaskActionButton(
                             label = if (launching) "处理中…" else "重试",
                             icon = IosIcons.Refresh,
-                            bg = c.blue,
+                            bg = c.accentSolid,
                             fg = Color.White,
                             enabled = canWrite && !launching,
                             loading = launching,
@@ -1909,7 +1909,7 @@ private fun TodoReviewDialog(
                             TaskActionButton(
                                 label = "重试",
                                 icon = IosIcons.Refresh,
-                                bg = c.blue,
+                                bg = c.accentSolid,
                                 fg = Color.White,
                                 enabled = true,
                                 onClick = { reloadNonce += 1 },
@@ -2031,7 +2031,7 @@ private fun TodoReviewDialog(
                                     modifier = Modifier
                                         .size(20.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (acknowledged) c.blue else Color.Transparent)
+                                        .background(if (acknowledged) c.accentSolid else Color.Transparent)
                                         .border(
                                             width = 1.5.dp,
                                             color = if (acknowledged) c.blue else c.secondaryLabel,
@@ -2508,7 +2508,7 @@ private fun TodoEmptyCard(
                     modifier = Modifier
                         .height(38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.blue)
+                        .background(c.accentSolid)
                         .clickable(onClick = onAction)
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center,
@@ -2568,7 +2568,7 @@ private fun TodoErrorCard(
                 modifier = Modifier
                     .height(38.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(c.blue)
+                    .background(c.accentSolid)
                     .clickable(enabled = !loading, onClick = onRetry)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.Center,

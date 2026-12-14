@@ -49,11 +49,9 @@ import ai.youbrain.mobile.ui.components.IosInsetGroup
 import ai.youbrain.mobile.ui.components.IosModalSheet
 import ai.youbrain.mobile.ui.components.IosRow
 import ai.youbrain.mobile.ui.components.IosSwitch
+import ai.youbrain.mobile.ui.components.ThemePicker
 import ai.youbrain.mobile.ui.theme.IosTheme
 import ai.youbrain.mobile.ui.theme.ThemeMode
-import ai.youbrain.mobile.ui.theme.resolveThemeColors
-import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 
 /** 设置分区，纵向依次排列。 */
 enum class SettingsSection { CONNECTION, NOTIFY, APPEARANCE, SECURITY, ACCOUNT }
@@ -74,7 +72,6 @@ fun SettingsScreen(
     var switchingRelay by remember { mutableStateOf(false) }
     var relaySwitchError by remember { mutableStateOf<String?>(null) }
     val switchScope = rememberCoroutineScope()
-    val systemDark = isSystemInDarkTheme()
 
     val sectionContent: @Composable (SettingsSection) -> Unit = { section ->
         when (section) {
@@ -107,7 +104,7 @@ fun SettingsScreen(
                         title = "本机展示名称",
                         value = state.deviceName,
                         icon = IosIcons.Pencil,
-                        iconBg = c.blue,
+                        iconBg = c.accentSolid,
                         showChevron = true,
                         showDivider = true,
                         onClick = { renameTarget = state.deviceId to state.deviceName },
@@ -225,7 +222,7 @@ fun SettingsScreen(
                                 ) {
                                     IosIconBadge(
                                         icon = if (dev.dispatch?.role == "server") IosIcons.Server else IosIcons.Laptop,
-                                        background = if (dev.online) c.blue else c.secondaryLabel,
+                                        background = if (dev.online) c.accentSolid else c.secondaryLabel,
                                     )
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(
@@ -293,36 +290,17 @@ fun SettingsScreen(
                 }
             }
             SettingsSection.APPEARANCE -> {
-                IosInsetGroup(
-                    header = "主题",
-                    footer = "主题和电脑端同一套，只影响这台手机；终端画面始终保持深色，和电脑端 tty7 一致。",
-                ) {
+                IosInsetGroup(header = "外观") {
                     val current = ThemeMode.fromId(state.themeMode)
-                    ThemeMode.entries.forEachIndexed { idx, mode ->
-                        val preview = resolveThemeColors(mode, systemDark)
+                    ThemePicker(current, repository::setThemeMode) { open ->
                         IosRow(
-                            title = mode.label,
-                            subtitle = if (mode == ThemeMode.SYSTEM) "当前：${if (systemDark) "深色" else "浅色"}" else mode.subtitle,
-                            showChevron = false,
-                            showDivider = idx < ThemeMode.entries.lastIndex,
-                            onClick = { repository.setThemeMode(mode.id) },
-                            leading = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(preview.groupedBg)
-                                        .border(1.dp, c.border, RoundedCornerShape(9.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(preview.accent))
-                                }
-                            },
-                            trailing = if (mode == current) {
-                                { Icon(IosIcons.Check, contentDescription = "已选", tint = c.accent, modifier = Modifier.size(18.dp)) }
-                            } else {
-                                null
-                            },
+                            title = "主题",
+                            value = current.label,
+                            icon = IosIcons.Layers,
+                            iconBg = c.accentSolid,
+                            showChevron = true,
+                            showDivider = false,
+                            onClick = open,
                         )
                     }
                 }

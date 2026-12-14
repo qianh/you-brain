@@ -331,7 +331,7 @@ fun UCircleIconButton(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (filled) c.accent else c.s2)
+            .background(if (filled) c.accentSolid else c.s2)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -695,7 +695,7 @@ fun IosRow(
     subtitle: String? = null,
     value: String? = null,
     icon: ImageVector? = null,
-    iconBg: Color = IosTheme.colors.blue,
+    iconBg: Color = IosTheme.colors.accentSolid,
     destructive: Boolean = false,
     showChevron: Boolean = false,
     showDivider: Boolean = true,
@@ -774,7 +774,7 @@ fun IosSwitch(
 ) {
     val c = IosTheme.colors
     val trackColor by animateColorAsState(
-        targetValue = if (checked) c.accent else c.s3,
+        targetValue = if (checked) c.accentSolid else c.s3,
         animationSpec = tween(180),
         label = "switchTrack",
     )

@@ -1,3 +1,4 @@
+import groovy.json.JsonOutput
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -30,6 +31,8 @@ android {
         versionCode = 25
         versionName = "1.0.5"
         resourceConfigurations += listOf("zh", "en")
+        val atelier = providers.fileContents(rootProject.layout.projectDirectory.file("../../packages/core/src/deck/atelier.json"))
+        buildConfigField("String", "ATELIER_THEMES", JsonOutput.toJson(atelier.asText.get()))
     }
 
     signingConfigs {

@@ -51,7 +51,9 @@ import ai.youbrain.mobile.ui.components.IosHairline
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.IosInsetGroup
 import ai.youbrain.mobile.ui.components.IosRow
+import ai.youbrain.mobile.ui.components.ThemePicker
 import ai.youbrain.mobile.ui.theme.IosTheme
+import ai.youbrain.mobile.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
 data class ParsedPairingUri(val url: String, val code: String)
@@ -70,6 +72,8 @@ fun parsePairingUri(raw: String): ParsedPairingUri? {
 fun OnboardingScreen(
     defaultDeviceName: String,
     initialPairingUri: String?,
+    themeMode: ThemeMode,
+    onThemeChange: (String) -> Unit,
     onEnroll: suspend (relayUrl: String, code: String, name: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -112,12 +116,25 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_brand),
-                    contentDescription = null,
-                    tint = c.brand,
-                    modifier = Modifier.size(68.dp),
-                )
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_brand),
+                        contentDescription = null,
+                        tint = c.brand,
+                        modifier = Modifier.size(68.dp),
+                    )
+                    ThemePicker(themeMode, onThemeChange) { open ->
+                        Row(
+                            modifier = Modifier.align(Alignment.TopEnd).clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = open).padding(horizontal = 8.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(IosIcons.Layers, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
+                            Text("主题", color = c.label, fontSize = 14.sp)
+                        }
+                    }
+                }
                 Text(
                     text = "U-Brain Mobile",
                     fontSize = 26.sp,
@@ -210,7 +227,7 @@ fun OnboardingScreen(
                     .fillMaxWidth()
                     .height(50.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (canSubmit) c.blue else c.tertiaryFill)
+                    .background(if (canSubmit) c.accentSolid else c.tertiaryFill)
                     .clickable(enabled = canSubmit) {
                         val submittedCode = inviteCode.trim()
                         val submittedUrl = relayUrl.trim()

@@ -909,7 +909,7 @@ fun TerminalLiveScreen(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(c.accent)
+                    .background(c.accentSolid)
                     .clickable { sendInputLine() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1029,7 +1029,7 @@ private fun TermKeyChip(
             .clip(RoundedCornerShape(10.dp))
             .background(
                 when {
-                    active -> c.accent
+                    active -> c.accentSolid
                     danger -> c.dangerSoft
                     else -> c.s2
                 },

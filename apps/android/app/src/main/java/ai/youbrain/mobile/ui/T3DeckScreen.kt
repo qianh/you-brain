@@ -625,7 +625,7 @@ fun T3DeckScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            IosIconBadge(icon = IosIcons.ScreenShare, background = c.blue)
+                            IosIconBadge(icon = IosIcons.ScreenShare, background = c.accentSolid)
                             Text(
                                 text = state.displayName(activeDevice),
                                 fontSize = 17.sp,
@@ -644,7 +644,7 @@ fun T3DeckScreen(
                                     .fillMaxWidth()
                                     .height(42.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(c.blue)
+                                    .background(c.accentSolid)
                                     .clickable { onOpenRemoteDesktop(activeDevice) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -710,7 +710,7 @@ fun T3DeckScreen(
                                         .weight(1f)
                                         .height(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(c.blue)
+                                        .background(c.accentSolid)
                                         .clickable(enabled = !isActiveRefreshing) {
                                             triggerHardRefresh(activeId)
                                         },

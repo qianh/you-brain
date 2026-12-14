@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
                     OnboardingScreen(
                         defaultDeviceName = repo.identityStore.defaultDeviceName(),
                         initialPairingUri = pairingUriState,
+                        themeMode = ThemeMode.fromId(state.themeMode),
+                        onThemeChange = repo::setThemeMode,
                         onEnroll = { url, code, name -> repo.enroll(url, code, name) },
                     )
                 } else {
