@@ -1,58 +1,8 @@
 import type { ReactNode } from "react";
 
-import { Icon, type IconName } from "./icons.js";
+import { Icon, isSourceIcon, SourceIcon, type IconName } from "./icons.js";
 
 export type TileSize = "md" | "sm";
-
-const SOURCES = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli"] as const;
-export type KnownSource = (typeof SOURCES)[number];
-
-function isKnownSource(source: string): source is KnownSource {
-  return (SOURCES as readonly string[]).includes(source);
-}
-
-function Glyph({ source }: { source: KnownSource }) {
-  if (source === "claude-code") {
-    const rays = Array.from({ length: 8 }, (_, index) => {
-      const angle = (Math.PI * 2 * index) / 8;
-      return (
-        <line
-          key={index}
-          x1={8 + Math.cos(angle) * 2.1}
-          y1={8 + Math.sin(angle) * 2.1}
-          x2={8 + Math.cos(angle) * 6.1}
-          y2={8 + Math.sin(angle) * 6.1}
-        />
-      );
-    });
-    return <g>{rays}</g>;
-  }
-  if (source === "codex") {
-    return (
-      <g>
-        <path d="M3 4.6 6.6 8 3 11.4" />
-        <path d="M8 11.5h4.6" />
-      </g>
-    );
-  }
-  if (source === "grok-build") {
-    return (
-      <g>
-        <path d="M10.4 2.6 5.2 13.2" />
-        <circle cx="11.7" cy="11.5" r="1.15" fill="currentColor" stroke="none" />
-      </g>
-    );
-  }
-  if (source === "cursor") {
-    return (
-      <g>
-        <path d="M8 2.3 13 5v6L8 13.7 3 11V5z" />
-        <path d="M8 2.3V8M8 8l5-3M8 8 3 5" />
-      </g>
-    );
-  }
-  return <path d="M8 1.8 9.4 6.6 14.2 8 9.4 9.4 8 14.2 6.6 9.4 1.8 8 6.6 6.6z" />;
-}
 
 export function SourceTile({
   source,
@@ -63,7 +13,7 @@ export function SourceTile({
   size?: TileSize;
   label?: string;
 }) {
-  const known = isKnownSource(source);
+  const known = isSourceIcon(source);
   const letter = (label ?? source).trim().slice(0, 1).toUpperCase() || "·";
   return (
     <span
@@ -72,9 +22,7 @@ export function SourceTile({
       title={label}
     >
       {known ? (
-        <svg width={size === "sm" ? 12 : 16} height={size === "sm" ? 12 : 16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <Glyph source={source} />
-        </svg>
+        <SourceIcon source={source} size={size === "sm" ? 13 : 18} />
       ) : (
         <span className="tile-letter">{letter}</span>
       )}

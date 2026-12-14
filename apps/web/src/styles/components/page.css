@@ -28,6 +28,8 @@
 
 @media (max-width: 759px) {
   .page-header { flex-direction: column; align-items: flex-start; }
+  /* 标题和按钮已经上下排，按钮放不下就换行，高度跟着内容走。 */
+  .page-header .page-actions { flex-wrap: wrap; justify-content: flex-start; max-width: 100%; height: auto; }
 }
 
 .gallery {

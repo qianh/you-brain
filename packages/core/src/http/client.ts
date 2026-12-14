@@ -45,6 +45,7 @@ import {
   type VirtualDeviceCreateBody,
   type VirtualDeviceResponse,
   type RemoveDeviceResponse,
+  type NotionAssetUrl,
   type NotionDatabaseView,
   type NotionDeleteBlockBody,
   type NotionTableEditBody,
@@ -204,8 +205,8 @@ export interface DaemonClient {
   notionCreatePage(body: NotionCreatePageBody): Promise<NotionCreatePageResult>;
   notionArchivePage(body: NotionArchivePageBody): Promise<NotionArchivePageResult>;
   notionMovePage(body: NotionMovePageBody): Promise<NotionArchivePageResult>;
-  /** 只拼 URL;二进制由调用方自行 fetch(浏览器同源 / CLI 拿绝对地址)。 */
-  notionAssetUrl(blockId: string): string;
+  /** 附件块或页面封面当前可用的链接(过期的签名链接由 daemon 重新取)。 */
+  notionAssetUrl(target: { blockId: string } | { coverOf: string }): Promise<NotionAssetUrl>;
   referenceCandidates(input?: {
     query?: string;
     kinds?: readonly ReferenceKind[];
@@ -383,8 +384,13 @@ export function createDaemonClient(options: DaemonClientOptions): DaemonClient {
     notionCreatePage: (body) => request("POST", "/api/actions/notion-create-page", body),
     notionArchivePage: (body) => request("POST", "/api/actions/notion-archive-page", body),
     notionMovePage: (body) => request("POST", "/api/actions/notion-move-page", body),
-    notionAssetUrl: (blockId) =>
-      `${baseUrl}/api/notion/asset?block=${encodeURIComponent(blockId)}`,
+    notionAssetUrl: (target) =>
+      request(
+        "GET",
+        "blockId" in target
+          ? `/api/notion/asset-url?block=${encodeURIComponent(target.blockId)}`
+          : `/api/notion/asset-url?cover=${encodeURIComponent(target.coverOf)}`,
+      ),
     referenceCandidates: (input) => {
       const qs = referenceCandidatesQuery(input);
       return request("GET", qs === "" ? "/api/references/candidates" : `/api/references/candidates?${qs}`);

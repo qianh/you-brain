@@ -10,8 +10,8 @@
   height: var(--h-topbar);
   padding: 0 var(--page-pad);
   background: color-mix(in srgb, var(--bg) 78%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
   border-bottom: 1px solid transparent;
   transition: border-color var(--ease-pop), box-shadow var(--ease-pop), background var(--ease-color);
   user-select: none;
@@ -164,20 +164,36 @@
 
 .search-trigger.is-icon span, .search-trigger.is-icon .kbd { display: none; }
 
+/* 标签居中时右侧放不下整个搜索框，先收成图标，免得被标签栏盖住。 */
+@media (max-width: 1079px) {
+  .search-trigger { width: var(--h-ctl); padding: 0; justify-content: center; }
+  .search-trigger span, .search-trigger .kbd { display: none; }
+}
+
 @media (max-width: 879px) {
   .nav-tabs .seg-label { display: none; }
   .nav-tabs [aria-selected="true"] .seg-label { display: inline; }
 }
 
 @media (max-width: 759px) {
-  .topbar { gap: var(--sp-2); padding: 0 var(--page-pad); }
+  /* 放不下居中了：两侧按内容占位，不够时由中间的标签栏收缩，右侧图标不互相挤压。 */
+  .topbar {
+    grid-template-columns: auto minmax(0, max-content) auto;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 0 var(--page-pad);
+  }
   .nav-fade {
     -webkit-mask-image: linear-gradient(90deg, transparent, var(--text) 12px, var(--text) calc(100% - 12px), transparent);
     mask-image: linear-gradient(90deg, transparent, var(--text) 12px, var(--text) calc(100% - 12px), transparent);
   }
-  .search-trigger { width: var(--h-ctl); padding: 0; justify-content: center; }
-  .search-trigger span, .search-trigger .kbd { display: none; }
   .brand span { display: none; }
+}
+
+/* 手机宽度：状态胶囊只留圆点。文字字号归零而不是隐藏，读屏仍能读到。 */
+@media (max-width: 479px) {
+  .top-actions { gap: var(--sp-1); }
+  .top-actions .capsule { flex: none; justify-content: center; gap: 0; width: var(--h-capsule); padding: 0; font-size: 0; }
 }
 
 /* macOS shell: the native title bar is overlaid, so the top bar shares the
@@ -208,8 +224,8 @@ html.shell-embedded { --h-topbar: 0px; }
   border-left: none;
   border-radius: 0 var(--r-pop) var(--r-pop) 0;
   background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
   box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-pop);
   transform: translate(calc(-100% + 10px), -50%);
   transition: transform var(--ease-spring);
@@ -281,6 +297,8 @@ html.shell-embedded { --h-topbar: 0px; }
 .deck-rail-item.is-current { color: var(--accent); background: var(--accent-soft); }
 
 /* 顶栏快捷主题切换浮层 */
+/* 窄窗口里别被挤扁，否则图标会和旁边的刷新叠在一起。 */
+.topbar .popover-root:has(> .tip-wrap > .icon-btn) { flex: none; }
 .popover.theme-pop {
   width: 244px;
   padding: 6px;

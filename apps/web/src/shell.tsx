@@ -286,7 +286,7 @@ export function Shell({ children }: { children: ReactNode }) {
             </button>
           </Tooltip>
           <StatusCapsule kind={kind} label={capsuleText(kind, capsuleWarningCount(status), t)} onClick={() => navigate("/status")} />
-          <ThemeSwitcher />
+          <ThemeSwitcher shortcut={mod === "meta" ? "⇧⌘T" : `${modLabel(mod)}+Shift+T`} />
           <Tooltip content={t("reload")} shortcut={chord("R")}>
             <button
               type="button"

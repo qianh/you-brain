@@ -615,6 +615,7 @@ const MARKDOWN_SHORTCUTS: ReadonlyArray<{ pattern: RegExp; kind: TurnIntoKind }>
   { pattern: /^#$/u, kind: "heading1" },
   { pattern: /^##$/u, kind: "heading2" },
   { pattern: /^###$/u, kind: "heading3" },
+  { pattern: /^####$/u, kind: "heading4" },
   { pattern: /^[-*+]$/u, kind: "bulleted" },
   { pattern: /^\d+[.)]$/u, kind: "numbered" },
   { pattern: /^\[\s?\]$/u, kind: "todo" },
@@ -685,7 +686,10 @@ export interface PastedTable {
 }
 
 export interface PastedBlock {
-  kind: TurnIntoKind | "divider" | "table" | "image" | "equation";
+  kind: TurnIntoKind | "divider" | "table" | "image" | "equation" | "table_of_contents";
+  /** callout 的图标与底色。 */
+  emoji?: string;
+  color?: string;
   /** image 的链接。 */
   url?: string;
   /** equation 的 LaTeX。 */
@@ -706,10 +710,18 @@ const TODO_LINE = /^[-*+]\s+\[([ xX])\]\s+(.*)$/u;
 const BULLET_LINE = /^[-*+]\s+(.*)$/u;
 const NUMBER_LINE = /^\d+[.)]\s+(.*)$/u;
 const QUOTE_LINE = /^>\s?(.*)$/u;
+/** GitHub / Obsidian 提示块的首行:`[!NOTE] 可选标题`(Obsidian 的折叠号 +/- 忽略)。 */
+const ALERT_LINE = /^\[!([\w-]+)\][+-]?\s*(.*)$/u;
+/** 「> 💡 内容」:复制提示框导出的就是这种写法,粘贴时还原成提示框。 */
+const EMOJI_QUOTE_LINE = /^(\p{Extended_Pictographic}\uFE0F?)\s+(.*)$/u;
 const IMAGE_LINE = /^!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)$/u;
 const MATH_LINE = /^\$\$(.+)\$\$$/u;
 const RULE_LINE = /^(?:-{3,}|\*{3,}|_{3,})$/u;
-const FENCE_LINE = /^```\s*([\w+#-]*)\s*$/u;
+/** 代码围栏:``` 或 ~~~,三个以上;语言后面的参数(标题、高亮行)忽略。 */
+const FENCE_LINE = /^(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/u;
+const TOC_LINE = /^(?:\[toc\]|\[\[_?toc_?\]\])$/iu;
+const DETAILS_OPEN = /^<details(?:\s[^>]*)?>\s*(?:<summary>(.*?)<\/summary>)?\s*$/iu;
+const SUMMARY_LINE = /^<summary>(.*?)<\/summary>$/iu;
 const TABLE_DELIMITER_CELL = /^:?-+:?$/u;
 const TABLE_BREAK = /<br\s*\/?>/giu;
 
@@ -774,7 +786,67 @@ function parseTableAt(lines: readonly string[], start: number): { table: PastedT
  * 空行丢弃(与 Notion 粘贴一致);缩进的嵌套列表按同层处理。
  */
 export function parseMarkdownBlocks(input: string): PastedBlock[] {
-  const lines = input.replace(/\r\n?/gu, "\n").split("\n");
+  return parseMarkdownLines(input.replace(/\r\n?/gu, "\n").split("\n"));
+}
+
+/** 提示块类型 → 图标与底色(GitHub 五种 + Obsidian 常用的)。 */
+const ALERT_STYLES: Record<string, { emoji: string; color: string }> = {
+  note: { emoji: "📝", color: "blue_background" },
+  info: { emoji: "ℹ️", color: "blue_background" },
+  abstract: { emoji: "📋", color: "blue_background" },
+  summary: { emoji: "📋", color: "blue_background" },
+  todo: { emoji: "☑️", color: "blue_background" },
+  tip: { emoji: "💡", color: "green_background" },
+  hint: { emoji: "💡", color: "green_background" },
+  success: { emoji: "✅", color: "green_background" },
+  check: { emoji: "✅", color: "green_background" },
+  important: { emoji: "❗", color: "purple_background" },
+  example: { emoji: "🧪", color: "purple_background" },
+  question: { emoji: "❓", color: "yellow_background" },
+  help: { emoji: "❓", color: "yellow_background" },
+  faq: { emoji: "❓", color: "yellow_background" },
+  warning: { emoji: "⚠️", color: "yellow_background" },
+  attention: { emoji: "⚠️", color: "yellow_background" },
+  caution: { emoji: "🚫", color: "red_background" },
+  danger: { emoji: "🚫", color: "red_background" },
+  failure: { emoji: "❌", color: "red_background" },
+  error: { emoji: "❌", color: "red_background" },
+  bug: { emoji: "🐛", color: "red_background" },
+  quote: { emoji: "💬", color: "gray_background" },
+};
+
+/** 连续的「>」行合成一个块:开头几行是正文(换行保留),空行之后和其他结构是子块。 */
+function parseQuote(inner: readonly string[]): PastedBlock {
+  const alert = ALERT_LINE.exec((inner[0] ?? "").trim());
+  const emoji = alert ? null : EMOJI_QUOTE_LINE.exec((inner[0] ?? "").trim());
+  const style = alert ? (ALERT_STYLES[(alert[1] ?? "").toLowerCase()] ?? ALERT_STYLES.note!) : null;
+  const first = alert ? (alert[2] ?? "") : emoji ? (emoji[2] ?? "") : (inner[0] ?? "");
+  const rest = inner.slice(1);
+  const lead = first.trim() === "" ? [] : [first.trim()];
+  // 提示块有标题时标题单独成行加粗,正文放进子块;其余把开头连续的普通行并成一段。
+  let index = 0;
+  if (!(alert && lead.length > 0)) {
+    while (index < rest.length) {
+      const line = (rest[index] ?? "").trim();
+      if (line === "") break;
+      const parsed = parseMarkdownLines([line]);
+      if (parsed.length !== 1 || parsed[0]?.kind !== "paragraph" || parseTableAt(rest, index)) break;
+      lead.push(line);
+      index += 1;
+    }
+  }
+  const text = lead.join("\n");
+  const children = parseMarkdownLines(rest.slice(index));
+  const segments = markdownToSegments(alert && (alert[2] ?? "").trim() !== "" ? `**${text}**` : text);
+  return {
+    kind: alert || emoji ? "callout" : "quote",
+    segments,
+    ...(style ? { emoji: style.emoji, color: style.color } : emoji ? { emoji: emoji[1] ?? "💡" } : {}),
+    ...(children.length > 0 ? { children } : {}),
+  };
+}
+
+function parseMarkdownLines(lines: readonly string[]): PastedBlock[] {
   const out: PastedBlock[] = [];
   // 缩进栈:每层是(缩进宽度, 块);新行缩进更深就挂到栈顶块下面。
   let stack: Array<{ indent: number; block: PastedBlock }> = [];
@@ -797,14 +869,60 @@ export function parseMarkdownBlocks(input: string): PastedBlock[] {
     const indent = indentWidth(raw);
     const fence = FENCE_LINE.exec(line);
     if (fence) {
+      const mark = fence[1] ?? "```";
       const body: string[] = [];
       index += 1;
-      while (index < lines.length && !/^\s*```\s*$/u.test(lines[index] ?? "")) {
-        body.push(lines[index] ?? "");
-        index += 1;
+      for (; index < lines.length; index += 1) {
+        const inner = lines[index] ?? "";
+        const close = inner.trim();
+        if (close.length >= mark.length && close === mark[0]!.repeat(close.length)) break;
+        // 列表里缩进的代码块:去掉和围栏一样多的缩进,代码自己的缩进保留。
+        body.push(indent > 0 ? inner.replace(new RegExp(`^[ \\t]{0,${raw.length - raw.trimStart().length}}`, "u"), "") : inner);
       }
       const text = body.join("\n");
-      out.push({ kind: "code", segments: plainSegments(text), text, language: fence[1] || "plain text" });
+      out.push({ kind: "code", segments: plainSegments(text), text, language: codeLanguage(fence[2] ?? "") });
+      stack = [];
+      continue;
+    }
+    const details = DETAILS_OPEN.exec(line);
+    if (details) {
+      // <details>:折叠块,<summary> 是标题,其余是子块(可以再嵌套)。
+      const body: string[] = [];
+      let depth = 1;
+      for (index += 1; index < lines.length; index += 1) {
+        const inner = (lines[index] ?? "").trim();
+        if (/^<details[\s>]/iu.test(inner)) depth += 1;
+        if (/^<\/details>$/iu.test(inner)) depth -= 1;
+        if (depth === 0) break;
+        body.push(lines[index] ?? "");
+      }
+      let title = details[1] ?? "";
+      if (title === "") {
+        const at = body.findIndex((entry) => entry.trim() !== "");
+        const summary = SUMMARY_LINE.exec((body[at] ?? "").trim());
+        if (summary) {
+          title = summary[1] ?? "";
+          body.splice(0, at + 1);
+        }
+      }
+      const children = parseMarkdownLines(body);
+      place({ kind: "toggle", segments: markdownToSegments(title.replace(/<[^>]+>/gu, "").trim()), ...(children.length > 0 ? { children } : {}) }, indent);
+      stack = [];
+      continue;
+    }
+    if (line === "$$" || (line.startsWith("$$") && !MATH_LINE.test(line))) {
+      // 多行公式:到单独的 $$(或以 $$ 结尾的行)为止;没有结尾就当普通文字。
+      const end = lines.findIndex((entry, at) => at > index && entry.trim().endsWith("$$"));
+      if (end > 0) {
+        const body = [line.slice(2), ...lines.slice(index + 1, end), (lines[end] ?? "").trim().slice(0, -2)].join("\n").trim();
+        if (body !== "") out.push({ kind: "equation", segments: [], expression: body });
+        stack = [];
+        index = end;
+        continue;
+      }
+    }
+    if (TOC_LINE.test(line)) {
+      out.push({ kind: "table_of_contents", segments: [] });
       stack = [];
       continue;
     }
@@ -854,14 +972,46 @@ export function parseMarkdownBlocks(input: string): PastedBlock[] {
       place({ kind: "numbered", segments: markdownToSegments(numbered[1] ?? "") }, indent);
       continue;
     }
-    const quote = QUOTE_LINE.exec(line);
-    if (quote) {
-      place({ kind: "quote", segments: markdownToSegments(quote[1] ?? "") }, indent);
+    if (QUOTE_LINE.test(line)) {
+      const inner: string[] = [];
+      for (; index < lines.length; index += 1) {
+        const match = QUOTE_LINE.exec((lines[index] ?? "").trim());
+        if (!match) break;
+        inner.push(match[1] ?? "");
+      }
+      index -= 1;
+      place(parseQuote(inner), indent);
+      // 引用到此为止:后面缩进的内容不再挂进来。
+      stack = stack.filter((entry) => entry.indent < indent);
       continue;
     }
     place({ kind: "paragraph", segments: markdownToSegments(line) }, indent);
   }
   return out;
+}
+
+/** Notion 接口接受的代码语言;其他写法会被拒绝,整块存不进去。 */
+export const NOTION_LANGUAGES: readonly string[] = [
+  "plain text", "abap", "arduino", "bash", "basic", "c", "c#", "c++", "clojure", "coffeescript", "css", "dart", "diff", "docker",
+  "elixir", "elm", "erlang", "f#", "flow", "fortran", "gherkin", "glsl", "go", "graphql", "groovy", "haskell", "html", "java",
+  "javascript", "json", "julia", "kotlin", "latex", "less", "lisp", "livescript", "lua", "makefile", "markdown", "markup", "matlab",
+  "mermaid", "nix", "objective-c", "ocaml", "pascal", "perl", "php", "powershell", "prolog", "protobuf", "python", "r", "reason",
+  "ruby", "rust", "sass", "scala", "scheme", "scss", "shell", "solidity", "sql", "swift", "toml", "typescript", "vb.net", "verilog",
+  "vhdl", "visual basic", "webassembly", "xml", "yaml",
+];
+
+/** 围栏语言的简写 → Notion 的语言名;Notion 没有的按纯文本处理。 */
+const FENCE_LANGUAGES: Record<string, string> = {
+  "": "plain text", text: "plain text", txt: "plain text", plaintext: "plain text", js: "javascript", jsx: "javascript", mjs: "javascript",
+  ts: "typescript", tsx: "typescript", py: "python", python3: "python", rb: "ruby", rs: "rust", golang: "go", sh: "bash", zsh: "bash",
+  console: "shell", ps1: "powershell", yml: "yaml", md: "markdown", dockerfile: "docker", cpp: "c++", cs: "c#", csharp: "c#", kt: "kotlin",
+  objc: "objective-c", tex: "latex", make: "makefile", gql: "graphql", jsonc: "json", json5: "json", svg: "xml", vue: "html", patch: "diff",
+};
+
+function codeLanguage(info: string): string {
+  const name = info.toLowerCase();
+  const known = FENCE_LANGUAGES[name] ?? name;
+  return NOTION_LANGUAGES.includes(known) ? known : "plain text";
 }
 
 function indentWidth(raw: string): number {
@@ -909,6 +1059,7 @@ export function pastedToLocal(items: readonly PastedBlock[], newId: () => string
     if (item.kind === "equation") {
       return { id: newId(), children: [], kind: "equation", expression: item.expression ?? "" };
     }
+    if (item.kind === "table_of_contents") return { id: newId(), children: [], kind: "table_of_contents" };
     const made = makeLocalBlock(
       newId(),
       item.kind,
@@ -916,6 +1067,10 @@ export function pastedToLocal(items: readonly PastedBlock[], newId: () => string
     );
     if (made.kind === "todo") made.checked = item.checked === true;
     if (made.kind === "code" && item.language) made.language = item.language;
+    if (made.kind === "callout") {
+      if (item.emoji) made.emoji = item.emoji;
+      if (item.color) made.color = item.color;
+    }
     if (item.children?.length) made.children = pastedToLocal(item.children, newId);
     return made;
   });
@@ -924,7 +1079,7 @@ export function pastedToLocal(items: readonly PastedBlock[], newId: () => string
 /** 粘贴块 → 追加请求的 children。 */
 export function pastedToAppend(items: readonly PastedBlock[]): AppendChild[] {
   return items.map((item) => ({
-    kind: item.kind === "image" || item.kind === "equation" ? "paragraph" : item.kind,
+    kind: item.kind === "image" || item.kind === "equation" || item.kind === "table_of_contents" ? "paragraph" : item.kind,
     markdown: item.kind === "code" ? (item.text ?? "") : "",
     ...(item.segments.length > 0 && item.kind !== "code" ? { rich: item.segments } : {}),
     ...(item.kind === "code" && item.language ? { language: item.language } : {}),
@@ -1170,6 +1325,17 @@ export function moveNodeIn(
   return insert(without(roots));
 }
 
+/** 改目录里某个页面的标题或图标(改名、换图标时侧栏立刻跟着变)。 */
+export function updateNodeIn(
+  nodes: readonly NotionTreeNodeView[],
+  id: string,
+  patch: { title?: string; icon?: string | null },
+): NotionTreeNodeView[] {
+  return nodes.map((node) =>
+    node.id === id ? { ...node, ...patch } : node.children.length === 0 ? node : { ...node, children: updateNodeIn(node.children, id, patch) },
+  );
+}
+
 // —— 表格编辑 ——
 
 type TableBlock = Extract<NotionBlockModel, { kind: "table" }>;
@@ -1252,4 +1418,78 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   const keys = Object.keys(left).filter((key) => left[key] !== undefined);
   const otherKeys = Object.keys(right).filter((key) => right[key] !== undefined);
   return keys.length === otherKeys.length && keys.every((key) => jsonEqual(left[key], right[key]));
+}
+
+// —— 大纲、列表序号 ——
+
+export interface Heading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+/** 页面里的标题(大纲、目录块共用)。收起的折叠块里的标题点了也跳不过去,不算。 */
+export function collectHeadings(blocks: readonly NotionBlockModel[]): Heading[] {
+  const out: Heading[] = [];
+  const walk = (list: readonly NotionBlockModel[]): void => {
+    for (const block of list) {
+      if (block.kind === "heading") out.push({ id: block.id, level: block.level, text: segmentsText(block.segments) });
+      if (block.kind !== "toggle" && block.kind !== "tab" && !(block.kind === "heading" && block.toggleable)) walk(block.children);
+    }
+  };
+  walk(blocks);
+  return out;
+}
+
+/** 编号列表的序号:按嵌套层级轮换 1. / a. / i.(Notion 同款)。 */
+export function numberMarker(index: number, depth: number): string {
+  if (depth % 3 === 1) {
+    let rest = index;
+    let text = "";
+    while (rest > 0) {
+      rest -= 1;
+      text = String.fromCharCode(97 + (rest % 26)) + text;
+      rest = Math.floor(rest / 26);
+    }
+    return `${text}.`;
+  }
+  if (depth % 3 === 2) {
+    const table: ReadonlyArray<[number, string]> = [
+      [1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"],
+      [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"],
+    ];
+    let rest = index;
+    let text = "";
+    for (const [value, mark] of table) {
+      while (rest >= value) {
+        text += mark;
+        rest -= value;
+      }
+    }
+    return `${text}.`;
+  }
+  return `${index}.`;
+}
+
+/** 页面在目录里的上级路径文字,如「读书笔记 / 第一章」;根页面为空。 */
+export function parentPaths(roots: readonly NotionTreeNodeView[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (nodes: readonly NotionTreeNodeView[], path: string): void => {
+    for (const node of nodes) {
+      out.set(node.id, path);
+      walk(node.children, path === "" ? node.title : `${path} / ${node.title}`);
+    }
+  };
+  walk(roots, "");
+  return out;
+}
+
+/** 从根到 id 的上级页面 id(不含自己);不在目录里返回空。 */
+export function ancestorIds(roots: readonly NotionTreeNodeView[], id: string): string[] {
+  for (const node of roots) {
+    if (node.id === id) return [];
+    const nested = ancestorIds(node.children, id);
+    if (nested.length > 0 || node.children.some((child) => child.id === id)) return [node.id, ...nested];
+  }
+  return [];
 }

@@ -10,8 +10,8 @@
   border-radius: var(--r-pop);
   border: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(20px) saturate(140%);
   -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
   color: var(--text);
   box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-pop);
   transform-origin: var(--pop-origin, top left);

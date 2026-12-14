@@ -1287,6 +1287,63 @@ describe("notion service", () => {
     dataDir = await mkdtemp(join(tmpdir(), "notion-svc-"));
   });
 
+  test("附件链接:没过期直接用,过期先向 Notion 取新的并复用;外链不经代理", async () => {
+    const signed = (path: string, date: string): string =>
+      `https://prod-files-secure.s3.us-west-2.amazonaws.com/${path}?X-Amz-Date=${date}&X-Amz-Expires=3600&X-Amz-Signature=x`;
+    const stamp = (at: number): string => new Date(at).toISOString().replace(/[-:]|\.\d{3}/gu, "");
+    const live = stamp(Date.now());
+    const hosted = (id: string, kind: "image" | "video", url: string): NotionBlockModel => ({ id, children: [], kind, url, caption: [], source: "file" });
+    const calls: string[] = [];
+    const service = new NotionService({
+      dataDir,
+      platform: "darwin",
+      memory: new MemoryKeychain(),
+      fetch: (async (input: string | URL | Request) => {
+        calls.push(new URL(String(input)).pathname);
+        return Response.json(blockRaw("old", "video", { type: "file", file: { url: signed("a/old.mp4", live) } }));
+      }) as typeof fetch,
+    });
+    await service.setToken("secret_test");
+    const { NotionIndex } = await import("../../src/notion/store.js");
+    const index = new NotionIndex(join(dataDir, "notion-index.sqlite"));
+    const models = [
+      hosted("new", "image", signed("a/new.png", live)),
+      hosted("old", "video", signed("a/old.mp4", "20200101T000000Z")),
+      { ...hosted("ext", "image", "https://example.com/a.png"), source: "external" } as NotionBlockModel,
+    ];
+    index.replaceBlocks("p", models.map((model, idx) => ({ blockId: model.id, pageId: "p", parentBlockId: null, idx, model })));
+    index.close();
+
+    expect(await service.assetUrl("new")).toBe(signed("a/new.png", live));
+    expect(calls).toHaveLength(0);
+    expect(await service.assetUrl("old")).toBe(signed("a/old.mp4", live));
+    expect(await service.assetUrl("old")).toBe(signed("a/old.mp4", live));
+    expect(calls).toEqual(["/v1/blocks/old"]);
+    expect(await service.assetUrl("ext")).toBeNull();
+    expect(await service.assetUrl("missing")).toBeNull();
+    service.close();
+  });
+
+  test("数据库视图:勾选框用 ✓ / 空,选项带 Notion 颜色", async () => {
+    const { NotionIndex } = await import("../../src/notion/store.js");
+    const { readNotionDatabaseView } = await import("../../src/notion/service.js");
+    const index = new NotionIndex(join(dataDir, "notion-index.sqlite"));
+    const row = (id: string, done: boolean) => ({
+      rowPageId: id, idx: 0, title: id, icon: null, plain: "",
+      cells: { 完成: { type: "checkbox", checkbox: done }, 状态: { type: "select", select: { name: "进行中" } } },
+    });
+    index.upsertDatabase({
+      databaseId: "db",
+      title: "任务",
+      schema: { 完成: { type: "checkbox" }, 状态: { type: "select", select: { options: [{ name: "进行中", color: "blue" }] } } },
+    });
+    index.replaceDatabaseRows("db", [row("a", true), row("b", false)]);
+    const view = readNotionDatabaseView(index, "db");
+    index.close();
+    expect(view?.columns.find((column) => column.name === "状态")).toEqual({ name: "状态", type: "select", options: ["进行中"], optionColors: { 进行中: "blue" } });
+    expect(view?.rows.map((entry) => entry.cells.find((cell) => cell.name === "完成")?.text)).toEqual(["✓", ""]);
+  });
+
   test("没有令牌时 status 正常、sync 报错", async () => {
     const service = new NotionService({
       dataDir,

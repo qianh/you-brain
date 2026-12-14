@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { NotionBlockModel, NotionSegment } from "@you-brain/core/http/types.js";
 
+import { Icon } from "../../components/icons.js";
 import type { MessageKey } from "../../i18n/messages.js";
 import { renderMath } from "../../lib/math.js";
-import { isLocalPending, segmentsOf, segmentsText, plainSegments } from "./logic.js";
+import { AssetContext, rememberPreview, useAssetUrl, ZoomableImage } from "./assets.js";
+import { searchEmoji } from "./inline-format.js";
+import { collectHeadings, isLocalPending, plainSegments, segmentsOf, segmentsText } from "./logic.js";
+import { MenuPanel } from "./menu-panel.js";
+import { jumpToBlock } from "./outline.js";
+import { PageBlocksContext, PageGlyph, PageIndexContext } from "./page-tree.js";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -16,11 +22,13 @@ export interface MediaEditor {
   discardPending(blockId: string): void;
   uploadFile(file: File): Promise<string>;
   mentionPages(query: string): Array<{ id: string; title: string; object: "page" | "database" }>;
-  pageBlocks(): readonly NotionBlockModel[];
   pagePath(): Array<{ id: string; title: string; icon: string | null }>;
   pageTitle(id: string): { title: string; icon: string | null } | null;
   openPage(id: string): void;
 }
+
+/** 还在上传的占位块:uploadId 以它开头,只在本机显示。 */
+export const UPLOADING_PREFIX = "uploading:";
 
 type MediaKind = "image" | "video" | "audio" | "file" | "pdf";
 type MediaBlock = Extract<NotionBlockModel, { kind: MediaKind }>;
@@ -65,7 +73,8 @@ export function normalizeUrl(raw: string): string | null {
 
 /** 选择来源的面板:上传文件 / 嵌入链接(Notion 同款两个标签页)。 */
 function SourcePanel({
-  kind,
+  label,
+  accept,
   t,
   allowUpload,
   initialUrl,
@@ -73,7 +82,9 @@ function SourcePanel({
   onFile,
   onCancel,
 }: {
-  kind: string;
+  label: string;
+  /** 文件选择框接受的类型。 */
+  accept?: string | undefined;
   t: Translate;
   allowUpload: boolean;
   initialUrl: string;
@@ -84,6 +95,7 @@ function SourcePanel({
   const [tab, setTab] = useState<"upload" | "link">(allowUpload ? "upload" : "link");
   const [url, setUrl] = useState(initialUrl);
   const [error, setError] = useState<string | null>(null);
+  const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (tab === "link") input.current?.focus();
@@ -107,22 +119,39 @@ function SourcePanel({
         <button type="button" className={tab === "link" ? "is-on" : ""} onClick={() => setTab("link")}>
           {t("knowledgeMediaEmbedLink")}
         </button>
-        <span className="nb-source-kind">{kind}</span>
+        <span className="nb-source-kind">{label}</span>
         <button type="button" className="nb-source-close" aria-label={t("knowledgeCancel")} onClick={onCancel}>
-          ✕
+          <Icon name="x" size={14} />
         </button>
       </div>
       {tab === "upload" && onFile ? (
-        <label className="nb-source-upload">
+        <label
+          className="nb-source-upload"
+          data-over={over ? "true" : "false"}
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setOver(false);
+            const file = event.dataTransfer.files[0];
+            if (file) onFile(file);
+          }}
+        >
           <input
             type="file"
-            accept={ACCEPT[kind as MediaKind] ?? "*/*"}
+            accept={accept ?? "*/*"}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) onFile(file);
             }}
           />
-          <span>{t("knowledgeMediaChooseFile")}</span>
+          <Icon name="paperclip" size={18} />
+          <span>{t("knowledgeMediaDropFile")}</span>
           <small>{t("knowledgeMediaUploadLimit")}</small>
         </label>
       ) : (
@@ -160,21 +189,91 @@ function SourcePanel({
   );
 }
 
+/** 文件名的扩展名(大写,最多 4 个字符),文件卡的色块用。 */
+export function fileExtension(name: string): string {
+  const match = /\.([a-z0-9]{1,5})$/iu.exec(name.trim());
+  return match ? match[1]!.toUpperCase().slice(0, 4) : "";
+}
+
+const FILE_TONES: ReadonlyArray<[RegExp, string]> = [
+  [/^(PDF|PPT|KEY)/u, "red"],
+  [/^(DOC|RTF|PAGE|TXT|MD)/u, "blue"],
+  [/^(XLS|CSV|TSV|NUMB)/u, "green"],
+  [/^(ZIP|RAR|7Z|TAR|GZ|DMG|PKG|APK)/u, "yellow"],
+  [/^(JS|TS|PY|JSON|HTML|CSS|SH|RS|GO|SQL|YAML|YML|XML)/u, "purple"],
+  [/^(MP3|WAV|M4A|FLAC|MP4|MOV|WEBM)/u, "pink"],
+];
+
+/** 文件卡:左边按类型着色的扩展名,右边文件名,点开在新窗口打开。 */
+export function FileCard({ name, url, busy, t }: { name: string; url: string | null; busy: boolean; t: Translate }): ReactNode {
+  const extension = fileExtension(name);
+  const tone = FILE_TONES.find(([pattern]) => pattern.test(extension))?.[1] ?? "gray";
+  const body = (
+    <>
+      <span className={`nb-file-badge nb-bg-${tone} nb-color-${tone}`}>{extension === "" ? <Icon name="paperclip" size={16} /> : extension}</span>
+      <span className="nb-file-name">{name || t("knowledgeTypeFile")}</span>
+      <Icon name="external-link" size={14} />
+    </>
+  );
+  return url === null ? (
+    <span className="nb-file" aria-busy={busy}>
+      {body}
+    </span>
+  ) : (
+    <a className="nb-file" href={url} target="_blank" rel="noreferrer">
+      {body}
+    </a>
+  );
+}
+
+/** 媒体内容本身(编辑和只读共用):托管文件的链接过期会自动换新。 */
+export function MediaContent({ block, t }: { block: MediaBlock; t: Translate }): ReactNode {
+  const hosted = block.source !== "external";
+  const { url, failed, onError } = useAssetUrl({ blockId: block.id }, block.url, hosted, block.uploadId);
+  if (block.kind === "file") return <FileCard name={block.name} url={url} busy={url === null && !failed} t={t} />;
+  if (failed) {
+    return (
+      <div className="nb-media-failed">
+        <Icon name={block.kind === "audio" ? "music" : block.kind === "video" ? "video" : "image"} size={18} />
+        <span>{t("knowledgeMediaFailed")}</span>
+        {block.url !== "" ? (
+          <a href={block.url} target="_blank" rel="noreferrer">
+            {t("knowledgeMediaOpen")}
+          </a>
+        ) : null}
+      </div>
+    );
+  }
+  if (url === null) return <div className={`nb-media-loading is-${block.kind}`} role="status" aria-label={t("knowledgeLoading")} />;
+  switch (block.kind) {
+    case "image":
+      return <ZoomableImage src={url} alt={segmentsText(block.caption)} onError={onError} />;
+    case "video": {
+      const embed = videoEmbedUrl(url);
+      return embed ? (
+        <iframe className="nb-video-embed" src={embed} title={t("knowledgeTypeVideo")} loading="lazy" allow="fullscreen; picture-in-picture" />
+      ) : (
+        <video className="nb-video" src={url} controls preload="metadata" onError={onError} />
+      );
+    }
+    case "audio":
+      return <audio className="nb-audio" src={url} controls preload="metadata" onError={onError} />;
+    default:
+      return (
+        <div className="nb-pdf">
+          <iframe src={url} title={block.name} loading="lazy" />
+          <FileCard name={block.name} url={url} busy={false} t={t} />
+        </div>
+      );
+  }
+}
+
 /** 图片、视频、音频、文件、PDF:展示 + 替换 + 改说明;占位块先选来源。 */
-export function MediaView({
-  block,
-  t,
-  editor,
-  src,
-}: {
-  block: MediaBlock;
-  t: Translate;
-  editor: MediaEditor;
-  /** 托管文件经代理的地址(过期链接回退外链)。 */
-  src: string;
-}): ReactNode {
+export function MediaView({ block, t, editor }: { block: MediaBlock; t: Translate; editor: MediaEditor }): ReactNode {
+  const { fresh } = useContext(AssetContext);
   const pending = isLocalPending(block);
   const [replacing, setReplacing] = useState(false);
+  const [captioning, setCaptioning] = useState(false);
   const [uploading, setUploading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const caption = block.caption ?? [];
@@ -195,6 +294,7 @@ export function MediaView({
       .uploadFile(file)
       .then((uploadId) => {
         setUploading(null);
+        rememberPreview(uploadId, file);
         setSource({ uploadId, name: file.name });
       })
       .catch((cause: unknown) => {
@@ -207,10 +307,14 @@ export function MediaView({
     return (
       <div className="nb-media-pending">
         {uploading ? (
-          <div className="nb-source-status">{t("knowledgeMediaUploading", { name: uploading })}</div>
+          <div className="nb-source-status" role="status">
+            <span className="nb-spinner" aria-hidden="true" />
+            {t("knowledgeMediaUploading", { name: uploading })}
+          </div>
         ) : (
           <SourcePanel
-            kind={label}
+            label={label}
+            accept={ACCEPT[block.kind]}
             t={t}
             allowUpload
             initialUrl={pending ? "" : block.source === "external" ? block.url : ""}
@@ -224,59 +328,52 @@ export function MediaView({
     );
   }
 
-  const url = block.url;
-  let body: ReactNode;
-  if (block.kind === "image") {
-    body = <img className="nb-image" src={src || url} alt={segmentsText(caption)} loading="lazy" />;
-  } else if (block.kind === "video") {
-    const embed = videoEmbedUrl(url);
-    body = embed ? (
-      <iframe className="nb-video-embed" src={embed} title={label} allow="fullscreen; picture-in-picture" />
-    ) : (
-      <video className="nb-video" src={url} controls preload="metadata" />
-    );
-  } else if (block.kind === "audio") {
-    body = <audio className="nb-audio" src={url} controls preload="metadata" />;
-  } else if (block.kind === "pdf") {
-    body = (
-      <div className="nb-pdf">
-        <iframe src={url} title={block.name} />
-        <a href={url} target="_blank" rel="noreferrer">
-          📄 {block.name}
-        </a>
-      </div>
-    );
-  } else {
-    body = (
-      <a className="nb-file" href={url} target="_blank" rel="noreferrer">
-        📎 {block.name}
-      </a>
-    );
-  }
+  const openOriginal = (): void => {
+    const show = (url: string): void => void window.open(url, "_blank", "noreferrer");
+    if (block.source === "external") show(block.url);
+    else void fresh({ blockId: block.id }).then(show, () => show(block.url));
+  };
+  const inFlight = block.uploadId?.startsWith(UPLOADING_PREFIX) === true;
   const saveCaption = (): void => {
     if (captionDraft === segmentsText(caption)) return;
     editor.patchBlock(block, { ...block, caption: captionDraft === "" ? [] : plainSegments(captionDraft) } as NotionBlockModel);
   };
   return (
-    <figure className="nb-media nb-media-editable">
-      {body}
-      <div className="nb-media-tools">
-        <button type="button" onClick={() => setReplacing(true)}>
-          {t("knowledgeMediaReplace")}
-        </button>
-        {url ? (
-          <a href={url} target="_blank" rel="noreferrer">
-            {t("knowledgeMediaOpen")}
-          </a>
+    <figure className={`nb-media nb-media-editable nb-media-${block.kind}`}>
+      <div className="nb-media-frame">
+        <MediaContent block={block} t={t} />
+        {inFlight ? (
+          <span className="nb-media-progress" role="status" aria-label={t("knowledgeMediaUploading", { name: "name" in block ? block.name : "" })}>
+            <span className="nb-spinner" aria-hidden="true" />
+          </span>
         ) : null}
+        <div className="nb-media-tools">
+          {block.kind !== "file" && caption.length === 0 ? (
+            <button type="button" title={t("knowledgeMediaCaption")} aria-label={t("knowledgeMediaCaption")} onClick={() => setCaptioning(true)}>
+              <Icon name="text" size={15} />
+            </button>
+          ) : null}
+          <button type="button" title={t("knowledgeMediaReplace")} aria-label={t("knowledgeMediaReplace")} onClick={() => setReplacing(true)}>
+            <Icon name="swap" size={15} />
+          </button>
+          {block.kind === "file" || block.kind === "pdf" ? null : (
+            <button type="button" title={t("knowledgeMediaOpen")} aria-label={t("knowledgeMediaOpen")} onClick={openOriginal}>
+              <Icon name="external-link" size={15} />
+            </button>
+          )}
+        </div>
       </div>
-      {block.kind !== "file" ? (
+      {block.kind !== "file" && (captioning || caption.length > 0) ? (
         <input
           className="nb-media-caption"
+          autoFocus={captioning}
           value={captionDraft}
           placeholder={t("knowledgeMediaCaption")}
           onChange={(event) => setCaptionDraft(event.target.value)}
-          onBlur={saveCaption}
+          onBlur={() => {
+            setCaptioning(false);
+            saveCaption();
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
           }}
@@ -302,7 +399,7 @@ export function LinkCardView({
   if (pending || editing) {
     return (
       <SourcePanel
-        kind={label}
+        label={label}
         t={t}
         allowUpload={false}
         initialUrl={block.url}
@@ -319,19 +416,50 @@ export function LinkCardView({
   return (
     <div className="nb-linkcard">
       {block.kind === "embed" ? (
-        <iframe className="nb-embed-frame" src={video ?? block.url} title={host} sandbox="allow-scripts allow-same-origin allow-popups allow-forms" />
+        <iframe
+          className={video ? "nb-video-embed" : "nb-embed-frame"}
+          src={video ?? block.url}
+          title={host}
+          loading="lazy"
+          allow="fullscreen; picture-in-picture"
+          sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+        />
       ) : null}
-      <a className="nb-bookmark" href={block.url} target="_blank" rel="noreferrer">
-        <span className="nb-bookmark-url">{host}</span>
-        <span className="nb-bookmark-title">{segmentsText(block.kind === "bookmark" ? block.caption : (block.caption ?? [])) || block.url}</span>
-      </a>
+      <BookmarkCard url={block.url} title={segmentsText(block.caption ?? [])} />
       <div className="nb-media-tools">
-        <button type="button" onClick={() => setEditing(true)}>
-          {t("knowledgeMediaEditLink")}
+        <button type="button" title={t("knowledgeMediaEditLink")} aria-label={t("knowledgeMediaEditLink")} onClick={() => setEditing(true)}>
+          <Icon name="pencil" size={15} />
         </button>
       </div>
     </div>
   );
+}
+
+/** 链接卡:站点首字母色块 + 标题 + 域名。不向第三方取图标,避免泄露正在看的内容。 */
+export function BookmarkCard({ url, title }: { url: string; title: string }): ReactNode {
+  const host = hostOf(url).replace(/^www\./u, "");
+  return (
+    <a className="nb-bookmark" href={url} target="_blank" rel="noreferrer">
+      <span className="nb-bookmark-mark" aria-hidden="true">
+        {(host[0] ?? "·").toUpperCase()}
+      </span>
+      <span className="nb-bookmark-text">
+        <span className="nb-bookmark-title">{title || readableUrl(url)}</span>
+        <span className="nb-bookmark-url">{host}</span>
+      </span>
+      <Icon name="external-link" size={14} />
+    </a>
+  );
+}
+
+/** 没有标题的链接:去掉协议和尾部斜杠,中文路径还原成可读文字。 */
+function readableUrl(url: string): string {
+  const bare = url.replace(/^https?:\/\/(www\.)?/iu, "").replace(/\/$/u, "");
+  try {
+    return decodeURI(bare);
+  } catch {
+    return bare;
+  }
 }
 
 /** 公式块:展示 LaTeX,点一下编辑(⌘Enter 保存,Esc 取消)。 */
@@ -403,29 +531,14 @@ export function EquationView({
 }
 
 /** 目录:当前页面的标题列表,点击滚到对应标题。 */
-export function TocView({ t, editor }: { t: Translate; editor: MediaEditor }): ReactNode {
-  const headings: Array<{ id: string; level: number; text: string }> = [];
-  const walk = (list: readonly NotionBlockModel[]): void => {
-    for (const block of list) {
-      if (block.kind === "heading") headings.push({ id: block.id, level: block.level, text: segmentsText(block.segments) });
-      if (block.kind !== "toggle") walk(block.children);
-    }
-  };
-  walk(editor.pageBlocks());
+export function TocView({ t }: { t: Translate }): ReactNode {
+  const headings = collectHeadings(useContext(PageBlocksContext));
   if (headings.length === 0) return <div className="nb-toc is-empty">{t("knowledgeTocEmpty")}</div>;
+  const shallowest = Math.min(...headings.map((heading) => heading.level));
   return (
-    <nav className="nb-toc">
+    <nav className="nb-toc" aria-label={t("knowledgeTypeToc")}>
       {headings.map((heading) => (
-        <button
-          key={heading.id}
-          type="button"
-          style={{ paddingLeft: `${(heading.level - 1) * 18}px` }}
-          onClick={() =>
-            document
-              .querySelector(`[data-block-id="${CSS.escape(heading.id)}"]`)
-              ?.scrollIntoView({ behavior: "smooth", block: "start" })
-          }
-        >
+        <button key={heading.id} type="button" style={{ paddingLeft: `${(heading.level - shallowest) * 18 + 8}px` }} onClick={() => jumpToBlock(heading.id)}>
           {heading.text || t("knowledgeUntitled")}
         </button>
       ))}
@@ -435,6 +548,8 @@ export function TocView({ t, editor }: { t: Translate; editor: MediaEditor }): R
 
 /** 面包屑:从根页面到当前页面的路径。 */
 export function BreadcrumbView({ t, editor }: { t: Translate; editor: MediaEditor }): ReactNode {
+  // 目录变了(改名、移动)要跟着重画。
+  useContext(PageIndexContext);
   const path = editor.pagePath();
   return (
     <nav className="nb-breadcrumb">
@@ -442,7 +557,7 @@ export function BreadcrumbView({ t, editor }: { t: Translate; editor: MediaEdito
         <span key={node.id}>
           {index > 0 ? <span className="nb-breadcrumb-sep">/</span> : null}
           <button type="button" onClick={() => editor.openPage(node.id)}>
-            {node.icon ?? "📄"} {node.title || t("knowledgeUntitled")}
+            <PageGlyph icon={node.icon} object="page" /> {node.title || t("knowledgeUntitled")}
           </button>
         </span>
       ))}
@@ -460,6 +575,7 @@ export function LinkToPageView({
   t: Translate;
   editor: MediaEditor;
 }): ReactNode {
+  const target = useContext(PageIndexContext).get(block.targetId ?? "");
   if (isLocalPending(block)) {
     return (
       <PagePicker
@@ -470,10 +586,11 @@ export function LinkToPageView({
       />
     );
   }
-  const target = block.targetId ? editor.pageTitle(block.targetId) : null;
   return (
     <button type="button" className="nb-page-link" onClick={() => block.targetId && editor.openPage(block.targetId)}>
-      ↗ {target?.icon ?? (block.targetKind === "database" ? "🗂" : "📄")} {target?.title || t("knowledgeUntitled")}
+      <PageGlyph icon={target?.icon} object={block.targetKind === "database" ? "database" : "page"} />
+      <span className="nb-page-link-title">{target?.title || t("knowledgeUntitled")}</span>
+      <Icon name="external-link" size={13} />
     </button>
   );
 }
@@ -504,9 +621,14 @@ export function PagePicker({
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
-          if (event.key === "Escape") onCancel();
-          else if (event.key === "ArrowDown") setActive((value) => Math.min(value + 1, options.length - 1));
-          else if (event.key === "ArrowUp") setActive((value) => Math.max(value - 1, 0));
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            if (options.length > 0) setActive((value) => (value + step + options.length) % options.length);
+          }
           else if (event.key === "Enter") {
             event.preventDefault();
             const option = options[active];
@@ -519,11 +641,14 @@ export function PagePicker({
         <button
           key={option.id}
           type="button"
+          ref={index === active ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
           className={"nb-slash-item" + (index === active ? " is-active" : "")}
           onMouseEnter={() => setActive(index)}
           onClick={() => onPick(option)}
         >
-          <span className="nb-slash-glyph">{option.object === "database" ? "🗂" : "📄"}</span>
+          <span className="nb-slash-glyph">
+            <PageGlyph icon={editor.pageTitle(option.id)?.icon} object={option.object} />
+          </span>
           <span className="nb-slash-label">{option.title}</span>
         </button>
       ))}
@@ -531,13 +656,7 @@ export function PagePicker({
   );
 }
 
-const EMOJI = [
-  "💡", "📌", "⚠️", "❗", "❓", "✅", "❌", "🔥", "⭐", "📝", "📎", "📄", "📁", "📊", "📈", "🗂",
-  "🧠", "🎯", "🚀", "🛠", "⚙️", "🔒", "🔑", "💬", "📣", "📅", "⏰", "🧪", "🐛", "💰", "🏠", "🌱",
-  "😀", "😎", "🤔", "👍", "👀", "🙏", "❤️", "🎉", "📚", "✏️", "🔗", "🧩", "🗒", "🌐", "☕", "🍀",
-];
-
-/** emoji 选择器:常用 emoji + 自己输入任意一个;可移除。 */
+/** emoji 选择器:按名字搜(中英文),搜不到时可以直接填一个;可移除。 */
 export function EmojiPicker({
   t,
   onPick,
@@ -549,40 +668,46 @@ export function EmojiPicker({
   onRemove?: (() => void) | undefined;
   onClose: () => void;
 }): ReactNode {
-  const [custom, setCustom] = useState("");
+  const [query, setQuery] = useState("");
+  const found = searchEmoji(query, 200);
+  // 输入框里直接贴了 emoji 就用它。
+  const typed = /\p{Extended_Pictographic}/u.test(query) ? (Array.from(new Intl.Segmenter().segment(query.trim()))[0]?.segment ?? null) : null;
   return (
-    <>
-      <div className="nb-scrim" onClick={onClose} role="presentation" />
-      <div className="nb-emoji-picker" role="dialog" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="nb-emoji-head">
-          <input
-            autoFocus
-            value={custom}
-            placeholder={t("knowledgeEmojiCustom")}
-            onChange={(event) => setCustom(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") onClose();
-              if (event.key === "Enter" && !event.nativeEvent.isComposing && custom.trim() !== "") {
-                event.preventDefault();
-                onPick([...custom.trim()][0] ?? custom.trim());
-              }
-            }}
-          />
-          {onRemove ? (
-            <button type="button" onClick={onRemove}>
-              {t("knowledgeEmojiRemove")}
-            </button>
-          ) : null}
-        </div>
-        <div className="nb-emoji-grid">
-          {EMOJI.map((emoji) => (
-            <button key={emoji} type="button" onClick={() => onPick(emoji)}>
+    <MenuPanel className="nb-emoji-picker" label={t("knowledgeEmojiCustom")} onClose={onClose}>
+      <div className="nb-emoji-head">
+        <input
+          autoFocus
+          value={query}
+          placeholder={t("knowledgeEmojiCustom")}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            const picked = typed ?? found[0]?.emoji;
+            if (picked) onPick(picked);
+          }}
+        />
+        {onRemove ? (
+          <button type="button" onClick={onRemove}>
+            {t("knowledgeEmojiRemove")}
+          </button>
+        ) : null}
+      </div>
+      <div className="nb-emoji-grid">
+        {typed ? (
+          <button type="button" onClick={() => onPick(typed)}>
+            {typed}
+          </button>
+        ) : (
+          found.map(({ emoji, name }) => (
+            <button key={emoji} type="button" title={name} onClick={() => onPick(emoji)}>
               {emoji}
             </button>
-          ))}
-        </div>
+          ))
+        )}
       </div>
-    </>
+      {!typed && found.length === 0 ? <div className="nb-slash-empty">{t("knowledgeEmojiEmpty")}</div> : null}
+    </MenuPanel>
   );
 }
 

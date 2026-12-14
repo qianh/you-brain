@@ -400,12 +400,7 @@ impl Render for CommandPalette {
             last_group = item.group;
             let active = index == self.active;
             let glyph: AnyElement = match &item.glyph {
-                Glyph::Icon(name) => svg()
-                    .path(assets::icon(name))
-                    .size(px(16.0))
-                    .flex_none()
-                    .text_color(color(if active { colors.accent } else { colors.text_2 }))
-                    .into_any_element(),
+                Glyph::Icon(name) => assets::render_icon(name, 16.0, if active { colors.accent } else { colors.text_2 }),
                 Glyph::Source(source) => source_tile(source, self.theme, colors).into_any_element(),
             };
             let mut copy = div()

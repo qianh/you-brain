@@ -493,6 +493,7 @@ export async function handleApi(
   if (path === "/api/notion/database") {
     return method(request, "GET", () => notionDatabase(url, context));
   }
+  if (path === "/api/notion/asset-url") return method(request, "GET", () => notionAssetUrl(url, context));
   if (path === "/api/notion/asset") return method(request, "GET", () => notionAsset(url, context));
   if (path === "/api/actions/notion-update-block") {
     return method(request, "POST", () => notionMutation(request, context, "notionUpdateBlock", NotionUpdateBlockSchema));
@@ -1709,6 +1710,17 @@ async function notionMutation<
   )(body);
   publish(context.hub, ["notion"]);
   return json(result);
+}
+
+/** 图片、视频、附件、封面的可用链接:`?block=<块 id>` 或 `?cover=<页面 id>`。 */
+async function notionAssetUrl(url: URL, context: ApiContext): Promise<Response> {
+  if (!context.deps.notionAssetUrl) notSupported();
+  const blockId = url.searchParams.get("block")?.trim() ?? "";
+  const coverOf = url.searchParams.get("cover")?.trim() ?? "";
+  if (blockId === "" && coverOf === "") throw new HttpError(400, "INVALID_INPUT", "缺少 block 或 cover");
+  const found = await context.deps.notionAssetUrl(blockId !== "" ? { blockId } : { coverOf });
+  if (!found) return apiError(404, "NOT_FOUND", "附件不存在或已失效");
+  return json({ url: found });
 }
 
 async function notionAsset(url: URL, context: ApiContext): Promise<Response> {  if (!context.deps.notionAsset) notSupported();

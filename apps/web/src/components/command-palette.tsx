@@ -32,7 +32,7 @@ function matches(label: string, query: string): boolean {
   return label.toLocaleLowerCase().includes(needle);
 }
 
-function Highlight({ text, query }: { text: string; query: string }) {
+export function Highlight({ text, query }: { text: string; query: string }) {
   const needle = query.trim();
   if (needle === "") return <>{text}</>;
   const index = text.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());

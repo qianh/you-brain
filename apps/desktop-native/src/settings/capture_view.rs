@@ -18,12 +18,12 @@ use crate::palette::tile_colors;
 use crate::theme::Palette;
 use crate::todos::widgets::disabled;
 
-/// `SourceTile`：32 见方，底 12%（深色系 14%）、描边 22% 的来源主色，里面是 16 的线稿；不认识的来源显示首字母。
+/// `SourceTile`：32 见方，底 12%（深色系 14%）、描边 22% 的来源主色，里面是 18 的标志；不认识的来源显示首字母。
 pub(crate) fn source_tile(source: &str, p: Palette) -> Div {
-    source_tile_sized(source, p, 32.0, 8.0, 16.0)
+    source_tile_sized(source, p, 32.0, 8.0, 18.0)
 }
 
-/// 同一个来源图标块，尺寸可调（今日页的来源标签用小号：20 见方、6 圆角、12 的线稿）。
+/// 同一个来源图标块，尺寸可调（今日页的来源标签用小号：20 见方、6 圆角、13 的标志）。
 pub(crate) fn source_tile_sized(source: &str, p: Palette, size: f32, radius: f32, glyph: f32) -> Div {
     let theme = p.theme;
     let (tile, ink) = tile_colors(source, theme, p);

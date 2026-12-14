@@ -66,7 +66,7 @@ class AppStore(context: Context) {
         prefs.edit().putBoolean("keep_alive", enabled).apply()
     }
 
-    /** 主题选择（system / light / dark / dopamine），退出入网也保留。 */
+    /** 主题选择（取值见 ThemeMode.id），退出入网也保留。 */
     fun getThemeMode(): String = prefs.getString("theme_mode", null) ?: "system"
 
     fun setThemeMode(mode: String) {

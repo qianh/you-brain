@@ -44,6 +44,7 @@ import type {
   NotionArchivePageResult,
   NotionCreatePageBody,
   NotionCreatePageResult,
+  NotionAssetUrl,
   NotionDatabaseView,
   NotionDeleteBlockBody,
   NotionTableEditBody,
@@ -239,7 +240,7 @@ export interface BrowserDaemon
   notionArchivePage(body: NotionArchivePageBody): Promise<NotionArchivePageResult>;
   notionMovePage(body: NotionMovePageBody): Promise<NotionArchivePageResult>;
   /** 同源相对路径,直接放进 <img src> / <a href>。 */
-  notionAssetUrl(blockId: string): string;
+  notionAssetUrl(target: { blockId: string } | { coverOf: string }): Promise<NotionAssetUrl>;
   /** 指挥台。 */
   deckDsh(retry?: boolean): Promise<DeckDshWebResponse>;
   deckT3(url: string): Promise<DeckT3WebResponse>;
@@ -613,7 +614,13 @@ export function createBrowserDaemon(options?: {
       request<NotionArchivePageResult>("POST", "/api/actions/notion-move-page", body),
     notionArchivePage: (body: NotionArchivePageBody) =>
       request<NotionArchivePageResult>("POST", "/api/actions/notion-archive-page", body),
-    notionAssetUrl: (blockId: string) => `/api/notion/asset?block=${encodeURIComponent(blockId)}`,
+    notionAssetUrl: (target: { blockId: string } | { coverOf: string }) =>
+      request<NotionAssetUrl>(
+        "GET",
+        "blockId" in target
+          ? `/api/notion/asset-url?block=${encodeURIComponent(target.blockId)}`
+          : `/api/notion/asset-url?cover=${encodeURIComponent(target.coverOf)}`,
+      ),
     referenceCandidates: (input?: {
       query?: string;
       kinds?: readonly ReferenceKind[];

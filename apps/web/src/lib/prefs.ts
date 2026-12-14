@@ -64,6 +64,10 @@ const PREF_KEYS: ReadonlySet<string> = new Set([
   "you-brain:knowledge:open-toggles:v1",
   "knowledge-sidebar-w",
   "knowledge-wide",
+  "knowledge-sidebar-hidden",
+  "knowledge-outline-hidden",
+  "knowledge-code-nowrap",
+  "you-brain:knowledge:recents:v1",
 ]);
 
 const PREF_PREFIXES: readonly string[] = [

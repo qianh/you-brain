@@ -180,7 +180,7 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             .text_color(color(tint))
             .when(selected, |item| item.bg(color(palette.accent_soft)))
             .when(!selected, |item| item.hover(|item| item.bg(color(palette.hover)).text_color(color(palette.text))))
-            .child(icon(tab.icon, 18.0, tint).when(!selected, |icon| icon.group_hover(group, |icon| icon.text_color(color(palette.text)))))
+            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, |icon| icon.text_color(color(palette.text)))))
             .child(label)
             .children(badge)
             .on_click(cx.listener(move |shell, _, window, cx| shell.open_rail(index, window, cx)));
@@ -201,7 +201,7 @@ fn theme_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
     let open = view.theme_open;
     let tint = if open { palette.accent } else { palette.text_2 };
-    let glyph = icon("palette", 18.0, tint).when(!open, |icon| {
+    let glyph = icon("palette", 17.0, tint).when(!open, |icon| {
         icon.group_hover("theme", |icon| icon.text_color(color(palette.text)))
     });
     rail_button("theme", palette, open)
@@ -217,7 +217,7 @@ fn quota_button(tone: quota::Tone, palette: Palette, cx: &mut Context<Shell>) ->
         quota::Tone::Warn => (palette.warn, None),
         quota::Tone::Danger => (palette.danger, None),
     };
-    let glyph = icon("gauge", 18.0, tint)
+    let glyph = icon("gauge", 17.0, tint)
         .when_some(hover, |icon, hover| icon.group_hover("quota", |icon| icon.text_color(color(hover))));
     rail_button("quota", palette, false)
         .child(glyph)
@@ -303,7 +303,7 @@ fn status_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let tint = if current { palette.accent } else { palette.text_2 };
     let button = rail_button("status", palette, current)
         .relative()
-        .child(icon("activity", 18.0, tint).when(!current, |icon| icon.group_hover("status", |icon| icon.text_color(color(palette.text)))))
+        .child(icon("activity", 17.0, tint).when(!current, |icon| icon.group_hover("status", |icon| icon.text_color(color(palette.text)))))
         .child(
             div()
                 .absolute()
@@ -383,7 +383,7 @@ fn settings_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
     let current = nav::settings_active(view.path);
     let tint = if current { palette.accent } else { palette.text_2 };
-    let glyph = icon("settings", 18.0, tint).when(!current, |icon| {
+    let glyph = icon("settings", 17.0, tint).when(!current, |icon| {
         icon.group_hover("settings", |icon| icon.text_color(color(palette.text)))
     });
     let button = rail_button("settings", palette, current)

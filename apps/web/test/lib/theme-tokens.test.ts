@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { T3_THEME_CSS } from "../../../../packages/core/src/deck/t3/inject.js";
+
+const read = (path: string): string => readFileSync(fileURLToPath(new URL(`../../../../${path}`, import.meta.url)), "utf8");
+const css = read("apps/web/src/styles/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const rust = read("apps/desktop-native/src/theme.rs");
+
+/** 后加的四套主题；颜色在网页、原生壳、T3 注入里各有一份，这里核对它们没有走样。 */
+const THEMES = ["aurora", "obsidian", "celadon", "sandstone"] as const;
+
+function tokens(theme: string): Map<string, string> {
+  const merged = new Map<string, string>();
+  for (const [, selector = "", body = ""] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selector.includes(`[data-theme="${theme}"]`)) continue;
+    for (const [, name = "", value = ""] of body.matchAll(/--([\w-]+):\s*([^;]+);/g)) merged.set(name, value.trim());
+  }
+  return merged;
+}
+
+type Rgba = [number, number, number, number];
+
+function parse(value: string | undefined): Rgba {
+  if (!value) throw new Error("missing color");
+  if (value.startsWith("#")) {
+    const channel = (at: number): number => Number.parseInt(value.slice(at, at + 2), 16);
+    return [channel(1), channel(3), channel(5), 1];
+  }
+  const [r = 0, g = 0, b = 0, a = 1] = (value.match(/[\d.]+/g) ?? []).map(Number);
+  return [r, g, b, a];
+}
+
+function over(front: Rgba, back: Rgba): Rgba {
+  const mix = (i: 0 | 1 | 2): number => front[i] * front[3] + back[i] * (1 - front[3]);
+  return [mix(0), mix(1), mix(2), 1];
+}
+
+function contrast(a: Rgba, b: Rgba): number {
+  const luminance = (color: Rgba): number => {
+    const linear = (raw: number): number => {
+      const value = raw / 255;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2]);
+  };
+  const [light = 0, dark = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+describe("theme tokens", () => {
+  for (const theme of THEMES) {
+    const vars = tokens(theme);
+    const color = (name: string): Rgba => parse(vars.get(name));
+
+    test(`${theme}: 文字、强调色和主按钮的对比度都不低于 4.5`, () => {
+      const low: string[] = [];
+      const check = (label: string, ratio: number): void => {
+        if (ratio < 4.5) low.push(`${label} ${ratio.toFixed(2)}`);
+      };
+      for (const back of ["bg", "surface"]) {
+        for (const name of ["text", "text-2", "text-3", "accent", "success-text", "warn-text", "danger-text"]) {
+          check(`${name}/${back}`, contrast(color(name), color(back)));
+        }
+      }
+      for (const tone of ["accent", "success", "warn", "danger"]) {
+        const ink = tone === "accent" ? "accent" : `${tone}-text`;
+        check(`${ink}/${tone}-soft`, contrast(color(ink), over(color(`${tone}-soft`), color("surface"))));
+      }
+      check("on-accent/accent-solid", contrast(color("on-accent"), color("accent-solid")));
+      expect(low).toEqual([]);
+    });
+
+    test(`${theme}: 原生壳和 T3 的颜色与网页一致`, () => {
+      const name = theme[0]!.toUpperCase() + theme.slice(1);
+      const palette = rust.match(new RegExp(`Resolved::${name} => Palette \\{([\\s\\S]*?)\\n {8}\\}`))?.[1] ?? "";
+      const native = (field: string): string | undefined =>
+        palette.match(new RegExp(`\\b${field}: 0x([0-9a-f]{6})ff`))?.[1];
+      const solid = ["bg", "surface", "surface-2", "surface-3", "text", "text-2", "text-3", "accent", "accent-solid"];
+      for (const token of solid) {
+        expect(`${token} #${native(token.replace("-", "_"))}`).toBe(`${token} ${vars.get(token)}`);
+      }
+      const t3 = T3_THEME_CSS.match(new RegExp(`data-ub-theme="${theme}"\\][^{]*\\{([^}]*)\\}`))?.[1] ?? "";
+      expect(t3).toContain(`--background:${vars.get("bg")}`);
+      expect(t3).toContain(`--primary:${vars.get("accent-solid")}`);
+      expect(t3).toContain(vars.get("text-3") ?? "missing");
+    });
+  }
+});

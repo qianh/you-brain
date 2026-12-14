@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { useDaemon } from "../daemon-context.js";
 import type { MessageKey } from "../i18n/messages.js";
@@ -50,28 +50,42 @@ function SwatchOrb({ theme }: { theme: ThemeChoice }) {
   );
 }
 
-export function ThemeSwitcher() {
+export function ThemeSwitcher({ shortcut }: { shortcut: string }) {
   const { t } = useDaemon();
   const { choice, setChoice } = useTheme();
   const [open, setOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  // 引用要稳定：Popover 在 onClose 变化时会把焦点还给触发按钮，切一次主题就丢焦点。
+  const close = useCallback(() => setOpen(false), []);
+
+  // 打开后焦点落在当前主题上，上下键直接可用。面板先隐藏定位，下一帧才能拿焦点。
+  useEffect(() => {
+    if (!open) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      listRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const delta = event.key === "ArrowDown" ? 1 : -1;
-    const index = THEME_CHOICES.indexOf(choice);
-    const next = THEME_CHOICES[(index + delta + THEME_CHOICES.length) % THEME_CHOICES.length];
-    if (next) setChoice(next);
+    const index = (THEME_CHOICES.indexOf(choice) + delta + THEME_CHOICES.length) % THEME_CHOICES.length;
+    const next = THEME_CHOICES[index];
+    if (!next) return;
+    setChoice(next);
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')[index]?.focus();
   };
 
   return (
     <Popover
       open={open}
-      onClose={() => setOpen(false)}
+      onClose={close}
       label={t("themeQuickSwitch")}
       className="theme-pop"
       trigger={
-        <Tooltip content={t("themeQuickSwitch")}>
+        <Tooltip content={t("themeQuickSwitch")} shortcut={shortcut} disabled={open}>
           <button
             type="button"
             className={open ? "icon-btn is-active-pop" : "icon-btn"}
@@ -85,7 +99,7 @@ export function ThemeSwitcher() {
       }
     >
       <div className="theme-pop-head">{t("themeQuickSwitch")}</div>
-      <div className="theme-pop-list" role="radiogroup" aria-label={t("themeLabel")} onKeyDown={onKeyDown}>
+      <div ref={listRef} className="theme-pop-list" role="radiogroup" aria-label={t("themeLabel")} onKeyDown={onKeyDown}>
         {THEME_CHOICES.map((theme) => {
           const selected = choice === theme;
           return (
@@ -94,6 +108,7 @@ export function ThemeSwitcher() {
               type="button"
               role="radio"
               aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
               className={selected ? "theme-pop-item is-selected" : "theme-pop-item"}
               onClick={() => {
                 setChoice(theme);

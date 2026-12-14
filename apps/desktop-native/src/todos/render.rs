@@ -500,7 +500,7 @@ impl Todos {
                 }
                 cx.notify();
             }))
-            .child(icon("chevron-right", 14.0, p.text_3).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
+            .child(crate::deck::ui::mono_icon("chevron-right", 14.0, p.text_3).when(expanded, |chevron| chevron.with_transformation(Transformation::rotate(percentage(0.25)))))
             .child(priority_badge(task.priority, p))
             .child(
                 div()

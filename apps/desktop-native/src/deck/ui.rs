@@ -21,7 +21,11 @@ pub fn hex(value: &str) -> Option<u32> {
     (digits.len() == 6).then(|| u32::from_str_radix(digits, 16).ok()).flatten().map(|rgb| (rgb << 8) | 0xff)
 }
 
-pub fn icon(name: &str, size: f32, tint: u32) -> Svg {
+pub fn icon(name: &str, size: f32, tint: u32) -> AnyElement {
+    assets::render_icon(name, size, tint)
+}
+
+pub fn mono_icon(name: &str, size: f32, tint: u32) -> Svg {
     svg().path(assets::icon(name)).size(px(size)).flex_none().text_color(color(tint))
 }
 
@@ -42,7 +46,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small
         .cursor_pointer()
         .hover(|button| button.bg(color(palette.hover)))
         .active(|button| button.bg(color(palette.pressed)))
-        .child(icon(name, 16.0, palette.text_2).group_hover(group, |icon| icon.text_color(color(palette.text))))
+        .child(mono_icon(name, 16.0, palette.text_2).group_hover(group, |icon| icon.text_color(color(palette.text))))
 }
 
 /// 列表行尾的小图标按钮（`.deck-tty7-rename` / `-delete` / `-group-new`）：平时 text-3，悬停换成 `hover_fg` 字色、`hover_bg` 底。
@@ -60,7 +64,7 @@ pub fn tool_button(id: impl Into<ElementId>, name: &str, palette: Palette, hover
         .rounded(px(6.0))
         .cursor_pointer()
         .hover(move |button| button.bg(color(hover_bg)))
-        .child(icon(name, 14.0, palette.text_3).group_hover(group, move |icon| icon.text_color(color(hover_fg))))
+        .child(mono_icon(name, 14.0, palette.text_3).group_hover(group, move |icon| icon.text_color(color(hover_fg))))
 }
 
 /// 弹框的内容（`<Dialog>`）：标题、说明、正文、底部按钮。

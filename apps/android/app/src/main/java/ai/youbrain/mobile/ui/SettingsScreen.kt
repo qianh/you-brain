@@ -295,14 +295,14 @@ fun SettingsScreen(
             SettingsSection.APPEARANCE -> {
                 IosInsetGroup(
                     header = "主题",
-                    footer = "多巴胺是高饱和的暖色浅色主题；终端画面始终保持深色，和电脑端 tty7 一致。",
+                    footer = "主题和电脑端同一套，只影响这台手机；终端画面始终保持深色，和电脑端 tty7 一致。",
                 ) {
                     val current = ThemeMode.fromId(state.themeMode)
                     ThemeMode.entries.forEachIndexed { idx, mode ->
                         val preview = resolveThemeColors(mode, systemDark)
                         IosRow(
                             title = mode.label,
-                            subtitle = if (mode == ThemeMode.SYSTEM) "当前：${if (systemDark) "深色" else "浅色"}" else null,
+                            subtitle = if (mode == ThemeMode.SYSTEM) "当前：${if (systemDark) "深色" else "浅色"}" else mode.subtitle,
                             showChevron = false,
                             showDivider = idx < ThemeMode.entries.lastIndex,
                             onClick = { repository.setThemeMode(mode.id) },

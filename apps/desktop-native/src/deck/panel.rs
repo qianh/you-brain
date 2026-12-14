@@ -311,7 +311,7 @@ impl Deck {
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .child(ui::icon("grip", 16.0, palette.text_3).mx(px(1.0)))
+            .child(ui::mono_icon("grip", 16.0, palette.text_3).mx(px(1.0)))
             .child(button)
             .children(add);
         let row = self.drop_zone(row, target.clone(), cx).id(SharedString::from(format!("{id_base}-drag-{label}")));
@@ -446,7 +446,7 @@ impl Deck {
             .flex_row()
             .items_center()
             .gap(px(2.0))
-            .child(ui::icon("grip", 16.0, palette.text_3).mx(px(1.0)))
+            .child(ui::mono_icon("grip", 16.0, palette.text_3).mx(px(1.0)))
             .child(body)
             .when(!compact, |row| row.child(tools));
         let row = self.drop_zone(row, target.clone(), cx).id(SharedString::from(format!("{}-drag-{pane}", if compact { "menu" } else { "list" })));

@@ -594,7 +594,7 @@ impl Today {
             .py(px(12.0))
             .cursor_pointer()
             .hover(move |row| row.bg(color(p.hover)))
-            .child(source_tile_sized(&session.source, p, 32.0, 8.0, 16.0))
+            .child(source_tile_sized(&session.source, p, 32.0, 8.0, 18.0))
             .child(copy)
             .child(side)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -847,7 +847,7 @@ impl Today {
             .when(active, |tab| tab.font_weight(FontWeight::MEDIUM))
             .when(!active, |tab| tab.hover(move |tab| tab.bg(color(p.hover)).text_color(color(p.text))));
         if let Some(source) = source {
-            tab = tab.child(source_tile_sized(source, p, 20.0, 6.0, 12.0));
+            tab = tab.child(source_tile_sized(source, p, 20.0, 6.0, 13.0));
         }
         tab.child(label).child(div().text_size(px(11.5)).text_color(color(if active { p.accent } else { p.text_3 })).child(count.to_string())).on_click(cx.listener(move |this, _, _, cx| {
             this.source_filter = value.clone();

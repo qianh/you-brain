@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import type { NotionSegment } from "@you-brain/core/http/types.js";
+
+import { Icon } from "../../components/icons.js";
 import type { MessageKey } from "../../i18n/messages.js";
 import { parseLocalPath } from "../../lib/local-path.js";
 import { colorClass } from "./dom-text.js";
+import { PageGlyph } from "./page-tree.js";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -23,7 +27,6 @@ const COLOR_LABELS: Record<(typeof TEXT_COLORS)[number], MessageKey> = {
 
 export type InlineCommand = "bold" | "italic" | "underline" | "strikeThrough" | "code" | "equation";
 
-/** 选中文字时浮在上方的格式栏。按钮按下不抢焦点,选区保持不变。 */
 /** 补全并校验链接:只收 http(s)/mailto/tel;没写协议的补 https://,本地路径返回 null。 */
 export function normalizeLinkUrl(value: string): string | null {
   const scheme = /^([a-z][a-z0-9+.-]*):/iu.exec(value)?.[1]?.toLowerCase();
@@ -40,12 +43,37 @@ export function normalizeLinkUrl(value: string): string | null {
   return host.includes(".") || host === "localhost" ? candidate : null;
 }
 
+/** 文字色与背景色的色板。 */
+export function ColorGrid({ t, current, onColor }: { t: Translate; current: string | null; onColor: (color: string) => void }): ReactNode {
+  const row = (colors: readonly string[]): ReactNode => (
+    <div className="nb-color-grid">
+      {colors.map((color) => {
+        const label = t(COLOR_LABELS[color.replace(/_background$/u, "") as (typeof TEXT_COLORS)[number]]);
+        return (
+          <button key={color} type="button" className={color === current ? "is-on" : ""} aria-label={label} aria-pressed={color === current} title={label} onClick={() => onColor(color)}>
+            <span className={`nb-color-swatch ${colorClass(color)}`}>A</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  return (
+    <div className="nb-colors">
+      <div className="nb-floatbar-group">{t("knowledgeColorText")}</div>
+      {row(TEXT_COLORS)}
+      <div className="nb-floatbar-group">{t("knowledgeColorBackground")}</div>
+      {row(TEXT_COLORS.filter((color) => color !== "default").map((color) => `${color}_background`))}
+    </div>
+  );
+}
+
+/** 选中文字时浮在上方的格式栏。按钮按下不抢焦点,选区保持不变。 */
 export function FormatBar({
   x,
   y,
   t,
   initialPanel,
-  currentHref,
+  selected,
   onCommand,
   onLink,
   onLocalPath,
@@ -56,12 +84,25 @@ export function FormatBar({
   t: Translate;
   /** ⌘K 打开时直接进入链接输入。 */
   initialPanel?: "link" | null | undefined;
-  currentHref: string | null;
+  /** 当前选中的文字片段:按钮按它们的格式显示按下状态。 */
+  selected: readonly NotionSegment[];
   onCommand: (command: InlineCommand) => void;
   onLink: (url: string | null) => void;
   onLocalPath: (path: string) => void;
   onColor: (color: string) => void;
 }): ReactNode {
+  const currentHref = selected.find((segment) => segment.href)?.href ?? null;
+  const every = (test: (segment: NotionSegment) => boolean): boolean => selected.length > 0 && selected.every(test);
+  const color = selected[0]?.color ?? "default";
+  const bar = useRef<HTMLDivElement>(null);
+  // 靠近窗口边缘时往里收;上方放不下就放到选区下面。
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const half = el.offsetWidth / 2;
+    el.style.left = `${Math.min(Math.max(x, half + 8), window.innerWidth - half - 8)}px`;
+    el.style.top = `${y - el.offsetHeight < 8 ? y + el.offsetHeight + 44 : y}px`;
+  }, [x, y]);
   const [panel, setPanel] = useState<"link" | "color" | null>(initialPanel ?? null);
   const [url, setUrl] = useState(currentHref ?? "");
   const input = useRef<HTMLInputElement>(null);
@@ -96,41 +137,38 @@ export function FormatBar({
     // 链接输入框要能点进去;其余按钮按下时不让编辑区失焦。
     if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
   };
+  const button = (command: InlineCommand, face: ReactNode, title: string, on: boolean): ReactNode => (
+    <button type="button" title={title} aria-pressed={on} className={on ? "is-on" : ""} onClick={() => onCommand(command)}>
+      {face}
+    </button>
+  );
   return (
-    <div className="nb-floatbar" style={{ left: x, top: y }} onMouseDown={keep}>
-      <button type="button" title={`${t("knowledgeFormatBold")} ⌘B`} onClick={() => onCommand("bold")}>
-        <strong>B</strong>
-      </button>
-      <button type="button" title={`${t("knowledgeFormatItalic")} ⌘I`} onClick={() => onCommand("italic")}>
-        <em>I</em>
-      </button>
-      <button type="button" title={`${t("knowledgeFormatUnderline")} ⌘U`} onClick={() => onCommand("underline")}>
-        <u>U</u>
-      </button>
-      <button type="button" title={`${t("knowledgeFormatStrike")} ⌘⇧S`} onClick={() => onCommand("strikeThrough")}>
-        <s>S</s>
-      </button>
-      <button type="button" title={`${t("knowledgeFormatCode")} ⌘E`} onClick={() => onCommand("code")}>
-        {"</>"}
-      </button>
-      <button type="button" title={`${t("knowledgeFormatEquation")} ⌘⇧E`} onClick={() => onCommand("equation")}>
-        √x
-      </button>
+    <div ref={bar} className="nb-floatbar" style={{ left: x, top: y }} role="toolbar" onMouseDown={keep}>
+      {button("bold", <strong>B</strong>, `${t("knowledgeFormatBold")} ⌘B`, every((segment) => segment.bold))}
+      {button("italic", <em>I</em>, `${t("knowledgeFormatItalic")} ⌘I`, every((segment) => segment.italic))}
+      {button("underline", <u>U</u>, `${t("knowledgeFormatUnderline")} ⌘U`, every((segment) => segment.underline))}
+      {button("strikeThrough", <s>S</s>, `${t("knowledgeFormatStrike")} ⌘⇧S`, every((segment) => segment.strikethrough))}
+      <span className="nb-floatbar-sep" />
+      {button("code", <Icon name="code" size={15} />, `${t("knowledgeFormatCode")} ⌘E`, every((segment) => segment.code))}
+      {button("equation", <Icon name="sigma" size={15} />, `${t("knowledgeFormatEquation")} ⌘⇧E`, false)}
       <button
         type="button"
         title={`${t("knowledgeFormatLink")} ⌘K`}
-        className={panel === "link" ? "is-on" : ""}
+        aria-label={t("knowledgeFormatLink")}
+        className={panel === "link" || currentHref ? "is-on" : ""}
         onClick={() => setPanel(panel === "link" ? null : "link")}
       >
-        🔗
+        <Icon name="link" size={15} />
       </button>
+      <span className="nb-floatbar-sep" />
       <button
         type="button"
         title={t("knowledgeFormatColor")}
+        aria-label={t("knowledgeFormatColor")}
         className={panel === "color" ? "is-on" : ""}
         onClick={() => setPanel(panel === "color" ? null : "color")}
       >
-        <span className="nb-floatbar-color">A</span>
+        <span className={`nb-color-swatch ${colorClass(color)}`}>A</span>
       </button>
       {panel === "link" ? (
         <form
@@ -160,7 +198,7 @@ export function FormatBar({
           />
           {invalid ? <span className="nb-floatbar-hint">{t("knowledgeLinkInvalid")}</span> : null}
           {currentHref ? (
-            <button type="button" onClick={() => onLink(null)}>
+            <button type="button" className="nb-floatbar-text" onClick={() => onLink(null)}>
               {t("knowledgeLinkRemove")}
             </button>
           ) : null}
@@ -168,20 +206,7 @@ export function FormatBar({
       ) : null}
       {panel === "color" ? (
         <div className="nb-floatbar-panel nb-floatbar-colors">
-          <div className="nb-floatbar-group">{t("knowledgeColorText")}</div>
-          {TEXT_COLORS.map((color) => (
-            <button key={color} type="button" onClick={() => onColor(color)}>
-              <span className={`nb-color-swatch ${colorClass(color)}`}>A</span>
-              {t(COLOR_LABELS[color])}
-            </button>
-          ))}
-          <div className="nb-floatbar-group">{t("knowledgeColorBackground")}</div>
-          {TEXT_COLORS.filter((color) => color !== "default").map((color) => (
-            <button key={`${color}_background`} type="button" onClick={() => onColor(`${color}_background`)}>
-              <span className={`nb-color-swatch ${colorClass(`${color}_background`)}`}>A</span>
-              {t(COLOR_LABELS[color])}
-            </button>
-          ))}
+          <ColorGrid t={t} current={color} onColor={onColor} />
         </div>
       ) : null}
     </div>
@@ -192,6 +217,8 @@ export interface MentionOption {
   key: string;
   label: string;
   hint: string;
+  /** 页面自己的 emoji 图标。 */
+  icon?: string | null | undefined;
   mention: Record<string, unknown>;
 }
 
@@ -223,12 +250,18 @@ export function MentionMenu({
             role="menuitem"
             ref={index === active ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
             className={"nb-slash-item" + (index === active ? " is-active" : "")}
-            onMouseEnter={() => onHover(index)}
+            onMouseMove={() => index !== active && onHover(index)}
             onClick={() => onPick(option)}
           >
-            <span className="nb-slash-glyph">
-              {option.mention.type === "date" ? "📅" : option.mention.type === "user" ? "👤" : option.mention.type === "emoji" ? "" : option.mention.type === "database" ? "🗂" : "📄"}
-            </span>
+            {option.mention.type === "emoji" ? null : (
+              <span className="nb-slash-glyph">
+                {option.mention.type === "page" || option.mention.type === "database" ? (
+                  <PageGlyph icon={option.icon} object={option.mention.type} />
+                ) : (
+                  <Icon name={option.mention.type === "date" ? "calendar" : "user"} size={15} />
+                )}
+              </span>
+            )}
             <span className="nb-slash-label">{option.label}</span>
             {option.hint !== "" ? <span className="nb-slash-hint">{option.hint}</span> : null}
           </button>
@@ -269,9 +302,9 @@ const EMOJI_NAMES: ReadonlyArray<[string, string]> = [
   ["🟢", "green circle 绿"], ["🟡", "yellow circle 黄"], ["🔵", "blue circle 蓝"], ["⚡", "zap lightning 快 闪电"],
 ];
 
-export function searchEmoji(query: string): Array<{ emoji: string; name: string }> {
+export function searchEmoji(query: string, limit = 12): Array<{ emoji: string; name: string }> {
   const needle = query.trim().toLowerCase();
   return EMOJI_NAMES.filter(([, names]) => needle === "" || names.toLowerCase().split(" ").some((name) => name.startsWith(needle) || (needle.length > 1 && name.includes(needle))))
-    .slice(0, 12)
+    .slice(0, limit)
     .map(([emoji, names]) => ({ emoji, name: names.split(" ")[0] ?? "" }));
 }

@@ -15,6 +15,36 @@ import "prismjs/components/prism-cpp";
 import "prismjs/components/prism-powershell";
 import "prismjs/components/prism-docker";
 import "prismjs/components/prism-diff";
+import "prismjs/components/prism-mermaid";
+import "prismjs/components/prism-kotlin";
+import "prismjs/components/prism-swift";
+import "prismjs/components/prism-csharp";
+import "prismjs/components/prism-objectivec";
+import "prismjs/components/prism-scala";
+import "prismjs/components/prism-dart";
+import "prismjs/components/prism-groovy";
+import "prismjs/components/prism-ruby";
+// php 依赖 markup-templating,要先加载。
+import "prismjs/components/prism-markup-templating";
+import "prismjs/components/prism-php";
+import "prismjs/components/prism-perl";
+import "prismjs/components/prism-lua";
+import "prismjs/components/prism-r";
+import "prismjs/components/prism-julia";
+import "prismjs/components/prism-matlab";
+import "prismjs/components/prism-haskell";
+import "prismjs/components/prism-elixir";
+import "prismjs/components/prism-erlang";
+import "prismjs/components/prism-clojure";
+import "prismjs/components/prism-graphql";
+import "prismjs/components/prism-protobuf";
+import "prismjs/components/prism-solidity";
+import "prismjs/components/prism-toml";
+import "prismjs/components/prism-latex";
+import "prismjs/components/prism-makefile";
+import "prismjs/components/prism-scss";
+import "prismjs/components/prism-less";
+import "prismjs/components/prism-nix";
 
 /** Notion 语言名 → Prism 语言 key(小写已归一)。 */
 const LANGUAGE_ALIASES: Record<string, string> = {
@@ -53,6 +83,14 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   powershell: "powershell",
   pwsh: "powershell",
   ps1: "powershell",
+  "c#": "csharp",
+  "objective-c": "objectivec",
+  ...Object.fromEntries(
+    [
+      "mermaid", "kotlin", "swift", "scala", "dart", "groovy", "ruby", "php", "perl", "lua", "r", "julia", "matlab", "haskell", "elixir",
+      "erlang", "clojure", "graphql", "protobuf", "solidity", "toml", "latex", "makefile", "scss", "less", "nix",
+    ].map((name) => [name, name]),
+  ),
 };
 
 function escapeHtml(text: string): string {

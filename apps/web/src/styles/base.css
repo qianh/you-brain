@@ -43,6 +43,13 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 a { color: var(--accent); text-decoration: none; }
 
+.ub-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  shape-rendering: geometricPrecision;
+}
+
 h1, h2, h3, h4, p { margin: 0; }
 
 h1 {
@@ -116,10 +123,9 @@ h3 {
   padding: var(--sp-3) var(--page-pad) var(--sp-3);
 }
 
-.main-bleed {
-  padding-top: 0;
-  padding-bottom: 0;
-}
+/* 左右也退掉，否则页面两侧会露出背景光晕，像两条色带。 */
+.main-bleed { padding: 0; }
+.main-bleed > .banner { margin: var(--sp-3) var(--page-pad); }
 
 /* 所有页面都跟窗口宽度。类名保留，避免旧标记失效。 */
 .main-wide {

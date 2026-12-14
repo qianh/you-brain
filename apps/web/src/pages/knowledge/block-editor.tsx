@@ -6,7 +6,7 @@ import type { MessageKey } from "../../i18n/messages.js";
 import { useImeGuard } from "../../lib/ime-guard.js";
 import { renderMath } from "../../lib/math.js";
 import { ConfirmDialog } from "../../components/dialog.js";
-import { Icon } from "../../components/icons.js";
+import { Icon, type IconName } from "../../components/icons.js";
 import {
   applyInlineMarkdown,
   caretOffsetIn,
@@ -31,8 +31,9 @@ import { CodeBlock } from "./code-block.js";
 import type { DatabaseOps } from "./database-view.js";
 import { colorClass } from "./dom-text.js";
 import { useBlockFocus, type FocusStore } from "./focus-store.js";
+import { MenuPanel } from "./menu-panel.js";
 import { htmlToMarkdown, isStructuredHtml } from "./html-paste.js";
-import { FormatBar, localDate, MentionMenu, searchEmoji, TEXT_COLORS, type InlineCommand, type MentionOption } from "./inline-format.js";
+import { ColorGrid, FormatBar, localDate, MentionMenu, searchEmoji, type InlineCommand, type MentionOption } from "./inline-format.js";
 import {
   BLOCK_KINDS,
   blockMarkdown,
@@ -86,7 +87,7 @@ export type SlashKind = TurnIntoKind | "divider" | SpecialKind;
 interface SlashItem {
   kind: SlashKind;
   labelKey: MessageKey;
-  glyph: string;
+  glyph: { icon: IconName } | { text: string };
   hint: string;
   group: "basic" | "media" | "advanced";
   /** 英文别名,方便输入 /img、/h4 之类过滤。 */
@@ -94,41 +95,41 @@ interface SlashItem {
 }
 
 const SLASH_ITEMS: SlashItem[] = [
-  { kind: "paragraph", labelKey: "knowledgeTypeParagraph", glyph: "T", hint: "", group: "basic", alias: "text" },
-  { kind: "heading1", labelKey: "knowledgeTypeHeading1", glyph: "H₁", hint: "#", group: "basic", alias: "h1" },
-  { kind: "heading2", labelKey: "knowledgeTypeHeading2", glyph: "H₂", hint: "##", group: "basic", alias: "h2" },
-  { kind: "heading3", labelKey: "knowledgeTypeHeading3", glyph: "H₃", hint: "###", group: "basic", alias: "h3" },
-  { kind: "heading4", labelKey: "knowledgeTypeHeading4", glyph: "H₄", hint: "####", group: "basic", alias: "h4" },
-  { kind: "bulleted", labelKey: "knowledgeTypeBulleted", glyph: "bulleted", hint: "-", group: "basic", alias: "bullet list" },
-  { kind: "numbered", labelKey: "knowledgeTypeNumbered", glyph: "numbered", hint: "1.", group: "basic", alias: "number list" },
-  { kind: "todo", labelKey: "knowledgeTypeTodo", glyph: "todo", hint: "[]", group: "basic", alias: "todo" },
-  { kind: "toggle", labelKey: "knowledgeTypeToggle", glyph: "toggle", hint: ">", group: "basic", alias: "toggle" },
-  { kind: "table", labelKey: "knowledgeTypeTable", glyph: "▦", hint: "", group: "basic", alias: "table" },
-  { kind: "page", labelKey: "knowledgeTypePage", glyph: "📄", hint: "", group: "basic", alias: "page" },
-  { kind: "databaseInline", labelKey: "knowledgeTypeDatabaseInline", glyph: "▦", hint: "", group: "basic", alias: "database db table view inline" },
-  { kind: "databasePage", labelKey: "knowledgeTypeDatabasePage", glyph: "🗂", hint: "", group: "basic", alias: "database db full page" },
-  { kind: "quote", labelKey: "knowledgeTypeQuote", glyph: "“", hint: "\"", group: "basic", alias: "quote" },
-  { kind: "callout", labelKey: "knowledgeTypeCallout", glyph: "callout", hint: "", group: "basic", alias: "callout" },
-  { kind: "divider", labelKey: "knowledgeTypeDivider", glyph: "—", hint: "---", group: "basic", alias: "divider" },
-  { kind: "linkToPage", labelKey: "knowledgeTypeLinkToPage", glyph: "↗", hint: "", group: "basic", alias: "link to page" },
-  { kind: "image", labelKey: "knowledgeTypeImage", glyph: "🖼", hint: "", group: "media", alias: "image img" },
-  { kind: "video", labelKey: "knowledgeTypeVideo", glyph: "🎬", hint: "", group: "media", alias: "video" },
-  { kind: "audio", labelKey: "knowledgeTypeAudio", glyph: "🎵", hint: "", group: "media", alias: "audio" },
-  { kind: "file", labelKey: "knowledgeTypeFile", glyph: "📎", hint: "", group: "media", alias: "file" },
-  { kind: "pdf", labelKey: "knowledgeTypePdf", glyph: "📕", hint: "", group: "media", alias: "pdf" },
-  { kind: "bookmark", labelKey: "knowledgeTypeBookmark", glyph: "🔖", hint: "", group: "media", alias: "bookmark" },
-  { kind: "embed", labelKey: "knowledgeTypeEmbed", glyph: "⧉", hint: "", group: "media", alias: "embed" },
-  { kind: "code", labelKey: "knowledgeTypeCode", glyph: "</>", hint: "```", group: "advanced", alias: "code" },
-  { kind: "equation", labelKey: "knowledgeTypeEquation", glyph: "∑", hint: "$$", group: "advanced", alias: "equation math tex" },
-  { kind: "toc", labelKey: "knowledgeTypeToc", glyph: "≡", hint: "", group: "advanced", alias: "table of contents toc" },
-  { kind: "breadcrumb", labelKey: "knowledgeTypeBreadcrumb", glyph: "›", hint: "", group: "advanced", alias: "breadcrumb" },
-  { kind: "toggleHeading1", labelKey: "knowledgeTypeToggleHeading1", glyph: "▸H₁", hint: "", group: "advanced", alias: "toggle heading 1" },
-  { kind: "toggleHeading2", labelKey: "knowledgeTypeToggleHeading2", glyph: "▸H₂", hint: "", group: "advanced", alias: "toggle heading 2" },
-  { kind: "toggleHeading3", labelKey: "knowledgeTypeToggleHeading3", glyph: "▸H₃", hint: "", group: "advanced", alias: "toggle heading 3" },
-  { kind: "columns2", labelKey: "knowledgeTypeColumns2", glyph: "▥", hint: "", group: "advanced", alias: "2 columns" },
-  { kind: "columns3", labelKey: "knowledgeTypeColumns3", glyph: "▥", hint: "", group: "advanced", alias: "3 columns" },
-  { kind: "columns4", labelKey: "knowledgeTypeColumns4", glyph: "▥", hint: "", group: "advanced", alias: "4 columns" },
-  { kind: "tabs", labelKey: "knowledgeTypeTabs", glyph: "⊟", hint: "", group: "advanced", alias: "tabs" },
+  { kind: "paragraph", labelKey: "knowledgeTypeParagraph", glyph: { icon: "text" }, hint: "", group: "basic", alias: "text" },
+  { kind: "heading1", labelKey: "knowledgeTypeHeading1", glyph: { text: "H1" }, hint: "#", group: "basic", alias: "h1" },
+  { kind: "heading2", labelKey: "knowledgeTypeHeading2", glyph: { text: "H2" }, hint: "##", group: "basic", alias: "h2" },
+  { kind: "heading3", labelKey: "knowledgeTypeHeading3", glyph: { text: "H3" }, hint: "###", group: "basic", alias: "h3" },
+  { kind: "heading4", labelKey: "knowledgeTypeHeading4", glyph: { text: "H4" }, hint: "####", group: "basic", alias: "h4" },
+  { kind: "bulleted", labelKey: "knowledgeTypeBulleted", glyph: { icon: "list" }, hint: "-", group: "basic", alias: "bullet list" },
+  { kind: "numbered", labelKey: "knowledgeTypeNumbered", glyph: { icon: "list-ordered" }, hint: "1.", group: "basic", alias: "number list" },
+  { kind: "todo", labelKey: "knowledgeTypeTodo", glyph: { icon: "check-square" }, hint: "[]", group: "basic", alias: "todo" },
+  { kind: "toggle", labelKey: "knowledgeTypeToggle", glyph: { icon: "toggle-list" }, hint: ">", group: "basic", alias: "toggle" },
+  { kind: "table", labelKey: "knowledgeTypeTable", glyph: { icon: "table" }, hint: "", group: "basic", alias: "table" },
+  { kind: "page", labelKey: "knowledgeTypePage", glyph: { icon: "file" }, hint: "", group: "basic", alias: "page" },
+  { kind: "databaseInline", labelKey: "knowledgeTypeDatabaseInline", glyph: { icon: "table" }, hint: "", group: "basic", alias: "database db table view inline" },
+  { kind: "databasePage", labelKey: "knowledgeTypeDatabasePage", glyph: { icon: "grid" }, hint: "", group: "basic", alias: "database db full page" },
+  { kind: "quote", labelKey: "knowledgeTypeQuote", glyph: { icon: "quote" }, hint: "\"", group: "basic", alias: "quote" },
+  { kind: "callout", labelKey: "knowledgeTypeCallout", glyph: { icon: "lightbulb" }, hint: "", group: "basic", alias: "callout" },
+  { kind: "divider", labelKey: "knowledgeTypeDivider", glyph: { icon: "minus" }, hint: "---", group: "basic", alias: "divider" },
+  { kind: "linkToPage", labelKey: "knowledgeTypeLinkToPage", glyph: { icon: "external-link" }, hint: "", group: "basic", alias: "link to page" },
+  { kind: "image", labelKey: "knowledgeTypeImage", glyph: { icon: "image" }, hint: "", group: "media", alias: "image img" },
+  { kind: "video", labelKey: "knowledgeTypeVideo", glyph: { icon: "video" }, hint: "", group: "media", alias: "video" },
+  { kind: "audio", labelKey: "knowledgeTypeAudio", glyph: { icon: "music" }, hint: "", group: "media", alias: "audio" },
+  { kind: "file", labelKey: "knowledgeTypeFile", glyph: { icon: "paperclip" }, hint: "", group: "media", alias: "file" },
+  { kind: "pdf", labelKey: "knowledgeTypePdf", glyph: { icon: "file" }, hint: "", group: "media", alias: "pdf" },
+  { kind: "bookmark", labelKey: "knowledgeTypeBookmark", glyph: { icon: "bookmark" }, hint: "", group: "media", alias: "bookmark" },
+  { kind: "embed", labelKey: "knowledgeTypeEmbed", glyph: { icon: "columns" }, hint: "", group: "media", alias: "embed" },
+  { kind: "code", labelKey: "knowledgeTypeCode", glyph: { icon: "code" }, hint: "```", group: "advanced", alias: "code" },
+  { kind: "equation", labelKey: "knowledgeTypeEquation", glyph: { icon: "sigma" }, hint: "$$", group: "advanced", alias: "equation math tex" },
+  { kind: "toc", labelKey: "knowledgeTypeToc", glyph: { icon: "outline" }, hint: "", group: "advanced", alias: "table of contents toc" },
+  { kind: "breadcrumb", labelKey: "knowledgeTypeBreadcrumb", glyph: { icon: "chevron-right" }, hint: "", group: "advanced", alias: "breadcrumb" },
+  { kind: "toggleHeading1", labelKey: "knowledgeTypeToggleHeading1", glyph: { text: "H1" }, hint: "", group: "advanced", alias: "toggle heading 1" },
+  { kind: "toggleHeading2", labelKey: "knowledgeTypeToggleHeading2", glyph: { text: "H2" }, hint: "", group: "advanced", alias: "toggle heading 2" },
+  { kind: "toggleHeading3", labelKey: "knowledgeTypeToggleHeading3", glyph: { text: "H3" }, hint: "", group: "advanced", alias: "toggle heading 3" },
+  { kind: "columns2", labelKey: "knowledgeTypeColumns2", glyph: { icon: "columns" }, hint: "", group: "advanced", alias: "2 columns" },
+  { kind: "columns3", labelKey: "knowledgeTypeColumns3", glyph: { icon: "columns" }, hint: "", group: "advanced", alias: "3 columns" },
+  { kind: "columns4", labelKey: "knowledgeTypeColumns4", glyph: { icon: "columns" }, hint: "", group: "advanced", alias: "4 columns" },
+  { kind: "tabs", labelKey: "knowledgeTypeTabs", glyph: { icon: "tabs" }, hint: "", group: "advanced", alias: "tabs" },
 ];
 
 const SLASH_GROUP_LABEL: Record<SlashItem["group"], MessageKey> = {
@@ -160,51 +161,12 @@ function filterSlash(query: string, t: Translate): Array<SlashItem & { label: st
   });
 }
 
-/** 菜单里的 16px 线性图标(其余用字形文本)。 */
-function SlashGlyph({ glyph }: { glyph: string }): ReactNode {
-  if (glyph === "bulleted" || glyph === "numbered" || glyph === "todo" || glyph === "toggle" || glyph === "callout") {
-    return (
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
-        {glyph === "bulleted" ? (
-          <>
-            <circle cx="3" cy="4" r="0.9" fill="currentColor" stroke="none" />
-            <circle cx="3" cy="8" r="0.9" fill="currentColor" stroke="none" />
-            <circle cx="3" cy="12" r="0.9" fill="currentColor" stroke="none" />
-            <path d="M6.5 4h7M6.5 8h7M6.5 12h7" />
-          </>
-        ) : null}
-        {glyph === "numbered" ? (
-          <>
-            <text x="1.2" y="6" fontSize="4.6" fill="currentColor" stroke="none">1</text>
-            <text x="1.2" y="10.4" fontSize="4.6" fill="currentColor" stroke="none">2</text>
-            <text x="1.2" y="14.6" fontSize="4.6" fill="currentColor" stroke="none">3</text>
-            <path d="M6.5 4.5h7M6.5 9h7M6.5 13.5h7" />
-          </>
-        ) : null}
-        {glyph === "todo" ? (
-          <>
-            <rect x="2.5" y="2.5" width="5.4" height="5.4" rx="1.2" />
-            <path d="M3.8 5.2l1.3 1.3 2.2-2.4" />
-            <path d="M10.5 5.2h3.5M2.5 10.8h11.5" />
-          </>
-        ) : null}
-        {glyph === "toggle" ? (
-          <>
-            <path d="M4 4.6l4.6 3.4L4 11.4z" fill="currentColor" stroke="none" />
-            <path d="M10.5 8h3.5" />
-          </>
-        ) : null}
-        {glyph === "callout" ? (
-          <>
-            <circle cx="8" cy="8" r="5.6" />
-            <path d="M8 7.4v3.4" />
-            <circle cx="8" cy="5.2" r="0.8" fill="currentColor" stroke="none" />
-          </>
-        ) : null}
-      </svg>
-    );
-  }
-  return <span className="nb-slash-glyph-text">{glyph}</span>;
+const KIND_GLYPHS = new Map<string, SlashItem["glyph"]>(SLASH_ITEMS.map((item) => [item.kind, item.glyph]));
+
+/** 块类型的小图标:线性图标或 H1~H4 字样。 */
+function KindGlyph({ glyph }: { glyph: SlashItem["glyph"] | undefined }): ReactNode {
+  if (!glyph) return null;
+  return "icon" in glyph ? <Icon name={glyph.icon} size={16} /> : <span className="nb-kind-text">{glyph.text}</span>;
 }
 
 export interface FocusRequest {
@@ -305,7 +267,6 @@ export function EditableRow({
   const [menuOpen, setMenuOpen] = useState(false);
   /** 打开块菜单时直接展开的子菜单(⌘⇧P = 移动到)。 */
   const [menuSub, setMenuSub] = useState<"move" | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState("");
   const [slashActive, setSlashActive] = useState(0);
@@ -468,12 +429,12 @@ export function EditableRow({
       if (count > 0) {
         if (event.key === "ArrowDown") {
           event.preventDefault();
-          setSlashActive((value) => Math.min(value + 1, count - 1));
+          setSlashActive((value) => (value + 1) % count);
           return;
         }
         if (event.key === "ArrowUp") {
           event.preventDefault();
-          setSlashActive((value) => Math.max(value - 1, 0));
+          setSlashActive((value) => (Math.min(value, count - 1) - 1 + count) % count);
           return;
         }
         if (event.key === "Enter" || event.key === "Tab") {
@@ -837,6 +798,8 @@ export function EditableRow({
     }
     dirty.current = true;
     scheduleSave();
+    // 选区没变时不会有 selectionchange,主动刷一次格式栏的按下状态。
+    setFloatBar((current) => (current ? { ...current } : current));
   };
 
   /** 用路径替换当前选区,并存成行内代码(后面补一个零宽字符,让光标落在代码之外)。 */
@@ -884,6 +847,7 @@ export function EditableRow({
       key: page.id,
       label: page.title,
       hint: "",
+      icon: editor.pageTitle(page.id)?.icon,
       mention: page.object === "database" ? { type: "database", database: { id: page.id } } : { type: "page", page: { id: page.id } },
     }));
     const dates = [
@@ -943,7 +907,11 @@ export function EditableRow({
 
   if (!editable || isCode) {
     return (
-      <div className={`nb-row nb-row-plain nb-row-${block.kind}`} data-block-id={block.id}>
+      <div
+        className={`nb-row nb-row-plain nb-row-${block.kind}`}
+        data-block-id={block.id}
+        style={block.kind === "column" && block.widthRatio ? { flexGrow: block.widthRatio * 100 } : undefined}
+      >
         <div className="nb-row-main">
           {/* 代码块的正文不在富文本编辑路径里,静态展示(带语法高亮);点正文或 ⋯→编辑 打开面板。 */}
           {isCode && block.kind === "code" ? (
@@ -967,8 +935,6 @@ export function EditableRow({
           t={t}
           menuOpen={menuOpen}
           setMenuOpen={setMenuOpen}
-          pickerOpen={pickerOpen}
-          setPickerOpen={setPickerOpen}
         />
         {menuOpen ? (
           <BlockMenu
@@ -1112,8 +1078,6 @@ export function EditableRow({
         t={t}
         menuOpen={menuOpen}
         setMenuOpen={setMenuOpen}
-        pickerOpen={pickerOpen}
-        setPickerOpen={setPickerOpen}
       />
       {menuOpen ? (
         <BlockMenu
@@ -1154,11 +1118,12 @@ export function EditableRow({
                           : undefined
                       }
                       className={"nb-slash-item" + (index === Math.min(slashActive, slashItems.length - 1) ? " is-active" : "")}
-                      onMouseEnter={() => setSlashActive(index)}
+                      // 用 move 而不是 enter:键盘滚动列表时,停着不动的鼠标不抢选中项。
+                      onMouseMove={() => index !== slashActive && setSlashActive(index)}
                       onClick={() => pickSlash(item.kind)}
                     >
                       <span className="nb-slash-glyph">
-                        <SlashGlyph glyph={item.glyph} />
+                        <KindGlyph glyph={item.glyph} />
                       </span>
                       <span className="nb-slash-label">{item.label}</span>
                       {item.hint !== "" ? <span className="nb-slash-hint">{item.hint}</span> : null}
@@ -1181,7 +1146,7 @@ export function EditableRow({
           y={floatBar.y}
           t={t}
           initialPanel={floatBar.panel}
-          currentHref={(ref.current ? selectionSegments(ref.current) : null)?.find((segment) => segment.href)?.href ?? null}
+          selected={(ref.current ? selectionSegments(ref.current) : null) ?? []}
           onCommand={applyInline}
           onLink={applyLink}
           onLocalPath={applyLocalPath}
@@ -1199,30 +1164,28 @@ export function EditableRow({
         />
       ) : null}
       {urlMenu ? (
-        <>
-          <div className="nb-scrim" onClick={() => setUrlMenu(null)} role="presentation" />
-          <div className="nb-menu nb-url-menu" role="menu" style={{ position: "fixed", left: urlMenu.x, top: urlMenu.y }}>
-            <button type="button" role="menuitem" autoFocus onClick={() => setUrlMenu(null)}>
-              🔗 {t("knowledgeUrlKeep")}
+        <MenuPanel className="nb-url-menu" at={{ x: urlMenu.x, y: urlMenu.y }} onClose={() => setUrlMenu(null)}>
+          <button type="button" role="menuitem" autoFocus onClick={() => setUrlMenu(null)}>
+            <Icon name="link" size={15} /> {t("knowledgeUrlKeep")}
+          </button>
+          {(["bookmark", "embed", ...(isVideoUrl(urlMenu.url) ? (["video"] as const) : []), ...(isImageUrl(urlMenu.url) ? (["image"] as const) : [])] as const).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const url = urlMenu.url;
+                setUrlMenu(null);
+                dirty.current = false;
+                if (saveTimer.current) clearTimeout(saveTimer.current);
+                editor.insertLinkBlock(block, kind, url);
+              }}
+            >
+              <KindGlyph glyph={KIND_GLYPHS.get(kind)} />{" "}
+              {t(kind === "bookmark" ? "knowledgeTypeBookmark" : kind === "embed" ? "knowledgeTypeEmbed" : kind === "video" ? "knowledgeTypeVideo" : "knowledgeTypeImage")}
             </button>
-            {(["bookmark", "embed", ...(isVideoUrl(urlMenu.url) ? (["video"] as const) : []), ...(isImageUrl(urlMenu.url) ? (["image"] as const) : [])] as const).map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const url = urlMenu.url;
-                  setUrlMenu(null);
-                  dirty.current = false;
-                  if (saveTimer.current) clearTimeout(saveTimer.current);
-                  editor.insertLinkBlock(block, kind, url);
-                }}
-              >
-                {kind === "bookmark" ? "🔖" : kind === "embed" ? "⧉" : kind === "video" ? "🎬" : "🖼"} {t(kind === "bookmark" ? "knowledgeTypeBookmark" : kind === "embed" ? "knowledgeTypeEmbed" : kind === "video" ? "knowledgeTypeVideo" : "knowledgeTypeImage")}
-              </button>
-            ))}
-          </div>
-        </>
+          ))}
+        </MenuPanel>
       ) : null}
       {equationEdit ? (
         <form
@@ -1253,26 +1216,18 @@ export function EditableRow({
   );
 }
 
-function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 function BlockHandles({
   block,
   editor,
   t,
   menuOpen,
   setMenuOpen,
-  pickerOpen,
-  setPickerOpen,
 }: {
   block: NotionBlockModel;
   editor: BlockEditorCallbacks;
   t: Translate;
   menuOpen: boolean;
   setMenuOpen: (value: boolean) => void;
-  pickerOpen: boolean;
-  setPickerOpen: (value: boolean) => void;
 }): ReactNode {
   return (
     <>
@@ -1287,7 +1242,6 @@ function BlockHandles({
             editor.selectBlock(block.id, true);
             return;
           }
-          setPickerOpen(false);
           setMenuOpen(!menuOpen);
         }}
       >
@@ -1299,7 +1253,6 @@ function BlockHandles({
         aria-label={t("knowledgeAddBelow")}
         onClick={() => {
           setMenuOpen(false);
-          setPickerOpen(false);
           // Notion:＋ 在下方新起一行并打开「/」菜单。
           void editor.addBelow(block.id, "paragraph", true);
         }}
@@ -1333,76 +1286,57 @@ function BlockMenu({
     onClose();
     void Promise.resolve(action()).catch(() => undefined);
   };
+  const item = (icon: ReactNode, label: string, action: () => void, extra: { key?: string; disabled?: boolean; title?: string | undefined; danger?: boolean } = {}): ReactNode => (
+    <button type="button" role="menuitem" className={extra.danger ? "is-danger" : ""} disabled={extra.disabled} title={extra.title} onClick={action}>
+      {icon} {label}
+      {extra.key ? <span className="nb-menu-key">{extra.key}</span> : null}
+    </button>
+  );
+  /** 展开在原位的子菜单。 */
+  const branch = (name: "turn" | "color" | "move", icon: ReactNode, label: string, disabled = false): ReactNode => (
+    <button type="button" role="menuitem" aria-expanded={sub === name} disabled={disabled} onClick={() => setSub(sub === name ? null : name)}>
+      {icon} {label}
+      <span className={"nb-menu-key nb-menu-caret" + (sub === name ? " is-open" : "")}>
+        <Icon name="chevron-right" size={12} />
+      </span>
+    </button>
+  );
   return (
     <>
-      <div className="nb-scrim" onClick={onClose} role="presentation" />
-      <div className="nb-menu" role="menu">
+      <MenuPanel className="nb-block-menu" label={t("knowledgeBlockMenu")} onClose={onClose}>
         {many ? <div className="nb-menu-note">{t("knowledgeSelectedCount", { count: targets.length })}</div> : null}
-
-        {block.kind === "todo" && !many ? (
-          <button type="button" role="menuitem" onClick={() => run(() => editor.toggleTodo(block))}>
-            ☑ {block.checked ? t("knowledgeUncheck") : t("knowledgeCheck")}
-          </button>
-        ) : null}
-        {isEditableBlock(block) && !many ? (
-          <button type="button" role="menuitem" onClick={() => setSub(sub === "turn" ? null : "turn")}>
-            ⇄ {t("knowledgeTurnInto")}
-          </button>
-        ) : null}
+        {block.kind === "todo" && !many ? item(<Icon name="check-square" size={15} />, t(block.checked ? "knowledgeUncheck" : "knowledgeCheck"), () => run(() => editor.toggleTodo(block)), { key: "⌘↵" }) : null}
+        {isEditableBlock(block) && !many ? branch("turn", <Icon name="swap" size={15} />, t("knowledgeTurnInto")) : null}
         {sub === "turn" ? (
           <div className="nb-menu-sub">
             {BLOCK_KINDS.filter((entry) => entry.kind !== "divider").map((entry) => (
               <button
                 key={entry.kind}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={entry.kind === current}
                 className={entry.kind === current ? "is-current" : ""}
                 onClick={() => run(() => editor.turnInto(block, entry.kind as TurnIntoKind))}
               >
-                {t(entry.labelKey as MessageKey)}
-                {entry.kind === current ? " ✓" : ""}
+                <KindGlyph glyph={KIND_GLYPHS.get(entry.kind)} /> {t(entry.labelKey as MessageKey)}
+                {entry.kind === current ? (
+                  <span className="nb-menu-key">
+                    <Icon name="check" size={14} />
+                  </span>
+                ) : null}
               </button>
             ))}
           </div>
         ) : null}
-        {block.kind === "heading" && !many ? (
-          <button
-            type="button"
-            role="menuitem"
-            disabled={block.toggleable === true && block.children.length > 0}
-            title={block.toggleable === true && block.children.length > 0 ? t("knowledgeToggleableHasChildren") : undefined}
-            onClick={() => run(() => editor.setToggleable(block, block.toggleable !== true))}
-          >
-            ▸ {block.toggleable ? t("knowledgeToggleableOff") : t("knowledgeToggleableOn")}
-          </button>
-        ) : null}
-        {canColorBlock(block) || block.kind === "callout" ? (
-          <button type="button" role="menuitem" onClick={() => setSub(sub === "color" ? null : "color")}>
-            <span className="nb-color-swatch">A</span> {t("knowledgeFormatColor")}
-          </button>
-        ) : null}
-        {sub === "color" ? (
-          <div className="nb-menu-sub nb-menu-colors">
-            <div className="nb-floatbar-group">{t("knowledgeColorText")}</div>
-            {TEXT_COLORS.map((color) => (
-              <button key={color} type="button" role="menuitem" onClick={() => run(() => editor.setColor(targets, color))}>
-                <span className={`nb-color-swatch ${colorClass(color)}`}>A</span>
-                {t(`knowledgeColor${color[0]!.toUpperCase()}${color.slice(1)}` as MessageKey)}
-              </button>
-            ))}
-            <div className="nb-floatbar-group">{t("knowledgeColorBackground")}</div>
-            {TEXT_COLORS.filter((color) => color !== "default").map((color) => (
-              <button key={`${color}-bg`} type="button" role="menuitem" onClick={() => run(() => editor.setColor(targets, `${color}_background`))}>
-                <span className={`nb-color-swatch ${colorClass(`${color}_background`)}`}>A</span>
-                {t(`knowledgeColor${color[0]!.toUpperCase()}${color.slice(1)}` as MessageKey)}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        <button type="button" role="menuitem" disabled={!movable} onClick={() => setSub(sub === "move" ? null : "move")}>
-          ↪ {t("knowledgeMoveTo")}
-          <span className="nb-menu-key">⌘⇧P</span>
-        </button>
+        {block.kind === "heading" && !many
+          ? item(<Icon name="toggle-list" size={15} />, t(block.toggleable ? "knowledgeToggleableOff" : "knowledgeToggleableOn"), () => run(() => editor.setToggleable(block, block.toggleable !== true)), {
+              disabled: block.toggleable === true && block.children.length > 0,
+              title: block.toggleable === true && block.children.length > 0 ? t("knowledgeToggleableHasChildren") : undefined,
+            })
+          : null}
+        {canColorBlock(block) || block.kind === "callout" ? branch("color", <span className="nb-color-swatch">A</span>, t("knowledgeFormatColor")) : null}
+        {sub === "color" ? <ColorGrid t={t} current={block.color ?? "default"} onColor={(color) => run(() => editor.setColor(targets, color))} /> : null}
+        {branch("move", <Icon name="move-to" size={15} />, t("knowledgeMoveTo"), !movable)}
         {sub === "move" ? (
           <PagePicker
             t={t}
@@ -1414,44 +1348,26 @@ function BlockMenu({
             onCancel={() => setSub(null)}
           />
         ) : null}
-        <button type="button" role="menuitem" onClick={() => run(() => editor.copyBlocks(targets))}>
-          ⎘ {t("knowledgeCopyMarkdown")}
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!movable}
-          title={movable ? undefined : t("knowledgeCannotMove")}
-          onClick={() => run(() => editor.duplicateBlocks(targets))}
-        >
-          ⧉ {t("knowledgeDuplicate")}
-          <span className="nb-menu-key">⌘D</span>
-        </button>
-        {!many ? (
-          <>
-            <button type="button" role="menuitem" disabled={!movable} onClick={() => run(() => editor.move(block.id, "up"))}>
-              ↑ {t("knowledgeMoveUp")}
-              <span className="nb-menu-key">⌘⇧↑</span>
-            </button>
-            <button type="button" role="menuitem" disabled={!movable} onClick={() => run(() => editor.move(block.id, "down"))}>
-              ↓ {t("knowledgeMoveDown")}
-              <span className="nb-menu-key">⌘⇧↓</span>
-            </button>
-          </>
-        ) : null}
-        <button
-          type="button"
-          role="menuitem"
-          className="is-danger"
-          onClick={() => {
+        <div className="nb-menu-sep" role="separator" />
+        {item(<Icon name="file" size={15} />, t("knowledgeCopyMarkdown"), () => run(() => editor.copyBlocks(targets)), { key: "⌘C" })}
+        {item(<Icon name="copy" size={15} />, t("knowledgeDuplicate"), () => run(() => editor.duplicateBlocks(targets)), {
+          key: "⌘D",
+          disabled: !movable,
+          title: movable ? undefined : t("knowledgeCannotMove"),
+        })}
+        {many ? null : item(<Icon name="arrow-up" size={15} />, t("knowledgeMoveUp"), () => run(() => editor.move(block.id, "up")), { key: "⌘⇧↑", disabled: !movable })}
+        {many ? null : item(<Icon name="arrow-down" size={15} />, t("knowledgeMoveDown"), () => run(() => editor.move(block.id, "down")), { key: "⌘⇧↓", disabled: !movable })}
+        <div className="nb-menu-sep" role="separator" />
+        {item(
+          <Icon name="trash" size={15} />,
+          t("knowledgeDelete"),
+          () => {
             if (!many && block.children.length > 0) setConfirmChildren(true);
             else run(() => editor.removeBlocks(targets));
-          }}
-        >
-          🗑 {t("knowledgeDelete")}
-          <span className="nb-menu-key">⌫</span>
-        </button>
-      </div>
+          },
+          { key: "⌫", danger: true },
+        )}
+      </MenuPanel>
       <ConfirmDialog
         open={confirmChildren}
         tone="danger"
@@ -1468,59 +1384,6 @@ function BlockMenu({
           run(() => editor.removeBlocks(targets));
         }}
       />
-    </>
-  );
-}
-
-export function KindPicker({
-  t,
-  allowDivider,
-  onPick,
-  onClose,
-}: {
-  t: Translate;
-  allowDivider: boolean;
-  onPick: (kind: TurnIntoKind | "divider") => void;
-  onClose: () => void;
-}) {
-  const [filter, setFilter] = useState("");
-  const items = BLOCK_KINDS.filter(
-    (entry) =>
-      (allowDivider || entry.kind !== "divider") &&
-      t(entry.labelKey as MessageKey).toLowerCase().includes(filter.toLowerCase()),
-  );
-  return (
-    <>
-      <div className="nb-scrim" onClick={onClose} role="presentation" />
-      <div className="nb-menu nb-menu-picker" role="menu">
-        <input
-          className="nb-menu-filter"
-          type="text"
-          autoFocus
-          placeholder="/"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") onClose();
-            if (event.key === "Enter" && items[0]) {
-              onPick(items[0].kind);
-            }
-          }}
-        />
-        {items.map((entry) => (
-          <button
-            key={entry.kind}
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onClose();
-              onPick(entry.kind);
-            }}
-          >
-            {t(entry.labelKey as MessageKey)}
-          </button>
-        ))}
-      </div>
     </>
   );
 }

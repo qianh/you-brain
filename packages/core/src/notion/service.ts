@@ -28,6 +28,7 @@ import {
 } from "./block-payload.js";
 import { blocksToMarkdown, buildBlockModel, tableRowCells, type NotionBlockModel, type NotionSegment } from "./model.js";
 import { markdownToSegments, segmentsToMarkdown } from "./markdown-text.js";
+import { signedUrlExpired } from "./signed-url.js";
 import { NotionIndex, type NotionPageBlockRow } from "./store.js";
 import { NotionSync, type NotionSyncSummary } from "./sync.js";
 import type { NotionDatabaseView, NotionPageView, NotionTableEditBody } from "../http/types.js";
@@ -95,6 +96,13 @@ export interface NotionStatus {
 
 /** Only Notion-owned hosts may be proxied; other images load in the browser directly. */
 const PROXY_HOST_SUFFIXES = [".amazonaws.com", ".notion.so", "notion.so"];
+/** 带附件地址的块。 */
+const ASSET_KINDS = new Set<NotionBlockModel["kind"]>(["image", "video", "audio", "file", "pdf", "bookmark"]);
+
+/** 同一个文件的两条签名链接只有查询参数不同。 */
+function samePath(a: string, b: string): boolean {
+  return a.split("?")[0] === b.split("?")[0];
+}
 
 export class NotionService {
   readonly #dataDir: string;
@@ -106,6 +114,8 @@ export class NotionService {
   #syncing = false;
   #lastError: string | null = null;
   #lastRun: NotionSyncSummary | undefined;
+  /** 重新取过的附件签名链接(块 id 或页面 id → 链接),过期前重复使用。 */
+  readonly #freshUrls = new Map<string, string>();
 
   constructor(options: { dataDir: string; fetch?: typeof fetch } & NotionSecretOptions) {
     this.#dataDir = options.dataDir;
@@ -264,7 +274,7 @@ export class NotionService {
   async asset(blockId: string): Promise<{ bytes: Uint8Array; contentType: string } | null> {
     const url = await this.assetUrl(blockId);
     if (!url) return null;
-    const response = await fetch(url);
+    const response = await (this.#fetch ?? fetch)(url);
     if (!response.ok) return null;
     const buffer = await response.arrayBuffer();
     if (buffer.byteLength > 24 * 1024 * 1024) return null;
@@ -274,25 +284,52 @@ export class NotionService {
     };
   }
 
+  /** 块里附件的可用地址。Notion 托管文件的签名链接一小时就过期,过期了先向 Notion 取新的。只返回 Notion 自己的域名。 */
   async assetUrl(blockId: string): Promise<string | null> {
     const index = this.#openIndex();
     const pageId = index.blockPage(blockId);
     if (!pageId) return null;
     const find = (models: readonly NotionBlockModel[]): string | null => {
       for (const model of models) {
-        if (model.id === blockId) {
-          if (model.kind === "image" || model.kind === "file" || model.kind === "pdf" || model.kind === "bookmark") {
-            return model.url;
-          }
-          return null;
-        }
+        if (model.id === blockId) return ASSET_KINDS.has(model.kind) && "url" in model ? model.url : null;
         const nested = find(model.children);
         if (nested) return nested;
       }
       return null;
     };
-    const url = find(index.pageBlocks(pageId));
-    if (!url) return null;
+    const stored = find(index.pageBlocks(pageId));
+    return this.#freshAssetUrl(blockId, stored, async (client) => {
+      const model = buildBlockModel(toBlock(await client.retrieveBlock(blockId)));
+      return "url" in model ? model.url : null;
+    });
+  }
+
+  /** 页面封面的可用地址,规则同 assetUrl。 */
+  async coverUrl(pageId: string): Promise<string | null> {
+    const stored = this.#openIndex().listPages().find((page) => page.pageId === pageId)?.coverUrl ?? null;
+    return this.#freshAssetUrl(pageId, stored, async (client) => coverOf(await client.page(pageId)));
+  }
+
+  async #freshAssetUrl(
+    id: string,
+    stored: string | null,
+    refresh: (client: NotionApiClient) => Promise<string | null>,
+  ): Promise<string | null> {
+    if (!stored) return null;
+    let url = stored;
+    if (signedUrlExpired(url)) {
+      // 换过的附件路径会变:只有同一个文件的新链接才能复用。
+      const cached = this.#freshUrls.get(id);
+      if (cached && samePath(cached, stored) && !signedUrlExpired(cached)) {
+        url = cached;
+      } else {
+        const client = await this.#openClient();
+        const next = client ? await refresh(client) : null;
+        if (!next) return null;
+        url = next;
+        this.#freshUrls.set(id, next);
+      }
+    }
     let host: string;
     try {
       host = new URL(url).host;
@@ -1782,20 +1819,24 @@ export function readNotionDatabaseView(
   const schema = db.schema as Record<string, Record<string, unknown>>;
   const columns = Object.entries(schema).map(([name, def]) => {
     const type = String(def.type ?? "unknown");
-    const options = (def[type] as { options?: Array<{ name?: unknown }> } | undefined)?.options;
+    const options = (def[type] as { options?: Array<{ name?: unknown; color?: unknown }> } | undefined)?.options;
+    if (!Array.isArray(options)) return { name, type };
+    const named = options.filter((option) => typeof option.name === "string" && option.name !== "");
     return {
       name,
       type,
-      ...(Array.isArray(options)
-        ? { options: options.map((option) => String(option.name ?? "")).filter((option) => option !== "") }
-        : {}),
+      options: named.map((option) => String(option.name)),
+      optionColors: Object.fromEntries(
+        named.filter((option) => typeof option.color === "string").map((option) => [String(option.name), String(option.color)]),
+      ),
     };
   });
   const rows = db.rows.map((row) => {
     const cells = columns.map((column) => ({
       name: column.name,
       type: column.type,
-      text: propertyValueText(row.cells[column.name]),
+      // 网页按「✓ / 空」认勾选框,和页面属性同一种写法;propertyValueText 的「是 / 否」是给全文索引用的。
+      text: column.type === "checkbox" ? cellDisplay(row.cells[column.name]) : propertyValueText(row.cells[column.name]),
     }));
     return { id: row.rowPageId, title: row.title, icon: row.icon, cells };
   });

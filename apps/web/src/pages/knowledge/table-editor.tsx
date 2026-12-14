@@ -300,36 +300,38 @@ export function TableEditor({
           {t("knowledgeTableDeleteColumn")}
         </button>
       </div>
-      <table className="nb-table nb-table-edit" ref={tableRef}>
-        <tbody>
-          {block.rows.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {Array.from({ length: width }, (_, colIndex) => {
-                const header = (rowIndex === 0 && block.hasHeader) || (colIndex === 0 && (block.hasRowHeader ?? false));
-                const CellTag = header ? "th" : "td";
-                return (
-                  <CellTag key={colIndex}>
-                    <EditableCell
-                      row={rowIndex}
-                      col={colIndex}
-                      segments={row[colIndex] ?? []}
-                      onFocus={() => setActive({ row: rowIndex, col: colIndex })}
-                      onBlur={() => {
-                        setActive(null);
-                        flush();
-                      }}
-                      onInput={() => scheduleSave(rowIndex)}
-                      onKeyDown={(event) => onKeyDown(event, rowIndex, colIndex)}
-                      onCompositionStart={ime.onCompositionStart}
-                      onCompositionEnd={ime.onCompositionEnd}
-                    />
-                  </CellTag>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="nb-table-scroll">
+        <table className="nb-table nb-table-edit" ref={tableRef}>
+          <tbody>
+            {block.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {Array.from({ length: width }, (_, colIndex) => {
+                  const header = (rowIndex === 0 && block.hasHeader) || (colIndex === 0 && (block.hasRowHeader ?? false));
+                  const CellTag = header ? "th" : "td";
+                  return (
+                    <CellTag key={colIndex}>
+                      <EditableCell
+                        row={rowIndex}
+                        col={colIndex}
+                        segments={row[colIndex] ?? []}
+                        onFocus={() => setActive({ row: rowIndex, col: colIndex })}
+                        onBlur={() => {
+                          setActive(null);
+                          flush();
+                        }}
+                        onInput={() => scheduleSave(rowIndex)}
+                        onKeyDown={(event) => onKeyDown(event, rowIndex, colIndex)}
+                        onCompositionStart={ime.onCompositionStart}
+                        onCompositionEnd={ime.onCompositionEnd}
+                      />
+                    </CellTag>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

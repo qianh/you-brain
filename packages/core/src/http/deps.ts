@@ -213,6 +213,8 @@ export interface HttpDeps {
   /** 本地输出根目录（~/.you-brain），供物化引用文件写盘。 */
   outputDir?: string;
   notionAsset?(blockId: string): Promise<NotionAsset | null>;
+  /** 附件块或页面封面当前可用的链接;过期的签名链接会先向 Notion 取新的。 */
+  notionAssetUrl?(target: { blockId: string } | { coverOf: string }): Promise<string | null>;
   notionUpdateBlock?(body: NotionUpdateBlockBody): Promise<NotionPageMutationResult>;
   notionAppendBlock?(body: NotionAppendBlockBody): Promise<NotionPageMutationResult>;
   notionDeleteBlock?(body: NotionDeleteBlockBody): Promise<NotionPageMutationResult>;

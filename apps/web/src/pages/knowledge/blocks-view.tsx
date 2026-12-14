@@ -8,18 +8,22 @@ import { highlightCode } from "../../lib/highlight.js";
 import { renderMath } from "../../lib/math.js";
 import { EditableRow, type BlockEditorCallbacks } from "./block-editor.js";
 import {
+  BookmarkCard,
   BreadcrumbView,
   EmojiPicker,
   EquationView,
   LinkCardView,
   LinkToPageView,
+  MediaContent,
   MediaView,
   ReadOnlyNote,
   TocView,
 } from "./block-media.js";
 import { InlineDatabase } from "./database-view.js";
 import { colorClass } from "./dom-text.js";
-import { isEditableBlock, isReadOnlyBlock, segmentsText } from "./logic.js";
+import { isEditableBlock, isReadOnlyBlock, numberMarker, segmentsText } from "./logic.js";
+import { DiagramView, useDiagram } from "./diagram.js";
+import { PageGlyph, PageIndexContext } from "./page-tree.js";
 import { TableEditor } from "./table-editor.js";
 
 /**
@@ -115,13 +119,14 @@ export const OpenStateContext = createContext<unknown>(null);
 export function BlockList({
   blocks,
   t,
-  assetBase,
   editor,
+  listDepth = 0,
 }: {
   blocks: readonly NotionBlockModel[];
   t: Translate;
-  assetBase: (blockId: string) => string;
   editor?: BlockEditorCallbacks | undefined;
+  /** 外面套了几层列表:决定项目符号的形状和编号的写法(1. a. i.)。 */
+  listDepth?: number | undefined;
 }): ReactNode {
   const out: ReactNode[] = [];
   let numberedIndex = 0;
@@ -139,21 +144,15 @@ export function BlockList({
           block={block}
           editor={editor}
           t={t}
-          assetBase={assetBase}
           prevEditableId={prevEditableId}
           numberedIndex={block.kind === "numbered" ? numberedIndex : undefined}
+          listDepth={listDepth}
         />,
       );
       if (isEditableBlock(block)) prevEditableId = block.id;
       continue;
     }
-    out.push(
-      block.kind === "numbered" ? (
-        <BlockView key={block.id} block={block} t={t} assetBase={assetBase} numberedIndex={numberedIndex} />
-      ) : (
-        <BlockView key={block.id} block={block} t={t} assetBase={assetBase} />
-      ),
-    );
+    out.push(<BlockView key={block.id} block={block} t={t} numberedIndex={block.kind === "numbered" ? numberedIndex : undefined} listDepth={listDepth} />);
   }
   return <>{out}</>;
 }
@@ -163,16 +162,16 @@ const BlockRow = memo(function BlockRow({
   block,
   editor,
   t,
-  assetBase,
   prevEditableId,
   numberedIndex,
+  listDepth,
 }: {
   block: NotionBlockModel;
   editor: BlockEditorCallbacks;
   t: Translate;
-  assetBase: (blockId: string) => string;
   prevEditableId: string | null;
   numberedIndex: number | undefined;
+  listDepth: number;
 }): ReactNode {
   useContext(OpenStateContext);
   if (isEditableBlock(block)) {
@@ -184,7 +183,7 @@ const BlockRow = memo(function BlockRow({
           {t("knowledgeToggleEmpty")}
         </button>
       ) : open && block.children.length > 0 ? (
-        <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />
+        <BlockList blocks={block.children} t={t} editor={editor} listDepth={childDepth(block, listDepth)} />
       ) : null;
     return (
       <EditableRow
@@ -193,7 +192,7 @@ const BlockRow = memo(function BlockRow({
         t={t}
         prevEditableId={prevEditableId}
         numberedIndex={numberedIndex}
-        chrome={chromeFor(block, numberedIndex ?? 0, editor, t)}
+        chrome={chromeFor(block, numberedIndex ?? 0, listDepth, editor, t)}
       >
         {nested}
       </EditableRow>
@@ -201,10 +200,15 @@ const BlockRow = memo(function BlockRow({
   }
   return (
     <EditableRow block={block} editor={editor} t={t} prevEditableId={prevEditableId}>
-      <BlockView block={block} t={t} assetBase={assetBase} editor={editor} numberedIndex={numberedIndex} />
+      <BlockView block={block} t={t} editor={editor} numberedIndex={numberedIndex} />
     </EditableRow>
   );
 });
+
+/** 列表套列表才加一层;别的块(提示框、分栏等)里重新从第一层算。 */
+function childDepth(block: NotionBlockModel, depth: number): number {
+  return block.kind === "bulleted" || block.kind === "numbered" ? depth + 1 : 0;
+}
 
 /** 折叠块与可折叠标题:箭头展开/收起子块。 */
 export function isFoldable(block: NotionBlockModel): boolean {
@@ -251,21 +255,23 @@ function CalloutIcon({ block, editor, t }: { block: Extract<NotionBlockModel, { 
 function chromeFor(
   block: NotionBlockModel,
   numberedIndex: number,
+  listDepth: number,
   editor: BlockEditorCallbacks,
   t: Translate,
 ): ReactNode {
   if (block.kind === "heading" && block.toggleable) return <ToggleArrow block={block} editor={editor} t={t} />;
   switch (block.kind) {
     case "bulleted":
-      return <span className="nb-bullet">•</span>;
+      return <span className="nb-bullet" data-shape={listDepth % 3} aria-hidden="true" />;
     case "numbered":
-      return <span className="nb-number">{numberedIndex}.</span>;
+      return <span className="nb-number">{numberMarker(numberedIndex, listDepth)}</span>;
     case "todo":
       return (
         <input
           type="checkbox"
           className="nb-checkbox"
           checked={block.checked}
+          aria-label={t(block.checked ? "knowledgeUncheck" : "knowledgeCheck")}
           onChange={() => void editor.toggleTodo(block)}
         />
       );
@@ -282,12 +288,10 @@ function chromeFor(
 function TabsView({
   block,
   t,
-  assetBase,
   editor,
 }: {
   block: NotionBlockModel;
   t: Translate;
-  assetBase: (blockId: string) => string;
   editor?: BlockEditorCallbacks | undefined;
 }): ReactNode {
   const [active, setActive] = useState(0);
@@ -330,7 +334,7 @@ function TabsView({
               // 双击标签改名(WKWebView 不支持 window.prompt,用行内输入框)。
               onDoubleClick={() => editor && tab.kind === "paragraph" && setRenaming(tab.id)}
             >
-              {tab.kind === "paragraph" && tab.icon ? `${tab.icon} ` : ""}
+              {tab.kind === "paragraph" && tab.icon ? <span className="knowledge-glyph">{tab.icon}</span> : null}
               {tab.kind === "paragraph" ? segmentsText(tab.segments) || t("knowledgeUntitled") : t("knowledgeUntitled")}
             </button>
           ),
@@ -338,7 +342,7 @@ function TabsView({
       </div>
       {current ? (
         current.children.length > 0 ? (
-          <BlockList blocks={current.children} t={t} assetBase={assetBase} editor={editor} />
+          <BlockList blocks={current.children} t={t} editor={editor} />
         ) : editor ? (
           <button type="button" className="nb-toggle-empty" onClick={() => editor.addChild(current.id)}>
             {t("knowledgeTabEmpty")}
@@ -352,15 +356,15 @@ function TabsView({
 export const BlockView = memo(function BlockView({
   block,
   t,
-  assetBase,
   editor,
   numberedIndex,
+  listDepth = 0,
 }: {
   block: NotionBlockModel;
   t: Translate;
-  assetBase: (blockId: string) => string;
   editor?: BlockEditorCallbacks | undefined;
   numberedIndex?: number | undefined;
+  listDepth?: number | undefined;
 }): ReactNode {
   useContext(OpenStateContext);
   if (editor) {
@@ -370,14 +374,14 @@ export const BlockView = memo(function BlockView({
       case "audio":
       case "file":
       case "pdf":
-        return <MediaView block={block} t={t} editor={editor} src={block.kind === "image" && block.source !== "external" && block.url !== "" ? assetBase(block.id) : ""} />;
+        return <MediaView block={block} t={t} editor={editor} />;
       case "bookmark":
       case "embed":
         return <LinkCardView block={block} t={t} editor={editor} />;
       case "equation":
         return <EquationView block={block} t={t} editor={editor} />;
       case "table_of_contents":
-        return <TocView t={t} editor={editor} />;
+        return <TocView t={t} />;
       case "breadcrumb":
         return <BreadcrumbView t={t} editor={editor} />;
       case "link_to_page":
@@ -390,19 +394,12 @@ export const BlockView = memo(function BlockView({
   const tone = block.color ? colorClass(block.color) : "";
   switch (block.kind) {
     case "tab":
-      return <TabsView block={block} t={t} assetBase={assetBase} editor={editor} />;
-    case "video":
-    case "audio":
-      return (
-        <figure className="nb-media">
-          {block.kind === "video" ? <video className="nb-video" src={block.url} controls preload="metadata" /> : <audio className="nb-audio" src={block.url} controls preload="metadata" />}
-        </figure>
-      );
+      return <TabsView block={block} t={t} editor={editor} />;
     case "paragraph":
       return (
         <p className={`nb-p ${tone}`}>
           <RichText segments={block.segments} />
-          {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+          {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} />}
         </p>
       );
     case "heading": {
@@ -414,20 +411,20 @@ export const BlockView = memo(function BlockView({
     case "bulleted":
       return (
         <div className="nb-li nb-li-bullet">
-          <span className="nb-bullet">•</span>
+          <span className="nb-bullet" data-shape={listDepth % 3} aria-hidden="true" />
           <div className="nb-li-body">
             <RichText segments={block.segments} />
-            {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+            {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} listDepth={listDepth + 1} />}
           </div>
         </div>
       );
     case "numbered":
       return (
         <div className="nb-li nb-li-numbered">
-          <span className="nb-number">{numberedIndex ?? 1}.</span>
+          <span className="nb-number">{numberMarker(numberedIndex ?? 1, listDepth)}</span>
           <div className="nb-li-body">
             <RichText segments={block.segments} />
-            {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+            {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} listDepth={listDepth + 1} />}
           </div>
         </div>
       );
@@ -444,7 +441,7 @@ export const BlockView = memo(function BlockView({
           />
           <div className={block.checked ? "nb-li-body is-checked" : "nb-li-body"}>
             <RichText segments={block.segments} />
-            {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+            {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} />}
           </div>
         </div>
       );
@@ -455,7 +452,7 @@ export const BlockView = memo(function BlockView({
             <RichText segments={block.segments} />
           </summary>
           <div className="nb-toggle-body">
-            <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />
+            <BlockList blocks={block.children} t={t} editor={editor} />
           </div>
         </details>
       );
@@ -465,7 +462,7 @@ export const BlockView = memo(function BlockView({
           <span className="nb-callout-icon">{block.emoji ?? "💡"}</span>
           <div>
             <RichText segments={block.segments} />
-            {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+            {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} />}
           </div>
         </div>
       );
@@ -473,89 +470,43 @@ export const BlockView = memo(function BlockView({
       return (
         <blockquote className="nb-quote">
           <RichText segments={block.segments} />
-          {block.children.length > 0 && <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />}
+          {block.children.length > 0 && <BlockList blocks={block.children} t={t} editor={editor} />}
         </blockquote>
       );
     case "code":
-      return (
-        <figure className="nb-code">
-          <figcaption>{block.language}</figcaption>
-          <pre>
-            <code dangerouslySetInnerHTML={{ __html: highlightCode(block.text, block.language) }} />
-          </pre>
-        </figure>
-      );
+      return <StaticCode code={block.text} language={block.language} caption={segmentsText(block.caption ?? [])} t={t} />;
     case "divider":
       return <hr className="nb-divider" />;
     case "image":
+    case "video":
+    case "audio":
+    case "file":
+    case "pdf":
       return (
-        <figure className="nb-media">
-          <ProxiedImage blockId={block.id} url={block.url} assetBase={assetBase} alt="" />
-          {block.caption.length > 0 && (
+        <figure className={`nb-media nb-media-${block.kind}`}>
+          <div className="nb-media-frame">
+            <MediaContent block={block} t={t} />
+          </div>
+          {block.caption && block.caption.length > 0 ? (
             <figcaption>
               <RichText segments={block.caption} />
             </figcaption>
-          )}
+          ) : null}
         </figure>
       );
-    case "file":
-      return (
-        <a className="nb-file" href={block.url} target="_blank" rel="noreferrer">
-          📎 {block.name}
-        </a>
-      );
-    case "pdf":
-      return (
-        <a className="nb-file" href={block.url} target="_blank" rel="noreferrer">
-          📄 {block.name}
-        </a>
-      );
     case "bookmark":
-      return (
-        <a className="nb-bookmark" href={block.url} target="_blank" rel="noreferrer">
-          <span className="nb-bookmark-url">{hostOf(block.url)}</span>
-          <span className="nb-bookmark-title">
-            <RichText segments={block.caption.length > 0 ? block.caption : [{ text: block.url, href: null, bold: false, italic: false, strikethrough: false, underline: false, code: false, color: "default" }]} />
-          </span>
-        </a>
-      );
     case "embed":
     case "link_preview":
-      return (
-        <a className="nb-bookmark" href={block.url} target="_blank" rel="noreferrer">
-          <span className="nb-bookmark-url">{hostOf(block.url)}</span>
-          <span className="nb-bookmark-title">{block.url}</span>
-          {readOnly}
-        </a>
-      );
+      return <BookmarkCard url={block.url} title={block.kind === "link_preview" ? "" : segmentsText(block.caption ?? [])} />;
+    case "child_page":
+      return <PageLink id={block.pageId} object="page" fallback={block.title} t={t} />;
     case "link_to_page":
-    case "child_page": {
-      const targetId = block.kind === "child_page" ? block.pageId : block.targetId;
-      const title = block.kind === "child_page" ? block.title : "";
-      const icon =
-        block.kind === "link_to_page" && block.targetKind === "database" ? "🗂" : "📄";
-      if (!targetId) {
-        return (
-          <div className="nb-page-link is-external">
-            🔗 {title || t("knowledgeUntitled")}
-          </div>
-        );
-      }
-      return (
-        <a className="nb-page-link" href={`/knowledge?id=${encodeURIComponent(targetId)}`} data-page-link={targetId}>
-          {icon} {title || t("knowledgeUntitled")}
-        </a>
-      );
-    }
+      return <PageLink id={block.targetId} object={block.targetKind} fallback="" t={t} />;
     case "child_database":
       if (editor) return <InlineDatabase databaseId={block.databaseId} title={block.title} ops={editor.databaseOps} t={t} untitled={t("knowledgeUntitled")} />;
-      return (
-        <a className="nb-page-link" href={`/knowledge?id=${encodeURIComponent(block.databaseId)}`} data-page-link={block.databaseId}>
-          🗂 {block.title || t("knowledgeUntitled")}
-        </a>
-      );
+      return <PageLink id={block.databaseId} object="database" fallback={block.title} t={t} />;
     case "table_of_contents":
-      return <div className="nb-toc">≡ {t("knowledgeTypeToc")}</div>;
+      return <div className="nb-toc is-empty">{t("knowledgeTypeToc")}</div>;
     case "breadcrumb":
       return null;
     case "equation":
@@ -563,41 +514,43 @@ export const BlockView = memo(function BlockView({
     case "column_list":
       return (
         <div className="nb-columns">
-          <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />
+          <BlockList blocks={block.children} t={t} editor={editor} />
         </div>
       );
     case "column":
       return (
         <div className="nb-column" {...(block.widthRatio ? { style: { flexBasis: `${Math.round(block.widthRatio * 100)}%` } } : {})}>
-          <BlockList blocks={block.children} t={t} assetBase={assetBase} editor={editor} />
+          <BlockList blocks={block.children} t={t} editor={editor} />
         </div>
       );
     case "table":
       if (editor) return <TableEditor block={block} editor={editor} t={t} />;
       return (
-        <table className="nb-table">
-          <tbody>
-            {block.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                {row.map((cell, cellIndex) => {
-                  const CellTag = rowIndex === 0 && block.hasHeader ? "th" : "td";
-                  return (
-                    <CellTag key={cellIndex}>
-                      <RichText segments={cell} />
-                    </CellTag>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="nb-table-scroll">
+          <table className="nb-table">
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) => {
+                    const CellTag = rowIndex === 0 && block.hasHeader ? "th" : "td";
+                    return (
+                      <CellTag key={cellIndex}>
+                        <RichText segments={cell} />
+                      </CellTag>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
     case "synced":
       return (
         <div className="nb-synced">
           {readOnly}
           {/* 同步块的内容 Notion 接口改不了:只读展示。 */}
-          <BlockList blocks={block.children} t={t} assetBase={assetBase} />
+          <BlockList blocks={block.children} t={t} />
         </div>
       );
     case "unknown":
@@ -612,43 +565,43 @@ export const BlockView = memo(function BlockView({
   }
 });
 
-function ProxiedImage({
-  blockId,
-  url,
-  assetBase,
-  alt,
-}: {
-  blockId: string;
-  url: string;
-  assetBase: (blockId: string) => string;
-  alt: string;
-}): ReactNode {
-  const [source, setSource] = useState(assetBase(blockId));
-  if (source === "") return null;
+/** 只读的代码块;mermaid 画成图,画不出来就显示源码。 */
+function StaticCode({ code, language, caption, t }: { code: string; language: string; caption: string; t: Translate }): ReactNode {
+  const diagram = useDiagram(language === "mermaid" ? code : null);
+  const drawable = language === "mermaid" && code.trim() !== "" && diagram.error === null;
   return (
-    <img
-      className="nb-image"
-      src={source}
-      alt={alt}
-      loading="lazy"
-      onError={() => {
-        // Notion-hosted files can 404 through the proxy when the signed URL
-        // expired; external images are allowed to load directly.
-        if (url.startsWith("http") && source !== url) setSource(url);
-        else setSource("");
-      }}
-    />
+    <figure className="nb-code" data-diagram={drawable ? "true" : undefined}>
+      <div className="nb-code-bar">
+        <span className="nb-code-language">{language}</span>
+      </div>
+      {drawable ? (
+        <DiagramView state={diagram} caption={caption} t={t} />
+      ) : (
+        <pre>
+          <code dangerouslySetInnerHTML={{ __html: highlightCode(code, language) }} />
+        </pre>
+      )}
+    </figure>
+  );
+}
+
+/** 子页面、页面链接:标题和图标以目录里的为准,点击由知识库页面接管、在应用内打开。 */
+function PageLink({ id, object, fallback, t }: { id: string | null; object: "page" | "database"; fallback: string; t: Translate }): ReactNode {
+  const target = useContext(PageIndexContext).get(id ?? "");
+  const label = (
+    <>
+      <PageGlyph icon={target?.icon} object={object} />
+      <span className="nb-page-link-title">{target?.title || fallback || t("knowledgeUntitled")}</span>
+    </>
+  );
+  if (!id) return <div className="nb-page-link is-external">{label}</div>;
+  return (
+    <a className="nb-page-link" href={`/knowledge?id=${encodeURIComponent(id)}`} data-page-link={id}>
+      {label}
+    </a>
   );
 }
 
 function bgName(color: string): string {
   return color.endsWith("_background") ? color.slice(0, -"_background".length) : color;
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 }

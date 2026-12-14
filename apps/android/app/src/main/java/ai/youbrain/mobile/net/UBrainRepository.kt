@@ -148,7 +148,7 @@ data class AppUiState(
     val pushes: List<MobilePushItem> = emptyList(),
     val unreadPushCount: Int = 0,
     val backgroundKeepAlive: Boolean = true,
-    /** 主题选择：system / light / dark / dopamine。 */
+    /** 主题选择，取值见 ThemeMode.id。 */
     val themeMode: String = "system",
     val pinnedPeers: Map<String, String> = emptyMap(),
     val agent: AgentUiState = AgentUiState(),

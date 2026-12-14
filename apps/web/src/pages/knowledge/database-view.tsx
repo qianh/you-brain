@@ -3,19 +3,72 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { NotionDatabaseView } from "@you-brain/core/http/types.js";
 
+import { Icon, type IconName } from "../../components/icons.js";
 import type { MessageKey } from "../../i18n/messages.js";
+import { normalizeUrl } from "./block-media.js";
+import { MenuPanel } from "./menu-panel.js";
+import { PageGlyph } from "./page-tree.js";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+
+type MenuAnchor = { x: number; y: number };
+
+/** 菜单贴着单元格下沿弹出;按窗口坐标定位,表格横向滚动的容器裁不到它。 */
+function below(el: HTMLElement): MenuAnchor {
+  const rect = el.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom + 4 };
+}
 
 /** 能直接改的列类型;公式、汇总、关联、人员、文件、创建时间等由 Notion 维护。 */
 const EDITABLE = new Set(["title", "rich_text", "number", "url", "email", "phone_number", "checkbox", "select", "status", "multi_select", "date"]);
 /** 新增列可选的类型(状态列 Notion 接口不能新建)。 */
 const NEW_COLUMN_TYPES = ["rich_text", "number", "select", "multi_select", "date", "checkbox", "url", "email", "phone_number"] as const;
 
+/** 列类型的图标和名称;没列出的类型按文本图标、显示接口原名。 */
+const COLUMN_TYPES: Record<string, { icon: IconName; label: MessageKey }> = {
+  title: { icon: "text", label: "knowledgeDbTypeTitle" },
+  rich_text: { icon: "text", label: "knowledgeDbTypeText" },
+  number: { icon: "sigma", label: "knowledgeDbTypeNumber" },
+  select: { icon: "list", label: "knowledgeDbTypeSelect" },
+  status: { icon: "check-square", label: "knowledgeDbTypeStatus" },
+  multi_select: { icon: "list", label: "knowledgeDbTypeMultiSelect" },
+  date: { icon: "calendar", label: "knowledgeDbTypeDate" },
+  checkbox: { icon: "check-square", label: "knowledgeDbTypeCheckbox" },
+  url: { icon: "link", label: "knowledgeDbTypeUrl" },
+  email: { icon: "link", label: "knowledgeDbTypeEmail" },
+  phone_number: { icon: "link", label: "knowledgeDbTypePhone" },
+  files: { icon: "paperclip", label: "knowledgeDbTypeFiles" },
+  people: { icon: "user", label: "knowledgeDbTypePeople" },
+  relation: { icon: "external-link", label: "knowledgeDbTypeRelation" },
+  formula: { icon: "sigma", label: "knowledgeDbTypeFormula" },
+  rollup: { icon: "sigma", label: "knowledgeDbTypeRollup" },
+  created_time: { icon: "calendar", label: "knowledgeDbTypeCreated" },
+  last_edited_time: { icon: "calendar", label: "knowledgeDbTypeEdited" },
+  created_by: { icon: "user", label: "knowledgeDbTypeCreatedBy" },
+  last_edited_by: { icon: "user", label: "knowledgeDbTypeEditedBy" },
+};
+
+export function ColumnIcon({ type }: { type: string }): ReactNode {
+  return (
+    <span className="knowledge-db-type">
+      <Icon name={COLUMN_TYPES[type]?.icon ?? "text"} size={14} />
+    </span>
+  );
+}
+
+function typeLabel(type: string, t: Translate): string {
+  const known = COLUMN_TYPES[type];
+  return known ? t(known.label) : type;
+}
+
+const CHIP_TYPES = new Set(["select", "status", "multi_select"]);
+
 export type CellValue = string | boolean | string[] | null;
 type Column = NotionDatabaseView["columns"][number];
 type Row = NotionDatabaseView["rows"][number];
 type ViewKind = "table" | "board" | "gallery" | "list" | "calendar";
+
+const VIEW_ICONS: Record<ViewKind, IconName> = { table: "table", board: "kanban", gallery: "grid", list: "list", calendar: "calendar" };
 
 interface ViewState {
   kind: ViewKind;
@@ -47,6 +100,89 @@ export function cellText(row: Row, column: Column): string {
   return row.cells.find((cell) => cell.name === column.name)?.text ?? "";
 }
 
+/** 选项标签:颜色跟 Notion 里设的一致。 */
+function OptionChip({ column, name }: { column: Pick<Column, "optionColors">; name: string }): ReactNode {
+  const color = column.optionColors?.[name] ?? "default";
+  return <span className={`knowledge-db-chip${color === "default" ? "" : ` nb-bg-${color} nb-color-${color}`}`}>{name}</span>;
+}
+
+function splitOptions(text: string): string[] {
+  return text.split(/,\s*/u).filter((part) => part !== "");
+}
+
+/** 单选/多选/状态的选项菜单:可搜索,输入新名字可直接新建(状态列接口不允许新建)。 */
+function OptionMenu({
+  column,
+  selected,
+  at,
+  t,
+  onPick,
+  onClose,
+}: {
+  column: Column;
+  selected: readonly string[];
+  at: MenuAnchor;
+  t: Translate;
+  onPick: (next: string[]) => void;
+  onClose: () => void;
+}): ReactNode {
+  const [query, setQuery] = useState("");
+  const name = query.trim();
+  const multi = column.type === "multi_select";
+  const all = [...new Set([...(column.options ?? []), ...selected])];
+  const options = all.filter((option) => option.toLowerCase().includes(name.toLowerCase()));
+  // 逗号在接口里是分隔符,不能出现在选项名里。
+  const creatable = name !== "" && column.type !== "status" && !all.includes(name) && !/[,,]/u.test(name);
+  const pick = (option: string): void => {
+    if (!multi) {
+      onPick(selected.includes(option) ? [] : [option]);
+      onClose();
+      return;
+    }
+    setQuery("");
+    onPick(selected.includes(option) ? selected.filter((entry) => entry !== option) : [...selected, option]);
+  };
+  return (
+    <MenuPanel className="knowledge-db-options" at={at} label={column.name} onClose={onClose}>
+      <input
+        className="nb-menu-filter"
+        autoFocus
+        value={query}
+        placeholder={t("knowledgeDbOptionSearch")}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          const target = options[0] ?? (creatable ? name : null);
+          if (target) pick(target);
+        }}
+      />
+      <div className="nb-menu-scroll">
+        {options.map((option) => (
+          <button key={option} type="button" role={multi ? "menuitemcheckbox" : "menuitemradio"} aria-checked={selected.includes(option)} onClick={() => pick(option)}>
+            <OptionChip column={column} name={option} />
+            {selected.includes(option) ? (
+              <span className="nb-menu-key">
+                <Icon name="check" size={14} />
+              </span>
+            ) : null}
+          </button>
+        ))}
+        {creatable ? (
+          <button type="button" role="menuitem" onClick={() => pick(name)}>
+            <Icon name="plus" size={14} /> {t("knowledgeDbOptionCreate", { name })}
+          </button>
+        ) : null}
+      </div>
+    </MenuPanel>
+  );
+}
+
+/** 输入框里的初始内容;日期区间只编辑开始日期。没改过就不保存,结束日期不会丢。 */
+function editableText(column: Column, text: string): string {
+  return column.type === "date" ? (text.split(" → ")[0] ?? "") : text;
+}
+
 /** 单元格/属性的编辑器:点开就改,回车或失焦保存,Esc 放弃。表格视图和数据库行页面共用。 */
 export function PropertyCell({
   column,
@@ -63,24 +199,17 @@ export function PropertyCell({
 }): ReactNode {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [anchor, setAnchor] = useState<MenuAnchor>({ x: 0, y: 0 });
   const editable = EDITABLE.has(column.type);
   if (column.type === "checkbox") {
     const checked = text === "✓";
-    return <input type="checkbox" className="nb-checkbox" checked={checked} onChange={() => onChange(!checked, checked ? "" : "✓")} />;
+    return <input type="checkbox" className="nb-checkbox" aria-label={column.name} checked={checked} onChange={() => onChange(!checked, checked ? "" : "✓")} />;
   }
-  if (editing) {
-    const listId = `db-options-${column.name}`;
+  const chips = CHIP_TYPES.has(column.type);
+  if (editing && !chips) {
     const commit = (): void => {
       setEditing(false);
-      if (draft === text) return;
-      const value: CellValue =
-        column.type === "multi_select"
-          ? draft
-              .split(/[,,]/u)
-              .map((part) => part.trim())
-              .filter((part) => part !== "")
-          : draft;
-      onChange(value, draft);
+      if (draft !== editableText(column, text)) onChange(draft, draft);
     };
     return (
       <span className="knowledge-db-editing">
@@ -88,7 +217,7 @@ export function PropertyCell({
           autoFocus
           type={column.type === "date" ? "date" : column.type === "number" ? "number" : "text"}
           value={draft}
-          list={column.options ? listId : undefined}
+          aria-label={column.name}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => {
@@ -97,40 +226,54 @@ export function PropertyCell({
             if (event.key === "Escape") setEditing(false);
           }}
         />
-        {column.options ? (
-          <datalist id={listId}>
-            {column.options.map((option) => (
-              <option key={option} value={option} />
-            ))}
-          </datalist>
-        ) : null}
       </span>
     );
   }
-  const chips = column.type === "select" || column.type === "status" || column.type === "multi_select";
+  const begin = (cell: HTMLElement): void => {
+    if (!editable) return;
+    setAnchor(below(cell));
+    setDraft(editableText(column, text));
+    setEditing(true);
+  };
+  const href = text === "" ? null : column.type === "url" ? normalizeUrl(text) : column.type === "email" ? `mailto:${text}` : column.type === "phone_number" ? `tel:${text}` : null;
+  // 只放行能安全打开的协议。
+  const link = href !== null && /^(https?|mailto|tel):/iu.test(href) ? href : null;
   return (
-    <span
-      className={editable ? "knowledge-db-cell" : "knowledge-db-cell is-readonly"}
-      title={editable ? undefined : t("knowledgeDbReadOnlyColumn")}
-      role={editable ? "button" : undefined}
-      tabIndex={editable ? 0 : undefined}
-      onClick={() => {
-        if (!editable) return;
-        setDraft(column.type === "date" ? (text.split(" → ")[0] ?? "") : text);
-        setEditing(true);
-      }}
-    >
-      {text === "" ? (
-        <span className="knowledge-db-empty">{placeholder ?? ""}</span>
-      ) : chips ? (
-        text.split(/,\s*/u).map((part) => (
-          <span key={part} className="knowledge-db-chip">
-            {part}
-          </span>
-        ))
-      ) : (
-        text
-      )}
+    <span className="knowledge-db-cell-wrap">
+      <span
+        className={editable ? "knowledge-db-cell" : "knowledge-db-cell is-readonly"}
+        title={editable ? undefined : t("knowledgeDbReadOnlyColumn")}
+        role={editable ? "button" : undefined}
+        tabIndex={editable ? 0 : undefined}
+        onClick={(event) => begin(event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+          event.preventDefault();
+          begin(event.currentTarget);
+        }}
+      >
+        {text === "" ? (
+          <span className="knowledge-db-empty">{placeholder ?? ""}</span>
+        ) : chips ? (
+          splitOptions(text).map((part) => <OptionChip key={part} column={column} name={part} />)
+        ) : link ? (
+          <a className="nb-link" href={link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+            {text.replace(/^https?:\/\/(www\.)?/iu, "")}
+          </a>
+        ) : (
+          text
+        )}
+      </span>
+      {editing ? (
+        <OptionMenu
+          column={column}
+          selected={splitOptions(text)}
+          at={anchor}
+          t={t}
+          onClose={() => setEditing(false)}
+          onPick={(next) => onChange(column.type === "multi_select" ? next : (next[0] ?? null), next.join(", "))}
+        />
+      ) : null}
     </span>
   );
 }
@@ -174,7 +317,7 @@ export function DatabaseView({
       return next;
     });
   };
-  const [columnMenu, setColumnMenu] = useState<string | null>(null);
+  const [columnMenu, setColumnMenu] = useState<(MenuAnchor & { name: string }) | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ name: string; type: string } | null>(null);
   const [month, setMonth] = useState(() => {
@@ -222,13 +365,13 @@ export function DatabaseView({
       onClick={() => onOpen(row.id)}
     >
       <div className="knowledge-db-card-title">
-        {row.icon ?? "📄"} {row.title || untitled}
+        <PageGlyph icon={row.icon} object="page" /> {row.title || untitled}
       </div>
       {cardProps.map((column) => {
         const text = cellText(row, column);
         return text ? (
           <div key={column.name} className="knowledge-db-card-prop">
-            {text}
+            {CHIP_TYPES.has(column.type) ? splitOptions(text).map((part) => <OptionChip key={part} column={column} name={part} />) : text}
           </div>
         ) : null;
       })}
@@ -266,7 +409,7 @@ export function DatabaseView({
               }}
             >
               <div className="knowledge-db-lane-head">
-                <span className="knowledge-db-chip">{group || t("knowledgeDbNoValue")}</span>
+                {group === "" ? <span className="knowledge-db-chip">{t("knowledgeDbNoValue")}</span> : <OptionChip column={groupBy} name={group} />}
                 <span className="knowledge-db-lane-count">{members.length}</span>
               </div>
               {members.map(card)}
@@ -275,7 +418,7 @@ export function DatabaseView({
                 className="knowledge-db-add"
                 onClick={() => onAddRow(group === "" ? undefined : { property: groupBy.name, value: group, display: group })}
               >
-                ＋ {t("knowledgeDbAddRow")}
+                <Icon name="plus" size={14} /> {t("knowledgeDbAddRow")}
               </button>
             </div>
           );
@@ -290,7 +433,7 @@ export function DatabaseView({
         {rows.map((row) => (
           <button key={row.id} type="button" className="knowledge-db-list-row" onClick={() => onOpen(row.id)}>
             <span>
-              {row.icon ?? "📄"} {row.title || untitled}
+              <PageGlyph icon={row.icon} object="page" /> {row.title || untitled}
             </span>
             <span className="knowledge-db-list-props">
               {cardProps.map((column) => cellText(row, column)).filter(Boolean).join(" · ")}
@@ -313,14 +456,14 @@ export function DatabaseView({
     body = (
       <div className="knowledge-db-calendar">
         <div className="knowledge-db-calendar-head">
-          <button type="button" onClick={() => setMonth(({ year, month: m }) => (m === 0 ? { year: year - 1, month: 11 } : { year, month: m - 1 }))}>
-            ‹
+          <button type="button" aria-label={t("knowledgePrev")} onClick={() => setMonth(({ year, month: m }) => (m === 0 ? { year: year - 1, month: 11 } : { year, month: m - 1 }))}>
+            <Icon name="chevron-left" size={14} />
           </button>
           <span>
             {month.year} / {month.month + 1}
           </span>
-          <button type="button" onClick={() => setMonth(({ year, month: m }) => (m === 11 ? { year: year + 1, month: 0 } : { year, month: m + 1 }))}>
-            ›
+          <button type="button" aria-label={t("knowledgeNext")} onClick={() => setMonth(({ year, month: m }) => (m === 11 ? { year: year + 1, month: 0 } : { year, month: m + 1 }))}>
+            <Icon name="chevron-right" size={14} />
           </button>
         </div>
         <div className="knowledge-db-calendar-grid">
@@ -330,7 +473,7 @@ export function DatabaseView({
             return (
               <div
                 key={date}
-                className={"knowledge-db-day" + (day.getMonth() === month.month ? "" : " is-other")}
+                className={"knowledge-db-day" + (day.getMonth() === month.month ? "" : " is-other") + (date === key(new Date()) ? " is-today" : "")}
                 onDragOver={(event) => {
                   if (dragRow) event.preventDefault();
                 }}
@@ -383,36 +526,36 @@ export function DatabaseView({
                     }}
                   />
                 ) : (
-                  <button type="button" className="knowledge-db-th-button" onClick={() => setColumnMenu(columnMenu === column.name ? null : column.name)}>
-                    {column.name} <span className="knowledge-db-type">{column.type}</span>
-                    {view.sort?.column === column.name ? (view.sort.dir === "asc" ? " ↑" : " ↓") : ""}
+                  <button type="button" className="knowledge-db-th-button" title={typeLabel(column.type, t)} onClick={(event) => setColumnMenu({ name: column.name, ...below(event.currentTarget) })}>
+                    <ColumnIcon type={column.type} />
+                    <span>{column.name}</span>
+                    {view.sort?.column === column.name ? <Icon name={view.sort.dir === "asc" ? "arrow-up" : "arrow-down"} size={12} /> : null}
                   </button>
                 )}
-                {columnMenu === column.name ? (
-                  <>
-                    <div className="nb-scrim" onClick={() => setColumnMenu(null)} role="presentation" />
-                    <div className="nb-menu knowledge-db-column-menu" role="menu">
-                      <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: { column: column.name, dir: "asc" } }))}>
-                        ↑ {t("knowledgeDbSortAsc")}
+                {columnMenu?.name === column.name ? (
+                  <MenuPanel className="knowledge-db-column-menu" at={columnMenu} label={column.name} onClose={() => setColumnMenu(null)}>
+                    <div className="nb-menu-note">{typeLabel(column.type, t)}</div>
+                    <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: { column: column.name, dir: "asc" } }))}>
+                      <Icon name="arrow-up" size={15} /> {t("knowledgeDbSortAsc")}
+                    </button>
+                    <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: { column: column.name, dir: "desc" } }))}>
+                      <Icon name="arrow-down" size={15} /> {t("knowledgeDbSortDesc")}
+                    </button>
+                    {view.sort?.column === column.name ? (
+                      <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: null }))}>
+                        <Icon name="x" size={15} /> {t("knowledgeDbSortClear")}
                       </button>
-                      <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: { column: column.name, dir: "desc" } }))}>
-                        ↓ {t("knowledgeDbSortDesc")}
+                    ) : null}
+                    <div className="nb-menu-sep" role="separator" />
+                    <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setRenaming(column.name))}>
+                      <Icon name="pencil" size={15} /> {t("knowledgeRename")}
+                    </button>
+                    {column.type !== "title" ? (
+                      <button type="button" role="menuitem" className="is-danger" onClick={() => (setColumnMenu(null), onSchema({ op: "delete", name: column.name }))}>
+                        <Icon name="trash" size={15} /> {t("knowledgeDbDeleteColumn")}
                       </button>
-                      {view.sort?.column === column.name ? (
-                        <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setView({ sort: null }))}>
-                          ✕ {t("knowledgeDbSortClear")}
-                        </button>
-                      ) : null}
-                      <button type="button" role="menuitem" onClick={() => (setColumnMenu(null), setRenaming(column.name))}>
-                        ✎ {t("knowledgeRename")}
-                      </button>
-                      {column.type !== "title" ? (
-                        <button type="button" role="menuitem" className="is-danger" onClick={() => (setColumnMenu(null), onSchema({ op: "delete", name: column.name }))}>
-                          🗑 {t("knowledgeDbDeleteColumn")}
-                        </button>
-                      ) : null}
-                    </div>
-                  </>
+                    ) : null}
+                  </MenuPanel>
                 ) : null}
               </th>
             ))}
@@ -436,7 +579,7 @@ export function DatabaseView({
                   <select value={adding.type} onChange={(event) => setAdding({ ...adding, type: event.target.value })}>
                     {NEW_COLUMN_TYPES.map((type) => (
                       <option key={type} value={type}>
-                        {type}
+                        {typeLabel(type, t)}
                       </option>
                     ))}
                   </select>
@@ -448,12 +591,12 @@ export function DatabaseView({
                       setAdding(null);
                     }}
                   >
-                    ✓
+                    <Icon name="check" size={14} />
                   </button>
                 </span>
               ) : (
                 <button type="button" className="knowledge-db-add" aria-label={t("knowledgeDbAddColumn")} title={t("knowledgeDbAddColumn")} onClick={() => setAdding({ name: "", type: "rich_text" })}>
-                  ＋
+                  <Icon name="plus" size={14} />
                 </button>
               )}
             </th>
@@ -464,7 +607,7 @@ export function DatabaseView({
             <tr key={row.id}>
               <td>
                 <button type="button" className="knowledge-db-title" title={t("knowledgeDbOpenRow")} onClick={() => onOpen(row.id)}>
-                  {row.icon ?? "📄"}
+                  <PageGlyph icon={row.icon} object="page" />
                 </button>
               </td>
               {database.columns.map((column) => (
@@ -480,7 +623,7 @@ export function DatabaseView({
               ))}
               <td>
                 <button type="button" className="knowledge-db-delete" aria-label={t("knowledgeDbDeleteRow")} title={t("knowledgeDbDeleteRow")} onClick={() => onDeleteRow(row.id)}>
-                  ✕
+                  <Icon name="trash" size={14} />
                 </button>
               </td>
             </tr>
@@ -494,11 +637,11 @@ export function DatabaseView({
     <div className={inline ? "knowledge-db-inline" : "knowledge-page"}>
       {inline ? (
         <button type="button" className="knowledge-db-inline-title" onClick={() => onOpen(database.databaseId)}>
-          🗂 {database.title || untitled}
+          <PageGlyph icon={null} object="database" /> {database.title || untitled}
         </button>
       ) : (
         <header className="knowledge-page-head">
-          <h1>🗂 {database.title || untitled}</h1>
+          <h1>{database.title || untitled}</h1>
         </header>
       )}
       <div className="knowledge-db-toolbar">
@@ -516,6 +659,7 @@ export function DatabaseView({
                 title={unavailable ? t(kind === "board" ? "knowledgeDbBoardNeedsSelect" : "knowledgeDbCalendarNeedsDate") : undefined}
                 onClick={() => setView({ kind })}
               >
+                <Icon name={VIEW_ICONS[kind]} size={14} />
                 {t(viewLabels[kind])}
               </button>
             );
@@ -546,7 +690,7 @@ export function DatabaseView({
         {body}
         {view.kind === "table" || view.kind === "list" || view.kind === "gallery" ? (
           <button type="button" className="knowledge-db-add" onClick={() => onAddRow()}>
-            ＋ {t("knowledgeDbAddRow")}
+            <Icon name="plus" size={14} /> {t("knowledgeDbAddRow")}
           </button>
         ) : null}
       </div>
@@ -583,7 +727,8 @@ export function InlineDatabase({ databaseId, title, ops, t, untitled }: { databa
   if (!database) {
     return (
       <button type="button" className="nb-page-link" data-page-link={databaseId}>
-        🗂 {title || untitled}
+        <PageGlyph icon={null} object="database" />
+        <span className="nb-page-link-title">{title || untitled}</span>
       </button>
     );
   }

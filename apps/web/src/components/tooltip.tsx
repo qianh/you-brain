@@ -8,12 +8,15 @@ export function Tooltip({
   shortcut,
   children,
   force = false,
+  disabled = false,
 }: {
   content: ReactNode;
   shortcut?: string;
   children: ReactElement;
   /** Keep the tip open. The design gallery uses this for screenshots. */
   force?: boolean;
+  /** 控件自己的浮层打开时不显示提示，免得压在浮层上。 */
+  disabled?: boolean;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -22,6 +25,7 @@ export function Tooltip({
   const [pos, setPos] = useState<CSSProperties>({ visibility: "hidden" });
 
   const show = (delay: number): void => {
+    if (disabled) return;
     if (timer.current !== null) window.clearTimeout(timer.current);
     if (delay <= 0) {
       setOpen(true);
@@ -37,6 +41,11 @@ export function Tooltip({
   useLayoutEffect(() => {
     if (force) setOpen(true);
   }, [force]);
+  useLayoutEffect(() => {
+    if (!disabled) return;
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    setOpen(false);
+  }, [disabled]);
   useLayoutEffect(() => {
     if (!open) return;
     const place = (): void => {
@@ -68,7 +77,10 @@ export function Tooltip({
       ref={ref}
       onMouseEnter={() => show(400)}
       onMouseLeave={hide}
-      onFocus={() => show(0)}
+      onFocus={(event) => {
+        // 鼠标点完浮层、焦点还给按钮时不算键盘聚焦，不弹提示。
+        if (event.target.matches(":focus-visible")) show(0);
+      }}
       onBlur={hide}
     >
       {children}

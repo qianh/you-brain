@@ -10,6 +10,7 @@ import {
   placementOf,
   topmostSelected,
   turnIntoKindOf,
+  ancestorIds,
   appendBatches,
   applyTableOp,
   convertBlock,
@@ -18,6 +19,7 @@ import {
   isEmptyRow,
   blockToAppend,
   canDropPage,
+  collectHeadings,
   moveNodeIn,
   indentIn,
   insertAfterIn,
@@ -27,8 +29,10 @@ import {
   parseMarkdownBlocks,
   makeLocalBlock,
   markdownShortcutKind,
+  numberMarker,
   outdentIn,
   pairBlockIds,
+  parentPaths,
   pastedToAppend,
   pastedToLocal,
   plainSegments,
@@ -112,7 +116,8 @@ describe("knowledge 乐观编辑", () => {
     expect(markdownShortcutKind("[ ] ")).toBe("todo");
     expect(markdownShortcutKind("> ")).toBe("toggle");
     expect(markdownShortcutKind("- ")).toBe("bulleted");
-    expect(markdownShortcutKind("#### ")).toBeNull();
+    expect(markdownShortcutKind("#### ")).toBe("heading4");
+    expect(markdownShortcutKind("##### ")).toBeNull();
     expect(markdownShortcutKind("hello ")).toBeNull();
     expect(markdownShortcutKind("- a ")).toBeNull();
     expect(markdownShortcutKind("-")).toBeNull();
@@ -171,7 +176,7 @@ describe("knowledge 乐观编辑", () => {
     ]);
     expect(blocks[5]?.checked).toBe(false);
     expect(blocks[6]?.checked).toBe(true);
-    expect(blocks[9]).toMatchObject({ text: "const a = 1;\n\nx", language: "ts" });
+    expect(blocks[9]).toMatchObject({ text: "const a = 1;\n\nx", language: "typescript" });
   });
 
   test("parseMarkdownBlocks:纯文本单行是一个段落,空输入没有块", () => {
@@ -239,6 +244,53 @@ describe("knowledge 乐观编辑", () => {
     ]);
     // 不带首尾 | 的表格也认
     expect(parseMarkdownBlocks(["a | b", "--- | :---:", "1 | 2"].join("\n"))[0]?.table?.rows).toHaveLength(2);
+  });
+
+  test("parseMarkdownBlocks:提示块、多行引用、多行公式、波浪围栏、折叠块、目录", () => {
+    const parsed = parseMarkdownBlocks(
+      [
+        "> [!WARNING]", "> 别把密钥写进提示词", "> 也别写进日志", "",
+        "> [!tip]- 小技巧", "> 工具描述写具体", "> - 一", "",
+        "> 第一行", "> 第二行", ">", "> - 子项", "",
+        "> 🔥 自定义图标", "",
+        "$$", "a = b", "+ c", "$$",
+        "~~~svelte title=x", "```", "~~~",
+        "<details>", "<summary>更多</summary>", "", "里面的内容", "</details>",
+        "[TOC]",
+      ].join("\n"),
+    );
+    expect(parsed.map((block) => block.kind)).toEqual(["callout", "callout", "quote", "callout", "equation", "code", "toggle", "table_of_contents"]);
+    expect(parsed[0]).toMatchObject({ emoji: "⚠️", color: "yellow_background", segments: [{ text: "别把密钥写进提示词\n也别写进日志" }] });
+    expect(parsed[1]).toMatchObject({ emoji: "💡", segments: [{ text: "小技巧", bold: true }], children: [{ kind: "paragraph" }, { kind: "bulleted" }] });
+    expect(parsed[2]).toMatchObject({ segments: [{ text: "第一行\n第二行" }], children: [{ kind: "bulleted" }] });
+    expect(parsed[3]).toMatchObject({ emoji: "🔥", segments: [{ text: "自定义图标" }] });
+    expect(parsed[4]?.expression).toBe("a = b\n+ c");
+    // Notion 不认识的语言按纯文本存,否则整块会被拒绝。
+    expect(parsed[5]).toMatchObject({ text: "```", language: "plain text" });
+    expect(parsed[6]).toMatchObject({ segments: [{ text: "更多" }], children: [{ kind: "paragraph" }] });
+    let seq = 0;
+    expect(pastedToLocal(parsed, () => `l-${(seq += 1)}`)[0]).toMatchObject({ kind: "callout", emoji: "⚠️", color: "yellow_background" });
+  });
+
+  test("parseMarkdownBlocks:列表里缩进的代码块去掉围栏的缩进;没有结尾的 $$ 当普通文字", () => {
+    expect(parseMarkdownBlocks("- 步骤\n  ```py\n  def f():\n    return 1\n  ```")[1]).toMatchObject({ language: "python", text: "def f():\n  return 1" });
+    expect(parseMarkdownBlocks("$$\na")).toMatchObject([{ kind: "paragraph" }, { kind: "paragraph" }]);
+  });
+
+  test("numberMarker:按嵌套层级轮换数字、字母、罗马数字", () => {
+    expect([numberMarker(3, 0), numberMarker(3, 1), numberMarker(28, 1), numberMarker(4, 2), numberMarker(14, 2), numberMarker(2, 3)]).toEqual(["3.", "c.", "ab.", "iv.", "xiv.", "2."]);
+  });
+
+  test("collectHeadings / parentPaths / ancestorIds", () => {
+    const heading = (id: string, kind: "heading1" | "heading2"): NotionBlockModel => makeLocalBlock(id, kind, plainSegments(id));
+    const column: NotionBlockModel = { id: "c", kind: "column", widthRatio: null, children: [heading("h2", "heading2")] };
+    const toggle: NotionBlockModel = { ...makeLocalBlock("t", "toggle", []), children: [heading("hidden", "heading2")] };
+    expect(collectHeadings([heading("h1", "heading1"), { id: "cl", kind: "column_list", children: [column] }, toggle]).map((entry) => entry.id)).toEqual(["h1", "h2"]);
+    const node = (id: string, children: NotionTreeNodeView[] = []): NotionTreeNodeView => ({ id, title: id, icon: null, object: "page", children });
+    const roots = [node("a", [node("b", [node("c")])]), node("d")];
+    expect(parentPaths(roots).get("c")).toBe("a / b");
+    expect(ancestorIds(roots, "c")).toEqual(["a", "b"]);
+    expect(ancestorIds(roots, "d")).toEqual([]);
   });
 
   test("appendBatches:顶层 100 个一批,含表格行时总数不超过 1000", () => {

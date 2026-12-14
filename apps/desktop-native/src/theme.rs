@@ -259,7 +259,7 @@ pub fn palette(theme: Resolved) -> Palette {
             border_strong: 0x14403636,
             text: 0x152621ff,
             text_2: 0x465e57ff,
-            text_3: 0x6c857dff,
+            text_3: 0x587068ff,
             accent: 0x0f766eff,
             accent_soft: 0x0f766e1c,
             success: 0x15803dff,
@@ -289,8 +289,8 @@ pub fn palette(theme: Resolved) -> Palette {
             border_strong: 0x54362038,
             text: 0x241c16ff,
             text_2: 0x5c4e43ff,
-            text_3: 0x87776aff,
-            accent: 0xb84624ff,
+            text_3: 0x736356ff,
+            accent: 0xab3f1fff,
             accent_soft: 0xb846241c,
             success: 0x237d4bff,
             warn: 0xc4710cff,
@@ -301,7 +301,7 @@ pub fn palette(theme: Resolved) -> Palette {
             success_soft: 0x237d4b1f,
             warn_text: 0x965405ff,
             warn_soft: 0xc4710c21,
-            accent_solid: 0xb84624ff,
+            accent_solid: 0xab3f1fff,
             raised: true,
             scrim: 0x241c1661,
             shadow_pop: 0x422a1626,
@@ -349,7 +349,7 @@ pub fn palette(theme: Resolved) -> Palette {
             border_strong: 0x94c5ff38,
             text: 0xe8f2faff,
             text_2: 0x96adc5ff,
-            text_3: 0x657e99ff,
+            text_3: 0x7a93aeff,
             accent: 0x2dd4bfff,
             accent_soft: 0x2dd4bf26,
             success: 0x34d399ff,
@@ -361,7 +361,7 @@ pub fn palette(theme: Resolved) -> Palette {
             success_soft: 0x34d39926,
             warn_text: 0xfbbf24ff,
             warn_soft: 0xfbbf2426,
-            accent_solid: 0x0d9488ff,
+            accent_solid: 0x0b8075ff,
             raised: false,
             scrim: 0x0408129e,
             shadow_pop: 0x0206108f,
@@ -379,7 +379,7 @@ pub fn palette(theme: Resolved) -> Palette {
             border_strong: 0xebc88c38,
             text: 0xf3eee6ff,
             text_2: 0xb3a99cff,
-            text_3: 0x80766aff,
+            text_3: 0x93887bff,
             accent: 0xe8b04bff,
             accent_soft: 0xe8b04b26,
             success: 0x52c98aff,
@@ -391,7 +391,7 @@ pub fn palette(theme: Resolved) -> Palette {
             success_soft: 0x52c98a26,
             warn_text: 0xfbbf24ff,
             warn_soft: 0xf59e0b26,
-            accent_solid: 0xb07818ff,
+            accent_solid: 0x9c6812ff,
             raised: false,
             scrim: 0x060504a3,
             shadow_pop: 0x00000094,
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(palette(Resolved::Aurora).accent, 0x2dd4bfff);
         assert_eq!(palette(Resolved::Obsidian).accent, 0xe8b04bff);
         assert_eq!(palette(Resolved::Celadon).accent, 0x0f766eff);
-        assert_eq!(palette(Resolved::Sandstone).accent, 0xb84624ff);
+        assert_eq!(palette(Resolved::Sandstone).accent, 0xab3f1fff);
         assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
         for theme in Resolved::ALL {
             assert_eq!(palette(theme).raised, !theme.is_dark(), "{theme:?}");

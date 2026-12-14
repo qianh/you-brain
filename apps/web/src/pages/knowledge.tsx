@@ -2,10 +2,12 @@ import { prefs } from "../lib/prefs.js";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -25,6 +27,8 @@ import type {
 import { Button } from "../components/button.js";
 import { ConfirmDialog, Dialog } from "../components/dialog.js";
 import { Icon } from "../components/icons.js";
+import { Highlight } from "../components/command-palette.js";
+import type { MenuItem } from "../components/menu.js";
 import { Input } from "../components/input.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
@@ -34,25 +38,35 @@ import { useImeGuard } from "../lib/ime-guard.js";
 import { settingsHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
 import { useRoute } from "../router.js";
+import { AssetContext, rememberPreview, useAssetUrl, type AssetAccess } from "./knowledge/assets.js";
 import { BlockList, isFoldable, OpenStateContext } from "./knowledge/blocks-view.js";
 import { createFocusStore } from "./knowledge/focus-store.js";
-import { EmojiPicker } from "./knowledge/block-media.js";
-import { DatabaseView, PropertyCell } from "./knowledge/database-view.js";
+import { EmojiPicker, UPLOADING_PREFIX } from "./knowledge/block-media.js";
+import { Lightbox, type LightboxState } from "./knowledge/lightbox.js";
+import { MenuPanel } from "./knowledge/menu-panel.js";
+import { Outline } from "./knowledge/outline.js";
+import { PageBar, type Crumb } from "./knowledge/page-bar.js";
+import { isFolderIcon, PageBlocksContext, PageGlyph, PageIndexContext, PageTree, type PageTreeActions } from "./knowledge/page-tree.js";
+import { Switcher } from "./knowledge/switcher.js";
+import { ColumnIcon, DatabaseView, PropertyCell } from "./knowledge/database-view.js";
 import { useBlockInteractions } from "./knowledge/block-interactions.js";
 import { caretOffsetIn, setCaretAtOffset } from "./knowledge/dom-text.js";
-import { COMMIT_EVENT, type BlockEditorCallbacks, type FocusRequest, type SpecialKind, type Translate } from "./knowledge/block-editor.js";
+import { COMMIT_EVENT, type BlockEditorCallbacks, type FocusRequest, type SpecialKind } from "./knowledge/block-editor.js";
 import {
   LOCAL_ID_PREFIX,
   convertBlock,
+  ancestorIds,
+  collectHeadings,
   defaultPageId,
   findBlockIn,
   flattenTree,
-  fuzzyFilter,
   hasSegments,
   indentIn,
   isLocalId,
   outdentIn,
+  updateNodeIn,
   pairBlockIds,
+  parentPaths,
   pastedToLocal,
   plainSegments,
   canDropPage,
@@ -65,7 +79,6 @@ import {
   segmentsText,
   updateBlockIn,
   withSegments,
-  type FlatPage,
   type TurnIntoKind,
   acceptsChildren,
   blocksToMarkdownText,
@@ -189,6 +202,44 @@ function writeCollapsed(ids: ReadonlySet<string>): void {
   }
 }
 
+const NO_BLOCKS: readonly NotionBlockModel[] = [];
+
+const RECENTS_KEY = "you-brain:knowledge:recents:v1";
+
+/** 最近打开过的页面,新的在前(⌘P 空着时列出来)。 */
+function readRecents(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(prefs.getItem(RECENTS_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 记在本机的显示开关。 */
+function useFlag(key: string): [boolean, () => void] {
+  const [on, setOn] = useState(() => prefs.getItem(key) === "1");
+  const toggle = useCallback((): void => {
+    setOn((value) => {
+      prefs.setItem(key, value ? "0" : "1");
+      return !value;
+    });
+  }, [key]);
+  return [on, toggle];
+}
+
+/** 窗口窄到放不下两栏:侧栏改成浮在正文上的抽屉。 */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 860px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 860px)");
+    const onChange = (): void => setNarrow(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
+}
+
 export function KnowledgePage() {
   const { client, t, language, notionRevision } = useDaemon();
   const pageActive = usePageActive();
@@ -236,7 +287,9 @@ export function KnowledgePage() {
   const [titleEditing, setTitleEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   // 页面标题:边输入边保存(Notion 同款),点外面/切页也保存,Esc 撤回本次修改。
-  const titleInput = useRef<HTMLInputElement>(null);
+  const titleInput = useRef<HTMLTextAreaElement>(null);
+  /** 进入标题编辑时光标放哪:点到的位置、末尾,或全选(新建页面)。 */
+  const titleCaret = useRef<number | "end" | "all">("end");
   const titleDraftRef = useRef("");
   /** 正在编辑哪一页的标题,以及开始编辑时的原标题(Esc 撤回用)。 */
   const titleTarget = useRef<{ pageId: string; origin: string } | null>(null);
@@ -262,23 +315,20 @@ export function KnowledgePage() {
   const [resizing, setResizing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   // 正文版心:默认居中约 720px(易读),可切全宽;只是本机的显示偏好。
-  const [wide, setWide] = useState(() => {
-    try {
-      return prefs.getItem("knowledge-wide") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const toggleWide = (): void => {
-    setWide((value) => {
-      try {
-        prefs.setItem("knowledge-wide", value ? "0" : "1");
-      } catch {
-        // 写不进只影响下次的显示偏好。
-      }
-      return !value;
-    });
-  };
+  const [wide, toggleWide] = useFlag("knowledge-wide");
+  const [outlineHidden, toggleOutline] = useFlag("knowledge-outline-hidden");
+  const [sidebarHidden, toggleSidebarPref] = useFlag("knowledge-sidebar-hidden");
+  const narrow = useNarrow();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const sidebarShown = narrow ? drawerOpen : !sidebarHidden;
+  const toggleSidebar = useCallback((): void => {
+    if (narrow) setDrawerOpen((value) => !value);
+    else toggleSidebarPref();
+  }, [narrow, toggleSidebarPref]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [recents, setRecents] = useState<readonly string[]>(readRecents);
   const startResize = (event: ReactMouseEvent<HTMLDivElement>): void => {
     event.preventDefault();
     const startX = event.clientX;
@@ -454,6 +504,7 @@ export function KnowledgePage() {
 
   const open = useCallback(
     (id: string) => {
+      setDrawerOpen(false);
       navigate(`/knowledge?id=${encodeURIComponent(id)}`);
     },
     [navigate],
@@ -510,19 +561,53 @@ export function KnowledgePage() {
     return () => clearTimeout(timer);
   }, [client, query]);
 
-  // ⌘P / ⌘O 快速切换。
+  // ⌘P / ⌘O 快速切换,⌘\\ 收起侧栏。页面常驻挂载,切到别的菜单时不接管按键。
   useEffect(() => {
+    if (!pageActive) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (!(event.metaKey || event.ctrlKey)) return;
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       if (event.key === "p" || event.key === "o") {
         event.preventDefault();
         setSwitcherOpen((value) => !value);
+      } else if (event.key === "\\") {
+        event.preventDefault();
+        toggleSidebar();
       }
-      if (event.key === "Escape") setSwitcherOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [pageActive, toggleSidebar]);
+
+  // 打开页面:记进「最近」,侧栏里展开它的上级并滚到可见处。刚进知识库时保持上次的折叠样子。
+  const openedOnce = useRef(false);
+  useEffect(() => {
+    if (!selectedId || roots === null || roots.length === 0) return;
+    if (findNode(roots, selectedId)) {
+      setRecents((current) => {
+        if (current[0] === selectedId) return current;
+        const next = [selectedId, ...current.filter((id) => id !== selectedId)].slice(0, 20);
+        prefs.setItem(RECENTS_KEY, JSON.stringify(next));
+        return next;
+      });
+    }
+    if (openedOnce.current) {
+      const parents = ancestorIds(roots, selectedId);
+      setCollapsed((current) => {
+        if (!parents.some((id) => current.has(id))) return current;
+        const next = new Set(current);
+        for (const id of parents) next.delete(id);
+        writeCollapsed(next);
+        return next;
+      });
+    }
+    openedOnce.current = true;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector(`.knowledge-tree [data-tree-id="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+    // 只在换页或目录第一次加载出来时跑;目录后台刷新不动用户折叠的样子。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, roots === null]);
 
   // —— 编辑:乐观更新 + 串行后台保存 ——
   // Notion 式手感:先改本地块树(立刻可见、光标不动),再由一条串行队列写回 Notion。
@@ -1154,7 +1239,6 @@ export function KnowledgePage() {
           .slice(0, 8)
           .map((node) => ({ id: node.id, title: node.title || t("knowledgeUntitled"), object: node.object }));
       },
-      pageBlocks: blocksNow,
       pagePath: () => {
         const target = pageRef.current?.id;
         if (!target) return [];
@@ -1305,17 +1389,19 @@ export function KnowledgePage() {
         for (const file of files) {
           const kind = fileKind(file);
           const id = newLocalId();
-          // 先放一个「上传中」的占位,上传完成再写进 Notion。
+          // 先放一个占位(图片、视频立刻能看到),上传完成再写进 Notion。
+          const uploading = `${UPLOADING_PREFIX}${id}`;
+          rememberPreview(uploading, file);
           const placeholder: NotionBlockModel =
             kind === "file" || kind === "pdf"
-              ? { id, children: [], kind, url: "", name: file.name, caption: [] }
-              : { id, children: [], kind, url: "", caption: [] };
+              ? { id, children: [], kind, url: "", name: file.name, caption: [], source: "file", uploadId: uploading }
+              : { id, children: [], kind, url: "", caption: [], source: "file", uploadId: uploading };
           const placement = after(anchor.id);
           editLocal((blocks) => insertAtPlacement(blocks, placement, [placeholder]));
           anchor = placeholder;
-          push({ message: t("knowledgeMediaUploading", { name: file.name }), tone: "info" });
           void uploadFile(file)
             .then((uploadId) => {
+              rememberPreview(uploadId, file);
               const now = live(id);
               const where = placementOf(blocksNow(), id);
               if (!now || !where) return;
@@ -1666,7 +1752,63 @@ export function KnowledgePage() {
     [focusStore],
   );
   const blocksContainer = useRef<HTMLDivElement>(null);
-  const assetBase = useCallback((blockId: string): string => client.notionAssetUrl(blockId), [client]);
+  const assets = useMemo(
+    (): AssetAccess => ({
+      fresh: async (target) => {
+        if ("coverOf" in target) return (await client.notionAssetUrl(target)).url;
+        const blockId = realId(target.blockId);
+        if (!blockId) throw new Error("block not saved yet");
+        return (await client.notionAssetUrl({ blockId })).url;
+      },
+      view: (image) => {
+        // 按正文里的顺序把这一页的图片都放进来,看大图时可以左右翻。
+        const all = Array.from(blocksContainer.current?.querySelectorAll<HTMLImageElement>("img.nb-image") ?? [image]);
+        setLightbox({ images: all.map((entry) => ({ src: entry.currentSrc || entry.src, caption: entry.alt })), index: Math.max(0, all.indexOf(image)) });
+      },
+    }),
+    [client, realId],
+  );
+
+  // 换页回到这一页上次看到的位置,没看过就从头开始。
+  const scrollMemo = useRef(new Map<string, number>());
+  const shownId = page?.id ?? database?.databaseId ?? null;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !shownId) return;
+    const top = scrollMemo.current.get(shownId) ?? 0;
+    el.scrollTop = top;
+    setScrolled(top > 4);
+  }, [shownId]);
+
+  /** 从系统拖文件到正文:插在鼠标所在的块后面。 */
+  const dropRow = useRef<HTMLElement | null>(null);
+  const markDrop = (row: HTMLElement | null): void => {
+    if (dropRow.current !== row) delete dropRow.current?.dataset.drop;
+    dropRow.current = row;
+    if (row) row.dataset.drop = "after";
+  };
+  const onFileDragOver = (event: ReactDragEvent<HTMLElement>): void => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    const over = event.target instanceof Element ? event.target.closest<HTMLElement>(".knowledge-blocks [data-block-id]") : null;
+    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".knowledge-blocks > .nb-row"));
+    const y = event.clientY;
+    // 在块的空隙、页边距或标题上时,取纵向最近的上一个块。
+    markDrop(over ?? rows.findLast((row) => row.getBoundingClientRect().top <= y) ?? rows[0] ?? null);
+  };
+  const onFileDrop = (event: ReactDragEvent<HTMLElement>): void => {
+    const files = Array.from(event.dataTransfer.files);
+    const id = dropRow.current?.dataset.blockId;
+    markDrop(null);
+    if (files.length === 0) return;
+    event.preventDefault();
+    const blocksNow = (): NotionBlockModel[] => pageRef.current?.blocks ?? [];
+    // 空白页还没有块:先补一个空段落,文件会顶替它。
+    if (blocksNow().length === 0) void editor.addBelow(null, "paragraph");
+    const target = (id ? findBlockIn(blocksNow(), id) : null) ?? blocksNow().at(-1);
+    if (target) editor.pasteFiles(target, files);
+  };
   useBlockInteractions({
     container: blocksContainer,
     editor,
@@ -1675,7 +1817,7 @@ export function KnowledgePage() {
     blocks: () => pageRef.current?.blocks ?? [],
     undo: () => runHistory("undo"),
     redo: () => runHistory("redo"),
-    enabled: page !== null,
+    pageId: page?.id ?? null,
   });
   // 块列表或折叠状态变了(行被新建/重挂载)才把多选状态重新画到行上;选区变化时 setSelection 自己会画。
   const pageBlocks = page?.blocks;
@@ -1693,6 +1835,8 @@ export function KnowledgePage() {
       if (!current) return;
       const pageId = current.id;
       commitPage({ ...current, ...optimistic });
+      const icon = optimistic.icon;
+      if (icon !== undefined) setRoots((tree) => tree && updateNodeIn(tree, pageId, { icon }));
       void client
         .notionPageMeta({ pageId, ...patch })
         .then(async (result) => {
@@ -1704,6 +1848,7 @@ export function KnowledgePage() {
           push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
           const live = pageRef.current;
           if (live?.id === pageId) commitPage({ ...live, icon: current.icon, coverUrl: current.coverUrl });
+          setRoots((tree) => tree && updateNodeIn(tree, pageId, { icon: current.icon }));
         });
     },
     [client, commitPage, push, refreshMeta],
@@ -1763,6 +1908,7 @@ export function KnowledgePage() {
       titleSent.current.set(pageId, next);
       const current = pageRef.current;
       if (current?.id === pageId) commitPage({ ...current, title: next });
+      setRoots((tree) => tree && updateNodeIn(tree, pageId, { title: next }));
       titleInFlight.current += 1;
       titleQueue.current = titleQueue.current
         .then(async () => {
@@ -1786,7 +1932,8 @@ export function KnowledgePage() {
     },
     [client, commitPage, push, refreshMeta],
   );
-  const beginTitleEdit = useCallback((pageId: string, title: string): void => {
+  const beginTitleEdit = useCallback((pageId: string, title: string, caret: number | "end" | "all" = "end"): void => {
+    titleCaret.current = caret;
     titleTarget.current = { pageId, origin: title };
     titleSent.current.set(pageId, title);
     titleDraftRef.current = title;
@@ -1810,7 +1957,9 @@ export function KnowledgePage() {
     const current = pageRef.current;
     if (current) beginTitleEdit(current.id, current.title);
   };
-  const changeTitle = (value: string): void => {
+  const changeTitle = (raw: string): void => {
+    // 标题只有一段文字:粘贴进来的换行变成空格。
+    const value = raw.replace(/\s*\n\s*/gu, " ");
     titleDraftRef.current = value;
     setTitleDraft(value);
     if (titleTimer.current) clearTimeout(titleTimer.current);
@@ -1859,7 +2008,7 @@ export function KnowledgePage() {
     first.focus();
     setCaretAtOffset(first, 0);
   }, [tailLine]);
-  const onTitleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+  const onTitleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
     // 输入法组词期间的回车/方向键是在选词。
     if (titleIme.isComposing(event)) {
       if (event.key === "Enter") event.preventDefault();
@@ -1896,16 +2045,28 @@ export function KnowledgePage() {
     const target = titleTarget.current;
     if (page && target && target.pageId !== page.id) endTitleEdit("save");
   }, [page?.id, endTitleEdit]);
-  // 进入编辑(点击、从正文按 ↑)时,光标放到标题末尾。
+  // 进入编辑时放好光标:点击放在点到的地方,从正文按 ↑ 放末尾。
   useEffect(() => {
     if (!titleEditing) return;
     const input = titleInput.current;
     if (!input) return;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    input.focus({ preventScroll: true });
+    const caret = titleCaret.current;
+    const at = typeof caret === "number" ? Math.min(caret, input.value.length) : input.value.length;
+    input.setSelectionRange(caret === "all" ? 0 : at, at);
   }, [titleEditing, page?.id]);
+  // 长标题折行时输入框跟着长高,和展示时一样高。
+  useLayoutEffect(() => {
+    const input = titleInput.current;
+    if (!input) return;
+    input.style.height = "0";
+    input.style.height = `${input.scrollHeight}px`;
+  }, [titleDraft, titleEditing, page?.id, wide]);
 
   const flat = useMemo(() => flattenTree(roots ?? []), [roots]);
+  const pageIndex = useMemo(() => new Map(flat.map((node) => [node.id, node])), [flat]);
+  const paths = useMemo(() => parentPaths(roots ?? []), [roots]);
+  const searchContent = useCallback(async (needle: string) => (await client.notionSearch(needle, 20)).hits, [client]);
 
   const toggleCollapse = useCallback((id: string) => {
     setCollapsed((current) => {
@@ -2010,6 +2171,97 @@ export function KnowledgePage() {
     [movePageTo],
   );
 
+  const createPage = useCallback(
+    (parentId?: string): void => {
+      setBusy(true);
+      void client
+        .notionCreatePage({ ...(parentId ? { parentId } : {}), title: t("knowledgeUntitled") })
+        .then(async (created) => {
+          await refreshMeta();
+          open(created.pageId);
+          beginTitleEdit(created.pageId, created.view?.title ?? t("knowledgeUntitled"), "all");
+        })
+        .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }))
+        .finally(() => setBusy(false));
+    },
+    [beginTitleEdit, client, open, push, refreshMeta, t],
+  );
+  const duplicatePage = useCallback(
+    (id: string): void => {
+      setBusy(true);
+      void client
+        .notionDuplicatePage({ pageId: id, suffix: t("knowledgeCopySuffix") })
+        .then((result) => {
+          setRoots(result.roots);
+          open(result.pageId);
+        })
+        .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }))
+        .finally(() => setBusy(false));
+    },
+    [client, open, push, t],
+  );
+  const treeActions = useMemo(
+    (): PageTreeActions => ({
+      toggle: toggleCollapse,
+      open: (id) => {
+        if (!justDragged.current) open(id);
+      },
+      dragStart: beginTreeDrag,
+      createChild: createPage,
+      rename: (id, current) => {
+        setRenameDraft(current);
+        setRename({ id, current });
+      },
+      remove: setConfirmDelete,
+      duplicate: duplicatePage,
+    }),
+    [beginTreeDrag, createPage, duplicatePage, open, toggleCollapse],
+  );
+
+  // —— 顶部细条 ——
+  const crumbs = useMemo((): Crumb[] => {
+    if (!shownId) return [];
+    const path = pathTo(roots ?? [], shownId);
+    const title = page?.title ?? database?.title ?? "";
+    // 数据库的行不在目录里:用「所在数据库 / 这一行」。
+    const parent = page?.database ? (pathTo(roots ?? [], page.database.id) ?? []) : [];
+    const nodes: Crumb[] = path ?? [...parent, { id: shownId, title, icon: page?.icon ?? null, object: database ? "database" : "page" }];
+    return nodes.map((node) => (node.id === shownId ? { id: node.id, title: title || node.title, icon: page ? page.icon : node.icon, object: node.object } : { id: node.id, title: node.title, icon: node.icon, object: node.object }));
+  }, [database, page, roots, shownId]);
+  const pageMenu = useMemo((): MenuItem[] => {
+    if (!shownId) return [];
+    const copy = (): void => {
+      const current = pageRef.current;
+      if (!current) return;
+      void navigator.clipboard
+        .writeText(`# ${current.title}\n\n${blocksToMarkdownText(current.blocks)}`)
+        .then(() => push({ message: t("knowledgePageCopied"), tone: "success" }))
+        .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
+    };
+    const isPage = page !== null;
+    return [
+      ...(isPage
+        ? [
+            { id: "child", label: t("knowledgeNewSubpage"), icon: <Icon name="plus" size={15} />, disabled: busy, onSelect: () => createPage(shownId) },
+            { id: "markdown", label: t("knowledgeCopyPage"), icon: <Icon name="file" size={15} />, onSelect: copy },
+            { id: "duplicate", label: t("knowledgeDuplicate"), icon: <Icon name="copy" size={15} />, disabled: busy, onSelect: () => duplicatePage(shownId) },
+          ]
+        : []),
+      {
+        id: "notion",
+        label: t("knowledgeOpenInNotion"),
+        icon: <Icon name="external-link" size={15} />,
+        onSelect: () => void window.open(`https://www.notion.so/${shownId.replaceAll("-", "")}`, "_blank", "noreferrer"),
+      },
+      { id: "sep", separator: true },
+      { id: "delete", label: t("knowledgeDelete"), icon: <Icon name="trash" size={15} />, danger: true, disabled: busy, onSelect: () => setConfirmDelete(shownId) },
+    ];
+    // 内容变化不影响菜单项,复制时再读最新内容。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, createPage, duplicatePage, push, shownId, page === null, t]);
+  const hasOutline = useMemo(() => collectHeadings(page?.blocks ?? []).filter((heading) => heading.text.trim() !== "").length >= 2, [page?.blocks]);
+  const hosted = page?.coverUrl ? /[?&]X-Amz-/iu.test(page.coverUrl) : false;
+
   if (status !== null && !status.hasToken) {
     return (
       <div className="page knowledge-empty">
@@ -2023,194 +2275,144 @@ export function KnowledgePage() {
   }
 
   return (
-    <div
-      ref={rootRef}
-      className="knowledge"
-      style={{ "--knowledge-sidebar-w": `${sidebarWidth}px` } as CSSProperties}
-    >
-      <aside className="knowledge-sidebar">
-        <div
-          className={"knowledge-resizer" + (resizing ? " is-dragging" : "")}
-          onMouseDown={startResize}
-          role="separator"
-          aria-orientation="vertical"
-        />
-        <div className="knowledge-sidebar-actions">
-          <input
-            className="knowledge-search"
-            type="search"
-            placeholder={t("knowledgeSidebarSearch")}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <button
-            type="button"
-            className="knowledge-new-page"
-            title={t("knowledgeNewPage")}
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void client
-                .notionCreatePage({ title: t("knowledgeUntitled") })
-                .then(async (created) => {
-                  await refreshMeta();
-                  open(created.pageId);
-                  beginTitleEdit(created.pageId, created.view?.title ?? t("knowledgeUntitled"));
-                })
-                .catch((error) =>
-                  push({
-                    message: error instanceof Error ? error.message : String(error),
-                    tone: "danger",
-                  }),
-                )
-                .finally(() => setBusy(false));
-            }}
+    <AssetContext.Provider value={assets}>
+      <PageIndexContext.Provider value={pageIndex}>
+        <PageBlocksContext.Provider value={page?.blocks ?? NO_BLOCKS}>
+          <div
+            ref={rootRef}
+            className="knowledge"
+            data-sidebar={sidebarShown ? "open" : "closed"}
+            data-resizing={resizing ? "true" : undefined}
+            style={{ "--knowledge-sidebar-w": `${sidebarWidth}px` } as CSSProperties}
           >
-            ＋ {t("knowledgeNewPage")}
-          </button>
-        </div>
-        <nav className="knowledge-tree" aria-label={t("navKnowledge")}>
-          {hits !== null ? (
-            <div className="knowledge-search-results">
-              <div className="knowledge-tree-section">{t("knowledgeSearchResults")}</div>
-              {hits.length === 0 ? (
-                <p className="knowledge-hint">{t("knowledgeSearchNoHits", { query: query.trim() })}</p>
-              ) : (
-                hits.map((hit) => (
-                  <button
-                    key={hit.pageId}
-                    type="button"
-                    className={"knowledge-tree-item" + (hit.pageId === selectedId ? " is-active" : "")}
-                    onClick={() => open(hit.pageId)}
-                    title={hit.excerpt}
-                  >
-                    <span className="knowledge-tree-title">
-                      <PageGlyph icon={null} object="page" /> {hit.title || t("knowledgeUntitled")}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          ) : roots === null ? (
-            <p className="knowledge-hint">{t("knowledgeLoading")}</p>
-          ) : roots.length === 0 ? (
-            <p className="knowledge-hint">{t("knowledgeEmptySync")}</p>
-          ) : (
-            <TreeNodes
-              nodes={roots}
-              selectedId={selectedId ?? null}
-              collapsed={collapsed}
-              onToggle={toggleCollapse}
-              onOpen={(id) => {
-                if (!justDragged.current) open(id);
-              }}
-              dragId={dragUi?.id ?? null}
-              dropTargetId={dragUi?.overId ?? null}
-              onDragStart={beginTreeDrag}
-              untitled={t("knowledgeUntitled")}
-              onCreateChild={(parentId) => {
-                setBusy(true);
-                void client
-                  .notionCreatePage({ parentId, title: t("knowledgeUntitled") })
-                  .then(async (created) => {
-                    await refreshMeta();
-                    open(created.pageId);
-                    beginTitleEdit(created.pageId, created.view?.title ?? t("knowledgeUntitled"));
-                  })
-                  .catch((error) =>
-                    push({
-                      message: error instanceof Error ? error.message : String(error),
-                      tone: "danger",
-                    }),
-                  )
-                  .finally(() => setBusy(false));
-              }}
-              onRename={(id, current) => {
-                setRenameDraft(current);
-                setRename({ id, current });
-              }}
-              onDelete={(id) => {
-                setConfirmDelete(id);
-              }}
-              onDuplicate={(id) => {
-                setBusy(true);
-                void client
-                  .notionDuplicatePage({ pageId: id, suffix: t("knowledgeCopySuffix") })
-                  .then((result) => {
-                    setRoots(result.roots);
-                    open(result.pageId);
-                  })
-                  .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }))
-                  .finally(() => setBusy(false));
-              }}
-              busy={busy}
-              t={t}
-            />
-          )}
-        </nav>
-        <ConfirmDialog
-          open={confirmDelete !== null}
-          tone="danger"
-          title={t("knowledgeDelete")}
-          description={t("knowledgeDeletePageConfirm")}
-          confirmLabel={t("knowledgeDelete")}
-          cancelLabel={t("cancel")}
-          loading={busy}
-          onClose={() => setConfirmDelete(null)}
-          onConfirm={() => {
-            const id = confirmDelete;
-            if (!id) return;
-            setBusy(true);
-            void client
-              .notionArchivePage({ pageId: id })
-              .then(async (result) => {
-                setConfirmDelete(null);
-                await refreshMeta();
-                setRoots(result.roots);
-                if (selectedId === id) {
-                  const fallback = defaultPageId(result.roots);
-                  if (fallback) open(fallback);
-                  else navigate("/knowledge");
-                }
-              })
-              .catch((error) =>
-                push({
-                  message: error instanceof Error ? error.message : String(error),
-                  tone: "danger",
-                }),
-              )
-              .finally(() => setBusy(false));
-          }}
-        />
-        <Dialog
-          open={rename !== null}
-          onClose={() => setRename(null)}
-          title={t("knowledgeRename")}
-          initialFocus="first"
-          footer={
-            <>
-              <Button variant="ghost" data-cancel="" onClick={() => setRename(null)}>
-                {t("cancel")}
-              </Button>
-              <Button
-                loading={busy}
-                onClick={() => {
-                  const target = rename;
-                  const next = renameDraft.trim();
-                  if (!target || next === "" || next === target.current) {
-                    setRename(null);
+            {narrow && drawerOpen ? <div className="knowledge-drawer-scrim" role="presentation" onClick={() => setDrawerOpen(false)} /> : null}
+            <aside className="knowledge-sidebar" inert={!sidebarShown}>
+              <div
+                className={"knowledge-resizer" + (resizing ? " is-dragging" : "")}
+                onMouseDown={startResize}
+                role="separator"
+                aria-orientation="vertical"
+              />
+              <div className="knowledge-sidebar-actions">
+                <label className="knowledge-search">
+                  <Icon name="search" size={14} />
+                  <input
+                    type="text"
+                    placeholder={t("knowledgeSidebarSearch")}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === "Escape") {
+                        setQuery("");
+                        event.currentTarget.blur();
+                      } else if (event.key === "Enter" && hits?.[0]) open(hits[0].pageId);
+                      else if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        document.querySelector<HTMLElement>(".knowledge-tree .knowledge-hit, .knowledge-tree .knowledge-tree-item")?.focus();
+                      }
+                    }}
+                  />
+                  {query !== "" ? (
+                    <button type="button" aria-label={t("knowledgeClearSearch")} onClick={() => setQuery("")}>
+                      <Icon name="x" size={13} />
+                    </button>
+                  ) : null}
+                </label>
+                <button type="button" className="knowledge-new-page" aria-label={t("knowledgeNewPage")} title={t("knowledgeNewPage")} disabled={busy} onClick={() => createPage()}>
+                  <Icon name="plus" size={16} />
+                </button>
+              </div>
+              <nav
+                className="knowledge-tree"
+                aria-label={t("navKnowledge")}
+                onKeyDown={(event) => {
+                  // ↑↓ 在条目间移动,←→ 收起/展开。
+                  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".knowledge-hit, .knowledge-tree-item"));
+                  const current = items.indexOf(document.activeElement as HTMLElement);
+                  if (current < 0) return;
+                  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+                  if (step !== 0) {
+                    event.preventDefault();
+                    items[current + step]?.focus();
                     return;
                   }
+                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                  const caret = items[current]?.parentElement?.querySelector<HTMLElement>("button.knowledge-caret");
+                  if (caret && (caret.getAttribute("aria-expanded") === "true") === (event.key === "ArrowLeft")) {
+                    event.preventDefault();
+                    caret.click();
+                  }
+                }}
+              >
+                {hits !== null ? (
+                  <>
+                    <div className="knowledge-tree-section">{t("knowledgeSearchResults")}</div>
+                    {hits.length === 0 ? (
+                      <p className="knowledge-hint">{t("knowledgeSearchNoHits", { query: query.trim() })}</p>
+                    ) : (
+                      hits.map((hit) => (
+                        <button key={hit.pageId} type="button" className={"knowledge-hit" + (hit.pageId === selectedId ? " is-active" : "")} onClick={() => open(hit.pageId)}>
+                          <span className="knowledge-hit-title">
+                            <PageGlyph icon={findNode(roots ?? [], hit.pageId)?.icon} object="page" />
+                            <span>
+                              <Highlight text={hit.title || t("knowledgeUntitled")} query={query} />
+                            </span>
+                          </span>
+                          {hit.excerpt.trim() !== "" ? (
+                            <span className="knowledge-hit-excerpt">
+                              <Highlight text={hit.excerpt} query={query} />
+                            </span>
+                          ) : null}
+                        </button>
+                      ))
+                    )}
+                  </>
+                ) : roots === null ? (
+                  <div className="knowledge-tree-skeleton" role="status" aria-label={t("knowledgeLoading")}>
+                    {Array.from({ length: 8 }, (_, index) => (
+                      <span key={index} />
+                    ))}
+                  </div>
+                ) : roots.length === 0 ? (
+                  <p className="knowledge-hint">{t("knowledgeEmptySync")}</p>
+                ) : (
+                  <PageTree
+                    nodes={roots}
+                    selectedId={selectedId ?? null}
+                    collapsed={collapsed}
+                    dragId={dragUi?.id ?? null}
+                    dropTargetId={dragUi?.overId ?? null}
+                    untitled={t("knowledgeUntitled")}
+                    busy={busy}
+                    actions={treeActions}
+                    t={t}
+                  />
+                )}
+              </nav>
+              <ConfirmDialog
+                open={confirmDelete !== null}
+                tone="danger"
+                title={t("knowledgeDelete")}
+                description={t("knowledgeDeletePageConfirm")}
+                confirmLabel={t("knowledgeDelete")}
+                cancelLabel={t("cancel")}
+                loading={busy}
+                onClose={() => setConfirmDelete(null)}
+                onConfirm={() => {
+                  const id = confirmDelete;
+                  if (!id) return;
                   setBusy(true);
                   void client
-                    .notionPatchTitle({ pageId: target.id, title: next })
-                    .then(async () => {
-                      setRename(null);
+                    .notionArchivePage({ pageId: id })
+                    .then(async (result) => {
+                      setConfirmDelete(null);
                       await refreshMeta();
-                      if (selectedId === target.id && page) {
-                        const detail = await client.notionPage(target.id);
-                        commitPage(detail);
-                        writeKnowledgeCache({ pageId: target.id, page: detail });
+                      setRoots(result.roots);
+                      if (selectedId === id) {
+                        const fallback = defaultPageId(result.roots);
+                        if (fallback) open(fallback);
+                        else navigate("/knowledge");
                       }
                     })
                     .catch((error) =>
@@ -2221,589 +2423,447 @@ export function KnowledgePage() {
                     )
                     .finally(() => setBusy(false));
                 }}
-              >
-                {t("knowledgeSave")}
-              </Button>
-            </>
-          }
-        >
-          <Input
-            label={t("knowledgeRename")}
-            value={renameDraft}
-            onChange={(event) => setRenameDraft(event.target.value)}
-          />
-        </Dialog>
-        <footer className="knowledge-footer">
-          <div className="knowledge-footer-meta">
-            {status
-              ? t(status.lastSyncAt ? "knowledgeLastSync" : "knowledgeNeverSynced", {
-                  time: relativeTime(status.lastSyncAt, new Date(), language),
-                  count: status.pages,
-                })
-              : null}
-          </div>
-          <div className="knowledge-footer-actions">
-            <button
-              type="button"
-              className="knowledge-switcher-trigger"
-              onClick={() => setSwitcherOpen(true)}
-            >
-              <Icon name="search" size={12} /> ⌘P
-            </button>
-            <Button size="sm" onClick={() => void runSync()} disabled={syncing}>
-              {syncing ? t("knowledgeSyncing") : t("knowledgeSyncNow")}
-            </Button>
-          </div>
-        </footer>
-      </aside>
-      <section className="knowledge-main" data-wide={wide ? "true" : "false"}>
-        {database ? (
-          <DatabaseView
-            database={database}
-            t={t}
-            untitled={t("knowledgeUntitled")}
-            onOpen={open}
-            onCell={(rowId, property, value, display) => {
-              // 先改本地(立刻可见),再写回 Notion;失败时恢复成 Notion 的版本。
-              setDatabase((current) =>
-                current
-                  ? {
-                      ...current,
-                      rows: current.rows.map((row) =>
-                        row.id !== rowId
-                          ? row
-                          : {
-                              ...row,
-                              title: current.columns.find((column) => column.name === property)?.type === "title" ? display : row.title,
-                              cells: row.cells.map((cell) => (cell.name === property ? { ...cell, text: display } : cell)),
-                            },
-                      ),
-                    }
-                  : current,
-              );
-              void client
-                .notionDbCell({ databaseId: database.databaseId, rowId, property, value })
-                .then((next) => setDatabase(next))
-                .catch((error: unknown) => {
-                  push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
-                  void client.notionDatabase(database.databaseId).then(setDatabase).catch(() => undefined);
-                });
-            }}
-            onAddRow={(preset) => {
-              const known = new Set(database.rows.map((row) => row.id));
-              void client
-                .notionDbAddRow({ databaseId: database.databaseId, title: "" })
-                .then(async (next) => {
-                  setDatabase(next);
-                  // 看板里在某一列「新建」:新行直接落在这一列。
-                  const added = next.rows.find((row) => !known.has(row.id));
-                  if (preset && added) setDatabase(await client.notionDbCell({ databaseId: database.databaseId, rowId: added.id, property: preset.property, value: preset.value }));
-                  await refreshMeta();
-                })
-                .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
-            }}
-            onSchema={(change) => {
-              void client
-                .notionDbSchema({ ...change, databaseId: database.databaseId } as Parameters<typeof client.notionDbSchema>[0])
-                .then((next) => setDatabase(next))
-                .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
-            }}
-            onDeleteRow={(rowId) => {
-              setDatabase((current) => (current ? { ...current, rows: current.rows.filter((row) => row.id !== rowId) } : current));
-              void client
-                .notionDbDeleteRow({ databaseId: database.databaseId, rowId })
-                .then(async (next) => {
-                  setDatabase(next);
-                  await refreshMeta();
-                })
-                .catch((error: unknown) => {
-                  push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
-                  void client.notionDatabase(database.databaseId).then(setDatabase).catch(() => undefined);
-                });
-            }}
-          />
-        ) : page ? (
-          <article className="knowledge-page">
-            {saveState === "error" || (saveState === "saving" && savingVisible) ? (
-              <div className="knowledge-save-state" data-state={saveState} role="status">
-                {saveState === "saving" ? t("knowledgeSaving") : t("knowledgeSaveFailed")}
-              </div>
-            ) : null}
-            {page.coverUrl ? (
-              <div className="knowledge-cover" style={{ backgroundImage: `url("${page.coverUrl.replaceAll('"', "%22")}")` }}>
-                <div className="knowledge-cover-actions">
-                  <button type="button" onClick={() => setCoverPanel(true)}>
-                    {t("knowledgeChangeCover")}
-                  </button>
-                  <button type="button" onClick={() => setPageMeta({ cover: null }, { coverUrl: null })}>
-                    {t("knowledgeRemoveCover")}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {coverPanel ? (
-              <>
-                <div className="nb-scrim" onClick={() => setCoverPanel(false)} role="presentation" />
-                <form
-                  className="nb-source knowledge-cover-panel"
-                  onKeyDown={(event) => {
-                    // 回车自己处理:WebView 里表单的隐式提交不可靠。
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement && event.target.type !== "file") {
-                      event.preventDefault();
-                      event.currentTarget.requestSubmit();
-                    }
-                  }}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const url = coverDraft.trim();
-                    if (!/^https?:\/\//iu.test(url)) {
-                      push({ message: t("knowledgeMediaBadLink"), tone: "danger" });
-                      return;
-                    }
-                    setCoverPanel(false);
-                    setCoverDraft("");
-                    setPageMeta({ cover: { url } }, { coverUrl: url });
-                  }}
-                >
-                  <label className="nb-source-upload">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        if (file) uploadCover(file);
-                      }}
-                    />
-                    <span>{t("knowledgeMediaChooseFile")}</span>
-                    <small>{t("knowledgeMediaUploadLimit")}</small>
-                  </label>
-                  <div className="nb-source-link">
-                    <input autoFocus value={coverDraft} placeholder={t("knowledgeCoverLink")} onChange={(event) => setCoverDraft(event.target.value)} />
-                    <button type="submit" className="nb-btn primary">
-                      {t("knowledgeCoverApply")}
-                    </button>
-                  </div>
-                </form>
-              </>
-            ) : null}
-            <header className="knowledge-page-head">
-              <div className="knowledge-page-meta-actions">
-                <button type="button" onClick={toggleWide}>
-                  {wide ? t("knowledgeWideOff") : t("knowledgeWideOn")}
-                </button>
-                {!page.icon ? (
-                  <button type="button" onClick={() => setIconPicking(true)}>
-                    ☺ {t("knowledgeAddIcon")}
-                  </button>
-                ) : null}
-                {!page.coverUrl ? (
-                  <button type="button" onClick={() => setCoverPanel(true)}>
-                    🖼 {t("knowledgeAddCover")}
-                  </button>
-                ) : null}
-              </div>
-              {page.icon ? (
-                <button type="button" className="knowledge-page-icon" onClick={() => setIconPicking(true)}>
-                  {page.icon}
-                </button>
-              ) : null}
-              {iconPicking ? (
-                <EmojiPicker
-                  t={t}
-                  onPick={(emoji) => {
-                    setIconPicking(false);
-                    setPageIcon(emoji);
-                  }}
-                  {...(page.icon ? { onRemove: () => {
-                    setIconPicking(false);
-                    setPageIcon(null);
-                  } } : {})}
-                  onClose={() => setIconPicking(false)}
-                />
-              ) : null}
-              {titleEditing ? (
-                <form className="knowledge-title-form" onSubmit={(event) => event.preventDefault()}>
-                  <input
-                    ref={titleInput}
-                    className="knowledge-title-input"
-                    value={titleDraft}
-                    autoFocus
-                    onChange={(event) => changeTitle(event.target.value)}
-                    onCompositionStart={titleIme.onCompositionStart}
-                    onCompositionEnd={titleIme.onCompositionEnd}
-                    onKeyDown={onTitleKeyDown}
-                    onBlur={() => endTitleEdit("save")}
-                  />
-                </form>
-              ) : (
-                <h1
-                  className="knowledge-title-editable"
-                  title={t("knowledgeEdit")}
-                  onClick={() => beginTitleEdit(page.id, page.title)}
-                >
-                  {page.title}
-                </h1>
-              )}
-              {page.database ? (
-                <dl className="knowledge-properties">
-                  {page.database.columns
-                    .filter((column) => column.type !== "title")
-                    .map((column) => (
-                      <div key={column.name} className="knowledge-property">
-                        <dt>{column.name}</dt>
-                        <dd>
-                          <PropertyCell
-                            column={column}
-                            text={page.properties?.[column.name] ?? ""}
-                            t={t}
-                            placeholder={t("knowledgeDbEmptyValue")}
-                            onChange={(value, display) => {
-                              const current = pageRef.current;
-                              const databaseId = page.database?.id;
-                              if (!current || !databaseId) return;
-                              // 先改本地,再写回 Notion。
-                              commitPage({ ...current, properties: { ...(current.properties ?? {}), [column.name]: display } });
-                              void client
-                                .notionDbCell({ databaseId, rowId: current.id, property: column.name, value })
-                                .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
-                            }}
-                          />
-                        </dd>
-                      </div>
-                    ))}
-                </dl>
-              ) : page.properties && Object.keys(page.properties).length > 0 ? (
-                <dl className="knowledge-properties">
-                  {Object.entries(page.properties).map(([name, value]) => (
-                    <div key={name} className="knowledge-property">
-                      <dt>{name}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : null}
-            </header>
-            <div
-              ref={blocksContainer}
-              className="knowledge-blocks"
-              onClick={(event) => {
-                // Notion 习惯:点正文空白处,光标落到文末可编辑行。
-                const target = event.target as HTMLElement;
-                // 点页面提及:在应用内打开那一页(可编辑正文里的提及是 data-mention,只读视图是 data-page-link)。
-                const linked = mentionedPageId(target);
-                if (linked) {
-                  event.preventDefault();
-                  open(linked);
-                  return;
-                }
-                if (target.closest("a, button, [contenteditable], .nb-menu, .nb-code, .knowledge-properties, .knowledge-title-form")) return;
-                if (target !== event.currentTarget) return;
-                // 只有点在最后一行下方的空白才落到文末;行与行之间的缝隙别把光标拽走。
-                const rows = event.currentTarget.querySelectorAll(".nb-row");
-                const lastRow = rows[rows.length - 1];
-                if (lastRow && event.clientY < lastRow.getBoundingClientRect().bottom) return;
-                tailLine();
-              }}
-            >
-              <OpenStateContext.Provider value={openToggles}>
-                <BlockList blocks={page.blocks} t={t} assetBase={assetBase} editor={editor} />
-              </OpenStateContext.Provider>
-              {/* Notion 式末尾幽灵行:仅当文末不是空段落且无创建中的空段时显示,保证永远只有一行。 */}
-              {!tailIsEmptyParagraph ? (
-                <div
-                  className="knowledge-new-line"
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    tailLine();
-                  }}
-                >
-                  <div className="knowledge-new-line-body">{t("knowledgeNewBlockHint")}</div>
-                </div>
-              ) : null}
-              {/* Notion:正文下方整片空白都能点,点了就落到文末行(没有就新起一行)。 */}
-              <div
-                className="knowledge-tail-space"
-                aria-hidden="true"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  tailLine();
-                }}
               />
-            </div>
-          </article>
-        ) : loading ? (
-          <div className="knowledge-skeleton" role="status" aria-label={t("knowledgeLoading")}>
-            {Array.from({ length: 7 }, (_, index) => (
-              <span key={index} />
-            ))}
-          </div>
-        ) : selectedId ? (
-          <div className="empty-card">
-            <h1>{t("knowledgePageMissing")}</h1>
-            <Button size="sm" onClick={() => void runSync()} disabled={syncing}>
-              {syncing ? t("knowledgeSyncing") : t("knowledgeSyncNow")}
-            </Button>
-          </div>
-        ) : null}
-      </section>
-      {dragUi !== null ? (
-        <div className="knowledge-drag-ghost" style={{ left: dragUi.x + 12, top: dragUi.y + 10 }}>
-          {dragUi.title || t("knowledgeUntitled")}
-        </div>
-      ) : null}
-      {switcherOpen ? (
-        <Switcher
-          pages={flat}
-          onPick={(id) => {
-            setSwitcherOpen(false);
-            open(id);
-          }}
-          onClose={() => setSwitcherOpen(false)}
-          placeholder={t("knowledgeSwitcherHint")}
-          emptyText={t("knowledgeSwitcherEmpty")}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function TreeNodes({
-  nodes,
-  selectedId,
-  collapsed,
-  onToggle,
-  onOpen,
-  dragId,
-  dropTargetId,
-  onDragStart,
-  depth = 0,
-  untitled,
-  onCreateChild,
-  onRename,
-  onDelete,
-  onDuplicate,
-  busy,
-  t,
-}: {
-  nodes: readonly NotionTreeNodeView[];
-  selectedId: string | null;
-  collapsed: ReadonlySet<string>;
-  onToggle: (id: string) => void;
-  onOpen: (id: string) => void;
-  /** 正在被拖的页面、当前悬停的可放置目标;松手即移动。 */
-  dragId: string | null;
-  dropTargetId: string | null;
-  onDragStart: (event: ReactPointerEvent, node: { id: string; title: string; object: string }) => void;
-  depth?: number;
-  untitled: string;
-  onCreateChild: (parentId: string) => void;
-  onRename: (id: string, current: string) => void;
-  onDelete: (id: string) => void;
-  onDuplicate: (id: string) => void;
-  busy: boolean;
-  t: Translate;
-}): ReactNode {
-  const [menuFor, setMenuFor] = useState<string | null>(null);
-  return (
-    <>
-      {nodes.map((node) => {
-        const hasChildren = node.children.length > 0;
-        const isCollapsed = collapsed.has(node.id);
-        return (
-          <div key={node.id}>
-            <div
-              className={
-                "knowledge-tree-row" +
-                (dropTargetId === node.id ? " is-drop-target" : "") +
-                (dragId === node.id ? " is-dragging" : "")
-              }
-              data-tree-id={node.id}
-              style={{ paddingLeft: `${8 + depth * 14}px` }}
-              onMouseLeave={() => setMenuFor((value) => (value === node.id ? null : value))}
-            >
-              {hasChildren ? (
+              <Dialog
+                open={rename !== null}
+                onClose={() => setRename(null)}
+                title={t("knowledgeRename")}
+                initialFocus="first"
+                footer={
+                  <>
+                    <Button variant="ghost" data-cancel="" onClick={() => setRename(null)}>
+                      {t("cancel")}
+                    </Button>
+                    <Button
+                      loading={busy}
+                      onClick={() => {
+                        const target = rename;
+                        const next = renameDraft.trim();
+                        if (!target || next === "" || next === target.current) {
+                          setRename(null);
+                          return;
+                        }
+                        setBusy(true);
+                        void client
+                          .notionPatchTitle({ pageId: target.id, title: next })
+                          .then(async () => {
+                            setRename(null);
+                            await refreshMeta();
+                            if (selectedId === target.id && page) {
+                              const detail = await client.notionPage(target.id);
+                              commitPage(detail);
+                              writeKnowledgeCache({ pageId: target.id, page: detail });
+                            }
+                          })
+                          .catch((error) =>
+                            push({
+                              message: error instanceof Error ? error.message : String(error),
+                              tone: "danger",
+                            }),
+                          )
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      {t("knowledgeSave")}
+                    </Button>
+                  </>
+                }
+              >
+                <Input
+                  label={t("knowledgeRename")}
+                  value={renameDraft}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                />
+              </Dialog>
+              <footer className="knowledge-footer">
+                <span className="knowledge-footer-meta" title={status?.lastError ?? undefined}>
+                  {status
+                    ? t(status.lastSyncAt ? "knowledgeLastSync" : "knowledgeNeverSynced", {
+                      time: relativeTime(status.lastSyncAt, new Date(), language),
+                      count: status.pages,
+                    })
+                    : null}
+                </span>
+                <button type="button" className="knowledge-bar-button" title={`${t("knowledgeSwitcherTitle")} ⌘P`} aria-label={t("knowledgeSwitcherTitle")} onClick={() => setSwitcherOpen(true)}>
+                  <Icon name="search" size={15} />
+                </button>
                 <button
                   type="button"
-                  className={"knowledge-caret" + (isCollapsed ? " is-collapsed" : "")}
-                  aria-label={node.title}
-                  aria-expanded={!isCollapsed}
-                  onClick={() => onToggle(node.id)}
+                  className="knowledge-bar-button"
+                  data-syncing={syncing ? "true" : undefined}
+                  title={t(syncing ? "knowledgeSyncing" : "knowledgeSyncNow")}
+                  aria-label={t(syncing ? "knowledgeSyncing" : "knowledgeSyncNow")}
+                  disabled={syncing}
+                  onClick={() => void runSync()}
                 >
-                  <Icon name="chevron-right" size={12} />
+                  <Icon name="refresh" size={15} />
                 </button>
-              ) : (
-                <span className="knowledge-caret is-leaf" />
-              )}
-              <button
-                type="button"
-                className={"knowledge-tree-item" + (node.id === selectedId ? " is-active" : "")}
-                onClick={() => onOpen(node.id)}
-                onPointerDown={(event) => onDragStart(event, node)}
+              </footer>
+            </aside>
+            <section className="knowledge-main" data-wide={wide || database ? "true" : "false"}>
+              <PageBar
+                path={crumbs}
+                untitled={t("knowledgeUntitled")}
+                saveState={saveState === "error" ? "error" : saveState === "saving" && savingVisible ? "saving" : "idle"}
+                editedAt={page ? t("knowledgeEditedAt", { time: relativeTime(page.lastEditedTime, new Date(), language) }) : null}
+                scrolled={scrolled}
+                sidebarHidden={!sidebarShown}
+                onToggleSidebar={toggleSidebar}
+                outline={hasOutline && !narrow ? !outlineHidden : null}
+                onToggleOutline={toggleOutline}
+                wide={narrow || database ? null : wide}
+                onToggleWide={toggleWide}
+                menu={pageMenu}
+                onOpen={open}
+                t={t}
+              />
+              <div
+                ref={scroller}
+                className="knowledge-scroll"
+                onScroll={(event) => {
+                  const top = event.currentTarget.scrollTop;
+                  if (shownId) scrollMemo.current.set(shownId, top);
+                  setScrolled(top > 4);
+                }}
+                onDragOver={page ? onFileDragOver : undefined}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) markDrop(null);
+                }}
+                onDrop={page ? onFileDrop : undefined}
               >
-                <span className="knowledge-tree-title">
-                  <PageGlyph icon={node.icon} object={node.object} /> {node.title || untitled}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="knowledge-tree-more"
-                aria-label={t("knowledgePageMenu")}
-                onClick={() => setMenuFor((value) => (value === node.id ? null : node.id))}
-              >
-                ⋯
-              </button>
-              {menuFor === node.id ? (
-                <div className="nb-menu knowledge-tree-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={busy || node.object !== "page"}
-                    onClick={() => {
-                      setMenuFor(null);
-                      onCreateChild(node.id);
+                {database ? (
+                  <DatabaseView
+                    database={database}
+                    t={t}
+                    untitled={t("knowledgeUntitled")}
+                    onOpen={open}
+                    onCell={(rowId, property, value, display) => {
+                      // 先改本地(立刻可见),再写回 Notion;失败时恢复成 Notion 的版本。
+                      setDatabase((current) =>
+                        current
+                          ? {
+                            ...current,
+                            rows: current.rows.map((row) =>
+                              row.id !== rowId
+                                ? row
+                                : {
+                                  ...row,
+                                  title: current.columns.find((column) => column.name === property)?.type === "title" ? display : row.title,
+                                  cells: row.cells.map((cell) => (cell.name === property ? { ...cell, text: display } : cell)),
+                                },
+                            ),
+                          }
+                          : current,
+                      );
+                      void client
+                        .notionDbCell({ databaseId: database.databaseId, rowId, property, value })
+                        .then((next) => setDatabase(next))
+                        .catch((error: unknown) => {
+                          push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
+                          void client.notionDatabase(database.databaseId).then(setDatabase).catch(() => undefined);
+                        });
                     }}
-                  >
-                    ＋ {t("knowledgeNewSubpage")}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuFor(null);
-                      onRename(node.id, node.title);
+                    onAddRow={(preset) => {
+                      const known = new Set(database.rows.map((row) => row.id));
+                      void client
+                        .notionDbAddRow({ databaseId: database.databaseId, title: "" })
+                        .then(async (next) => {
+                          setDatabase(next);
+                          // 看板里在某一列「新建」:新行直接落在这一列。
+                          const added = next.rows.find((row) => !known.has(row.id));
+                          if (preset && added) setDatabase(await client.notionDbCell({ databaseId: database.databaseId, rowId: added.id, property: preset.property, value: preset.value }));
+                          await refreshMeta();
+                        })
+                        .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
                     }}
-                  >
-                    ✎ {t("knowledgeRename")}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={busy || node.object !== "page"}
-                    onClick={() => {
-                      setMenuFor(null);
-                      onDuplicate(node.id);
+                    onSchema={(change) => {
+                      void client
+                        .notionDbSchema({ ...change, databaseId: database.databaseId } as Parameters<typeof client.notionDbSchema>[0])
+                        .then((next) => setDatabase(next))
+                        .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
                     }}
-                  >
-                    ⧉ {t("knowledgeDuplicate")}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="is-danger"
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuFor(null);
-                      onDelete(node.id);
+                    onDeleteRow={(rowId) => {
+                      setDatabase((current) => (current ? { ...current, rows: current.rows.filter((row) => row.id !== rowId) } : current));
+                      void client
+                        .notionDbDeleteRow({ databaseId: database.databaseId, rowId })
+                        .then(async (next) => {
+                          setDatabase(next);
+                          await refreshMeta();
+                        })
+                        .catch((error: unknown) => {
+                          push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
+                          void client.notionDatabase(database.databaseId).then(setDatabase).catch(() => undefined);
+                        });
                     }}
-                  >
-                    🗑 {t("knowledgeDelete")}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            {hasChildren && !isCollapsed ? (
-              <TreeNodes
-                nodes={node.children}
-                selectedId={selectedId}
-                collapsed={collapsed}
-                onToggle={onToggle}
-                onOpen={onOpen}
-                dragId={dragId}
-                dropTargetId={dropTargetId}
-                onDragStart={onDragStart}
-                depth={depth + 1}
-                untitled={untitled}
-                onCreateChild={onCreateChild}
-                onRename={onRename}
-                onDelete={onDelete}
-                onDuplicate={onDuplicate}
-                busy={busy}
+                  />
+                ) : page ? (
+                  <>
+                    {page.coverUrl ? (
+                      <PageCover key={`cover-${page.id}`} pageId={page.id} url={page.coverUrl} hosted={hosted}>
+                        <button type="button" onClick={() => setCoverPanel(true)}>
+                          {t("knowledgeChangeCover")}
+                        </button>
+                        <button type="button" onClick={() => setPageMeta({ cover: null }, { coverUrl: null })}>
+                          {t("knowledgeRemoveCover")}
+                        </button>
+                      </PageCover>
+                    ) : null}
+                    <article key={page.id} className="knowledge-page" data-cover={page.coverUrl ? "true" : "false"}>
+                      {coverPanel ? (
+                        <MenuPanel className="knowledge-cover-panel" label={t("knowledgeAddCover")} onClose={() => setCoverPanel(false)}>
+                          <form
+                            onKeyDown={(event) => {
+                              // 回车自己处理:WebView 里表单的隐式提交不可靠。
+                              if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement && event.target.type !== "file") {
+                                event.preventDefault();
+                                event.currentTarget.requestSubmit();
+                              }
+                            }}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              const url = coverDraft.trim();
+                              if (!/^https?:\/\//iu.test(url)) {
+                                push({ message: t("knowledgeMediaBadLink"), tone: "danger" });
+                                return;
+                              }
+                              setCoverPanel(false);
+                              setCoverDraft("");
+                              setPageMeta({ cover: { url } }, { coverUrl: url });
+                            }}
+                          >
+                            <label className="nb-source-upload">
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  if (file) uploadCover(file);
+                                }}
+                              />
+                              <Icon name="image" size={18} />
+                              <span>{t("knowledgeMediaChooseFile")}</span>
+                              <small>{t("knowledgeMediaUploadLimit")}</small>
+                            </label>
+                            <div className="nb-source-link">
+                              <input autoFocus value={coverDraft} placeholder={t("knowledgeCoverLink")} onChange={(event) => setCoverDraft(event.target.value)} />
+                              <button type="submit" className="nb-btn primary">
+                                {t("knowledgeCoverApply")}
+                              </button>
+                            </div>
+                          </form>
+                        </MenuPanel>
+                      ) : null}
+                      <header className="knowledge-page-head">
+                        <div className="knowledge-page-meta-actions">
+                          {!page.icon ? (
+                            <button type="button" onClick={() => setIconPicking(true)}>
+                              <Icon name="smile" size={15} /> {t("knowledgeAddIcon")}
+                            </button>
+                          ) : null}
+                          {!page.coverUrl ? (
+                            <button type="button" onClick={() => setCoverPanel(true)}>
+                              <Icon name="image" size={15} /> {t("knowledgeAddCover")}
+                            </button>
+                          ) : null}
+                        </div>
+                        {page.icon ? (
+                          <button type="button" className="knowledge-page-icon" aria-label={t("knowledgeAddIcon")} onClick={() => setIconPicking(true)}>
+                            {isFolderIcon(page.icon) ? <span className="knowledge-page-folder"><Icon name="folder" size={38} /></span> : page.icon}
+                          </button>
+                        ) : null}
+                        {iconPicking ? (
+                          <EmojiPicker
+                            t={t}
+                            onPick={(emoji) => {
+                              setIconPicking(false);
+                              setPageIcon(emoji);
+                            }}
+                            {...(page.icon ? { onRemove: () => {
+                                setIconPicking(false);
+                                setPageIcon(null);
+                              } } : {})}
+                            onClose={() => setIconPicking(false)}
+                          />
+                        ) : null}
+                        {titleEditing ? (
+                          <form className="knowledge-title-form" onSubmit={(event) => event.preventDefault()}>
+                            <textarea
+                              ref={titleInput}
+                              className="knowledge-title-input"
+                              value={titleDraft}
+                              rows={1}
+                              spellCheck={false}
+                              aria-label={t("knowledgeRename")}
+                              onChange={(event) => changeTitle(event.target.value)}
+                              onCompositionStart={titleIme.onCompositionStart}
+                              onCompositionEnd={titleIme.onCompositionEnd}
+                              onKeyDown={onTitleKeyDown}
+                              onBlur={() => endTitleEdit("save")}
+                            />
+                          </form>
+                        ) : (
+                          <h1
+                            className="knowledge-title-editable"
+                            onClick={(event) => beginTitleEdit(page.id, page.title, clickedOffset(event, page.title.length))}
+                          >
+                            {page.title || t("knowledgeUntitled")}
+                          </h1>
+                        )}
+                        {page.database ? (
+                          <dl className="knowledge-properties">
+                            {page.database.columns
+                              .filter((column) => column.type !== "title")
+                              .map((column) => (
+                                <div key={column.name} className="knowledge-property">
+                                  <dt>
+                                    <ColumnIcon type={column.type} />
+                                    <span title={column.name}>{column.name}</span>
+                                  </dt>
+                                  <dd>
+                                    <PropertyCell
+                                      column={column}
+                                      text={page.properties?.[column.name] ?? ""}
+                                      t={t}
+                                      placeholder={t("knowledgeDbEmptyValue")}
+                                      onChange={(value, display) => {
+                                        const current = pageRef.current;
+                                        const databaseId = page.database?.id;
+                                        if (!current || !databaseId) return;
+                                        // 先改本地,再写回 Notion。
+                                        commitPage({ ...current, properties: { ...(current.properties ?? {}), [column.name]: display } });
+                                        void client
+                                          .notionDbCell({ databaseId, rowId: current.id, property: column.name, value })
+                                          .catch((error: unknown) => push({ message: error instanceof Error ? error.message : String(error), tone: "danger" }));
+                                      }}
+                                    />
+                                  </dd>
+                                </div>
+                              ))}
+                          </dl>
+                        ) : page.properties && Object.keys(page.properties).length > 0 ? (
+                          <dl className="knowledge-properties">
+                            {Object.entries(page.properties).map(([name, value]) => (
+                              <div key={name} className="knowledge-property">
+                                <dt>{name}</dt>
+                                <dd>{value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : null}
+                      </header>
+                      <div
+                        ref={blocksContainer}
+                        className="knowledge-blocks"
+                        onClick={(event) => {
+                          // Notion 习惯:点正文空白处,光标落到文末可编辑行。
+                          const target = event.target as HTMLElement;
+                          // 点页面提及:在应用内打开那一页(可编辑正文里的提及是 data-mention,只读视图是 data-page-link)。
+                          const linked = mentionedPageId(target);
+                          if (linked) {
+                            event.preventDefault();
+                            open(linked);
+                            return;
+                          }
+                          if (target.closest("a, button, [contenteditable], .nb-menu, .nb-code, .knowledge-properties, .knowledge-title-form")) return;
+                          if (target !== event.currentTarget) return;
+                          // 只有点在最后一行下方的空白才落到文末;行与行之间的缝隙别把光标拽走。
+                          const rows = event.currentTarget.querySelectorAll(".nb-row");
+                          const lastRow = rows[rows.length - 1];
+                          if (lastRow && event.clientY < lastRow.getBoundingClientRect().bottom) return;
+                          tailLine();
+                        }}
+                      >
+                        <OpenStateContext.Provider value={openToggles}>
+                          <BlockList blocks={page.blocks} t={t} editor={editor} />
+                        </OpenStateContext.Provider>
+                        {/* Notion 式末尾幽灵行:仅当文末不是空段落且无创建中的空段时显示,保证永远只有一行。 */}
+                        {!tailIsEmptyParagraph ? (
+                          <div
+                            className="knowledge-new-line"
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              tailLine();
+                            }}
+                          >
+                            <div className="knowledge-new-line-body">{t("knowledgeNewBlockHint")}</div>
+                          </div>
+                        ) : null}
+                        {/* Notion:正文下方整片空白都能点,点了就落到文末行(没有就新起一行)。 */}
+                        <div
+                          className="knowledge-tail-space"
+                          aria-hidden="true"
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            tailLine();
+                          }}
+                        />
+                      </div>
+                    </article>
+                  </>
+                ) : loading ? (
+                  <div className="knowledge-skeleton" role="status" aria-label={t("knowledgeLoading")}>
+                    {Array.from({ length: 7 }, (_, index) => (
+                      <span key={index} />
+                    ))}
+                  </div>
+                ) : selectedId ? (
+                  <div className="empty-card knowledge-missing">
+                    <Icon name="file" size={28} />
+                    <h1>{t("knowledgePageMissing")}</h1>
+                    <Button size="sm" onClick={() => void runSync()} disabled={syncing}>
+                      {syncing ? t("knowledgeSyncing") : t("knowledgeSyncNow")}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+              {page && !outlineHidden ? <Outline blocks={page.blocks} scroller={scroller} wide={wide} t={t} /> : null}
+            </section>
+            {dragUi !== null ? (
+              <div className="knowledge-drag-ghost" style={{ left: dragUi.x + 12, top: dragUi.y + 10 }}>
+                {dragUi.title || t("knowledgeUntitled")}
+              </div>
+            ) : null}
+            {switcherOpen ? (
+              <Switcher
+                pages={flat}
+                paths={paths}
+                recents={recents.filter((id) => id !== selectedId)}
+                search={searchContent}
+                onPick={(id) => {
+                  setSwitcherOpen(false);
+                  open(id);
+                }}
+                onClose={() => setSwitcherOpen(false)}
                 t={t}
               />
             ) : null}
+            {lightbox ? <Lightbox state={lightbox} t={t} onIndex={(index) => setLightbox({ ...lightbox, index })} onClose={() => setLightbox(null)} /> : null}
           </div>
-        );
-      })}
-    </>
+        </PageBlocksContext.Provider>
+      </PageIndexContext.Provider>
+    </AssetContext.Provider>
   );
 }
 
-function Switcher({
-  pages,
-  onPick,
-  onClose,
-  placeholder,
-  emptyText,
-}: {
-  pages: readonly FlatPage[];
-  onPick: (id: string) => void;
-  onClose: () => void;
-  placeholder: string;
-  emptyText: string;
-}) {
-  const [input, setInput] = useState("");
-  const [active, setActive] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const results = useMemo(() => fuzzyFilter(pages, input), [pages, input]);
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-  useEffect(() => {
-    setActive(0);
-  }, [input]);
+/** 页面封面:铺满正文区宽度;链接过期自动换新。 */
+function PageCover({ pageId, url, hosted, children }: { pageId: string; url: string; hosted: boolean; children: ReactNode }): ReactNode {
+  const cover = useAssetUrl({ coverOf: pageId }, url, hosted);
+  const [loaded, setLoaded] = useState(false);
   return (
-    <div className="knowledge-scrim" onClick={onClose} role="presentation">
-      <div
-        className="knowledge-switcher"
-        role="dialog"
-        aria-label={placeholder}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <input
-          ref={inputRef}
-          type="text"
-          className="knowledge-switcher-input"
-          placeholder={placeholder}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              setActive((value) => Math.min(value + 1, results.length - 1));
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setActive((value) => Math.max(value - 1, 0));
-            } else if (event.key === "Enter") {
-              const picked = results[active];
-              if (picked) onPick(picked.id);
-            } else if (event.key === "Escape") {
-              onClose();
-            }
-          }}
-        />
-        <ul className="knowledge-switcher-list">
-          {results.map((page, index) => (
-            <li key={page.id}>
-              <button
-                type="button"
-                className={index === active ? "is-active" : ""}
-                onMouseEnter={() => setActive(index)}
-                onClick={() => onPick(page.id)}
-              >
-                <PageGlyph icon={page.icon} object={page.object} /> {page.title}
-              </button>
-            </li>
-          ))}
-          {results.length === 0 ? <li className="knowledge-hint">{emptyText}</li> : null}
-        </ul>
-      </div>
+    <div className="knowledge-cover">
+      {cover.url && !cover.failed ? <img src={cover.url} alt="" data-loaded={loaded ? "true" : "false"} onLoad={() => setLoaded(true)} onError={cover.onError} /> : null}
+      <div className="knowledge-cover-actions">{children}</div>
     </div>
   );
 }
 
+/** 点在标题的第几个字上(取不到就放末尾)。 */
+function clickedOffset(event: ReactMouseEvent, length: number): number {
+  const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+  return range && event.currentTarget.contains(range.startContainer) && range.startContainer.nodeType === Node.TEXT_NODE ? range.startOffset : length;
+}
 
-/** 焦点是否正在知识库正文的可编辑行里。 */
+/** 点到的页面提及/页面链接指向哪一页。 */
 function mentionedPageId(target: HTMLElement): string | null {
   const link = target.closest<HTMLElement>("[data-page-link]");
   if (link?.dataset.pageLink) return link.dataset.pageLink;
@@ -2820,16 +2880,7 @@ function mentionedPageId(target: HTMLElement): string | null {
   }
 }
 
-/** 页面/数据库的小图标:有 emoji 用 emoji,没有就用统一的线性图标。 */
-function PageGlyph({ icon, object }: { icon: string | null | undefined; object: "page" | "database" }): ReactNode {
-  if (icon) return <span className="knowledge-glyph">{icon}</span>;
-  return (
-    <span className="knowledge-glyph is-default">
-      <Icon name={object === "database" ? "table" : "file"} size={14} />
-    </span>
-  );
-}
-
+/** 焦点是否正在知识库正文的可编辑行里。 */
 function isEditingBlocks(): boolean {
   const active = document.activeElement;
   return active instanceof HTMLElement && active.isContentEditable && active.closest(".knowledge-blocks") !== null;

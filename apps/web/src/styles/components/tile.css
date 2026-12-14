@@ -7,8 +7,13 @@
   width: var(--tile);
   height: var(--tile);
   border-radius: var(--r-tile);
-  border: 1px solid color-mix(in srgb, var(--tile-color) 22%, transparent);
-  background: color-mix(in srgb, var(--tile-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tile-color) 24%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tile-color) 18%, transparent),
+    color-mix(in srgb, var(--tile-color) 11%, transparent)
+  );
+  box-shadow: inset 0 1px 0 var(--border-highlight);
   color: var(--tile-ink);
   flex: none;
   user-select: none;

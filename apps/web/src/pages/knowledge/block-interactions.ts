@@ -20,13 +20,14 @@ export function useBlockInteractions(options: {
   blocks: () => NotionBlockModel[];
   undo: () => void;
   redo: () => void;
-  enabled: boolean;
+  /** 当前页;换页时正文容器会重建,要重新挂监听。null:没有可编辑的页面。 */
+  pageId: string | null;
 }): void {
   const latest = useRef(options);
   latest.current = options;
 
   useEffect(() => {
-    if (!options.enabled) return;
+    if (!options.pageId) return;
     const rowOf = (node: EventTarget | null): HTMLElement | null =>
       node instanceof Element ? node.closest<HTMLElement>(".knowledge-blocks [data-block-id]") : null;
     const allRows = (): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(".knowledge-blocks [data-block-id]"));
@@ -169,7 +170,7 @@ export function useBlockInteractions(options: {
       blockMode = false;
     };
 
-    // —— 拖手柄排序(指针事件实现:桌面 App 的 WebView 里 HTML5 拖放不可靠,和侧栏拖页面一样);拖文件进来上传 ——
+    // —— 拖手柄排序(指针事件实现:桌面 App 的 WebView 里 HTML5 拖放不可靠,和侧栏拖页面一样) ——
     let dragging: string[] | null = null;
     let marked: HTMLElement | null = null;
     const mark = (row: HTMLElement | null, zone: string | null): void => {
@@ -272,28 +273,6 @@ export function useBlockInteractions(options: {
       window.addEventListener("mouseup", onPointerUp);
       window.addEventListener("pointercancel", endPointerDrag);
     };
-    // 从访达拖文件进来:放到目标块后面并上传。
-    const onDragOver = (event: DragEvent): void => {
-      if (!(event.dataTransfer?.types.includes("Files") ?? false)) return;
-      const row = rowOf(event.target);
-      mark(row, row ? "after" : null);
-      if (!row) return;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    };
-    const onDrop = (event: DragEvent): void => {
-      const row = marked;
-      mark(null, null);
-      const files = Array.from(event.dataTransfer?.files ?? []);
-      if (!row || files.length === 0) return;
-      event.preventDefault();
-      const model = findBlockIn(latest.current.blocks(), row.dataset.blockId ?? "");
-      if (model) latest.current.editor.pasteFiles(model, files);
-    };
-    const onDragLeave = (event: DragEvent): void => {
-      if (!options.container.current?.contains(event.relatedTarget as Node | null)) mark(null, null);
-    };
-
     document.addEventListener("keydown", onKeyDown);
     const container = options.container.current;
     container?.addEventListener("mousedown", onMouseDown);
@@ -301,9 +280,6 @@ export function useBlockInteractions(options: {
     document.addEventListener("mouseup", onMouseUp);
     container?.addEventListener("pointerdown", onPointerDown);
     container?.addEventListener("mousedown", onPointerDown);
-    container?.addEventListener("dragover", onDragOver);
-    container?.addEventListener("drop", onDrop);
-    container?.addEventListener("dragleave", onDragLeave);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       container?.removeEventListener("mousedown", onMouseDown);
@@ -311,11 +287,8 @@ export function useBlockInteractions(options: {
       document.removeEventListener("mouseup", onMouseUp);
       container?.removeEventListener("pointerdown", onPointerDown);
       container?.removeEventListener("mousedown", onPointerDown);
-      container?.removeEventListener("dragover", onDragOver);
-      container?.removeEventListener("drop", onDrop);
-      container?.removeEventListener("dragleave", onDragLeave);
       endPointerDrag();
     };
     // 容器换了(切页)才重新挂;其余参数从 latest 读最新的。
-  }, [options.container, options.enabled]);
+  }, [options.container, options.pageId]);
 }

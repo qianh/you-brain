@@ -37,10 +37,12 @@ export function AppearanceSection({
   const statusRenderer = useStatusRenderer();
   const searchRenderer = useSearchRenderer();
 
-  const moveTheme = (delta: number): void => {
-    const index = THEME_CHOICES.indexOf(choice);
-    const next = THEME_CHOICES[(index + delta + THEME_CHOICES.length) % THEME_CHOICES.length];
-    if (next) setChoice(next);
+  const moveTheme = (grid: HTMLElement, delta: number): void => {
+    const index = (THEME_CHOICES.indexOf(choice) + delta + THEME_CHOICES.length) % THEME_CHOICES.length;
+    const next = THEME_CHOICES[index];
+    if (!next) return;
+    setChoice(next);
+    grid.querySelectorAll<HTMLElement>('[role="radio"]')[index]?.focus();
   };
 
   return (
@@ -63,9 +65,11 @@ export function AppearanceSection({
               return;
             }
             event.preventDefault();
+            // 上下键按实际列数走（宽窗口 4 列，窄窗口 2 列）。
+            const columns = getComputedStyle(event.currentTarget).gridTemplateColumns.split(" ").length;
             const delta =
-              event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? 4 : -4;
-            moveTheme(delta);
+              event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : event.key === "ArrowDown" ? columns : -columns;
+            moveTheme(event.currentTarget, delta);
           }}
         >
           {THEME_CHOICES.map((theme) => {

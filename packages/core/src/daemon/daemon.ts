@@ -4243,6 +4243,8 @@ export class YouBrainDaemon {
         Promise.resolve(this.#requireNotion().databaseView(databaseId)),
       outputDir: this.#paths.outputDir,
       notionAsset: (blockId) => this.#requireNotion().asset(blockId),
+      notionAssetUrl: (target) =>
+        "blockId" in target ? this.#requireNotion().assetUrl(target.blockId) : this.#requireNotion().coverUrl(target.coverOf),
       notionUpdateBlock: async (body) => ({
         page: await this.#requireNotion().updateBlock(
           body.blockId,

@@ -871,14 +871,19 @@ export interface NotionSearchView {
 export interface NotionDatabaseView {
   databaseId: string;
   title: string;
-  /** options:单选/多选/状态列的可选值。 */
-  columns: Array<{ name: string; type: string; options?: string[] }>;
+  /** options:单选/多选/状态列的可选值;optionColors:选项名 → Notion 颜色名。 */
+  columns: Array<{ name: string; type: string; options?: string[]; optionColors?: Record<string, string> }>;
   rows: Array<{
     id: string;
     title: string;
     icon: string | null;
     cells: Array<{ name: string; type: string; text: string }>;
   }>;
+}
+
+/** Notion 托管附件当前可用的签名链接(约一小时过期),由页面直接加载。 */
+export interface NotionAssetUrl {
+  url: string;
 }
 
 export interface NotionAsset {

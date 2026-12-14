@@ -224,7 +224,7 @@
   --border-highlight: rgba(255, 255, 255, 0.82);
   --text: #152621;
   --text-2: #465e57;
-  --text-3: #6c857d;
+  --text-3: #587068;
   --accent: #0f766e;
   --accent-solid: #0f766e;
   --accent-soft: rgba(15, 118, 110, 0.11);
@@ -290,7 +290,7 @@
 /*
  * 砂岩 · 旷野暖石 (亮色杂志建筑质感):
  * - 洞石亚麻底 (#f4ede3) → 羊皮纸卡片 (#fcf9f4) → 暖砂陶土次级面 (#ece2d5 / #e0d3c2)。
- * - 强调色取赤陶赭石 (#b84624)，烘焙深咖正文 (#241c16)，如纸质人文刊物般温润耐看。
+ * - 强调色取赤陶赭石 (#ab3f1f)，烘焙深咖正文 (#241c16)，如纸质人文刊物般温润耐看。
  */
 [data-theme="sandstone"] {
   --bg: #f4ede3;
@@ -304,9 +304,9 @@
   --border-highlight: rgba(255, 253, 249, 0.84);
   --text: #241c16;
   --text-2: #5c4e43;
-  --text-3: #87776a;
-  --accent: #b84624;
-  --accent-solid: #b84624;
+  --text-3: #736356;
+  --accent: #ab3f1f;
+  --accent-solid: #ab3f1f;
   --accent-soft: rgba(184, 70, 36, 0.11);
   --on-accent: #ffffff;
   --kn-h1: #7a2e16;
@@ -496,9 +496,9 @@
   --border-highlight: rgba(186, 230, 253, 0.08);
   --text: #e8f2fa;
   --text-2: #96adc5;
-  --text-3: #657e99;
+  --text-3: #7a93ae;
   --accent: #2dd4bf;
-  --accent-solid: #0d9488;
+  --accent-solid: #0b8075;
   --accent-soft: rgba(45, 212, 191, 0.15);
   --on-accent: #ffffff;
   --kn-h1: #5eead4;
@@ -561,7 +561,7 @@
 /*
  * 黑金 · 曜石鎏金 (暗色高级腕表座舱质感):
  * - 暖碳曜石底 (#131110) → 拉丝钨钢面板 (#1b1917 / #25221e / #312c27)。
- * - 香槟鎏金 (#e8b04b / #b07818) 为主强调色，配暖金微光描边与暖象牙文字，深邃尊贵。
+ * - 香槟鎏金 (#e8b04b / #9c6812) 为主强调色，配暖金微光描边与暖象牙文字，深邃尊贵。
  */
 [data-theme="obsidian"] {
   --bg: #131110;
@@ -575,9 +575,9 @@
   --border-highlight: rgba(255, 232, 188, 0.075);
   --text: #f3eee6;
   --text-2: #b3a99c;
-  --text-3: #80766a;
+  --text-3: #93887b;
   --accent: #e8b04b;
-  --accent-solid: #b07818;
+  --accent-solid: #9c6812;
   --accent-soft: rgba(232, 176, 75, 0.15);
   --on-accent: #ffffff;
   --kn-h1: #f0c674;
