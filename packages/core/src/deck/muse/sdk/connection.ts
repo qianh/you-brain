@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto";
 
 import { CipherState, NoiseInitiator } from "./crypto.js";
-import { MuseError, MuseProtocolError } from "./errors.js";
+import { MuseError, MuseNetworkError, MuseProtocolError } from "./errors.js";
+import { museProxy } from "./proxy.js";
 import {
   FrameAssembler,
   bodyChunkFrame,
@@ -75,9 +76,16 @@ export interface MuseTransportSocket {
 
 export type MuseSocketFactory = (url: string, headers: Record<string, string>) => MuseTransportSocket;
 
-function defaultSocketFactory(url: string, headers: Record<string, string>): MuseTransportSocket {
-  // Bun supports `{ headers }` on global WebSocket.
-  const ws = new WebSocket(url, { headers } as unknown as string[]);
+function defaultSocketFactory(url: string, headers: Record<string, string>, proxy?: string): MuseTransportSocket {
+  if (proxy && Bun.semver.order(Bun.version, "1.3.6") < 0) {
+    throw new MuseError("当前 Bun 不支持 Muse WebSocket 代理，请使用 Bun 1.3.6 或更高版本");
+  }
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(url, { headers, ...(proxy ? { proxy } : {}) });
+  } catch {
+    throw new MuseError("无法创建 Muse WebSocket，请检查连接地址和代理配置");
+  }
   ws.binaryType = "arraybuffer";
   const bunWs = ws as WebSocket & { ping?: () => void };
   return {
@@ -151,6 +159,19 @@ export class NoiseUpgradeError extends MuseError {
   override name = "NoiseUpgradeError";
 }
 
+function socketError(error: unknown): MuseError {
+  const message = error && typeof error === "object" && "message" in error ? String(error.message) : "";
+  const reason = message.split(" failed: ").at(-1) ?? "";
+  if (/expected 101 status code|unexpected server response: (401|403)/iu.test(reason)) {
+    return new NoiseUpgradeError("Muse 网关拒绝了 WebSocket 升级请求");
+  }
+  if (/TLS|SSL|certificate/iu.test(reason)) {
+    return new MuseNetworkError("Muse TLS 握手失败，请检查网络、代理或证书");
+  }
+  if (/proxy/iu.test(reason)) return new MuseNetworkError("Muse 代理连接失败，请检查代理设置");
+  return new MuseNetworkError("无法连接 Muse 网关，请检查网络或代理");
+}
+
 export class NoiseConnection {
   #sendCipher: CipherState | undefined;
   #receiveCipher: CipherState | undefined;
@@ -175,21 +196,23 @@ export class NoiseConnection {
     };
   }
 
-  static connect(
+  static async connect(
     url: string,
     token: string,
-    createSocket: MuseSocketFactory = defaultSocketFactory,
+    createSocket?: MuseSocketFactory,
   ): Promise<NoiseConnection> {
+    const proxy = createSocket ? undefined : await museProxy(new URL(url));
     return new Promise((resolve, reject) => {
-      const socket = createSocket(url, {
+      const headers = {
         Authorization: `Bearer ${token}`,
         "User-Agent": "muse-client/0.4.0",
-      });
+      };
+      const socket = createSocket ? createSocket(url, headers) : defaultSocketFactory(url, headers, proxy);
       const connection = new NoiseConnection(socket);
       const handshake = new NoiseInitiator();
       let opened = false;
       let established = false;
-      const timer = setTimeout(() => fail(new MuseError("Noise 握手超时")), 20_000);
+      const timer = setTimeout(() => fail(new MuseNetworkError("Noise 握手超时")), 20_000);
 
       function fail(error: Error): void {
         clearTimeout(timer);
@@ -197,11 +220,11 @@ export class NoiseConnection {
         reject(error);
       }
 
-      socket.onError(() => {
-        fail(opened ? new MuseError("Muse WebSocket 连接中断") : new NoiseUpgradeError("无法建立 Muse Noise 连接"));
+      socket.onError((error) => {
+        fail(opened ? new MuseNetworkError("Muse WebSocket 连接中断") : socketError(error));
       });
       socket.onClose(() => {
-        fail(opened ? new MuseError("Muse 连接已关闭") : new NoiseUpgradeError("Muse 拒绝或关闭了握手连接"));
+        fail(new MuseNetworkError(opened ? "Muse 连接已关闭" : "Muse 握手连接已关闭"));
       });
       socket.onOpen(() => {
         opened = true;
@@ -228,7 +251,7 @@ export class NoiseConnection {
             if (socket.ping && socket.onPong) {
               connection.#heartbeat = setInterval(() => {
                 if (!connection.#pong) {
-                  fail(new MuseError("Muse 心跳超时"));
+                  fail(new MuseNetworkError("Muse 心跳超时"));
                   return;
                 }
                 connection.#pong = false;

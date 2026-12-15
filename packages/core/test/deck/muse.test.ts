@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { MuseDeckRuntime, type MuseClientLike } from "../../src/deck/muse/runtime.js";
 import {
   CipherState,
+  MuseClient,
+  MuseHttpError,
+  MuseNetworkError,
   MuseTurn,
   NoiseInitiator,
   PacketAssembler,
@@ -16,6 +19,7 @@ import {
   identityFromMac,
   type ChatEvent,
 } from "../../src/deck/muse/sdk/index.js";
+import { museProxy } from "../../src/deck/muse/sdk/proxy.js";
 import { MAIN_MUSE_SESSION_ID, MuseChatStore } from "../../src/deck/muse/store.js";
 
 const tempDirs: string[] = [];
@@ -34,6 +38,46 @@ afterEach(async () => {
 });
 
 describe("Muse SDK protocol primitives", () => {
+  it("routes Muse through explicit or system proxies and honors host and port exclusions", async () => {
+    const gateway = new URL("wss://hatch.example.invalid/v1/noise");
+    const api = new URL("https://api.example.invalid/fetch_vms");
+    const system = async () => "http://127.0.0.1:7890";
+    const env = { HTTPS_PROXY: "http://127.0.0.1:8000", NO_PROXY: ".example.invalid:443" };
+    expect(await museProxy(gateway, {}, system)).toBe("http://127.0.0.1:7890/");
+    expect(await museProxy(api, {}, system)).toBe("http://127.0.0.1:7890/");
+    expect(await museProxy(gateway, env, system)).toBeUndefined();
+    expect(await museProxy(api, { no_proxy: "*" }, system)).toBeUndefined();
+    expect(await museProxy(gateway, { ...env, NO_PROXY: "example.invalid:80" }, system)).toBe(`${env.HTTPS_PROXY}/`);
+    expect(await museProxy(gateway, { ...env, NO_PROXY: "ample.invalid" }, system)).toBe(`${env.HTTPS_PROXY}/`);
+    expect(await museProxy(gateway, {}, async () => undefined)).toBeUndefined();
+  });
+
+  it("does not refresh credentials or expose the URL on a TLS failure; retries an upgrade rejection once", async () => {
+    const paths: string[] = [];
+    const connect = (reason: string) => MuseClient.connect({
+      credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+      fetch: (async (input: URL) => {
+        paths.push(input.pathname);
+        return Response.json(input.pathname === "/fetch_vms"
+          ? { vm_list: [{ vm_id: "private-vm", vm_url: "unused", vm_auth_token: "test" }] }
+          : { access_token: "next", refresh_token: "next" });
+      }) as typeof fetch,
+      createSocket: (url) => ({
+        readyState: 0,
+        bufferedAmount: 0,
+        send() {}, close() {}, onOpen() {}, onMessage() {}, onClose() {},
+        onError(callback) {
+          queueMicrotask(() => callback({ message: `WebSocket connection to '${url}' failed: ${reason}` }));
+        },
+      }),
+    });
+    await expect(connect("TLS handshake failed")).rejects.toThrow(/^Muse TLS 握手失败，请检查网络、代理或证书$/u);
+    expect(paths).toEqual(["/fetch_vms"]);
+    paths.length = 0;
+    await expect(connect("Expected 101 status code")).rejects.toThrow("升级请求");
+    expect(paths).toEqual(["/fetch_vms", "/device_token/refresh", "/fetch_vms"]);
+  });
+
   it("CipherState encrypts and decrypts AES-256-GCM frames and rejects tampering", () => {
     const key = Buffer.alloc(32, 7);
     const sender = new CipherState(key);
@@ -160,6 +204,18 @@ describe("MuseChatStore", () => {
 });
 
 describe("MuseDeckRuntime", () => {
+  function stubClient(id: string): MuseClientLike {
+    const vm = { id, name: id, url: "wss://example.invalid", isDefault: true };
+    return {
+      closed: false, vm, vms: [vm],
+      onDisconnect: () => () => {},
+      close() {},
+      sendMessage: async () => { throw new Error("unexpected send"); },
+      subscribe: async () => ({ close() {}, async *[Symbol.asyncIterator]() {} }),
+      chat: async function* () {},
+    };
+  }
+
   async function writeDummyCredentials(dir: string): Promise<void> {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "identity.json"), JSON.stringify({ mac: "02:aa:bb:cc:dd:ee" }));
@@ -173,6 +229,100 @@ describe("MuseDeckRuntime", () => {
       }),
     );
   }
+
+  it("retries a network failure and a dropped connection only while subscribed", async () => {
+    const dir = await makeTempDir();
+    await writeDummyCredentials(join(dir, "deck", "muse"));
+    let calls = 0;
+    let disconnect: (error: Error) => void = () => {};
+    const connected = Promise.withResolvers<void>();
+    const reconnected = Promise.withResolvers<void>();
+    const runtime = new MuseDeckRuntime({
+      dataDir: dir, homeDir: dir,
+      connectClient: async () => {
+        if (++calls === 1) throw new MuseNetworkError("offline");
+        const client = stubClient(String(calls));
+        client.onDisconnect = (listener) => {
+          disconnect = listener;
+          if (calls === 2) connected.resolve();
+          if (calls === 3) reconnected.resolve();
+          return () => {};
+        };
+        return client;
+      },
+    });
+    try {
+      const leave = runtime.subscribeStream(() => {});
+      const leaveSecond = runtime.subscribeStream(() => {});
+      await runtime.overview();
+      await connected.promise;
+      leaveSecond();
+      disconnect(new Error("lost"));
+      await reconnected.promise;
+      expect((await runtime.overview()).vm?.id).toBe("3");
+      disconnect(new Error("lost again"));
+      leave();
+      await Bun.sleep(1_100);
+      expect(calls).toBe(3);
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("does not retry a permanent account rejection in the background", async () => {
+    const dir = await makeTempDir();
+    await writeDummyCredentials(join(dir, "deck", "muse"));
+    let calls = 0;
+    const failed = Promise.withResolvers<void>();
+    const runtime = new MuseDeckRuntime({
+      dataDir: dir, homeDir: dir,
+      connectClient: async () => {
+        calls++;
+        throw new MuseHttpError(401, "/fetch_vms");
+      },
+    });
+    try {
+      runtime.subscribeStream((event) => {
+        if (event.type === "overview" && event.overview.connection === "error") failed.resolve();
+      });
+      await failed.promise;
+      await Bun.sleep(1_100);
+      expect(calls).toBe(1);
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("discards a late connection after manual reconnect instead of replacing the active VM", async () => {
+    const dir = await makeTempDir();
+    await writeDummyCredentials(join(dir, "deck", "muse"));
+    const started = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<MuseClientLike>();
+    const stale = stubClient("stale");
+    let closed = false;
+    stale.close = () => { closed = true; };
+    let calls = 0;
+    const runtime = new MuseDeckRuntime({
+      dataDir: dir, homeDir: dir,
+      connectClient: async () => {
+        started.resolve();
+        return ++calls === 1 ? delayed.promise : stubClient("current");
+      },
+    });
+    try {
+      const first = runtime.action({ action: "reconnect" });
+      await started.promise;
+      await runtime.action({ action: "reconnect" });
+      delayed.resolve(stale);
+      await expect(first).rejects.toThrow("连接已取消");
+      expect(closed).toBe(true);
+      const view = await runtime.overview();
+      expect(view.vm?.id).toBe("current");
+      expect(view.connection).toBe("connected");
+    } finally {
+      runtime.stop();
+    }
+  });
 
   it("imports external pairing, creates a side chat (sendMessage before subscribe on first turn), and syncs phone app messages on Main Chat", async () => {
     const dir = await makeTempDir();

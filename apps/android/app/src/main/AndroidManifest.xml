@@ -11,10 +11,10 @@
     <application
         android:name=".UBrainApp"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_ubrain"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_ubrain"
         android:supportsRtl="true"
         android:theme="@style/Theme.UBrainMobile">
 
@@ -22,7 +22,9 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
             android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_launcher"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

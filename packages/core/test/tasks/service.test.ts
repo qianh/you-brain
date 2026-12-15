@@ -194,13 +194,14 @@ describe("T3 TODO parallel queue", () => {
     expect(f.starts[0]?.title).toBe("first");
   }));
 
-  test("manual completion persists offline without touching Git or the task session", () => fixture(async (f) => {
+  test("manual completion persists offline and defers cleanup until the T3 thread is idle", () => fixture(async (f) => {
     const task = (await f.service.create({ title: "manual completion", projectId: "one" })).tasks[0]!;
     const started = (await f.service.action({ action: "start", id: task.id })).tasks[0]!;
     f.states.set(started.run!.threadId!, "failed");
     await f.service.tick();
     const failed = (await f.board()).tasks[0]!;
     expect(failed.status).toBe("failed");
+    const { projects, inspect } = f.options.automation;
     let externalCalls = 0;
     const unavailable = async (): Promise<never> => { externalCalls += 1; throw new Error("offline"); };
     f.options.automation.projects = unavailable;
@@ -209,12 +210,52 @@ describe("T3 TODO parallel queue", () => {
     f.options.git.review = unavailable;
     f.options.git.merge = unavailable;
     const completed = (await f.service.action({ action: "complete", id: task.id })).tasks[0]!;
-    expect(completed).toMatchObject({ status: "done", completedManually: true, error: null });
+    expect(completed).toMatchObject({ status: "done", completedManually: true, pendingCleanupProjectIds: ["one"], error: null });
     expect(completed.run).toEqual({ ...failed.run!, error: null });
     expect((await f.options.store.read()).tasks[0]).toEqual(completed);
     expect(externalCalls).toBe(0);
+    expect(f.cleanups).toHaveLength(0);
+    f.options.automation.projects = projects;
+    f.options.automation.inspect = inspect;
+    let now = f.options.now().getTime();
+    f.options.now = () => new Date(now);
+    f.states.set(started.run!.threadId!, "running");
+    await f.service.tick();
+    expect(f.cleanups).toHaveLength(0);
+    f.states.set(started.run!.threadId!, "ready");
+    now += 60_000;
+    await f.service.tick();
+    expect(f.cleanups).toEqual([`task/${task.id}`]);
+    expect((await f.options.store.read()).tasks[0]?.pendingCleanupProjectIds).toBeUndefined();
+    now += 60_000;
+    await f.service.tick();
+    expect(f.cleanups).toHaveLength(1);
+    expect(f.publishes).toHaveLength(0);
+    expect(externalCalls).toBe(0);
     expect(f.starts).toHaveLength(1);
     expect(f.followups).toHaveLength(0);
+  }));
+
+  test("manual completion without a task worktree never queues Git cleanup", () => fixture(async (f) => {
+    const queued = (await f.service.create({ title: "queued", projectId: "one" })).tasks[0]!;
+    await f.service.action({ action: "complete", id: queued.id });
+    const standalone = (await f.service.create({ title: "standalone" })).tasks[1]!;
+    await f.service.action({ action: "start", id: standalone.id });
+    const board = await f.service.action({ action: "complete", id: standalone.id });
+    expect(board.tasks.every((task) => task.status === "done" && !task.pendingCleanupProjectIds)).toBe(true);
+    await f.service.tick();
+    expect(f.cleanups).toHaveLength(0);
+  }));
+
+  test("unknown dispatch outcome never authorizes deleting a worktree", () => fixture(async (f) => {
+    const { id } = (await f.service.create({ title: "uncertain", projectId: "one" })).tasks[0]!;
+    f.setStartFailure(true);
+    await f.service.action({ action: "start", id });
+    await f.service.action({ action: "complete", id });
+    await f.service.tick();
+    expect((await f.board()).tasks[0]).toMatchObject({ status: "done", pendingCleanupProjectIds: ["one"], error: expect.stringContaining("无法确认 T3 会话") });
+    expect(f.starts).toHaveLength(1);
+    expect(f.cleanups).toHaveLength(0);
   }));
 
   test("approved merge keeps the original TODO, its attachment and its T3 result", () => fixture(async (f) => {

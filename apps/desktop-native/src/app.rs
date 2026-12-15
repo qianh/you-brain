@@ -17,7 +17,7 @@ use you_brain_desktop_core::{dsh_cookie, local_path};
 use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 
 use crate::daemon_link::LinkEvent;
-use crate::deck::{Deck, DeckEvent};
+use crate::deck::{rail, Deck, DeckEvent, Page};
 use crate::drag::WindowDrag;
 use crate::nav::{self, LastByTab};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -62,6 +62,7 @@ const FULL_POLL_UNTIL_QUOTA: Duration = Duration::from_secs(4);
 const PAGE_REPORT_SCRIPT: &str = r#"
 (() => {
   if (window.top !== window) return;
+  window.__youBrainDeckRail = true;
   const report = () => {
     try {
       window.ipc.postMessage(JSON.stringify({ type: "route", path: location.pathname + location.search + location.hash }));
@@ -122,6 +123,9 @@ enum PageMessage {
     Invoke(bridge::Invoke),
     /// 指挥台改由网页画（true）或原生画（false）：设置里切换，或启动时读到的偏好。
     DeckRenderer(bool),
+    DeckRailFocus(Option<Page>),
+    DeckActive(Page),
+    DeckViewEnabled { key: String, enabled: bool },
     /// TODO 页改由原生画（true）或网页画（false）。
     TodosRenderer(bool),
     /// 设置页的已做好的分区改由原生画（true）或网页画（false）。
@@ -171,6 +175,7 @@ pub struct Shell {
     message_sender: mpsc::Sender<PageMessage>,
     theme_choice: ThemeChoice,
     rail_expanded: Option<bool>,
+    pub(crate) deck_rail: rail::State,
     system_dark: bool,
     language: Language,
     /// 最后一次读到的 `/api/status`；读到过以后就不再算"未连接"（同网页）。
@@ -255,6 +260,7 @@ impl Shell {
                 this.reload(true, cx).detach();
             } else {
                 this.floats.close();
+                this.deck_rail.dismiss();
                 cx.notify();
             }
         })
@@ -304,6 +310,7 @@ impl Shell {
             message_sender,
             theme_choice: ThemeChoice::System,
             rail_expanded: None,
+            deck_rail: rail::State::default(),
             system_dark: is_dark(window.appearance()),
             language: Language::Zh,
             status: None,
@@ -503,11 +510,11 @@ impl Shell {
                         let to_deck = !nav::is_deck(&self.path);
                         self.path = nav::HOME.to_string();
                         self.last_by_tab.remember(nav::HOME);
-                        if to_deck {
-                            self.show_route(window, cx);
-                        }
                         if path.contains('?') {
                             deck.update(cx, |deck, cx| deck.open_link(&path, window, cx));
+                        }
+                        if to_deck {
+                            self.show_route(window, cx);
                         }
                         continue;
                     }
@@ -526,6 +533,21 @@ impl Shell {
                     self.page_scrolled = scrolled;
                 }
                 PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
+                PageMessage::DeckRailFocus(page) => {
+                    if !self.palette_open && self.webview.as_ref().is_some_and(|view| view.read(cx).visible()) {
+                        self.deck_rail.web_focus = page;
+                        changed = true;
+                    }
+                }
+                PageMessage::DeckActive(page) => {
+                    self.deck_rail.web_current = Some(page);
+                    changed = true;
+                }
+                PageMessage::DeckViewEnabled { key, enabled } => {
+                    if let Some(deck) = &self.deck {
+                        deck.update(cx, |deck, cx| deck.update_view_pref(&key, if enabled { "1" } else { "0" }, window, cx));
+                    }
+                }
                 PageMessage::TodosRenderer(native) => self.set_todos_native(native, window, cx),
                 PageMessage::SettingsRenderer(native) => self.set_settings_native(native, window, cx),
                 PageMessage::TodayRenderer(native) => self.set_today_native(native, window, cx),
@@ -586,10 +608,10 @@ impl Shell {
         if let Some(deck) = self.native_deck().filter(|_| nav::is_deck(path)).cloned() {
             self.path = nav::HOME.to_string();
             self.last_by_tab.remember(nav::HOME);
-            self.show_route(window, cx);
             if path.contains('?') {
                 deck.update(cx, |deck, cx| deck.open_link(path, window, cx));
             }
+            self.show_route(window, cx);
             cx.notify();
             return;
         }
@@ -818,6 +840,9 @@ impl Shell {
             SettingsEvent::Language(language) => this.set_language(*language, cx),
             SettingsEvent::Pref { key, value } => {
                 this.run_script(&page_event("you-brain:set-pref", &serde_json::json!({ "key": key, "value": value })), cx);
+                if let Some(deck) = &this.deck {
+                    deck.update(cx, |deck, cx| deck.update_view_pref(key, value, window, cx));
+                }
                 match key.as_str() {
                     DECK_RENDERER_PREF => this.set_deck_web(value == "web", window, cx),
                     TODOS_RENDERER_PREF => this.set_todos_native(value == "native", window, cx),
@@ -1005,6 +1030,9 @@ impl Shell {
             });
         }
         let on_native = on_deck || on_todos || on_today || on_topics || on_status || on_search || on_settings;
+        if on_native {
+            self.deck_rail.web_focus = None;
+        }
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
                 if webview.visible() == on_native {
@@ -1155,6 +1183,7 @@ impl Shell {
             return;
         }
         self.floats.close();
+        self.deck_rail.dismiss();
         if let Some(webview) = &self.webview {
             let _ = webview.read(cx).raw().focus_parent();
         }
@@ -1347,6 +1376,7 @@ impl Shell {
 
     pub fn press_on_control(&mut self) {
         self.drag.press_on_control();
+        self.deck_rail.web_focus = None;
         // 点了按钮提示就收掉；用量明细和主题面板由各自点击开关。
         if !matches!(self.floats.open(), Some(Float::Quota | Float::Theme)) {
             self.floats.close();
@@ -1360,7 +1390,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn save_appearance(&self, key: &str, value: &str, cx: &mut Context<Self>) {
+    pub(crate) fn save_appearance(&self, key: &str, value: &str, cx: &mut Context<Self>) {
         if let Some(endpoint) = self.endpoint.clone() {
             let patch = settings::logic::pref_patch(key, Some(value));
             cx.background_executor().spawn(async move {
@@ -1574,6 +1604,12 @@ fn page_message(body: &str) -> Option<PageMessage> {
             Some(PageMessage::Shortcut(shortcut))
         }
         "deck-renderer" => Some(PageMessage::DeckRenderer(value.get("value")?.as_str()? == "web")),
+        "deck-rail" => Some(PageMessage::DeckRailFocus(value["focused"].as_str().and_then(Page::from_id))),
+        "deck-active" => Some(PageMessage::DeckActive(Page::from_id(value["view"].as_str()?)?)),
+        "deck-view-enabled" => Some(PageMessage::DeckViewEnabled {
+            key: value["key"].as_str()?.to_string(),
+            enabled: value["enabled"].as_bool()?,
+        }),
         "todos-renderer" => Some(PageMessage::TodosRenderer(value.get("value")?.as_str()? == "native")),
         "settings-renderer" => Some(PageMessage::SettingsRenderer(value.get("value")?.as_str()? == "native")),
         "topics-renderer" => Some(PageMessage::TopicsRenderer(value.get("value")?.as_str()? == "native")),
@@ -1673,6 +1709,12 @@ impl Render for Shell {
         };
         let message =
             self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && status.is_none() && search.is_none() && settings.is_none() { self.link_text() } else { None });
+        let shortcuts = self.deck.as_ref()
+            .filter(|_| rail::visible(&self.path, self.dev_terminal.is_some()))
+            .and_then(|deck| self.deck_rail.render(palette, window.viewport_size(), deck, self.deck_web, cx));
+        if shortcuts.is_none() {
+            self.deck_rail.dismiss();
+        }
         if let Some(message) = message {
             let tint = if self.problem.is_some() || matches!(self.link, Link::Problem(_)) { palette.danger } else { palette.text_3 };
             content = content.child(
@@ -1716,6 +1758,7 @@ impl Render for Shell {
             .relative()
             .child(bar)
             .child(div().flex_1().min_h_0().flex().flex_row().child(rail).child(content))
+            .children(shortcuts)
             .children(float)
             .when(self.palette_open, |root| {
                 // 画在覆盖层上，GPUI Fast 把它放在内嵌网页上方。
@@ -1726,7 +1769,19 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{loopback_origin, page_message, PageMessage, Shortcut};
+    use super::{loopback_origin, page_message, Page, PageMessage, Shortcut};
+
+    #[test]
+    fn web_rail_messages_only_supply_focus_not_visibility_or_position() {
+        assert_eq!(page_message(r#"{"type":"deck-rail","focused":"muse"}"#), Some(PageMessage::DeckRailFocus(Some(Page::Muse))));
+        assert_eq!(page_message(r#"{"type":"deck-rail","hidden":true,"ratio":0.3}"#), Some(PageMessage::DeckRailFocus(None)));
+        assert_eq!(page_message(r#"{"type":"deck-active","view":"dsh"}"#), Some(PageMessage::DeckActive(Page::Dsh)));
+        assert_eq!(page_message(r#"{"type":"deck-active","view":"unknown"}"#), None);
+        assert_eq!(
+            page_message(r#"{"type":"deck-view-enabled","key":"you-brain.deck.muse-enabled","enabled":false}"#),
+            Some(PageMessage::DeckViewEnabled { key: "you-brain.deck.muse-enabled".into(), enabled: false })
+        );
+    }
 
     #[test]
     fn reads_shortcuts_forwarded_by_the_page() {

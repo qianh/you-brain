@@ -423,7 +423,10 @@ export function DeckTty7NewForm({ view, sessions, projectLabel, reload, onStarte
       .map((session) => session.workspaceId));
     return ids.size === 1 ? [...ids][0]! : "";
   };
-  const [cwd, setCwd] = useState(() => dirs.length === 1 ? dirs[0]! : "");
+  const [cwd, setCwd] = useState(() => {
+    if (projectLabel === null) return view.homeDir ?? "";
+    return dirs.length === 1 ? dirs[0]! : "";
+  });
   const [workspace, setWorkspace] = useState(() => dirs.length === 1 ? workspaceOf(dirs[0]!) : "");
   const knownDirs = useMemo(
     () => [...new Set(sessions.map((session) => session.cwd).filter((dir) => dir !== ""))].sort(),

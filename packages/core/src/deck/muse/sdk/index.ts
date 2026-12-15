@@ -24,7 +24,7 @@ export {
   unpair,
 } from "./credentials.js";
 export { CipherState, NoiseInitiator } from "./crypto.js";
-export { MuseError, MuseHttpError, MuseProtocolError } from "./errors.js";
+export { MuseError, MuseHttpError, MuseNetworkError, MuseProtocolError } from "./errors.js";
 export { decodeChatEvents, type ChatEvent } from "./events.js";
 export {
   MAX_IMAGE_BYTES,

@@ -10,6 +10,7 @@ import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
 import { parseDeckPane, readQuery } from "../lib/route.js";
 import { DECK_VIEW_KEY, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView } from "../lib/deck-view.js";
+import { postToShell } from "../lib/embedded.js";
 import { isTextEntry, modLabel, shortcutMod } from "../lib/shortcuts.js";
 import { usePageActive } from "../page-active.js";
 import { useRoute } from "../router.js";
@@ -51,6 +52,9 @@ export function DshDeckPage() {
     try { stored = prefs.getItem(DECK_VIEW_KEY); } catch { /* 读不到就按没记过。 */ }
     return visibleDeckView(initialDeckView(stored), isDeckViewEnabled);
   });
+  useEffect(() => {
+    postToShell({ type: "deck-active", view: activePage });
+  }, [activePage]);
   // 设置里可以关掉 DSH / Muse：关掉的页面不出现在切换里，也不加载；正停在上面就回到 T3。
   const enabledViews = useEnabledDeckViews();
   const dshEnabled = enabledViews.some((item) => item.value === "dsh");

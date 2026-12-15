@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { DECK_VIEW_KEY, deckViewHref, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView, type DeckView } from "../lib/deck-view.js";
+import { EMBEDDED, postToShell } from "../lib/embedded.js";
 import { prefs } from "../lib/prefs.js";
 
 /** 快捷栏中心点在窗口高度上的比例；窗口缩放后仍在相对位置。 */
@@ -25,6 +26,10 @@ function storedTop(): number {
   }
 }
 
+function rememberTop(ratio: number): void {
+  try { prefs.setItem(RAIL_TOP_KEY, ratio.toFixed(4)); } catch {}
+}
+
 /** 中心点比例换成像素，并夹在窗口内，保证整条快捷栏可见。 */
 function clampTop(ratio: number, height: number): number {
   const half = height / 2 + 8;
@@ -42,12 +47,21 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
   const [, setViewport] = useState(0);
   const current = lastDeckView();
   const views = useEnabledDeckViews();
+  const native = EMBEDDED && "__youBrainDeckRail" in window;
 
   useEffect(() => {
+    if (native) {
+      const clearFocus = (): void => postToShell({ type: "deck-rail", focused: null });
+      window.addEventListener("blur", clearFocus);
+      return () => {
+        window.removeEventListener("blur", clearFocus);
+        clearFocus();
+      };
+    }
     const onResize = (): void => setViewport(window.innerHeight);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [native]);
 
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return;
@@ -66,7 +80,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
       setDragging(false);
-      try { prefs.setItem(RAIL_TOP_KEY, next.toFixed(4)); } catch { /* 记不住位置不影响使用 */ }
+      rememberTop(next);
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", end);
@@ -76,7 +90,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
   return (
     <nav
       ref={ref}
-      className={dragging ? "deck-rail is-dragging" : "deck-rail"}
+      className={native ? "deck-rail is-native" : dragging ? "deck-rail is-dragging" : "deck-rail"}
       aria-label={label}
       style={{ top: clampTop(ratio, ref.current?.offsetHeight ?? 0) }}
     >
@@ -88,6 +102,8 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
           key={item.value}
           href={deckViewHref(item.value)}
           className={item.value === current ? "deck-rail-item is-current" : "deck-rail-item"}
+          onFocus={native ? () => postToShell({ type: "deck-rail", focused: item.value }) : undefined}
+          onBlur={native ? () => postToShell({ type: "deck-rail", focused: null }) : undefined}
           onClick={(event) => {
             event.preventDefault();
             onOpen(deckViewHref(item.value));

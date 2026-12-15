@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cachedTree, hashInputs, runInstall } from "./build-cache.ts";
+import { withDaemonCompiler } from "./daemon-compiler.ts";
 import {
   officialOAuthDefine,
   parseReleaseEnv,
@@ -204,7 +205,7 @@ async function compileDaemon(
   const shown = args.slice(1).map((arg) =>
     arg.startsWith("--define=") ? `--define=${arg.slice("--define=".length).split("=")[0]}=***` : arg,
   );
-  await run(args, root, shown.join(" "));
+  await withDaemonCompiler((compiler) => run([compiler, ...args.slice(1)], root, shown.join(" ")));
 }
 
 async function assertOAuthInjected(

@@ -12,6 +12,9 @@ import {
 import {
   MuseClient,
   MuseError,
+  MuseHttpError,
+  MuseNetworkError,
+  MuseProtocolError,
   MuseTurn,
   ReplayScope,
   acknowledgementIds,
@@ -80,6 +83,11 @@ interface ActiveTurnState {
 const STREAM_THROTTLE_MS = 60;
 const FIRST_SIDE_TURN_TIMEOUT_MS = 180_000;
 
+function retryableConnectionError(error: unknown): boolean {
+  return error instanceof MuseNetworkError ||
+    (error instanceof MuseHttpError && (error.status === 408 || error.status === 429 || error.status >= 500));
+}
+
 export class MuseDeckRuntime {
   readonly #museDir: string;
   readonly #externalDir: string;
@@ -93,6 +101,9 @@ export class MuseDeckRuntime {
   #stopped = false;
   #client: MuseClientLike | null = null;
   #connecting: Promise<MuseClientLike> | null = null;
+  #generation = 0;
+  #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  #retryDelayMs = 1_000;
   #connectionState: MuseConnectionState = "idle";
   #connectionError: string | null = null;
   #warning: string | null = null;
@@ -141,17 +152,29 @@ export class MuseDeckRuntime {
 
   subscribeStream(listener: (event: DeckMuseStreamEvent) => void): () => void {
     this.#listeners.add(listener);
-    // Warm the connection lazily when a UI listener attaches and credentials exist.
-    void this.#warmIfPaired();
+    if (this.#listeners.size === 1 && !this.#reconnectTimer) {
+      void this.#ensureConnected().catch(() => undefined);
+    }
     return () => {
       this.#listeners.delete(listener);
+      if (!this.#listeners.size) this.#cancelReconnect();
     };
   }
 
-  async #warmIfPaired(): Promise<void> {
-    if (this.#stopped || this.#client || this.#connecting) return;
-    if (!(await hasPairingFiles(this.#museDir))) return;
-    await this.#ensureConnected().catch(() => undefined);
+  #cancelReconnect(): void {
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    this.#retryDelayMs = 1_000;
+  }
+
+  #scheduleReconnect(): void {
+    if (this.#stopped || !this.#listeners.size || this.#reconnectTimer) return;
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined;
+      void this.#ensureConnected().catch(() => undefined);
+    }, this.#retryDelayMs);
+    this.#reconnectTimer.unref?.();
+    this.#retryDelayMs = Math.min(30_000, this.#retryDelayMs * 2);
   }
 
   #emit(event: DeckMuseStreamEvent): void {
@@ -290,6 +313,7 @@ export class MuseDeckRuntime {
         if (!(await hasPairingFiles(this.#externalDir))) {
           throw new MuseError("未找到可导入的本机 Muse 配对凭据");
         }
+        this.#disconnectClient();
         await importExternalPairing(this.#externalDir, this.#museDir);
         this.#pairingState = { state: "idle" };
         this.#connectionState = "idle";
@@ -411,6 +435,7 @@ export class MuseDeckRuntime {
           return;
         }
         if (creds) {
+          this.#disconnectClient();
           this.#pairingState = { state: "idle" };
           this.#connectionState = "idle";
           this.#connectionError = null;
@@ -434,6 +459,8 @@ export class MuseDeckRuntime {
   }
 
   #disconnectClient(): void {
+    this.#generation++;
+    this.#cancelReconnect();
     this.#mainSubAbort?.abort();
     this.#mainSubAbort = null;
     const current = this.#client;
@@ -449,35 +476,45 @@ export class MuseDeckRuntime {
   }
 
   async #ensureConnected(): Promise<MuseClientLike> {
+    if (this.#stopped) throw new MuseError("服务已停止");
     if (this.#client && !this.#client.closed) return this.#client;
     if (this.#connecting) return this.#connecting;
-    if (!(await hasPairingFiles(this.#museDir))) {
-      this.#connectionState = "unpaired";
-      throw new MuseError("尚未配对 Muse，请先完成蓝牙配对。");
-    }
-
-    this.#connectionState = "connecting";
-    this.#connectionError = null;
-    void this.#emitOverview();
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    const generation = ++this.#generation;
+    const current = () => this.#generation === generation;
 
     const task = (async (): Promise<MuseClientLike> => {
+      const paired = await hasPairingFiles(this.#museDir);
+      if (!current()) throw new MuseError("连接已取消");
+      if (!paired) {
+        this.#connectionState = "unpaired";
+        throw new MuseError("尚未配对 Muse，请先完成蓝牙配对。");
+      }
+      this.#connectionState = "connecting";
+      this.#connectionError = null;
+      void this.#emitOverview();
       const credentials = await loadCredentials(this.#museDir);
       const selectedVmId = await this.#store.selectedVmId();
+      if (!current()) throw new MuseError("连接已取消");
       this.#warning = null;
       const client = await this.#connectImpl({
         credentials,
         ...(selectedVmId ? { vmId: selectedVmId } : {}),
         onCredentials: async (next) => {
+          if (!current()) throw new MuseError("连接已取消");
           await saveCredentials(next, this.#museDir);
         },
         onWarning: (msg) => {
-          this.#warning = msg;
+          if (current()) this.#warning = msg;
         },
       });
-      if (this.#stopped) {
+      if (!current()) {
         client.close();
-        throw new MuseError("服务已停止");
+        throw new MuseError("连接已取消");
       }
+      if (client.closed) throw new MuseNetworkError("Muse 连接已关闭");
+      this.#cancelReconnect();
       this.#client = client;
       this.#connectionState = "connected";
       this.#connectionError = null;
@@ -490,8 +527,9 @@ export class MuseDeckRuntime {
         this.#mainSubAbort?.abort();
         this.#mainSubAbort = null;
         if (!this.#stopped) {
-          this.#connectionState = "idle";
+          this.#connectionState = "error";
           this.#connectionError = err.message;
+          if (!(err instanceof MuseProtocolError)) this.#scheduleReconnect();
           void this.#emitOverview();
         }
       });
@@ -509,8 +547,10 @@ export class MuseDeckRuntime {
     try {
       return await task;
     } catch (error) {
+      if (!current() || this.#connectionState === "unpaired") throw error;
       this.#connectionState = "error";
       this.#connectionError = error instanceof Error ? error.message : String(error);
+      if (retryableConnectionError(error)) this.#scheduleReconnect();
       void this.#emitOverview();
       throw error;
     } finally {
@@ -598,7 +638,7 @@ export class MuseDeckRuntime {
     if (!client.fetchHistory) return;
     try {
       const items = await client.fetchHistory(40);
-      if (this.#stopped || items.length === 0) return;
+      if (this.#client !== client || items.length === 0) return;
       const mapped: DeckMuseMessage[] = items.map((item) => {
         this.#mainReplayScope.retire([`message:${item.messageId}`]);
         if (item.role === "user") this.#rememberLocalUserId(item.messageId);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Tty7, type Tty7RunOptions } from "../../src/deck/tty7.js";
@@ -55,6 +55,7 @@ describe("Tty7.sessions", () => {
     });
     const view = await tty7.sessions();
     expect(view.available).toBe(true);
+    expect(view.homeDir).toBe(homedir());
     expect(view.workspaces).toEqual([
       { id: "ws-a", name: "John", attached: true },
       { id: "ws-b", name: "ws-b", attached: false },

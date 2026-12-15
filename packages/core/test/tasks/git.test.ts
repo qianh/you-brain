@@ -207,6 +207,17 @@ describe("TaskGit", () => {
     expect(command(repo, ["branch", "--list", merged.branch])).not.toBe("");
   });
 
+  test("cleanup 不清理执行记录不符或已移到其他工作树的任务分支", async () => {
+    const run = await task();
+    const moved = join(dir, "moved");
+    await expect(git.cleanup(project, { ...run, worktreePath: moved })).rejects.toThrow("执行记录与工作树不一致");
+    await expect(git.cleanup(project, { ...run, baseSha: "a".repeat(40) })).rejects.toThrow("执行记录与工作树不一致");
+    command(repo, ["worktree", "move", run.worktreePath, moved]);
+    await expect(git.cleanup(project, run)).rejects.toThrow("其他工作树中使用");
+    expect(command(moved, ["rev-parse", "HEAD"])).toBe(run.baseSha);
+    expect(existsSync(`${run.worktreePath}.json`)).toBe(true);
+  });
+
   test("只有未核对的提交不能直接合并，空任务也不能核对", async () => {
     const run = await task();
     await expect(git.review(project, run)).rejects.toThrow("没有可核对的提交");

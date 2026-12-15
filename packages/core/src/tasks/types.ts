@@ -226,6 +226,7 @@ export interface DevelopmentTask {
   run: TaskRun | null;
   manual?: true | undefined;
   completedManually?: true | undefined;
+  pendingCleanupProjectIds?: string[] | undefined;
   error?: string | null | undefined;
   worktreeBlock?: TaskWorktreeBlock | undefined;
 }
@@ -347,6 +348,7 @@ type TaskLaunchInput = {
 export interface TaskAutomationPort {
   projects(): Promise<Array<Omit<TaskProject, "enabled">>>;
   createProject(input: TaskNewProject): Promise<Omit<TaskProject, "enabled">>;
+  findTaskThread?(projectId: string, title: string, worktreePath: string): Promise<string | null>;
   start(input: TaskLaunchInput): Promise<{ threadId: string; threadUrl: string }>;
   inspect(threadId: string, requirementsFirst?: boolean): Promise<{ state: "planning" | "running" | "ready" | "failed"; summary: string; error?: string }>;
   followup(threadId: string, prompt: string, commandId: string): Promise<void>;

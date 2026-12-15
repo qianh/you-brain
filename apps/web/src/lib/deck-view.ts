@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { postToShell } from "./embedded.js";
 import { prefs } from "./prefs.js";
 
 /** 指挥台里的三个页面；指挥台页和别的页面左侧的快捷栏共用。 */
@@ -54,6 +55,7 @@ export function setDeckViewEnabled(view: ToggleableDeckView, enabled: boolean): 
   } catch {
     // 存不了也照样广播，本次运行内生效。
   }
+  postToShell({ type: "deck-view-enabled", key: DECK_VIEW_ENABLED_KEYS[view], enabled });
   window.dispatchEvent(new CustomEvent(DECK_VIEWS_CHANGED));
 }
 

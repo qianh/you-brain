@@ -99,6 +99,7 @@ export const TaskRecordSchema = z.object({
   worktreeBlock: z.object({ uncommitted: z.number().int().nonnegative(), untracked: z.number().int().nonnegative() }).optional(),
   manual: z.literal(true).optional(),
   completedManually: z.literal(true).optional(),
+  pendingCleanupProjectIds: z.array(id).optional(),
   run: z.union([
     runDetails.extend({ ...worktree.shape, batch: batch.optional() }),
     runDetails.extend({ branch: z.null(), worktreePath: z.null(), baseSha: z.null() }),

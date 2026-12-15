@@ -228,6 +228,73 @@ test("cleanup of an unchanged repo is recoverable when the worktree is already g
   } finally { await f.close(); }
 }, 30_000);
 
+test("manual completion cleans only safe repositories and resumes outstanding cleanup after restart", async () => {
+  const f = await fixture();
+  const cleanup = f.taskGit.cleanup.bind(f.taskGit);
+  const attempts: string[] = [];
+  f.taskGit.cleanup = async (project, ...args) => {
+    attempts.push(project.id);
+    await cleanup(project, ...args);
+  };
+  try {
+    const { id, primary, secondary, thread } = await f.startBatch();
+    const head = await commit(secondary.worktreePath, "keep.txt");
+    f.fake.complete(thread.threadId, "done");
+    await f.service.tick();
+    expect((await f.getTask(id)).status).toBe("review");
+    await f.service.action({ action: "complete", id });
+    await f.service.tick();
+    expect(await f.getTask(id)).toMatchObject({ status: "done", completedManually: true, pendingCleanupProjectIds: ["api"], error: expect.stringContaining("未合入 develop") });
+    await expect(access(primary.worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await git(f.web.cwd, "branch", "--list", primary.branch)).toBe("");
+    expect(await git(f.api.cwd, "rev-parse", "develop")).toBe(f.api.base);
+    expect(await git(secondary.worktreePath, "rev-parse", "HEAD")).toBe(head);
+    await f.service.tick();
+    expect(attempts).toEqual(["web", "api"]);
+
+    await git(f.api.cwd, "merge", "--ff-only", secondary.branch);
+    const path = join(secondary.worktreePath, "untracked.txt");
+    await writeFile(path, "preserve\n");
+    await f.restart();
+    await f.service.tick();
+    expect((await f.getTask(id)).error).toContain("未提交或未跟踪");
+    expect(await Bun.file(path).text()).toBe("preserve\n");
+    await rm(path);
+    await f.restart();
+    await f.service.tick();
+    expect(attempts).toEqual(["web", "api", "api", "api"]);
+    const completed = await f.getTask(id);
+    expect(completed).toMatchObject({ status: "done", error: null, run: { threadId: thread.threadId } });
+    expect(completed.pendingCleanupProjectIds).toBeUndefined();
+    expect(await git(f.api.cwd, "branch", "--list", secondary.branch)).toBe("");
+    expect(await git(f.api.cwd, "worktree", "list", "--porcelain")).not.toContain(secondary.worktreePath);
+    await expect(access(secondary.worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(`${secondary.worktreePath}.json`)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await f.close(); }
+}, 30_000);
+
+test("a lost launch response defers manual cleanup until the original T3 thread is idle", async () => {
+  const f = await fixture();
+  try {
+    const id = await f.createBatch();
+    f.fake.state.loseLaunchResponse = true;
+    const failed = (await f.service.action({ action: "start", id })).tasks[0]!;
+    expect(failed).toMatchObject({ status: "failed", run: { threadId: null } });
+    const thread = f.fake.threads[0]!;
+    await f.service.action({ action: "complete", id });
+    await f.service.tick();
+    expect(await git(f.web.cwd, "branch", "--list", `task/${id}`)).toContain(`task/${id}`);
+    expect(await git(f.api.cwd, "branch", "--list", `task/${id}`)).toContain(`task/${id}`);
+    f.fake.complete(thread.threadId, "plan ready");
+    await f.restart();
+    await f.service.tick();
+    expect((await f.getTask(id)).pendingCleanupProjectIds).toBeUndefined();
+    expect(await git(f.web.cwd, "branch", "--list", `task/${id}`)).toBe("");
+    expect(await git(f.api.cwd, "branch", "--list", `task/${id}`)).toBe("");
+    expect(f.fake.calls.filter((call) => call.name === "t3_thread_launch")).toHaveLength(1);
+  } finally { await f.close(); }
+}, 30_000);
+
 test("overlapping tasks count against each repository, but only the primary project picks up a batch", async () => {
   const f = await fixture();
   try {

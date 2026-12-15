@@ -1,5 +1,6 @@
 // Adapted from Meta's muse-gadget-sdk and wong2/muse-client (Apache-2.0).
-import { MuseError, MuseHttpError, MuseProtocolError } from "./errors.js";
+import { MuseError, MuseHttpError, MuseNetworkError, MuseProtocolError } from "./errors.js";
+import { museProxy } from "./proxy.js";
 
 export interface DeviceCredentials {
   accessToken: string;
@@ -73,7 +74,10 @@ export class MuseAccount {
     if (root.protocol !== "https:" || root.username || root.password) {
       throw new MuseError("Muse API 必须使用 HTTPS");
     }
-    const response = await (this.options.fetch ?? globalThis.fetch)(new URL(path, root), {
+    const url = new URL(path, root);
+    const proxy = this.options.fetch ? undefined : await museProxy(url);
+    const response = await (this.options.fetch ?? globalThis.fetch)(url, {
+      ...(proxy ? { proxy } : {}),
       method: body === undefined ? "GET" : "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -84,6 +88,8 @@ export class MuseAccount {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(15_000),
       redirect: "error",
+    }).catch(() => {
+      throw new MuseNetworkError("无法连接 Muse 账号服务，请检查网络或代理");
     });
     if (!response.ok) throw new MuseHttpError(response.status, path);
     return response.json();

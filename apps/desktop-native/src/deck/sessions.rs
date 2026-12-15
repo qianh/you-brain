@@ -60,6 +60,7 @@ pub struct Choice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionsView {
     pub available: bool,
+    pub home_dir: Option<String>,
     pub detail: String,
     pub sessions: Vec<Session>,
     pub harnesses: Vec<Choice>,
@@ -93,6 +94,7 @@ pub fn parse_view(body: &Value) -> SessionsView {
         .unwrap_or_default();
     SessionsView {
         available: body.get("available").and_then(Value::as_bool).unwrap_or(false),
+        home_dir: text(body, "homeDir"),
         detail: text(body, "detail").unwrap_or_default(),
         sessions,
         harnesses: choices(body.get("harnesses"), "label"),
@@ -326,7 +328,7 @@ mod tests {
     #[test]
     fn parses_the_daemon_response() {
         let body = json!({
-            "available": true, "detail": "",
+            "available": true, "detail": "", "homeDir": "/home/demo",
             "workspaces": [{"id": "w1", "name": "主", "attached": true}],
             "harnesses": [{"id": "claude", "label": "Claude Code"}],
             "appearance": null,
@@ -338,6 +340,7 @@ mod tests {
         });
         let view = parse_view(&body);
         assert!(view.available);
+        assert_eq!(view.home_dir.as_deref(), Some("/home/demo"));
         assert_eq!(view.sessions.len(), 1);
         let first = &view.sessions[0];
         assert_eq!((first.pane, first.status, first.task.as_deref()), (3, Some(Status::Waiting), None));

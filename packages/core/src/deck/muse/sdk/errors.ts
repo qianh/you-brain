@@ -4,6 +4,10 @@ export class MuseError extends Error {
   override name = "MuseError";
 }
 
+export class MuseNetworkError extends MuseError {
+  override name = "MuseNetworkError";
+}
+
 export class MuseHttpError extends MuseError {
   override name = "MuseHttpError";
 

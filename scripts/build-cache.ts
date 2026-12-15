@@ -106,6 +106,7 @@ export async function cachedTree(options: CachedTreeOptions): Promise<"hit" | "m
 
 export interface RunInstallOptions {
   env?: Record<string, string>;
+  useMirror?: boolean;
   timeoutMs?: number;
   attempts?: number;
   /** 第一次不走代理，之后的重试才用环境里的代理。 */
@@ -134,8 +135,10 @@ export async function runInstall(
     console.log(`$ ${args.join(" ")}${attempt > 1 ? `（第 ${attempt} 次）` : ""}`);
     const childEnv: Record<string, string | undefined> = {
       ...process.env,
-      BUN_CONFIG_REGISTRY: process.env.BUN_CONFIG_REGISTRY || REGISTRY,
-      npm_config_registry: process.env.npm_config_registry || REGISTRY,
+      ...(options.useMirror === false ? {} : {
+        BUN_CONFIG_REGISTRY: process.env.BUN_CONFIG_REGISTRY || REGISTRY,
+        npm_config_registry: process.env.npm_config_registry || REGISTRY,
+      }),
       ...env,
     };
     if (directFirst && attempt === 1) {

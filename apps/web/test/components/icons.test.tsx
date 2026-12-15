@@ -36,4 +36,19 @@ describe("BrandMark", () => {
     const favicon = readFileSync(new URL("desktop/src-tauri/icons/32x32.png", apps)).toString("base64");
     expect(readFileSync(new URL("web/index.html", apps), "utf8")).toContain(`data:image/png;base64,${favicon}`);
   });
+
+  test("uses the full-color app icon for system surfaces and the adaptive icon for the launcher", () => {
+    const apps = new URL("../../../", import.meta.url);
+    const android = new URL("android/app/src/main/", apps);
+    const manifest = readFileSync(new URL("AndroidManifest.xml", android), "utf8");
+    const application = manifest.match(/<application\b[^>]*>/)?.[0];
+    const launcher = manifest.match(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>/)?.[0];
+    for (const attribute of ["icon", "roundIcon"]) {
+      expect(application).toContain(`android:${attribute}="@mipmap/ic_ubrain"`);
+      expect(launcher).toContain(`android:${attribute}="@mipmap/ic_launcher"`);
+    }
+    const systemIcon = readFileSync(new URL("res/mipmap-xxxhdpi/ic_ubrain.png", android));
+    const artwork = readFileSync(new URL("desktop/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png", apps));
+    expect(systemIcon.equals(artwork)).toBe(true);
+  });
 });

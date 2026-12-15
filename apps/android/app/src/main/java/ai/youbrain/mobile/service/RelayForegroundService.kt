@@ -44,7 +44,8 @@ class RelayForegroundService : Service() {
     companion object {
         const val CHANNEL_KEEPALIVE = "ubrain_relay_keepalive"
         const val CHANNEL_PUSH = "ubrain_push_alerts"
-        const val ONGOING_NOTIFICATION_ID = 1001
+        private const val LEGACY_ONGOING_NOTIFICATION_ID = 1001
+        private const val ONGOING_NOTIFICATION_ID = 1002
         const val EXTRA_TAB = "extra_tab"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_THREAD_URL = "extra_thread_url"
@@ -59,12 +60,14 @@ class RelayForegroundService : Service() {
             context.stopService(Intent(context, RelayForegroundService::class.java))
         }
 
+        private fun keepAliveTitle(context: Context) = "${context.getString(R.string.app_name)} 后台连接"
+
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val keepalive = NotificationChannel(
                 CHANNEL_KEEPALIVE,
-                "U-Brain 后台连接",
+                keepAliveTitle(context),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "保持与中转的长连接以实时接收推送与隧道访问"
@@ -88,7 +91,9 @@ class RelayForegroundService : Service() {
         val app = application as UBrainApp
         val repo = app.repository
 
-        startForeground(ONGOING_NOTIFICATION_ID, buildOngoingNotification("U-Brain 正在连接中转…"))
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        startForeground(ONGOING_NOTIFICATION_ID, buildOngoingNotification("正在连接中转…"))
+        nm.cancel(LEGACY_ONGOING_NOTIFICATION_ID)
 
         repo.onNewLivePush = { item ->
             postPushNotification(item)
@@ -108,7 +113,6 @@ class RelayForegroundService : Service() {
                 }
                 if (text != lastNotifiedText) {
                     lastNotifiedText = text
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(ONGOING_NOTIFICATION_ID, buildOngoingNotification(text))
                 }
             }
@@ -176,7 +180,7 @@ class RelayForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("U-Brain")
+            .setContentTitle(keepAliveTitle(this))
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

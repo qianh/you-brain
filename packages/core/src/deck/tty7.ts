@@ -79,6 +79,7 @@ export interface Tty7Appearance {
 
 export interface Tty7SessionsView {
   available: boolean;
+  homeDir?: string;
   /** 不可用时的原因（没装、服务没起）。 */
   detail: string;
   workspaces: Tty7Workspace[];
@@ -572,7 +573,7 @@ export class Tty7 {
             model: agent?.state?.readout?.model ?? null,
           };
         });
-      return { available: true, detail: "", workspaces, sessions, harnesses, appearance };
+      return { available: true, detail: "", homeDir: homedir(), workspaces, sessions, harnesses, appearance };
     } catch (error) {
       const appearance = await appearanceTask;
       const detail =

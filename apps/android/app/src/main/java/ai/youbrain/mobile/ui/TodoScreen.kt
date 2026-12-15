@@ -671,7 +671,7 @@ fun TodoScreen(
                 color = c.label,
             )
             Text(
-                text = "只把任务标记为已完成，不合并代码、不停止 T3 会话。若项目已开启自动处理，后续任务可能继续领取。",
+                text = "不会合并代码或停止 T3。会话空闲、分支已合入 develop 且工作树干净后，将删除本地任务分支和工作树（含 Git 忽略的文件）。开启自动处理的项目可能继续领取任务。",
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = c.secondaryLabel,

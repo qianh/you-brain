@@ -175,4 +175,16 @@ describe("runInstall", () => {
     });
     expect(await readFile(join(cwd, "seen"), "utf8")).toBe("https://example.test");
   });
+
+  it("leaves registry selection to the package manager when the mirror is disabled", async () => {
+    const cwd = await tempDir();
+    const script = 'test "${BUN_CONFIG_REGISTRY+set}" = "$BUN_SET" && test "${npm_config_registry+set}" = "$NPM_SET"';
+    await runInstall(["sh", "-c", script], cwd, {
+      useMirror: false,
+      env: {
+        BUN_SET: process.env.BUN_CONFIG_REGISTRY === undefined ? "" : "set",
+        NPM_SET: process.env.npm_config_registry === undefined ? "" : "set",
+      },
+    });
+  });
 });

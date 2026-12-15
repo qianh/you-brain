@@ -165,8 +165,15 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
   tick(): Promise<void> {
     return this.#serial(async () => {
       const state = await this.#load();
-      if (this.#stopped || !state.tasks.some((task) => task.status !== "done")) return;
+      if (this.#stopped) return;
+      const cleanups = state.tasks.filter((task) => task.status === "done" && task.completedManually &&
+        task.pendingCleanupProjectIds?.length && this.#checkDue(task.id));
+      if (!cleanups.length && !state.tasks.some((task) => task.status !== "done")) return;
       if (!(await this.#refreshProjects())) return;
+      for (const task of cleanups) {
+        if (this.#stopped) return;
+        await this.#cleanupManualTask(task);
+      }
       for (const task of state.tasks) {
         if (this.#stopped) return;
         if (task.projectId === null && (task.status === "preparing" || task.status === "planning" || task.status === "running" || task.status === "failed")) {
@@ -777,6 +784,12 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
           if (task.status === "merging") throw new TaskError(409, "TODO 正在合并中，请等待处理结束。");
           if (task.status !== "done") {
             task.completedManually = true;
+            if (task.projectId && task.run?.branch != null) {
+              const pending = task.run.batch?.repositories
+                .filter((repo) => repo.phase !== "delivered" && repo.phase !== "skipped")
+                .map((repo) => repo.projectId) ?? [task.projectId];
+              if (pending.length) task.pendingCleanupProjectIds = pending;
+            }
             await this.#complete(task);
           }
           return this.#board();
@@ -918,12 +931,17 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     });
   }
 
+  #checkDue(id: string): boolean {
+    const now = Date.parse(this.#now());
+    const last = this.#resumeCheckedAt.get(id);
+    if (last !== undefined && now - last < (this.options.resumeCheckMs ?? RESUME_CHECK_MS)) return false;
+    this.#resumeCheckedAt.set(id, now);
+    return true;
+  }
+
   /** 用户是否已在别处把任务分支合进去了；每个任务至多每 {@link RESUME_CHECK_MS} 查一次 Git。 */
   async #mergedOutside(project: TaskProject, task: DevelopmentTask, run: TaskWorktreeRun): Promise<boolean> {
-    const now = Date.parse(this.#now());
-    const last = this.#resumeCheckedAt.get(task.id);
-    if (last !== undefined && now - last < (this.options.resumeCheckMs ?? RESUME_CHECK_MS)) return false;
-    this.#resumeCheckedAt.set(task.id, now);
+    if (!this.#checkDue(task.id)) return false;
     return this.options.git.isMerged(project, run).catch(() => false);
   }
 
@@ -1312,6 +1330,52 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     task.error = null;
     if (task.run) task.run.error = null;
     await this.#save(task);
+  }
+
+  async #cleanupManualTask(task: DevelopmentTask): Promise<void> {
+    const run = task.run;
+    const pending = task.pendingCleanupProjectIds;
+    if (!pending || !task.projectId || !run || run.branch === null) return;
+    const projectIds = taskProjectIds(task);
+    const preparingBatch = run.batch && run.batch.repositories.length < projectIds.length;
+    if (run.threadId || !preparingBatch) {
+      const threadId = run.threadId ?? await this.options.automation.findTaskThread?.(task.projectId, task.title, run.worktreePath).catch(() => null);
+      const live = threadId ? await this.options.automation.inspect(threadId).catch(() => null) : null;
+      if (!live) {
+        const warning = "任务已完成，暂时无法确认 T3 会话状态，已保留任务分支和工作树，稍后重试。";
+        if (task.error !== warning) {
+          task.error = warning;
+          await this.#save();
+        }
+        return;
+      }
+      if (live.state === "planning" || live.state === "running") return;
+    }
+    const remaining: string[] = [];
+    const errors: string[] = [];
+    for (const id of pending) {
+      const project = this.#state!.projects.find((item) => item.id === id);
+      const repo = run.batch?.repositories.find((item) => item.projectId === id);
+      const worktree = repo ? this.#repositoryWorktree(run, repo) : id === task.projectId ? run : null;
+      try {
+        if (!project || !this.#liveProjects.has(id) || !projectIds.includes(id) || worktree?.branch !== `task/${task.id}`) {
+          throw new Error("关联项目或任务分支与执行记录不一致，已保留现场");
+        }
+        await this.options.git.cleanup(project, worktree);
+      } catch (error) {
+        remaining.push(id);
+        errors.push(`${project?.name ?? id}：${message(error)}`);
+      }
+    }
+    const error = errors.length ? `任务已完成，等待清理：${errors.join("；")}` : null;
+    if (remaining.length === pending.length && task.error === error) return;
+    if (remaining.length) task.pendingCleanupProjectIds = remaining;
+    else {
+      delete task.pendingCleanupProjectIds;
+      this.#resumeCheckedAt.delete(task.id);
+    }
+    task.error = error;
+    await this.#save();
   }
 
   #taskPrompt(task: DevelopmentTask, rawProjectContext?: string | null, requirementKind?: TaskRequirementKind): string {

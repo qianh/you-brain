@@ -247,14 +247,18 @@ export class TaskGit implements TaskGitPort {
     this.#assertProject(project, run);
     const repo = await this.#repo(project);
     return this.#serialize(repo, async () => {
-      const id = run.branch.startsWith("task/") ? run.branch.slice(5) : "";
-      if (!TASK_ID.test(id)) throw new Error("任务分支记录不正确");
-      const location = await this.#location(repo, id);
-      const owner = await this.#readOwner(location.ownerFile);
-      if (owner === null) return;
-      this.#assertOwner(owner, repo, run.branch, location.worktreePath);
-      const branchRef = `refs/heads/${owner.branch}`;
+      const { owner, ownerFile } = await this.#runOwner(repo, run);
+      const branchRef = `refs/heads/${run.branch}`;
+      const entries = await this.#worktrees(repo);
+      const entry = entries.find((item) => resolve(item.path) === run.worktreePath);
       const branchSha = (await this.#hasRef(repo, branchRef)) ? await this.#sha(repo, branchRef) : null;
+      if (!owner) {
+        if (entry || branchSha) throw new Error("缺少任务工作树记录，不能清理未知分支");
+        return;
+      }
+      if (entries.some((item) => item !== entry && item.branch === branchRef)) {
+        throw new Error("任务分支正在其他工作树中使用，已保留现场");
+      }
       if (expectedSha && branchSha !== null && branchSha !== expectedSha) {
         throw new Error("任务分支已经变化，已保留分支和工作树");
       }
@@ -262,14 +266,13 @@ export class TaskGit implements TaskGitPort {
       if (branchSha !== null && !(await this.#isAncestor(repo, branchSha, "refs/heads/develop"))) {
         throw new Error("任务分支还有未合入 develop 的提交，已保留分支和工作树");
       }
-      const entry = (await this.#worktrees(repo)).find((item) => resolve(item.path) === owner.worktreePath);
       if (entry) {
-        if (entry.branch !== branchRef) throw new Error("任务工作树已切换分支，已保留现场");
+        await this.#assertWorktree(repo, owner, entries);
         await this.#clean(owner.worktreePath, "任务工作树有未提交或未跟踪的内容，已保留现场");
         await this.#git(repo, ["worktree", "remove", owner.worktreePath]);
       }
       if (branchSha !== null) await this.#git(repo, ["update-ref", "-d", branchRef, branchSha]);
-      await rm(location.ownerFile, { force: true });
+      await rm(ownerFile, { force: true });
     });
   }
 
@@ -310,14 +313,21 @@ export class TaskGit implements TaskGitPort {
     }
   }
 
-  async #verifyRun(repo: string, run: TaskWorktreeRun): Promise<string> {
+  async #runOwner(repo: string, run: TaskWorktreeRun): Promise<{ owner: Owner | null; ownerFile: string }> {
     const id = run.branch.startsWith("task/") ? run.branch.slice(5) : "";
     if (!TASK_ID.test(id) || !SHA.test(run.baseSha)) throw new Error("任务分支记录不正确");
     const location = await this.#location(repo, id);
     const owner = await this.#readOwner(location.ownerFile);
+    if (owner) {
+      this.#assertOwner(owner, repo, run.branch, location.worktreePath);
+      if (run.worktreePath !== owner.worktreePath || run.baseSha !== owner.baseSha) throw new Error("任务执行记录与工作树不一致");
+    }
+    return { owner, ownerFile: location.ownerFile };
+  }
+
+  async #verifyRun(repo: string, run: TaskWorktreeRun): Promise<string> {
+    const { owner } = await this.#runOwner(repo, run);
     if (owner === null) throw new Error("缺少任务工作树记录，不能操作未知分支");
-    this.#assertOwner(owner, repo, run.branch, location.worktreePath);
-    if (run.worktreePath !== owner.worktreePath || run.baseSha !== owner.baseSha) throw new Error("任务执行记录与工作树不一致");
     await this.#assertWorktree(repo, owner);
     const status = await this.#git(run.worktreePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
     if (status.truncated) throw new Error("任务工作树变更过多，请在 T3 中确认未提交或未跟踪的内容后重新检查");
@@ -333,10 +343,10 @@ export class TaskGit implements TaskGitPort {
     return headSha;
   }
 
-  async #assertWorktree(repo: string, owner: Owner): Promise<void> {
+  async #assertWorktree(repo: string, owner: Owner, entries?: Worktree[]): Promise<void> {
     const info = await lstat(owner.worktreePath);
     if (!info.isDirectory() || await realpath(owner.worktreePath) !== owner.worktreePath) throw new Error("任务工作树路径已变化");
-    const entry = (await this.#worktrees(repo)).find((item) => resolve(item.path) === owner.worktreePath);
+    const entry = (entries ?? await this.#worktrees(repo)).find((item) => resolve(item.path) === owner.worktreePath);
     if (entry?.branch !== `refs/heads/${owner.branch}`) throw new Error("任务工作树不在预期分支上，已保留现场");
     const commonArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     const [repoCommon, taskCommon] = await Promise.all([this.#git(repo, commonArgs), this.#git(owner.worktreePath, commonArgs)]);

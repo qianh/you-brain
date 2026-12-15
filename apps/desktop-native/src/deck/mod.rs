@@ -6,6 +6,7 @@
 mod actions;
 pub mod endpoints;
 mod panel;
+pub(crate) mod rail;
 mod reference;
 mod screen;
 pub mod windows;
@@ -105,7 +106,7 @@ impl Page {
     }
 
     /// 首次使用默认 T3；明确记着 dsh 或 muse 时回到上次停留页（网页 `initialDeckView`）。
-    fn from_id(value: &str) -> Option<Self> {
+    pub(crate) fn from_id(value: &str) -> Option<Self> {
         match value {
             "t3" => Some(Self::T3),
             "dsh" => Some(Self::Dsh),
@@ -548,6 +549,19 @@ impl Deck {
 
     fn enabled_pages(&self) -> Vec<Page> {
         [Page::T3, Page::Dsh, Page::Muse].into_iter().filter(|page| self.page_enabled(*page)).collect()
+    }
+
+    pub fn update_view_pref(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(key, keys::DSH_ENABLED | keys::MUSE_ENABLED) || self.pref(key) == Some(value) {
+            return;
+        }
+        self.prefs.insert(key.to_string(), value.to_string());
+        if !self.page_enabled(self.page) {
+            self.page = Page::T3;
+            self.after_t3_change(window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     // ---- 会话列表 ----

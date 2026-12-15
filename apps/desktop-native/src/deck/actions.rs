@@ -278,11 +278,16 @@ impl Deck {
         dirs.sort();
         dirs.dedup();
         let single = (dirs.len() == 1).then(|| dirs[0].clone());
+        let initial_dir = if project.is_none() {
+            self.view.as_ref().and_then(|view| view.home_dir.as_deref())
+        } else {
+            single.as_deref()
+        };
         let placeholder = "/Users/…/project";
         let cwd = cx.new(|cx| {
             let state = InputState::new(window, cx).placeholder(placeholder);
-            match &single {
-                Some(dir) => state.default_value(dir.clone()),
+            match initial_dir {
+                Some(dir) => state.default_value(dir.to_string()),
                 None => state,
             }
         });

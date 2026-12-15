@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DaemonProvider } from "../../src/daemon-context.js";
-import { DeckTty7SessionList } from "../../src/pages/deck-tty7-list.js";
+import { DeckTty7NewForm, DeckTty7SessionList } from "../../src/pages/deck-tty7-list.js";
 import {
   moveTty7Item, readTty7Order, reconcileTty7Order, tty7SessionKey, visibleTty7Groups,
   type Session,
@@ -23,6 +23,24 @@ function session(pane: number, project: string, status: Session["status"] = null
     agent: null, cwd: `/project-${project}`, hibernated: false, status, statusMessage: null, model: null,
   };
 }
+
+it("普通新建默认使用目标设备主目录，项目新建保留目录选择规则", () => {
+  const render = (projectLabel: string | null, sessions: Session[]) => renderToStaticMarkup(
+    <DaemonProvider>
+      <DeckTty7NewForm
+        view={{ available: true, detail: "", homeDir: "/home/demo", sessions, workspaces: [], harnesses: [], appearance: null }}
+        sessions={sessions} projectLabel={projectLabel} deviceId="remote" reload={async () => null} onStarted={() => {}} />
+    </DaemonProvider>,
+  );
+  const normal = render(null, []);
+  expect(normal).toContain('value="/home/demo"');
+  expect(normal).not.toContain("disabled");
+  const project = session(1, "a");
+  expect(render("project-a", [project])).toContain('value="/project-a"');
+  const ambiguous = render("project-a", [project, { ...session(2, "a"), cwd: "/other/project-a" }]);
+  expect(ambiguous).not.toContain("/home/demo");
+  expect(ambiguous).toContain("disabled");
+});
 
 it("刷新状态或收到不同顺序的会话时不移动项目组和会话行", () => {
   const initial = [session(1, "a"), session(2, "a"), session(3, "b")];

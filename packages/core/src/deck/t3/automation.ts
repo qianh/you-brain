@@ -323,7 +323,7 @@ export class T3Automation implements TaskAutomationPort {
     if (!project) throw new T3AutomationError("INVALID_INPUT", "T3 中已找不到这个项目，请重新选择项目。");
 
     const launchReference = input.branch === null ? `U-Brain TODO 派发编号：${input.requestId}\n\n` : null;
-    const recovered = await this.#launched(project.id, input.title, input.branch === null ? null : input.cwd, launchReference);
+    const recovered = await this.findTaskThread(project.id, input.title, input.branch === null ? null : input.cwd, launchReference);
     if (recovered) return { threadId: recovered, threadUrl: await this.#threadUrl(url, recovered) };
 
     const history = await this.#threads(project.id);
@@ -749,7 +749,7 @@ export class T3Automation implements TaskAutomationPort {
     return value.threads;
   }
 
-  async #launched(projectId: string, title: string, worktreePath: string | null, launchReference: string | null): Promise<string | null> {
+  async findTaskThread(projectId: string, title: string, worktreePath: string | null, launchReference: string | null = null): Promise<string | null> {
     for (const candidate of (await this.#threads(projectId, title)).filter((thread) => thread.title === title)) {
       const { thread, items } = await this.#read(candidate.threadId, { limit: launchReference ? 8 : 1, runLimit: 1 });
       if (!thread.archived && thread.worktreePath === worktreePath &&
