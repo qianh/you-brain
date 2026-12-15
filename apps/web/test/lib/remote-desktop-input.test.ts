@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ClickCounter,
   ClipboardAssembler,
+  ClipboardShortcuts,
   REMOTE_KEY_COMBOS,
   TrailingThrottle,
   ZOOM_MAX,
@@ -86,6 +87,40 @@ describe("远程桌面输入工具", () => {
       mods: { meta: true, ctrl: false, alt: false, shift: true },
     });
     expect(mapKeyForRemote("KeyC", mods, false)).toEqual({ code: "KeyC", mods });
+  });
+
+  test("远端复制后立即粘贴、重复粘贴都不取本机旧内容，切出窗口后恢复本机粘贴", () => {
+    const shortcuts = new ClipboardShortcuts();
+    const command = { meta: true, ctrl: false, alt: false, shift: false };
+    expect(shortcuts.route("KeyV", command, true)).toBe("local-paste");
+    expect(shortcuts.route("KeyV", { ...command, shift: true }, true)).toBe("local-paste");
+    expect(shortcuts.route("KeyC", command, true)).toBe("copy");
+    expect(shortcuts.route("KeyV", command, true)).toBe("remote-paste");
+    expect(shortcuts.route("KeyV", command, true)).toBe("remote-paste");
+    expect(shortcuts.route("KeyV", { ...command, shift: true }, true)).toBe("remote-paste");
+    shortcuts.reset();
+    expect(shortcuts.route("KeyV", command, true)).toBe("local-paste");
+    expect(shortcuts.route("KeyV", command, false)).toBe("remote-paste");
+  });
+
+  test("不经键盘的远端复制也优先粘贴远端内容，本机重新复制后解除", () => {
+    const shortcuts = new ClipboardShortcuts();
+    shortcuts.markRemote();
+    expect(shortcuts.route("KeyV", { meta: true }, true)).toBe("remote-paste");
+    shortcuts.reset();
+    expect(shortcuts.route("KeyV", { meta: true }, true)).toBe("local-paste");
+  });
+
+  test("按映射后的 ⌘ 识别复制和剪切，不把终端 Ctrl+C 或其他快捷键当复制", () => {
+    const shortcuts = new ClipboardShortcuts();
+    const control = { meta: false, ctrl: true, alt: false, shift: false };
+    const command = mapKeyForRemote("KeyC", control, true).mods;
+    expect(shortcuts.route("KeyC", control, true)).toBeNull();
+    expect(shortcuts.route("KeyC", { ...command, shift: true }, true)).toBeNull();
+    expect(shortcuts.route("KeyV", { ...command, alt: true }, true)).toBeNull();
+    expect(shortcuts.route("KeyV", command, true)).toBe("local-paste");
+    expect(shortcuts.route("KeyX", command, true)).toBe("copy");
+    expect(shortcuts.route("KeyV", command, true)).toBe("remote-paste");
   });
 
   test("isImeKeyEvent 与 isMacPlatform", () => {

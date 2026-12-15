@@ -140,6 +140,32 @@ export function mapKeyForRemote(
   };
 }
 
+export class ClipboardShortcuts {
+  #remote = false;
+
+  reset(): void {
+    this.#remote = false;
+  }
+
+  markRemote(): void {
+    this.#remote = true;
+  }
+
+  get remote(): boolean {
+    return this.#remote;
+  }
+
+  route(code: string, mods: KeyModifierFlags, sync: boolean): "copy" | "local-paste" | "remote-paste" | null {
+    if (!mods.meta || mods.ctrl || mods.alt) return null;
+    if (!mods.shift && (code === "KeyC" || code === "KeyX")) {
+      this.markRemote();
+      return "copy";
+    }
+    if (code !== "KeyV") return null;
+    return sync && !this.#remote ? "local-paste" : "remote-paste";
+  }
+}
+
 /** 本机输入法正在处理的按键（组字中或 keyCode 229），不应作为物理按键转发。 */
 export function isImeKeyEvent(event: { isComposing?: boolean; keyCode?: number; key?: string }): boolean {
   return Boolean(event.isComposing) || event.keyCode === 229 || event.key === "Process";

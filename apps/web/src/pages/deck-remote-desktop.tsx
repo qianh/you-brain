@@ -43,6 +43,7 @@ import { useDaemon } from "../daemon-context.js";
 import {
   ClickCounter,
   ClipboardAssembler,
+  ClipboardShortcuts,
   REMOTE_KEY_COMBOS,
   TrailingThrottle,
   ZOOM_MAX,
@@ -104,6 +105,7 @@ const WHEEL_TAIL_RESEND_MS = [60, 200];
 const CURSOR_SHAPE_TIMEOUT_MS = 5_000;
 const COPY_WAIT_MS = 1_500;
 const PASTE_FALLBACK_MS = 150;
+const COMMAND_ONLY = { meta: true, ctrl: false, alt: false, shift: false };
 const DEFAULT_DOUBLE_CLICK_MS = 500;
 const CURSOR_MAX_CSS_PX = 128;
 
@@ -449,6 +451,7 @@ export function DeckRemoteDesktopPane({
   const doubleClickMsRef = useRef(DEFAULT_DOUBLE_CLICK_MS);
   const clickCounterRef = useRef(new ClickCounter());
   const clipboardAssemblerRef = useRef(new ClipboardAssembler());
+  const clipboardShortcutsRef = useRef(new ClipboardShortcuts());
   const cursorShapeRef = useRef<HostCursorShape | null>(null);
   const cursorCssKeyRef = useRef<string>("");
   const cursorReceivedRef = useRef(false);
@@ -577,6 +580,12 @@ export function DeckRemoteDesktopPane({
     }
   }, [sendControl]);
 
+  const resetClipboardSource = useCallback(() => {
+    clipboardShortcutsRef.current.reset();
+    pendingRemoteClipRef.current = null;
+    pendingRemoteImageRef.current = null;
+  }, []);
+
   /** 在用户手势里写本机剪贴板（Safari/WKWebView 只允许手势内写入）。 */
   const flushPendingRemoteClipboard = useCallback(() => {
     const image = pendingRemoteImageRef.current;
@@ -630,6 +639,7 @@ export function DeckRemoteDesktopPane({
         pendingRemoteImageRef.current = null;
         if (notify) push({ message: t("deckRdClipboardImagePulled") });
       } catch {
+        if (!notify && !clipboardShortcutsRef.current.remote) return;
         const first = pendingRemoteImageRef.current === null;
         pendingRemoteImageRef.current = blob;
         if (notify || first) push({ message: t("deckRdClipboardImagePending") });
@@ -687,6 +697,7 @@ export function DeckRemoteDesktopPane({
         },
         () => {
           // 不在手势里或页面没焦点：等下一次点击/按键时写入。
+          if (!notify && !clipboardShortcutsRef.current.remote) return;
           const first = pendingRemoteClipRef.current === null;
           pendingRemoteClipRef.current = text;
           if (notify || first) push({ message: t("deckRdClipboardPending") });
@@ -853,10 +864,22 @@ export function DeckRemoteDesktopPane({
   }, [active, releaseAllKeys]);
 
   useEffect(() => {
-    const onWindowBlur = () => releaseAllKeys();
+    const onWindowBlur = () => {
+      releaseAllKeys();
+      resetClipboardSource();
+    };
+    const onLocalCopy = (event: ClipboardEvent) => {
+      if (event.target !== imeRef.current) resetClipboardSource();
+    };
     window.addEventListener("blur", onWindowBlur);
-    return () => window.removeEventListener("blur", onWindowBlur);
-  }, [releaseAllKeys]);
+    document.addEventListener("copy", onLocalCopy, true);
+    document.addEventListener("cut", onLocalCopy, true);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("copy", onLocalCopy, true);
+      document.removeEventListener("cut", onLocalCopy, true);
+    };
+  }, [releaseAllKeys, resetClipboardSource]);
 
   // 主 WebRTC 会话生命周期：仅当面板处于激活态时维持连接，切走立即释放编码器开销
   useEffect(() => {
@@ -1070,19 +1093,19 @@ export function DeckRemoteDesktopPane({
         case "cb": {
           const text = clipboardAssemblerRef.current.push(msg);
           if (text === null) return;
-          if (msg.auto) {
-            if (!clipboardSyncRef.current || text === lastSyncedClipRef.current) return;
-            writeLocalClipboardRef.current(text, false);
-          } else {
-            writeLocalClipboardRef.current(text, true);
-          }
+          if (msg.auto && !clipboardSyncRef.current) return;
+          if (document.hasFocus()) clipboardShortcutsRef.current.markRemote();
+          if (msg.auto && text === lastSyncedClipRef.current && !pendingCopyRef.current) return;
+          writeLocalClipboardRef.current(text, !msg.auto);
           return;
         }
         case "cb.files":
+          if (document.hasFocus()) clipboardShortcutsRef.current.markRemote();
           setRemoteFiles(msg.files);
           return;
         case "cb.image":
           if (msg.auto && !clipboardSyncRef.current) return;
+          if (document.hasFocus()) clipboardShortcutsRef.current.markRemote();
           void pullRemoteImageRef.current(!msg.auto);
           return;
         case "cursor": {
@@ -1433,6 +1456,7 @@ export function DeckRemoteDesktopPane({
       fileClientRef.current = null;
       fastDcRef.current = null;
       controlDcRef.current = null;
+      resetClipboardSource();
       const pendingCopy = pendingCopyRef.current;
       if (pendingCopy) {
         clearTimeout(pendingCopy.timer);
@@ -1444,7 +1468,7 @@ export function DeckRemoteDesktopPane({
       teardownPc();
       sendCloseIfOpened();
     };
-  }, [active, client, closeAppPicker, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, setVideoSize, t]);
+  }, [active, client, closeAppPicker, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, resetClipboardSource, setVideoSize, t]);
 
   // 离开面板时重置自动重连计数，避免下次进入沿用旧的退避状态
   useEffect(() => {
@@ -1866,9 +1890,45 @@ export function DeckRemoteDesktopPane({
     sendControl({ t: "kd", code, ...mods, ...(repeat ? { rep: true } : {}) });
   };
 
-  const sendPasteKeystroke = (code: string, mods: ReturnType<typeof extractModifiers>) => {
+  const sendKeystroke = (code: string, mods: ReturnType<typeof extractModifiers>) => {
     sendControl({ t: "kd", code, ...mods });
     sendControl({ t: "ku", code, ...mods });
+  };
+
+  const copyOnRemote = (code: string) => {
+    if (clipboardSyncRef.current && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+      const previous = pendingCopyRef.current;
+      if (previous) {
+        clearTimeout(previous.timer);
+        previous.deferred.reject(new Error("superseded"));
+      }
+      const wait = deferred<string>();
+      const timer = setTimeout(() => {
+        if (pendingCopyRef.current?.deferred === wait) pendingCopyRef.current = null;
+        wait.reject(new Error("timeout"));
+      }, COPY_WAIT_MS);
+      pendingCopyRef.current = { deferred: wait, timer };
+      try {
+        void navigator.clipboard
+          .write([
+            new ClipboardItem({
+              "text/plain": wait.promise.then((text) => new Blob([text], { type: "text/plain" })),
+            }),
+          ])
+          .catch(() => undefined);
+      } catch {
+        clearTimeout(timer);
+        pendingCopyRef.current = null;
+      }
+    }
+    sendKeystroke(code, COMMAND_ONLY);
+  };
+
+  const handleCopyOrCut = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    event.preventDefault();
+    if (statusRef.current.kind !== "ready" || composingRef.current) return;
+    clipboardShortcutsRef.current.markRemote();
+    copyOnRemote(event.type === "cut" ? "KeyX" : "KeyC");
   };
 
   /** 只有本机输入法或粘贴写进隐藏输入框的文字才走文本注入；物理按键都已拦截。 */
@@ -1920,56 +1980,28 @@ export function DeckRemoteDesktopPane({
     if (statusRef.current.kind !== "ready") return;
     flushPendingRemoteClipboard();
     const mapped = mapKeyForRemote(code, extractModifiers(event), swapCtrlCmdRef.current);
-
-    // ⌘V / Ctrl+V：放行浏览器粘贴事件，先把本机剪贴板写到远端，再按下远端粘贴键。
-    if (clipboardSyncRef.current && localPrimary(event) && code === "KeyV" && !event.altKey) {
+    const shortcut = clipboardShortcutsRef.current.route(mapped.code, mapped.mods, clipboardSyncRef.current);
+    if (shortcut === "local-paste" && localPrimary(event)) {
       if (pendingPasteRef.current) clearTimeout(pendingPasteRef.current.timer);
       const timer = setTimeout(() => {
         const pending = pendingPasteRef.current;
         pendingPasteRef.current = null;
-        if (pending) sendPasteKeystroke(pending.code, pending.mods);
+        if (pending) sendKeystroke(pending.code, pending.mods);
       }, PASTE_FALLBACK_MS);
       pendingPasteRef.current = { code: mapped.code, mods: mapped.mods, timer };
       return;
     }
 
-    // ⌘C / ⌘X：在手势内预留一次剪贴板写入，远端复制结果回来后直接填入（Safari 只认手势内写入）。
-    if (
-      clipboardSyncRef.current &&
-      localPrimary(event) &&
-      (code === "KeyC" || code === "KeyX") &&
-      !event.altKey &&
-      !event.repeat &&
-      typeof ClipboardItem !== "undefined" &&
-      typeof navigator.clipboard?.write === "function"
-    ) {
-      const previous = pendingCopyRef.current;
-      if (previous) {
-        clearTimeout(previous.timer);
-        previous.deferred.reject(new Error("superseded"));
-      }
-      const wait = deferred<string>();
-      const timer = setTimeout(() => {
-        if (pendingCopyRef.current?.deferred === wait) pendingCopyRef.current = null;
-        wait.reject(new Error("timeout"));
-      }, COPY_WAIT_MS);
-      pendingCopyRef.current = { deferred: wait, timer };
-      try {
-        void navigator.clipboard
-          .write([
-            new ClipboardItem({
-              "text/plain": wait.promise.then((text) => new Blob([text], { type: "text/plain" })),
-            }),
-          ])
-          .catch(() => undefined);
-      } catch {
-        clearTimeout(timer);
-        pendingCopyRef.current = null;
-      }
-    }
-
     event.preventDefault();
     event.stopPropagation();
+    if (shortcut === "copy") {
+      if (!event.repeat) copyOnRemote(mapped.code);
+      return;
+    }
+    if (shortcut) {
+      sendKeystroke(mapped.code, mapped.mods);
+      return;
+    }
     sendKeyDown(mapped.code, mapped.mods, event.repeat);
   };
 
@@ -1993,13 +2025,17 @@ export function DeckRemoteDesktopPane({
       pendingPasteRef.current = null;
     }
     if (statusRef.current.kind !== "ready") return;
+    if (!clipboardSyncRef.current || clipboardShortcutsRef.current.remote) {
+      sendKeystroke("KeyV", pending?.mods ?? COMMAND_ONLY);
+      return;
+    }
     const data = event.clipboardData;
     const files = data ? [...data.files] : [];
     // 截图、网页里复制的图片：写进远端剪贴板再粘贴，而不是当文件存到下载目录。
     const image = files.length === 1 && files[0]!.type.startsWith("image/") ? files[0]! : null;
     if (image && fileClientRef.current) {
       void sendClipboardImage(image, () => {
-        if (pending) sendPasteKeystroke(pending.code, pending.mods);
+        if (pending) sendKeystroke(pending.code, pending.mods);
         else push({ message: t("deckRdClipboardImageSent") });
       });
       return;
@@ -2012,7 +2048,7 @@ export function DeckRemoteDesktopPane({
     const text = data?.getData("text/plain") ?? "";
     if (text) sendClipboardText(text);
     if (pending) {
-      sendPasteKeystroke(pending.code, pending.mods);
+      sendKeystroke(pending.code, pending.mods);
     } else if (text) {
       // 非快捷键触发的粘贴（如右键菜单）：直接注入文字。
       sendControl({ t: "txt", text: text.slice(0, 65_536) });
@@ -2057,13 +2093,15 @@ export function DeckRemoteDesktopPane({
 
   // 本机已授权读剪贴板（Chromium）时，聚焦画面即把本机新复制的内容同步到远端，右键粘贴也能用。
   const syncLocalClipboardOnFocus = useCallback(async () => {
-    if (!clipboardSyncRef.current || statusRef.current.kind !== "ready") return;
+    if (!clipboardSyncRef.current || clipboardShortcutsRef.current.remote || statusRef.current.kind !== "ready") return;
+    const channel = controlDcRef.current;
     try {
       const query = navigator.permissions?.query;
       if (!query) return;
       const state = await query.call(navigator.permissions, { name: "clipboard-read" as PermissionName });
       if (state.state !== "granted") return;
       const text = await navigator.clipboard.readText();
+      if (channel !== controlDcRef.current || !clipboardSyncRef.current || clipboardShortcutsRef.current.remote || !document.hasFocus()) return;
       if (text && text !== lastSyncedClipRef.current) sendClipboardText(text);
     } catch {
       // Safari 等不支持查询剪贴板权限时跳过
@@ -2517,8 +2555,8 @@ export function DeckRemoteDesktopPane({
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
-          onCopy={(event) => event.preventDefault()}
-          onCut={(event) => event.preventDefault()}
+          onCopy={handleCopyOrCut}
+          onCut={handleCopyOrCut}
           onCompositionStart={() => {
             composingRef.current = true;
             setComposition("");
