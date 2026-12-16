@@ -315,11 +315,31 @@ describe("computeDueReminders", () => {
       weeklyReviewTime: "23:59",
     });
     const digest = items.find((item) => item.kind === "morning_digest");
-    expect(digest?.text).toBe("昨日没有新结论。\n今日接续：\n1. 待办1\n2. 待办1\n3. 待办1");
+    expect(digest?.text).toBe("今日接续：\n1. 待办1\n2. 待办1\n3. 待办1\n昨天没有新结论。");
     expect(digest?.digestConclusions?.followUps).toEqual({
       todoIds: ["t0-todo-0", "t1-todo-0", "t2-todo-0"],
       topicIds: ["t0", "t1", "t2"],
     });
+  });
+
+  it("keeps the picked decision in the 60-id detail snapshot and records each decided row's topic", () => {
+    const yesterday = at(NOW_MS - DAY);
+    const conclusions = Array.from({ length: 61 }, (_, index) => ({
+      id: `c${String(index).padStart(2, "0")}`,
+      // 最早的一条是唯一像拍板的，其余都是过程汇报。
+      text: index === 0 ? "统一只取表单客户名，不再读报告" : `第 ${index} 轮测试通过`,
+      ts: at(NOW_MS - DAY - (61 - index) * 60_000),
+    }));
+    const items = due([
+      ...topicEvents({ topicId: "legal", name: "法务合同系统", key: KEY_A, at: yesterday, todos: 0, conclusions }),
+      ...topicEvents({ topicId: "ub", name: "U-Brain", key: KEY_B, at: yesterday, todos: 0, conclusions: [{ id: "u1", text: "远端优先", ts: yesterday }] }),
+    ], { sessionUpdatedAt: { [KEY_A]: yesterday, [KEY_B]: yesterday }, weeklyReviewDay: 7, weeklyReviewTime: "23:59" });
+    const digest = items.find((item) => item.kind === "morning_digest");
+    expect(digest?.text).toBe("没有需要接续的昨日待办。\n昨天定下的：\n· 法务合同系统：统一只取表单客户名，不再读报告\n· U-Brain：远端优先");
+    expect(digest?.digestConclusions?.decided).toEqual({ topicIds: ["legal", "ub"] });
+    expect(digest?.digestConclusions?.total).toBe(62);
+    expect(digest?.digestConclusions?.ids).toHaveLength(60);
+    expect(digest?.digestConclusions?.ids.slice(0, 2)).toEqual(["c00", "u1"]);
   });
 
   it("fills the three follow-ups from the same topic when yesterday touched only one", () => {
@@ -397,7 +417,8 @@ describe("computeDueReminders", () => {
     });
     const digest = items.find((item) => item.kind === "morning_digest");
     expect(digest?.topicId).toBeNull();
-    expect(digest?.text).toContain("昨日结论：记下了");
+    expect(digest?.text).toContain("昨天定下的：\n· ");
+    expect(digest?.text).toContain("：记下了");
     expect(digest?.text).toContain("今日接续：\n1. 接着做");
     expect(digest?.text).not.toContain("件未完成");
     expect(digest?.digestConclusions?.followUps).toEqual({ todoIds: ["new"], topicIds: ["resumed"] });
@@ -460,7 +481,7 @@ describe("computeDueReminders", () => {
       sourceSessionUpdatedAt: {},
     });
     expect(items.find((item) => item.kind === "morning_digest")).toMatchObject({
-      text: "昨日结论：recent\n今日接续：\n1. recent",
+      text: "今日接续：\n1. recent\n昨天定下的：\n· 昨日项目：recent",
       digestConclusions: { ids: ["recent"], total: 1, incomplete: true },
     });
   });
@@ -483,7 +504,7 @@ describe("computeDueReminders", () => {
     };
     const morning = (input: Parameters<typeof dueRemindersForDevice>[0]) =>
       dueRemindersForDevice(input).find((item) => item.kind === "morning_digest");
-    const text = "昨日没有新结论。\n今日接续：\n1. 待办1";
+    const text = "今日接续：\n1. 待办1\n昨天没有新结论。";
     const legacy = reminderIssued({
       reminderId: "morning:2026-10-21",
       kind: "morning_digest",

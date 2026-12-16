@@ -268,6 +268,42 @@ button.digest-follow-content > svg {
 .digest-follow-items button.digest-follow-content > svg {
   margin-block-start: 3px;
 }
+/* 昨天定下的：话题名一行小字（可点开话题），结论整句换行。 */
+.digest-decided-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 10px;
+  min-width: 0;
+}
+.digest-decided-topic {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.digest-decided-topic {
+  color: var(--accent);
+  cursor: pointer;
+}
+button.digest-decided-topic:hover {
+  text-decoration: underline;
+}
+button.digest-decided-topic:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.digest-decided-text {
+  overflow-wrap: anywhere;
+}
 .digest-stats:has(> :only-child) {
   grid-template-columns: minmax(0, 1fr);
 }

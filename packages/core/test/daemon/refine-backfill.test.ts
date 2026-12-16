@@ -161,8 +161,8 @@ describe("refine backfill", () => {
     const success = await regenerate();
     expect(success.status).toBe(200);
     const digest = await success.json() as { reminderId: string; text: string };
-    expect(digest.text).toContain("昨日结论：昨天确认了安排");
-    expect(digest.text).toContain("昨日新增待办 1 件未完成。");
+    expect(digest.text).toContain("今日接续：\n1. ");
+    expect(digest.text).toMatch(/^昨天定下的：\n· .+：昨天确认了安排$/mu);
     expect(digest.text).not.toContain("数据不完整");
     expect(prompts).toEqual([]);
     const listed = await fetch(`${daemon.baseUrl}/api/reminders`, { headers });

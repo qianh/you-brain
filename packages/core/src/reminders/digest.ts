@@ -1,5 +1,5 @@
 import { compareText } from "../topics/order.js";
-import type { TopicBook } from "../topics/types.js";
+import type { ConclusionState, TopicBook } from "../topics/types.js";
 import { localDateKey, localParts } from "./time.js";
 
 export const MAX_DIGEST_CONCLUSIONS = 60;
@@ -45,6 +45,44 @@ export function digestConclusions(input: DigestDay) {
     })
     .sort((left, right) => right.ms - left.ms || compareText(left.item.conclusionId, right.item.conclusionId))
     .map(({ item }) => item);
+}
+
+/** 像拍板的说法：结论里出现这些词，多半是定下了做法。 */
+const DECISION_WORDS = /拍板|决定|确定|统一|改为|改用|改成|不再|一律|只取|只用|定为|采用/u;
+/** 像过程汇报的说法：测试、提交、部署这类进度，早报里不优先展示。 */
+const PROGRESS_WORDS = /测试|通过|推送|提交|审查|部署|复测|验证|签名|安装|重启|工作区|origin\/|\b[0-9a-f]{7,}\b/u;
+
+function decisionScore(text: string): number {
+  return (DECISION_WORDS.test(text) ? 1 : 0) - (PROGRESS_WORDS.test(text) ? 1 : 0);
+}
+
+/**
+ * 早报「昨天定下的」：昨天有结论的话题按结论数从多到少取前 `limit` 个，
+ * 每个话题挑一条最像拍板的结论（同分取最新）。`conclusions` 须按 `digestConclusions` 的新到旧排好。
+ */
+export function digestHighlights(conclusions: readonly ConclusionState[], limit: number) {
+  const byTopic = new Map<string, ConclusionState[]>();
+  for (const item of conclusions) {
+    const list = byTopic.get(item.topicId);
+    if (list) list.push(item);
+    else byTopic.set(item.topicId, [item]);
+  }
+  // Map 保留首次出现顺序，即各话题最新结论的先后；sort 稳定，同数量时最近活动的在前。
+  return [...byTopic.values()]
+    .sort((left, right) => right.length - left.length)
+    .slice(0, limit)
+    .map((list) => {
+      let pick = list[0]!;
+      let best = decisionScore(pick.text);
+      for (const item of list.slice(1)) {
+        const score = decisionScore(item.text);
+        if (score > best) {
+          pick = item;
+          best = score;
+        }
+      }
+      return { topicId: pick.topicId, conclusionId: pick.conclusionId, text: pick.text };
+    });
 }
 
 export function hasUndatedDigestItems(input: DigestDay): boolean {

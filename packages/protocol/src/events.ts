@@ -120,6 +120,10 @@ export const ReminderIssuedDataSchema = z.object({
       todoIds: z.array(IdSchema),
       topicIds: z.array(IdSchema).max(5),
     }).optional(),
+    /** 「昨天定下的」各行所在话题，顺序与正文一致。 */
+    decided: z.object({
+      topicIds: z.array(IdSchema).max(5),
+    }).optional(),
   }).optional(),
 });
 

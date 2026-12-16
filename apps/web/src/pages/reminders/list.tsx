@@ -9,6 +9,7 @@ import { Spinner } from "../../components/spinner.js";
 import { useToast } from "../../components/toast.js";
 import type { MessageKey } from "../../i18n/messages.js";
 import {
+  digestDecidedLinks,
   digestTopicLinks,
   isDigestReminder,
   isRecallReminder,
@@ -131,7 +132,8 @@ export function ReminderCard(props: CardProps) {
 type DigestSection = "conclusions" | "todos";
 
 /**
- * 晨间摘要:正文里被截短的第一条结论对阅读没有帮助,卡片只放结论数和今日接续的具体待办(旧早报还有待办数和话题),
+ * 晨间摘要:现在的早报先列今日接续的具体待办,再列昨天各话题定下的一条结论,不放数字。
+ * 旧早报只放结论数和接续内容(更早的还有待办数和话题)。
  * 结论全文按需从详情接口取来,逐条列出并标出所在话题。按钮统一放在底栏。
  */
 function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTopic, loadDetail, summary }: CardProps & { summary: DigestSummary }) {
@@ -161,6 +163,7 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
     if (detail === undefined) fetchDetail();
   };
   const suggestions = digestTopicLinks(summary.suggestions, reminder.digestFollowUpTopicIds, topics, summary.items === true);
+  const decided = summary.decided && digestDecidedLinks(summary.decided, reminder.digestDecidedTopicIds, topics);
   const todoLabel = t(summary.recent ? "digestRecentTodos" : "digestTodos");
 
   const footer = (
@@ -187,7 +190,7 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
   return (
     <Banner tone="info" className="reminder-banner digest-banner" action={footer} actionBelow>
       <span className="digest-title">{t("digestTitle")}</span>
-      <span className="digest-stats">
+      {decided ? null : <span className="digest-stats">
         <DigestStat
           value={summary.conclusions}
           label={t("digestConclusions")}
@@ -204,8 +207,11 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
             onToggle={canTodos ? () => toggleDetail("todos") : undefined}
           />
         )}
-      </span>
+      </span>}
       {summary.note ? <span className="digest-note">{summary.note}</span> : null}
+      {decided && decided.length === 0 && suggestions.length === 0 ? (
+        <span className="digest-note">{reminder.text.replaceAll("\n", " ")}</span>
+      ) : null}
       {suggestions.length > 0 ? (
         <span className="digest-follow">
           <span className="digest-label">{t(summary.recent ? "digestContinue" : "digestFollow")}</span>
@@ -229,6 +235,21 @@ function DigestCard({ reminder, topics = [], busy, locked, t, onAction, onOpenTo
               );
             })}
           </ol>
+        </span>
+      ) : null}
+      {decided && decided.length > 0 ? (
+        <span className="digest-follow">
+          <span className="digest-label">{t("digestDecided")}</span>
+          <ul className="digest-follow-list digest-decided-list">
+            {decided.map(({ topic, text, topicId }, index) => (
+              <li key={`${index}:${topic}`} className="digest-follow-item digest-decided-item">
+                {topicId === null ? <span className="digest-decided-topic">{topic}</span> : (
+                  <button type="button" className="digest-decided-topic" onClick={() => onOpenTopic(topicId, null)}>{topic}</button>
+                )}
+                <span className="digest-decided-text">{text}</span>
+              </li>
+            ))}
+          </ul>
         </span>
       ) : null}
       <div id={detailId} hidden={section === null}>

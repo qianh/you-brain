@@ -185,6 +185,41 @@ describe("ReminderCard", () => {
     }
   });
 
+  test("the new digest lists today's todos, then one decision per topic, without any count", () => {
+    const current: ReminderView = {
+      ...digest,
+      text: "今日接续：\n1. 重跑任务补齐客户名称\n昨天定下的：\n· 法务合同系统：只取钉钉表单客户名\n· 已删话题：这条没有话题可跳",
+      digestFollowUpTopicIds: ["topic-legal"],
+    };
+    for (const layout of ["today", "panel"] as const) {
+      const html = renderToStaticMarkup(
+        <ReminderCard
+          reminder={current}
+          layout={layout}
+          topics={[{ topicId: "topic-legal", name: "法务合同系统" }]}
+          timeZone="Asia/Shanghai"
+          busy={null}
+          locked={false}
+          t={t}
+          onAction={() => undefined}
+          onOpenTopic={() => undefined}
+          loadDetail={async () => { throw new Error("must not fetch before clicking"); }}
+        />,
+      );
+      expect(html).not.toContain("digest-stat");
+      expect(html.indexOf("今日接续")).toBeLessThan(html.indexOf("昨天定下的"));
+      expect(html).toContain('<button type="button" class="digest-decided-topic">法务合同系统</button><span class="digest-decided-text">只取钉钉表单客户名</span>');
+      expect(html).toContain('<span class="digest-decided-topic">已删话题</span><span class="digest-decided-text">这条没有话题可跳</span>');
+      expect(html).toContain("查看结论");
+    }
+  });
+
+  test("an empty new digest still says there is nothing to continue and no new conclusion", () => {
+    const html = card({ ...digest, text: "没有需要接续的昨日待办。\n昨天没有新结论。" }, "today");
+    expect(html).toContain("没有需要接续的昨日待办。 昨天没有新结论。");
+    expect(html).not.toContain("digest-stat");
+  });
+
   test("a collapsed panel reminder keeps the compact single row (actions beside the text)", () => {
     expect(card(topic, "panel")).not.toContain("actions-below");
   });

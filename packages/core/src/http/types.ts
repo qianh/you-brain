@@ -635,6 +635,8 @@ export interface ReminderView {
   /** What the user replied from the popup, when this machine has it. */
   reply?: string | null;
   digestFollowUpTopicIds?: string[];
+  /** 早报「昨天定下的」各行所在话题，顺序与正文一致。 */
+  digestDecidedTopicIds?: string[];
 }
 
 export interface ReminderDetailResponse {

@@ -33,13 +33,17 @@ export function reminderFirstLine(text: string): { line: string; more: boolean }
 }
 
 /**
- * 晨间摘要正文是 core 按固定句式拼的(packages/core/src/reminders/text.ts digestText),
- * 第一条结论为了系统通知被截成二十几个字。卡片上只取结论数和接续内容,结论原文走详情。
- * 现在的早报在「今日接续：」下逐行列出具体待办(items);旧早报带待办数(todos)和话题名。
+ * 晨间摘要正文是 core 按固定句式拼的(packages/core/src/reminders/text.ts digestText)。
+ * 现在的早报先在「今日接续：」下逐行列出具体待办(items),再在「昨天定下的：」下每个话题一行
+ * 「· 话题名：结论」(decided),不再给结论数。
+ * 旧早报第一行是「昨日结论 N 条：…」,卡片只取结论数;更早的还带待办数(todos)和话题名。
  * 句式认不出(旧格式或改过文案)时返回 null,卡片退回原文显示。
  */
 export interface DigestSummary {
+  /** 旧早报的结论数;现在的早报是 decided 的条数,只用来判断有没有结论可看。 */
   conclusions: number;
+  /** 现在的早报:昨天各话题定下的结论,按正文顺序。 */
+  decided?: Array<{ topic: string; text: string }>;
   /** 旧早报的待办数;现在的早报不再给数字。 */
   todos?: number;
   /** 旧早报:话题名;items 为 true 时是具体待办,顺序与 digestFollowUpTopicIds 一致。 */
@@ -56,13 +60,35 @@ export function parseDigest(text: string): DigestSummary | null {
   let items = false;
   let recent = false;
   let note: string | undefined;
+  let decided: DigestSummary["decided"];
+  let decidedHeader = false;
+  // 正在读哪一段的列表行:「今日接续：」下的编号行,或「昨天定下的：」下的「· 」行。
+  let listing: "items" | "decided" | null = null;
   for (const raw of text.replaceAll("\r\n", "\n").split("\n")) {
     const line = raw.trim();
     if (line === "") continue;
+    if (line === "昨天定下的：" && conclusions === undefined && decided === undefined) {
+      decided = [];
+      decidedHeader = true;
+      listing = "decided";
+      continue;
+    }
+    if (line === "昨天没有新结论。" && conclusions === undefined && decided === undefined) {
+      decided = [];
+      listing = null;
+      continue;
+    }
+    if (listing === "decided") {
+      const body = line.startsWith("· ") ? line.slice(2).trim() : "";
+      const cut = body.indexOf("：");
+      if (cut <= 0 || cut === body.length - 1) return null;
+      decided?.push({ topic: body.slice(0, cut).trim(), text: body.slice(cut + 1).trim() });
+      continue;
+    }
     const many = /^昨日结论 (\d+) 条：/u.exec(line);
     const todo = /^未完成待办 (\d+) 件。$/u.exec(line);
     const recentTodo = /^昨日新增待办 (\d+) 件未完成。$/u.exec(line);
-    const item = items ? /^\d+\. (.+)$/u.exec(line) : null;
+    const item = listing === "items" ? /^\d+\. (.+)$/u.exec(line) : null;
     if (item) suggestions.push(item[1]!.trim());
     else if (line === "昨日没有新结论。") conclusions = 0;
     else if (many) conclusions = Number(many[1]);
@@ -74,6 +100,7 @@ export function parseDigest(text: string): DigestSummary | null {
       recent = true;
     } else if (line === "今日接续：" && todos === undefined) {
       items = true;
+      listing = "items";
       recent = true;
       suggestions = [];
     } else if (line === "今天没有特别建议跟进的话题。" || line === "没有需要接续的昨日待办。") {
@@ -85,11 +112,18 @@ export function parseDigest(text: string): DigestSummary | null {
     else if (line.startsWith("数据不完整：")) note = line;
     else return null;
   }
+  if (decided !== undefined) {
+    // 现在的早报:没有结论数行,必须有今日接续段(列表或「没有需要接续」),列表段不能是空的。
+    if (conclusions !== undefined || todos !== undefined || !recent) return null;
+    if (items !== (suggestions.length > 0) || (decidedHeader && decided.length === 0)) return null;
+    conclusions = decided.length;
+  }
   if (conclusions === undefined) return null;
   // 旧早报必有待办数;没有待办数的只能是现在的「今日接续」句式。
   if (todos === undefined && !recent) return null;
   return {
     conclusions,
+    ...(decided === undefined ? {} : { decided }),
     ...(todos === undefined ? {} : { todos }),
     suggestions,
     ...(items ? { items: true } : {}),
@@ -127,6 +161,26 @@ export function parseDigestDetail(detail: string): DigestDetail | null {
 }
 
 type DigestTopic = { topicId: string; name: string };
+
+/**
+ * 「昨天定下的」各行对应的话题:优先用早报存下的话题编号(按位置),
+ * 没有编号的旧数据按名字找(正文里话题名的「：」换成了空格,被截短的以「…」结尾)。
+ */
+export function digestDecidedLinks(
+  decided: ReadonlyArray<{ topic: string; text: string }>,
+  topicIds: readonly string[] | undefined,
+  topics: readonly DigestTopic[],
+): Array<{ topic: string; text: string; topicId: string | null }> {
+  const known = new Set(topics.map((topic) => topic.topicId));
+  const byName = topics.map((topic) => ({ ...topic, name: topic.name.trim().replaceAll("：", " ") }));
+  return decided.map((item, index) => {
+    if (topicIds !== undefined && topicIds.length === decided.length) {
+      const id = topicIds[index];
+      return { ...item, topicId: id !== undefined && known.has(id) ? id : null };
+    }
+    return { ...item, topicId: digestTopicLinks([item.topic], undefined, byName)[0]?.topicId ?? null };
+  });
+}
 
 export function digestTopicLinks(
   suggestions: readonly string[],

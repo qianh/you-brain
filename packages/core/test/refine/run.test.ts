@@ -438,4 +438,28 @@ describe("refine session", () => {
     if (digest.status !== "refined") return;
     expect(digest.output.topic.action).toBe("none");
   });
+
+  it("short-circuits the reworded chat digest prompt (「不要再调用」「不要读其他」)", async () => {
+    const model = backend([]);
+    const prompt = [
+      "你在整理微信群「拼车群」的一个时段。只根据文件 /Users/me/wechat-digest/2026-12-16/0900.raw.txt 里的文字做分析，不要再调用 wechat-cli，不要读其他聊天，不要改这个文件以外的任何文件。",
+      "把分析写成 Markdown，用 write 工具覆盖保存到 /Users/me/wechat-digest/2026-12-16/0900.md。",
+      "- 写完文件后不要再输出长文。",
+    ].join("\n");
+    const result = await refineSession(model, input([prompt, "已写入"]), { eventFactory: factory(), ids: ids() });
+    expect(model.calls).toBe(0);
+    expect(result.status).toBe("refined");
+    if (result.status !== "refined") return;
+    expect(result.output.topic.action).toBe("none");
+  });
+
+  it("still refines a troubleshooting request that mentions a log and overwriting", async () => {
+    const model = backend([JSON.stringify(clean)]);
+    await refineSession(
+      model,
+      input(["请分析 app.log，告诉我为什么覆盖保存失败，不要读其他文件。", "原因是权限不足"]),
+      { eventFactory: factory(), ids: ids() },
+    );
+    expect(model.calls).toBe(1);
+  });
 });

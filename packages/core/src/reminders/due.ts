@@ -4,7 +4,7 @@ import { YouBrainError } from "../domain/errors.js";
 import type { ReminderRecord } from "../store/types.js";
 import { deriveLastActive, partitionTopics } from "../topics/zones.js";
 import type { TopicBook, ZonedTopic } from "../topics/types.js";
-import { digestConclusions, digestFollowUps, hasUndatedDigestItems, MAX_DIGEST_CONCLUSIONS, occurrenceTime } from "./digest.js";
+import { digestConclusions, digestFollowUps, digestHighlights, hasUndatedDigestItems, MAX_DIGEST_CONCLUSIONS, occurrenceTime } from "./digest.js";
 import { digestText, hasLegacyDigestWarning, historyText, staleText, weeklyText } from "./text.js";
 import {
   isoWeekKey,
@@ -245,6 +245,8 @@ function markOrder(kind: "session" | "reset" | "mute" | "ignore"): number {
 
 /** 早报「今日接续」最多列几件具体待办。 */
 const DIGEST_FOLLOW_UP_LIMIT = 3;
+/** 早报「昨天定下的」最多列几个话题。 */
+const DIGEST_HIGHLIGHT_LIMIT = 5;
 
 function morningBody(
   input: ComputeDueInput,
@@ -260,17 +262,27 @@ function morningBody(
   };
   const conclusions = digestConclusions(day);
   const followUps = digestFollowUps(day, DIGEST_FOLLOW_UP_LIMIT);
+  const highlights = digestHighlights(conclusions, DIGEST_HIGHLIGHT_LIMIT);
+  const names = new Map(input.book.topics.map((topic) => [topic.topicId, topic.name.trim() || "未命名话题"]));
+  // 详情最多存 60 条：卡片上挑出的几条排在最前，保证点开「查看结论」能找到原文。
+  const picked = new Set(highlights.map(({ conclusionId }) => conclusionId));
+  const ids = [
+    ...highlights.map(({ conclusionId }) => conclusionId),
+    ...conclusions.map((item) => item.conclusionId).filter((id) => !picked.has(id)),
+  ].slice(0, MAX_DIGEST_CONCLUSIONS);
   return {
     text: digestText({
-      conclusions: conclusions.map((item) => item.text),
+      highlights: highlights.map(({ topicId, text }) => ({ topic: names.get(topicId) ?? "未命名话题", text })),
       followUps: followUps.map(({ text }) => text),
     }),
     digestConclusions: {
-      ids: conclusions.slice(0, MAX_DIGEST_CONCLUSIONS).map((item) => item.conclusionId),
+      ids,
       total: conclusions.length,
       ...(input.pendingMorningRefine || hasUndatedDigestItems(day) ? { incomplete: true } : {}),
       // 与正文里的「1. 2. 3.」一一对应。
       followUps: { todoIds: followUps.map(({ todoId }) => todoId), topicIds: followUps.map(({ topicId }) => topicId) },
+      // 与正文里「昨天定下的」各行一一对应。
+      decided: { topicIds: highlights.map(({ topicId }) => topicId) },
     },
   };
 }
@@ -279,7 +291,8 @@ function sameDigestSnapshot(previous: DigestSnapshot | undefined, current: Diges
   return previous !== undefined && previous.incomplete === current.incomplete && previous.total === current.total &&
     sameIds(previous.ids, current.ids) &&
     sameIds(previous.followUps?.todoIds, current.followUps?.todoIds) &&
-    sameIds(previous.followUps?.topicIds, current.followUps?.topicIds);
+    sameIds(previous.followUps?.topicIds, current.followUps?.topicIds) &&
+    sameIds(previous.decided?.topicIds, current.decided?.topicIds);
 }
 
 function sameIds(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {

@@ -63,6 +63,8 @@ export function isAutomatedBatchPrompt(text: string): boolean {
   const head = text.trim();
   if (head === "") return false;
   if (/^只根据\s*\S+\.raw\.txt\s*整理/u.test(head)) return true;
+  // 微信群时段纪要脚本：「只根据文件 …/0900.raw.txt 里的文字做分析」，再覆盖保存成 Markdown。
+  if (/只根据(?:文件)?\s*\S+\.raw\.txt/u.test(head) && OVERWRITE_DIGEST_OUTPUT.test(head)) return true;
   return RAW_LOG_INPUT.test(head) && OVERWRITE_DIGEST_OUTPUT.test(head) && UNATTENDED_CONSTRAINT.test(head);
 }
 

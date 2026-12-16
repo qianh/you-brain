@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  digestDecidedLinks,
   digestTopicLinks,
   isDigestReminder,
   isRecallReminder,
@@ -73,24 +74,57 @@ describe("recall reminders", () => {
 });
 
 describe("parseDigest / parseDigestDetail", () => {
-  test("reads the conclusion count and the concrete follow-up todos from the text core writes", () => {
+  test("reads the concrete follow-up todos and each topic's decision from the text core writes", () => {
     const text = digestText({
-      conclusions: ["等待8分钟阻塞监测数据的后台命令已完成，退出码为0；本次没有异常", "第二条"],
+      highlights: [
+        { topic: "法务合同系统", text: "两阶段只取钉钉表单客户名查续签台账，不再读比对报告" },
+        { topic: "U-Brain", text: "远程窗口内复制后优先粘贴远端内容" },
+      ],
       followUps: ["给海运运价预测补一周回测数据", "确认 ChatGPT 订阅是否按年续费"],
     });
     expect(text).not.toContain("待办");
     expect(parseDigest(text)).toEqual({
       conclusions: 2,
+      decided: [
+        { topic: "法务合同系统", text: "两阶段只取钉钉表单客户名查续签台账，不再读比对报告" },
+        { topic: "U-Brain", text: "远程窗口内复制后优先粘贴远端内容" },
+      ],
       suggestions: ["给海运运价预测补一周回测数据", "确认 ChatGPT 订阅是否按年续费"],
       items: true,
       recent: true,
     });
-    expect(parseDigest(digestText({ conclusions: ["一条"], followUps: [] }))).toEqual({
+    expect(parseDigest(digestText({ highlights: [{ topic: "甲", text: "一条" }], followUps: [] }))).toEqual({
       conclusions: 1,
+      decided: [{ topic: "甲", text: "一条" }],
       suggestions: [],
       recent: true,
     });
-    expect(parseDigest(digestText({ conclusions: [], followUps: ["一件事"] }))?.conclusions).toBe(0);
+    expect(parseDigest(digestText({ highlights: [], followUps: ["一件事"] }))).toMatchObject({ conclusions: 0, decided: [] });
+  });
+
+  test("still reads the digest that led with 「昨日结论 N 条」", () => {
+    expect(parseDigest("昨日结论 97 条：方案确认\n今日接续：\n1. 补回测")).toEqual({
+      conclusions: 97,
+      suggestions: ["补回测"],
+      items: true,
+      recent: true,
+    });
+    expect(parseDigest("昨日没有新结论。\n没有需要接续的昨日待办。")).toEqual({ conclusions: 0, suggestions: [], recent: true });
+  });
+
+  test("rejects a decided section without a follow-up section, with an empty list, or with a malformed row", () => {
+    expect(parseDigest("昨天定下的：\n· 甲：一条")).toBeNull();
+    expect(parseDigest("今日接续：\n1. 事\n昨天定下的：\n没有冒号的一行")).toBeNull();
+    expect(parseDigest("今日接续：\n昨天定下的：\n· 甲：一条"), "接续段是空的").toBeNull();
+    expect(parseDigest("今日接续：\n1. 事\n昨天定下的："), "结论段是空的").toBeNull();
+    expect(parseDigest("今日接续：\n1. 事\n没有需要接续的昨日待办。\n昨天没有新结论。"), "前后矛盾").toBeNull();
+  });
+
+  test("links each decided row to its topic by stored id, falling back to the name", () => {
+    const topics = [{ topicId: "t-legal", name: "法务：合同" }, { topicId: "t-ub", name: "U-Brain" }];
+    const decided = [{ topic: "法务 合同", text: "甲" }, { topic: "U-Brain", text: "乙" }];
+    expect(digestDecidedLinks(decided, ["t-legal", "t-gone"], topics).map(({ topicId }) => topicId)).toEqual(["t-legal", null]);
+    expect(digestDecidedLinks(decided, undefined, topics).map(({ topicId }) => topicId)).toEqual(["t-legal", "t-ub"]);
   });
 
   test("still reads digests issued in the old formats with a todo count and topic names", () => {

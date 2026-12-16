@@ -225,8 +225,14 @@ fn trim_notified(ids: &mut Vec<String>) {
     }
 }
 
+/// 第一行；它若只是「今日接续：」这样的小标题，接上下一行，通知才有内容。
 fn first_line(text: &str) -> String {
-    text.lines().next().unwrap_or("").trim().to_string()
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or("");
+    match (first.ends_with('：'), lines.next()) {
+        (true, Some(next)) => format!("{first}{next}"),
+        _ => first.to_string(),
+    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -537,6 +543,11 @@ mod tests {
         assert_eq!(
             notification_text(&[notice("a", "  第一行  \r\n第二行", "")]),
             "第一行"
+        );
+        assert_eq!(
+            notification_text(&[notice("a", "今日接续：\n1. 重跑任务\n昨天定下的：", "")]),
+            "今日接续：1. 重跑任务",
+            "早报第一行只是小标题时接上第一件事"
         );
         let many = vec![
             notice("new", "最新一行\n不要这行", ""),

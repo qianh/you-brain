@@ -432,9 +432,17 @@ impl Today {
         if let Some(todos) = digest.todos {
             stats = stats.child(self.digest_stat(format!("digest-todos-{id}"), todos, todo_label.clone(), section == Some(Section::Todos), can_todos.then(|| toggle(Section::Todos, id.clone())), cx));
         }
-        let mut body = vec![div().font_weight(FontWeight::SEMIBOLD).child(self.text("digestTitle")).into_any_element(), stats.into_any_element()];
+        let mut body = vec![div().font_weight(FontWeight::SEMIBOLD).child(self.text("digestTitle")).into_any_element()];
+        // 现在的早报不放数字：先列今日接续，再列昨天各话题定下的结论。
+        if digest.decided.is_none() {
+            body.push(stats.into_any_element());
+        }
         if let Some(note) = &digest.note {
             body.push(div().text_size(px(11.0)).text_color(color(p.text_2)).child(note.clone()).into_any_element());
+        }
+        // 现在的早报既没有接续也没有结论时，照原文说一句，别只剩标题。
+        if digest.decided.as_ref().is_some_and(Vec::is_empty) && digest.suggestions.is_empty() {
+            body.push(div().text_size(px(11.0)).text_color(color(p.text_2)).child(reminder.text.replace('\n', " ")).into_any_element());
         }
         let links = reminders::digest_topic_links(&digest.suggestions, reminder.digest_topic_ids.as_deref(), &self.topic_names, digest.items);
         if !links.is_empty() {
@@ -463,6 +471,27 @@ impl Today {
                 list = list.child(row);
             }
             body.push(div().flex().flex_col().gap(px(2.0)).child(div().text_size(px(11.0)).text_color(color(p.text_2)).child(self.text(if digest.recent { "digestContinue" } else { "digestFollow" }))).child(list).into_any_element());
+        }
+        if let Some(decided) = digest.decided.as_ref().filter(|decided| !decided.is_empty()) {
+            let links = reminders::digest_decided_links(decided, reminder.digest_decided_topic_ids.as_deref(), &self.topic_names);
+            let mut list = div().flex().flex_col().gap(px(6.0));
+            for (index, ((name, text), topic)) in decided.iter().zip(links).enumerate() {
+                let name = name.clone();
+                let label = div().text_size(px(11.0)).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis();
+                let label = match topic {
+                    Some(topic) => label
+                        .id(SharedString::from(format!("digest-decided-{id}-{index}")))
+                        .cursor_pointer()
+                        .text_color(color(p.accent))
+                        .hover(|row| row.underline())
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_reminder_topic(&topic, None, cx)))
+                        .into_any_element(),
+                    None => label.text_color(color(p.text_2)).child(name).into_any_element(),
+                };
+                list = list.child(div().flex().flex_col().gap(px(1.0)).min_w_0().child(label).child(div().min_w_0().child(text.clone())));
+            }
+            body.push(div().flex().flex_col().gap(px(2.0)).child(div().text_size(px(11.0)).text_color(color(p.text_2)).child(self.text("digestDecided"))).child(list).into_any_element());
         }
         if let Some(section) = section {
             body.push(self.digest_detail(reminder, digest, section, detail, cx).into_any_element());

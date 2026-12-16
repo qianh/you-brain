@@ -16,6 +16,12 @@ pub struct Reminder {
     pub text: String,
     pub reply: Option<String>,
     pub digest_topic_ids: Option<Vec<String>>,
+    /// 早报「昨天定下的」各行所在话题（`digestDecidedTopicIds`）。
+    pub digest_decided_topic_ids: Option<Vec<String>>,
+}
+
+fn ids(value: &Value, key: &str) -> Option<Vec<String>> {
+    value.get(key).and_then(Value::as_array).map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
 }
 
 fn optional(value: &Value, key: &str) -> Option<String> {
@@ -39,10 +45,8 @@ pub fn parse_reminders(value: &Value) -> Vec<Reminder> {
                         session_key: optional(item, "sessionKey"),
                         text: optional(item, "text").unwrap_or_default(),
                         reply: optional(item, "reply"),
-                        digest_topic_ids: item
-                            .get("digestFollowUpTopicIds")
-                            .and_then(Value::as_array)
-                            .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()),
+                        digest_topic_ids: ids(item, "digestFollowUpTopicIds"),
+                        digest_decided_topic_ids: ids(item, "digestDecidedTopicIds"),
                     })
                 })
                 .collect()
@@ -96,7 +100,10 @@ fn trim(text: &str) -> &str {
 /// 早报正文的结构（`packages/core/src/reminders/text.ts` 的固定句式）。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Digest {
+    /// 旧早报的结论数；现在的早报是 `decided` 的条数，只用来判断有没有结论可看。
     pub conclusions: u64,
+    /// 现在的早报：昨天各话题定下的结论（话题名、结论），按正文顺序。
+    pub decided: Option<Vec<(String, String)>>,
     pub todos: Option<u64>,
     pub suggestions: Vec<String>,
     pub items: bool,
@@ -143,15 +150,37 @@ pub fn parse_digest(text: &str) -> Option<Digest> {
     let mut items = false;
     let mut recent = false;
     let mut note: Option<String> = None;
+    let mut decided: Option<Vec<(String, String)>> = None;
+    // 正在读哪一段的列表行：「今日接续：」下的编号行，或「昨天定下的：」下的「· 」行。
+    let mut listing_decided = false;
+    let mut listing_items = false;
+    let mut decided_header = false;
     for raw in text.replace("\r\n", "\n").split('\n') {
         let line = trim(raw);
         if line.is_empty() {
             continue;
         }
+        if (line == "昨天定下的：" || line == "昨天没有新结论。") && conclusions.is_none() && decided.is_none() {
+            decided = Some(Vec::new());
+            listing_decided = line == "昨天定下的：";
+            decided_header = listing_decided;
+            listing_items = false;
+            continue;
+        }
+        if listing_decided {
+            let body = line.strip_prefix("· ").map(trim).unwrap_or("");
+            let (topic, conclusion) = body.split_once('：')?;
+            let (topic, conclusion) = (trim(topic), trim(conclusion));
+            if topic.is_empty() || conclusion.is_empty() {
+                return None;
+            }
+            decided.as_mut()?.push((topic.to_string(), conclusion.to_string()));
+            continue;
+        }
         let many = counted(line, "昨日结论 ", " 条：", false);
         let todo = counted(line, "未完成待办 ", " 件。", true);
         let recent_todo = counted(line, "昨日新增待办 ", " 件未完成。", true);
-        let item = if items { numbered(line, false) } else { None };
+        let item = if listing_items { numbered(line, false) } else { None };
         if let Some(item) = item {
             suggestions.push(trim(item).to_string());
         } else if line == "昨日没有新结论。" {
@@ -169,6 +198,7 @@ pub fn parse_digest(text: &str) -> Option<Digest> {
             recent = true;
         } else if line == "今日接续：" && todos.is_none() {
             items = true;
+            listing_items = true;
             recent = true;
             suggestions.clear();
         } else if line == "今天没有特别建议跟进的话题。" || line == "没有需要接续的昨日待办。" {
@@ -186,12 +216,23 @@ pub fn parse_digest(text: &str) -> Option<Digest> {
             return None;
         }
     }
+    if let Some(decided) = &decided {
+        // 现在的早报：没有结论数行，必须有今日接续段（列表或「没有需要接续」）。
+        if conclusions.is_some() || todos.is_some() || !recent {
+            return None;
+        }
+        // 列表段不能是空的，编号行之后也不能再说「没有需要接续」。
+        if items != !suggestions.is_empty() || (decided_header && decided.is_empty()) {
+            return None;
+        }
+        conclusions = Some(decided.len() as u64);
+    }
     let conclusions = conclusions?;
     // 旧早报必有待办数；没有待办数的只能是现在的「今日接续」句式。
     if todos.is_none() && !recent {
         return None;
     }
-    Some(Digest { conclusions, todos, suggestions, items, recent, note })
+    Some(Digest { conclusions, decided, todos, suggestions, items, recent, note })
 }
 
 /// 详情接口返回的结论全文，拆成列表项。
@@ -228,6 +269,18 @@ pub fn parse_digest_detail(detail: &str) -> Option<DigestDetail> {
         }
     }
     Some(parsed)
+}
+
+/// 「昨天定下的」各行对应的话题：优先用早报存下的话题编号（按位置），
+/// 没有编号的旧数据按名字找（正文里话题名的「：」换成了空格，被截短的以「…」结尾）。
+pub fn digest_decided_links(decided: &[(String, String)], topic_ids: Option<&[String]>, topics: &[(String, String)]) -> Vec<Option<String>> {
+    if let Some(ids) = topic_ids.filter(|ids| ids.len() == decided.len()) {
+        let known: HashSet<&str> = topics.iter().map(|(id, _)| id.as_str()).collect();
+        return ids.iter().map(|id| known.contains(id.as_str()).then(|| id.clone())).collect();
+    }
+    let by_name: Vec<(String, String)> = topics.iter().map(|(id, name)| (id.clone(), trim(name).replace('：', " "))).collect();
+    let names: Vec<String> = decided.iter().map(|(topic, _)| topic.clone()).collect();
+    digest_topic_links(&names, None, &by_name, false).into_iter().map(|(_, id)| id).collect()
 }
 
 /// 早报「建议跟进 / 今日接续」每一项对应的话题；对不上的 `topic_id` 为 `None`。
@@ -336,7 +389,7 @@ mod tests {
     use super::*;
 
     fn reminder(kind: &str, topic: Option<&str>) -> Reminder {
-        Reminder { id: "r".into(), kind: kind.into(), topic_id: topic.map(str::to_string), topic_name: None, session_key: None, text: String::new(), reply: None, digest_topic_ids: None }
+        Reminder { id: "r".into(), kind: kind.into(), topic_id: topic.map(str::to_string), topic_name: None, session_key: None, text: String::new(), reply: None, digest_topic_ids: None, digest_decided_topic_ids: None }
     }
 
     #[test]
@@ -380,6 +433,34 @@ mod tests {
         assert_eq!((digest.items, digest.recent, digest.todos), (true, true, None));
         assert_eq!(digest.suggestions, vec!["修登录", "写文档"]);
         assert_eq!(digest.note.as_deref(), Some("数据不完整：缺一台设备"));
+    }
+
+    #[test]
+    fn digest_lists_decisions_per_topic() {
+        let digest = parse_digest("今日接续：\n1. 重跑任务\n昨天定下的：\n· 法务合同系统：只取表单客户名\n· U-Brain：远端优先").unwrap();
+        assert_eq!((digest.conclusions, digest.items, digest.recent, digest.todos), (2, true, true, None));
+        assert_eq!(digest.suggestions, vec!["重跑任务"]);
+        assert_eq!(
+            digest.decided,
+            Some(vec![("法务合同系统".to_string(), "只取表单客户名".to_string()), ("U-Brain".to_string(), "远端优先".to_string())])
+        );
+        let empty = parse_digest("没有需要接续的昨日待办。\n昨天没有新结论。").unwrap();
+        assert_eq!((empty.conclusions, empty.decided, empty.items), (0, Some(Vec::new()), false));
+        assert_eq!(parse_digest("昨天定下的：\n· 甲：一条"), None, "缺今日接续段");
+        assert_eq!(parse_digest("今日接续：\n1. 事\n昨天定下的：\n没有冒号的一行"), None);
+        assert_eq!(parse_digest("今日接续：\n1. 事\n昨天定下的：\n· 甲："), None, "结论为空");
+        assert_eq!(parse_digest("今日接续：\n昨天定下的：\n· 甲：一条"), None, "接续段是空的");
+        assert_eq!(parse_digest("今日接续：\n1. 事\n昨天定下的："), None, "结论段是空的");
+        assert_eq!(parse_digest("今日接续：\n1. 事\n没有需要接续的昨日待办。\n昨天没有新结论。"), None, "前后矛盾");
+    }
+
+    #[test]
+    fn digest_decided_links_prefer_stored_ids() {
+        let topics = vec![("t-legal".to_string(), "法务：合同".to_string()), ("t-ub".to_string(), "U-Brain".to_string())];
+        let decided = vec![("法务 合同".to_string(), "甲".to_string()), ("U-Brain".to_string(), "乙".to_string())];
+        let stored = vec!["t-legal".to_string(), "t-gone".to_string()];
+        assert_eq!(digest_decided_links(&decided, Some(&stored), &topics), vec![Some("t-legal".to_string()), None]);
+        assert_eq!(digest_decided_links(&decided, None, &topics), vec![Some("t-legal".to_string()), Some("t-ub".to_string())]);
     }
 
     #[test]
