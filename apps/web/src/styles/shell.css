@@ -35,7 +35,6 @@
 
 .brand-mark { display: block; flex: none; pointer-events: none; }
 :where([data-theme]:not([data-theme="light"], [data-theme="dark"])) .brand-mark { color: var(--accent); }
-.popup-brand-mark .brand-mark { color: inherit; }
 
 .top-left {
   display: flex;

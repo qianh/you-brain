@@ -634,6 +634,7 @@ export interface ReminderView {
   issuedAt: string;
   /** What the user replied from the popup, when this machine has it. */
   reply?: string | null;
+  recall?: EventOf<"reminder.issued">["data"]["recall"];
   digestFollowUpTopicIds?: string[];
   /** 早报「昨天定下的」各行所在话题，顺序与正文一致。 */
   digestDecidedTopicIds?: string[];

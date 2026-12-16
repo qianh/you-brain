@@ -37,7 +37,7 @@ const MAIN_WIDTH: f64 = 1100.0;
 const MAIN_HEIGHT: f64 = 760.0;
 /// 置顶提醒弹框（记忆提醒与终端提醒共用队列）：一条正文/终端快照加一个快捷回复框，小而醒目。
 const POPUP_WIDTH: f64 = 420.0;
-const POPUP_HEIGHT: f64 = 316.0;
+const POPUP_HEIGHT: f64 = 276.0;
 /// 弹框离屏幕顶边的距离，避开 macOS 的菜单栏。
 const POPUP_TOP_INSET: f64 = 64.0;
 const PANEL_GAP: f64 = 6.0;

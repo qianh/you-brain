@@ -59,7 +59,7 @@ function setup(
 ) {
   let now = START;
   const requests: { at: number; request: LlmCompleteRequest }[] = [];
-  const emitted: { reminderId: string; kind: string; topicId: string; text: string; sessionKey?: string }[] = [];
+  const emitted: Parameters<RecallPorts["emit"]>[0][] = [];
   const resolved: { reminderId: string; topicId: string | null }[] = [];
   const logs: RecallLogEntry[] = [];
   const reminders: ReminderRecord[] = [];
@@ -134,6 +134,7 @@ describe("RecallService", () => {
         kind: "recall",
         topicId: TOPIC,
         text: "11-13 你说等 10 月数据到了再重训，还开着。",
+        recall: { grade: "normal" },
         sessionKey: OLD,
       },
     ]);
@@ -402,6 +403,7 @@ describe("RecallService", () => {
         kind: "recall",
         topicId: TOPIC,
         text: expect.any(String),
+        recall: { grade: "normal" },
         sessionKey: OLD,
       },
     ]);

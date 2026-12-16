@@ -1,10 +1,10 @@
-import { prefs } from "./lib/prefs.js";
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -31,6 +31,7 @@ interface ThemeValue {
 const ThemeContext = createContext<ThemeValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const channel = useRef<BroadcastChannel | null>(null);
   const [choice, setChoiceState] = useState<ThemeChoice>(() => readThemeChoice(browserThemeEnv()));
   const [resolved, setResolved] = useState<ResolvedTheme>(() =>
     applyTheme(readThemeChoice(browserThemeEnv()), browserThemeEnv()),
@@ -38,22 +39,36 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setResolved(applyTheme(choice, browserThemeEnv()));
+    if (choice !== "system") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = (): void => setResolved(applyTheme("system", browserThemeEnv()));
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
   }, [choice]);
 
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const sync = (): void => {
-      const stored = parseThemeChoice(prefs.getItem(THEME_STORAGE_KEY)) ?? "system";
-      if (stored !== "system") return;
-      setResolved(applyTheme("system", browserThemeEnv()));
+    const popup = window.location.pathname === "/reminder-popup";
+    const receive = (value: unknown): void => {
+      const next = typeof value === "string" && parseThemeChoice(value);
+      if (next) setChoiceState(next);
     };
-    media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
+    const onNativeTheme = (event: Event): void => receive((event as CustomEvent<unknown>).detail);
+    if (popup) window.addEventListener("you-brain:set-theme", onNativeTheme);
+    if (typeof window.BroadcastChannel === "function") {
+      channel.current = new BroadcastChannel(THEME_STORAGE_KEY);
+      if (popup) channel.current.onmessage = (event) => receive(event.data);
+    }
+    return () => {
+      window.removeEventListener("you-brain:set-theme", onNativeTheme);
+      channel.current?.close();
+      channel.current = null;
+    };
   }, []);
 
   const setChoice = useCallback((next: ThemeChoice) => {
     setChoiceState(next);
     setResolved(storeThemeChoice(next, browserThemeEnv()));
+    channel.current?.postMessage(next);
   }, []);
 
   const value = useMemo(() => ({ choice, resolved, setChoice }), [choice, resolved, setChoice]);

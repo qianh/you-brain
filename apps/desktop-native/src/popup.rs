@@ -26,7 +26,7 @@ impl Role {
     pub fn size(self) -> Size<Pixels> {
         match self {
             Role::Panel => size(px(380.0), px(560.0)),
-            Role::Reminder => size(px(420.0), px(316.0)),
+            Role::Reminder => size(px(420.0), px(276.0)),
         }
     }
 

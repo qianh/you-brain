@@ -102,7 +102,7 @@ export interface RecallMemory {
 
 export type RecallDecision =
   | { say: false }
-  | { say: true; grade: RecallGrade; text: string; basisId: string };
+  | { say: true; grade: RecallGrade; text: string; basisId: string; highlight?: string };
 
 /**
  * A session last written longer ago than this is history being rescanned (a restart, a

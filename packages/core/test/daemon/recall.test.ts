@@ -36,6 +36,7 @@ const SAY = JSON.stringify({
   say: true,
   grade: "important",
   text: "10-10 你留了一条：补发布清单里的回滚步骤，还没做。",
+  highlight: "回滚步骤",
   basisId: "todo:todo-rollback",
 });
 
@@ -178,7 +179,10 @@ describe("daemon recall reminders", () => {
     await tickOnce(booted);
     const items = (await reminders(booted.daemon)).filter((item) => item.kind.startsWith("recall"));
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ kind: "recall", topicId: TOPIC, text: "10-10 你留了一条：补发布清单里的回滚步骤，还没做。" });
+    expect(items[0]).toMatchObject({
+      kind: "recall", topicId: TOPIC, text: "10-10 你留了一条：补发布清单里的回滚步骤，还没做。",
+      recall: { grade: "important", highlight: "回滚步骤" },
+    });
     expect(booted.recallCalls).toHaveLength(1);
     const log = await readFile(join(booted.dirs.dataDir, "recall-log.jsonl"), "utf8");
     expect(JSON.parse(log.trim().split("\n").at(-1) as string)).toMatchObject({ outcome: "issued", grade: "important" });

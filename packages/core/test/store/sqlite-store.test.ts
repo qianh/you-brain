@@ -613,6 +613,23 @@ describe("event cache", () => {
     }
   });
 
+  it("looks up the latest reminder metadata and refreshes it when the event cache changes", () => {
+    withStore((store) => {
+      const issue = (seq: number, reminderId: string) => createEvent({
+        type: "reminder.issued",
+        data: { reminderId, kind: "recall", topicId: null, text: `text ${seq}`, recall: { grade: "important" } },
+        device: "dev-a", ts: `2026-07-0${seq}T00:00:00.000Z`, seq,
+      });
+      const empty = { topics: [], sessions: [], conclusions: [], todos: [] };
+      store.replaceDerived({ ...empty, events: [issue(1, "one"), issue(2, "two")] });
+      expect([...store.reminderIssues(["one", "absent"]).keys()]).toEqual(["one"]);
+      store.reminderIssues(["one"]).clear();
+      expect(store.reminderIssues(["one"]).get("one")?.text).toBe("text 1");
+      store.replaceDerived({ ...empty, events: [issue(3, "one")] });
+      expect(store.reminderIssues(["one"]).get("one")).toMatchObject({ text: "text 3", recall: { grade: "important" } });
+    });
+  });
+
   it("hands out events no caller can change", () => {
     withStore((store) => {
       add(store, [event(1, "2026-07-01T00:00:00.000Z")]);

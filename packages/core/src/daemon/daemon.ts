@@ -4370,24 +4370,19 @@ export class YouBrainDaemon {
       reminders: async (all) => {
         const body = await readers.reminders(all);
         const replies = new Map(readReminderReplies(this.#replyLogPath()).map((item) => [item.reminderId, item.text]));
-        const followUps = new Map<string, string[] | undefined>();
-        const decided = new Map<string, string[] | undefined>();
-        if (body.reminders.some((item) => item.kind === "morning_digest")) {
-          for (const event of store.listEventsByType(["reminder.issued"])) {
-            if (event.type === "reminder.issued" && event.data.kind === "morning_digest") {
-              followUps.set(event.data.reminderId, event.data.digestConclusions?.followUps?.topicIds);
-              decided.set(event.data.reminderId, event.data.digestConclusions?.decided?.topicIds);
-            }
-          }
-        }
+        const issued = store.reminderIssues(body.reminders
+          .filter((item) => item.kind === "morning_digest" || item.kind === "recall")
+          .map((item) => item.reminderId));
         return {
           reminders: body.reminders.map((item) => {
             const reply = replies.get(item.reminderId);
-            const topicIds = followUps.get(item.reminderId);
-            const decidedIds = decided.get(item.reminderId);
+            const data = issued.get(item.reminderId);
+            const topicIds = data?.digestConclusions?.followUps?.topicIds;
+            const decidedIds = data?.digestConclusions?.decided?.topicIds;
             return {
               ...item,
               ...(reply === undefined ? {} : { reply }),
+              ...(data?.recall && data.text === item.text ? { recall: data.recall } : {}),
               ...(topicIds === undefined ? {} : { digestFollowUpTopicIds: topicIds }),
               ...(decidedIds === undefined ? {} : { digestDecidedTopicIds: decidedIds }),
             };

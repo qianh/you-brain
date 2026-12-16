@@ -8,6 +8,7 @@ import {
   SessionKeySchema,
   type DeviceRecord,
   type Event,
+  type EventOf,
   type EventType,
 } from "@you-brain/protocol";
 
@@ -520,7 +521,31 @@ export class SqliteStore {
     return this.#cachedEvents().filter((event) => wanted.has(event.type));
   }
 
-  #eventCache: { rows: Event[]; count: number; maxRowid: number } | null = null;
+  #eventCache: {
+    rows: Event[];
+    count: number;
+    maxRowid: number;
+    reminderIssues?: Map<string, EventOf<"reminder.issued">["data"]>;
+  } | null = null;
+
+  reminderIssues(ids: readonly string[]): Map<string, EventOf<"reminder.issued">["data"]> {
+    const selected = new Map<string, EventOf<"reminder.issued">["data"]>();
+    if (ids.length === 0) return selected;
+    const events = this.#cachedEvents();
+    const cache = this.#eventCache;
+    if (!cache) return selected;
+    if (!cache.reminderIssues) {
+      cache.reminderIssues = new Map();
+      for (const event of events) {
+        if (event.type === "reminder.issued") cache.reminderIssues.set(event.data.reminderId, event.data);
+      }
+    }
+    for (const id of ids) {
+      const issue = cache.reminderIssues.get(id);
+      if (issue) selected.set(id, issue);
+    }
+    return selected;
+  }
 
   #cachedEvents(): Event[] {
     const now = this.#db

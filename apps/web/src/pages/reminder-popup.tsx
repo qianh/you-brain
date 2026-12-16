@@ -3,7 +3,7 @@ import type { DeckSessionNotice, ReminderView } from "@you-brain/core/http/types
 
 import { createBrowserDaemon, type BrowserDaemon } from "../api/client.js";
 import { Button, IconButton } from "../components/button.js";
-import { BrandMark, Icon } from "../components/icons.js";
+import { Icon } from "../components/icons.js";
 import { Spinner } from "../components/spinner.js";
 import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
@@ -42,6 +42,7 @@ export function ReminderPopupPage() {
   const [busy, setBusy] = useState<BusyAction>(null);
   const [settled, setSettled] = useState<SettledAction>(null);
   const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
 
   const t = useCallback(
     (key: MessageKey, vars?: Record<string, string | number>) => translate(language, key, vars),
@@ -308,37 +309,28 @@ export function ReminderPopupPage() {
             ? t("popupMarkedDone")
             : t("popupIgnored");
 
-  const hasReplyText = reply.trim() !== "";
+  const notice = current?.type === "terminal" ? current.notice : null;
+  const reminder = current?.type === "reminder" ? current.reminder : null;
   const issuedClock = current ? formatIssuedTime(current.at) : "";
-  const tone =
-    current?.type === "terminal"
-      ? current.notice.kind === "waiting"
-        ? "waiting"
-        : "done"
-      : "recall";
+  const placeholder = notice
+    ? t(notice.kind === "waiting" ? "popupTerminalWaitingPlaceholder" : "popupTerminalDonePlaceholder")
+    : t("popupReplyPlaceholder");
+
+  function submitReply(): void {
+    if (busy !== null) return;
+    if (!reply.trim()) {
+      input.current?.focus();
+      return;
+    }
+    if (notice) void sendTerminalReply(notice);
+    if (reminder) void sendReminderReply(reminder);
+  }
 
   return (
-    <div className="popup-page" data-tone={tone}>
+    <div className="popup-page" data-tone={notice?.kind ?? "recall"} lang={language}>
       <header className="popup-head" data-tauri-drag-region="">
-        <span className="popup-brand" data-tauri-drag-region="">
-          <span className="popup-brand-mark">
-            {current?.type === "terminal" ? <Icon name="terminal" size={14} /> : <BrandMark size={15} />}
-          </span>
-          <span className="popup-brand-title" data-tauri-drag-region="">
-            {current?.type === "terminal" ? t("popupTerminalTitle") : t("popupTitle")}
-          </span>
-          {queue !== null && queue.length > 1 ? (
-            <span className="popup-navigation">
-              <IconButton label={t("popupPrevious")} disabled={index === 0 || busy !== null} onClick={() => setSelectedKey(queue[index - 1]?.key ?? null)}>
-                <Icon name="chevron-left" size={14} />
-              </IconButton>
-              <span className="popup-count" aria-live="polite">{index + 1} / {queue.length}</span>
-              <IconButton label={t("popupNext")} disabled={index === queue.length - 1 || busy !== null} onClick={() => setSelectedKey(queue[index + 1]?.key ?? null)}>
-                <Icon name="chevron-right" size={14} />
-              </IconButton>
-            </span>
-          ) : null}
-        </span>
+        <PopupHeading current={current} language={language} />
+        <span className="popup-pin" data-tauri-drag-region="">{t("popupPinned")}</span>
         <IconButton className="popup-close" label={t("popupHide")} shortcut="Esc" onClick={hideWindow}>
           <Icon name="x" size={14} />
         </IconButton>
@@ -351,168 +343,40 @@ export function ReminderPopupPage() {
         </p>
       ) : current === null && queue !== null && !offline ? (
         <p className="popup-state">{t("popupEmpty")}</p>
-      ) : current !== null && current.type === "terminal" ? (
-        <div className="popup-body">
-          <section className="popup-card popup-terminal-card" aria-label={t("popupTerminalTitle")}>
-            <div className="popup-meta">
+      ) : current !== null ? (
+        <>
+          <div className="popup-meta">
+            {notice ? (
               <button
                 type="button"
-                className="popup-topic-link popup-session-link"
-                onClick={() => void openTerminalSession(current.notice)}
-                title={[current.notice.task ? current.notice.sessionName : null, current.notice.cwd].filter(Boolean).join(" · ") || current.notice.sessionName}
-              >
-                <Icon name="terminal" size={11} />
-                <span className="popup-topic-name">
-                  {current.notice.task ?? current.notice.sessionName}
-                  <span className="popup-pane-tag">%{current.notice.pane}</span>
-                  {current.notice.agent ? <span className="popup-agent-tag">· {current.notice.agent}</span> : null}
-                </span>
-                <span className="popup-topic-jump">
-                  {t("popupOpenTerminal")}
-                  <Icon name="external-link" size={10} />
-                </span>
-              </button>
-              <span className="popup-meta-right">
-                <span className="popup-status-pill" data-kind={current.notice.kind}>
-                  {current.notice.kind === "waiting" ? t("popupTerminalWaiting") : t("popupTerminalDone")}
-                </span>
-                {issuedClock ? <time className="popup-time">{issuedClock}</time> : null}
-              </span>
-            </div>
-            <p
-              className="popup-text popup-term-line"
-              title={current.notice.body !== "" ? current.notice.body : current.notice.title}
-            >
-              {current.notice.body !== "" ? current.notice.body : current.notice.title}
-            </p>
-          </section>
-
-          {error ? (
-            <p className="popup-error" role="alert">
-              <Icon name="alert-circle" size={13} />
-              <span>{error}</span>
-            </p>
-          ) : null}
-
-          {settled !== null ? (
-            <div className="popup-settled-box" role="status">
-              <span className="popup-settled">
-                <Icon name="check-circle" size={15} />
-                <span>{settledMessage}</span>
-              </span>
-            </div>
-          ) : (
-            <>
-              <textarea
-                className="popup-input"
-                value={reply}
-                placeholder={
-                  current.notice.kind === "waiting"
-                    ? t("popupTerminalWaitingPlaceholder")
-                    : t("popupTerminalDonePlaceholder")
-                }
-                rows={1}
+                className="popup-source"
                 disabled={busy !== null}
-                aria-label={t("popupTerminalTitle")}
-                onChange={(event) => editReply(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-                    event.preventDefault();
-                    if (reply.trim() !== "") {
-                      void sendTerminalReply(current.notice);
-                    }
-                  }
-                }}
-              />
-              <footer className="popup-actions">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={busy === "ignore"}
-                  disabled={busy !== null}
-                  onClick={() => void dismissTerminal(current.notice, "ignore")}
-                >
-                  {t("popupIgnore")}
-                </Button>
-                <div className="popup-actions-right">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="popup-todo-btn"
-                    icon={<Icon name="external-link" size={13} />}
-                    loading={busy === "open"}
-                    disabled={busy !== null}
-                    onClick={() => void openTerminalSession(current.notice)}
-                  >
-                    {t("popupOpenTerminal")}
-                  </Button>
-                  {hasReplyText ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Icon name="corner-down-left" size={13} />}
-                      loading={busy === "reply"}
-                      disabled={busy !== null}
-                      onClick={() => void sendTerminalReply(current.notice)}
-                    >
-                      {t("popupTerminalSend")}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Icon name="check" size={13} />}
-                      loading={busy === "done"}
-                      disabled={busy !== null}
-                      onClick={() => void dismissTerminal(current.notice, "done")}
-                    >
-                      {t("popupDone")}
-                    </Button>
-                  )}
-                </div>
-              </footer>
-            </>
-          )}
-        </div>
-      ) : current !== null ? (
-        <div className="popup-body">
-          <section className="popup-card" aria-label={t("popupTitle")}>
-            {(current.reminder.topicName || current.reminder.topicId || issuedClock) ? (
-              <div className="popup-meta">
-                {current.reminder.topicId ? (
-                  <button
-                    type="button"
-                    className="popup-topic-link"
-                    onClick={() =>
-                      openMainAt(
-                        topicHref("active", current.reminder.topicId ?? "", current.reminder.sessionKey ?? null),
-                      )
-                    }
-                    title={t(current.reminder.sessionKey ? "reminderViewSource" : "todayViewTopic")}
-                  >
-                    <Icon name="book" size={11} />
-                    <span className="popup-topic-name">
-                      {current.reminder.topicName || t("todayViewTopic")}
-                    </span>
-                    <span className="popup-topic-jump">
-                      {t(current.reminder.sessionKey ? "reminderViewSource" : "todayViewTopic")}
-                      <Icon name="external-link" size={10} />
-                    </span>
-                  </button>
-                ) : current.reminder.topicName ? (
-                  <span className="popup-topic-chip">
-                    <Icon name="book" size={11} />
-                    <span className="popup-topic-name">{current.reminder.topicName}</span>
-                  </span>
-                ) : (
-                  <span />
-                )}
-                {issuedClock ? <time className="popup-time">{issuedClock}</time> : null}
-              </div>
+                onClick={() => void openTerminalSession(notice)}
+                title={[notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")}
+              >
+                <span>{[t("popupTerminal"), notice.task || notice.sessionName, notice.agent].filter(Boolean).join(" · ")}</span>
+                <span className="popup-pane">%{notice.pane}</span>
+                <Icon name="external-link" size={12} />
+              </button>
+            ) : reminder?.topicId ? (
+              <button
+                type="button"
+                className="popup-source"
+                onClick={() => openMainAt(topicHref("active", reminder.topicId ?? "", reminder.sessionKey ?? null))}
+                aria-label={[reminder.topicName, t(reminder.sessionKey ? "reminderViewSource" : "todayViewTopic")].filter(Boolean).join(" · ")}
+                title={t(reminder.sessionKey ? "reminderViewSource" : "todayViewTopic")}
+              >
+                <span>{reminder.topicName ? `${t("popupTopic")} · ${reminder.topicName}` : t("todayViewTopic")}</span>
+                <Icon name="external-link" size={12} />
+              </button>
+            ) : reminder?.topicName ? (
+              <span className="popup-source"><span>{t("popupTopic")} · {reminder.topicName}</span></span>
             ) : null}
-            <p className="popup-text">{current.reminder.text}</p>
-          </section>
-
+            {issuedClock ? <time dateTime={current.at}>{issuedClock}</time> : null}
+          </div>
+          <div className="popup-content" key={current.key}>
+            <p className="popup-text"><PopupText current={current} /></p>
+          </div>
           {error ? (
             <p className="popup-error" role="alert">
               <Icon name="alert-circle" size={13} />
@@ -540,72 +404,68 @@ export function ReminderPopupPage() {
           ) : (
             <>
               <textarea
+                ref={input}
+                key={current.key}
                 className="popup-input"
                 value={reply}
-                placeholder={t("popupReplyPlaceholder")}
-                rows={2}
+                placeholder={placeholder}
+                rows={1}
                 disabled={busy !== null}
-                aria-label={t("popupReplyPlaceholder")}
+                aria-label={placeholder}
                 onChange={(event) => editReply(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                     event.preventDefault();
-                    if (reply.trim() !== "") {
-                      void sendReminderReply(current.reminder);
-                    }
+                    submitReply();
                   }
                 }}
               />
               <footer className="popup-actions">
                 <Button
-                  size="sm"
-                  variant="ghost"
+                  variant="primary"
+                  loading={busy === "reply"}
+                  disabled={busy !== null}
+                  title={notice ? t("popupTerminalSend") : t("popupReplySend")}
+                  onClick={submitReply}
+                >
+                  {t("popupReplySend")}
+                </Button>
+                <Button
+                  loading={busy === "todo" || busy === "open"}
+                  disabled={busy !== null}
+                  onClick={() => current.type === "terminal" ? void openTerminalSession(current.notice) : void addToTodo(current.reminder)}
+                >
+                  {t(notice ? "popupOpenTerminal" : "popupAddTodo")}
+                </Button>
+                <Button
+                  loading={busy === "done"}
+                  disabled={busy !== null}
+                  onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "done") : void acknowledgeReminder(current.reminder)}
+                >
+                  {t("popupDone")}
+                </Button>
+                <Button
                   loading={busy === "ignore"}
                   disabled={busy !== null}
-                  onClick={() => void ignoreReminder(current.reminder)}
+                  onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "ignore") : void ignoreReminder(current.reminder)}
                 >
                   {t("popupIgnore")}
                 </Button>
-                <div className="popup-actions-right">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="popup-todo-btn"
-                    icon={<Icon name="plus" size={13} />}
-                    loading={busy === "todo"}
-                    disabled={busy !== null}
-                    onClick={() => void addToTodo(current.reminder)}
-                  >
-                    {t("popupAddTodo")}
-                  </Button>
-                  {hasReplyText ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Icon name="sparkles" size={13} />}
-                      loading={busy === "reply"}
-                      disabled={busy !== null}
-                      onClick={() => void sendReminderReply(current.reminder)}
-                    >
-                      {t("popupReplySend")}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Icon name="check" size={13} />}
-                      loading={busy === "done"}
-                      disabled={busy !== null}
-                      onClick={() => void acknowledgeReminder(current.reminder)}
-                    >
-                      {t("popupDone")}
-                    </Button>
-                  )}
-                </div>
+                {queue && queue.length > 1 ? (
+                  <span className="popup-navigation">
+                    <IconButton label={t("popupPrevious")} disabled={index === 0 || busy !== null} onClick={() => setSelectedKey(queue[index - 1]?.key ?? null)}>
+                      <Icon name="chevron-left" size={14} />
+                    </IconButton>
+                    <span aria-live="polite">{index + 1} / {queue.length}</span>
+                    <IconButton label={t("popupNext")} disabled={index === queue.length - 1 || busy !== null} onClick={() => setSelectedKey(queue[index + 1]?.key ?? null)}>
+                      <Icon name="chevron-right" size={14} />
+                    </IconButton>
+                  </span>
+                ) : null}
               </footer>
             </>
           )}
-        </div>
+        </>
       ) : (
         <p className="popup-state">
           <Spinner />
@@ -613,4 +473,28 @@ export function ReminderPopupPage() {
       )}
     </div>
   );
+}
+
+export function PopupHeading({ current, language }: { current: PopupItem | null; language: Language }) {
+  const terminal = current?.type === "terminal";
+  const badge = terminal
+    ? current.notice.kind === "waiting" ? "popupTerminalWaiting" : "popupTerminalDone"
+    : current?.reminder.recall?.grade === "important" ? "popupImportant" : null;
+  return (
+    <span className="popup-brand" data-tauri-drag-region="">
+      <Icon name={terminal ? "terminal" : "bell"} size={18} />
+      {translate(language, terminal ? "popupTerminalTitle" : "popupTitle")}
+      {badge ? <span className="popup-status-pill">{translate(language, badge)}</span> : null}
+    </span>
+  );
+}
+
+export function PopupText({ current }: { current: PopupItem }) {
+  if (current.type === "terminal") return current.notice.body || current.notice.title;
+  const { text, recall } = current.reminder;
+  const highlight = recall?.highlight;
+  if (!highlight) return text;
+  const start = text.indexOf(highlight);
+  if (start < 0) return text;
+  return <>{text.slice(0, start)}<strong>{highlight}</strong>{text.slice(start + highlight.length)}</>;
 }

@@ -47,6 +47,16 @@ describe("parseRecallDecision", () => {
     });
   });
 
+  it("只接受能在原文中唯一定位的重点，不因无效高亮丢掉提醒", () => {
+    const text = "先核对今天的数据，再重训。";
+    expect(parseRecallDecision(ok({ text, highlight: "今天的数据" }), memory)).toMatchObject({ text, highlight: "今天的数据" });
+    for (const highlight of [null, " ", "昨天的数据", text, 1]) {
+      expect(parseRecallDecision(ok({ text, highlight }), memory)).toEqual(parseRecallDecision(ok({ text }), memory));
+    }
+    expect(parseRecallDecision(ok({ text: "先看数据，再改数据。", highlight: "数据" }), memory)).not.toHaveProperty("highlight");
+    expect(parseRecallDecision(ok({ text: "甲".repeat(17) + "。", highlight: "甲".repeat(17) }), memory)).not.toHaveProperty("highlight");
+  });
+
   it("依据不在记忆里时当作不说", () => {
     expect(parseRecallDecision(ok({ basisId: "todo:none" }), memory)).toEqual({ say: false });
   });

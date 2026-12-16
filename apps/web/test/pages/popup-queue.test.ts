@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { DeckSessionNotice, ReminderView } from "@you-brain/core/http/types.js";
 
 import { buildPopupQueue, popupSelection } from "../../src/pages/popup-queue.js";
+import { PopupHeading, PopupText } from "../../src/pages/reminder-popup.js";
 
 function reminder(id: string, issuedAt: string, overrides: Partial<ReminderView> = {}): ReminderView {
   return {
@@ -34,6 +37,36 @@ function notice(seq: number, at: string, overrides: Partial<DeckSessionNotice> =
     ...overrides,
   };
 }
+
+describe("popup presentation", () => {
+  function render(item: ReminderView | DeckSessionNotice) {
+    const [current] = "reminderId" in item ? buildPopupQueue([item], []) : buildPopupQueue([], [item]);
+    if (!current) throw new Error("expected an open item");
+    return {
+      heading: renderToStaticMarkup(createElement(PopupHeading, { current, language: "zh" })),
+      text: renderToStaticMarkup(createElement(PopupText, { current })),
+    };
+  }
+
+  test("only explicit important reminders get the badge, and highlighting preserves plain text", () => {
+    const item = reminder("1", "2026-11-18T08:00:00.000Z", { text: "重要：检查 <test> 配置" });
+    expect(render(item).heading).not.toContain("重要");
+    const normal = render({ ...item, recall: { grade: "normal", highlight: "不在原文" } });
+    expect(normal.heading).not.toContain("重要");
+    expect(normal.text).toBe("重要：检查 &lt;test&gt; 配置");
+    const important = render({ ...item, recall: { grade: "important", highlight: "<test>" } });
+    expect(important.heading).toContain("重要");
+    expect(important.text).toBe("重要：检查 <strong>&lt;test&gt;</strong> 配置");
+  });
+
+  test("uses terminal status and falls back to the title for empty messages", () => {
+    const item = notice(1, "2026-11-18T08:00:00.000Z");
+    expect(render(item).heading).toContain("等你回复");
+    const done = render({ ...item, kind: "done", body: "", title: "任务结束" });
+    expect(done.heading).toContain("已完成");
+    expect(done.text).toBe("任务结束");
+  });
+});
 
 describe("buildPopupQueue", () => {
   test("keeps the selected reply target when a newer terminal notice arrives", () => {

@@ -228,6 +228,8 @@ pub struct Shell {
     search_native: bool,
 }
 
+impl EventEmitter<ThemeChoice> for Shell {}
+
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, link: Receiver<LinkEvent>, initial: Option<String>) -> Self {
         let (message_sender, messages) = mpsc::channel();
@@ -1428,6 +1430,7 @@ impl Shell {
     }
 
     fn sync_palette_colors(&mut self, cx: &mut Context<Self>) {
+        cx.emit(self.theme_choice);
         let colors = self.palette();
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);

@@ -46,7 +46,8 @@ export const RECALL_SYSTEM_PROMPT = `你是 you-brain 的记忆提醒器。用�
    - 单纯顺带留下的陈旧待办、细枝末节（如旧 UI 样式微调）、或只是同属一个大话题但与眼下这一步无直接因果关系的事项，一律输出 {"say": false}。
 4. 要说时只挑一条，basisId 只能填「记忆」或「历史会话片段」里带方括号给出的 id（严禁引用「近期进展与后续结论」或当前会话内容）。
 5. text 是对他说的一句自然中文口语，不超过 60 字，不换行，写清是哪件事并带上那条材料的日期（几月几日）。不写统计，不写「该话题还有 N 项待办」这类套话，不编造输入里没有的事实。
-6. JSON 键名保持英文。`;
+6. 可选的 highlight 用于突出一句话里的关键约束、变化或解法。只从 text 中逐字摘取一处不超过 16 字的连续短语，不要整句，没有明确重点就省略。text 中不要加入标记。
+7. JSON 键名保持英文。`;
 
 export const RECALL_JSON_SCHEMA = {
   type: "object",
@@ -54,6 +55,7 @@ export const RECALL_JSON_SCHEMA = {
     say: { type: "boolean" },
     grade: { type: "string", enum: ["important", "normal"] },
     text: { type: "string" },
+    highlight: { type: "string" },
     basisId: { type: "string" },
   },
   required: ["say"],
@@ -183,5 +185,8 @@ export function parseRecallDecision(
   ) {
     return { say: false };
   }
-  return { say: true, grade: body.grade, text, basisId: body.basisId };
+  const highlight = typeof body.highlight === "string" ? body.highlight.trim() : "";
+  const valid = highlight !== "" && highlight !== text && Array.from(highlight).length <= 16 &&
+    text.includes(highlight) && text.indexOf(highlight) === text.lastIndexOf(highlight);
+  return { say: true, grade: body.grade, text, basisId: body.basisId, ...(valid ? { highlight } : {}) };
 }

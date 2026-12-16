@@ -22,6 +22,7 @@ import {
   RECALL_RETRY_DELAYS_MS,
   RECALL_USER_CHARS,
   type RecallDialogueTurn,
+  type RecallGrade,
   type RecallHistoryItem,
   type RecallReplyItem,
 } from "./types.js";
@@ -55,7 +56,14 @@ export interface RecallPorts {
    * thing tried when neither the words nor similar sessions name a topic.
    */
   repoSessions?(sessionKey: string): Promise<readonly string[]>;
-  emit(data: { reminderId: string; kind: string; topicId: string; text: string; sessionKey?: string }): Promise<void>;
+  emit(data: {
+    reminderId: string;
+    kind: string;
+    topicId: string;
+    text: string;
+    sessionKey?: string;
+    recall: { grade: RecallGrade; highlight?: string };
+  }): Promise<void>;
   /** A newer reminder for the topic takes the old one's place. */
   resolve(data: { reminderId: string; topicId: string | null }): Promise<void>;
   cursors: { get(key: string): string | null; set(key: string, value: string): void };
@@ -359,6 +367,7 @@ export class RecallService {
         kind: delivery.kind,
         topicId,
         text: decision.text,
+        recall: { grade: decision.grade, ...(decision.highlight ? { highlight: decision.highlight } : {}) },
         ...(source === null ? {} : { sessionKey: source }),
       });
       await this.#supersede(topicId, reminderId);
