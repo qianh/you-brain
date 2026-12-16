@@ -436,6 +436,7 @@ private fun MainTabsShell(
         if (everOpenedT3) {
             val t3Modifier = (if (splitActive) Modifier.width(halfWidth).fillMaxHeight() else Modifier.fillMaxSize())
                 .navigationBarsPadding()
+                .imePadding()
             T3DeckScreen(
                 state = state,
                 repository = repository,
