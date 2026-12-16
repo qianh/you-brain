@@ -301,6 +301,7 @@ import { allocateCopied, appendCopied } from "./events.js";
 import { moveStateAside, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
+import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -513,6 +514,8 @@ export interface DaemonOptions {
   /** Test injection. Defaults to openGoogleDrive. Tests must not open a browser. */  googleOpen?: typeof openGoogleDrive;
   /** Test injection. Defaults to the global fetch. Tests must not reach Google. */
   revokeFetch?: typeof fetch;
+  /** macOS 下是否阻止系统空闲休眠（默认 true，也可通过 YOU_BRAIN_KEEP_AWAKE=0 关闭）。 */
+  keepAwake?: boolean;
 }
 
 interface LiveSession {
@@ -1066,6 +1069,7 @@ export class YouBrainDaemon {
   /** A watch-triggered scan sits in the work chain and has not started yet. */
   #watchScanQueued = false;
   #stopMemoryTrace: (() => void) | null = null;
+  #keepAwake: KeepAwakeHandle | null = null;
   #memoryTracePath: string | null = null;
 
   /** Runs a background stage; with YOU_BRAIN_MEMORY_TRACE=1 also records what it allocated. */
@@ -1316,6 +1320,11 @@ export class YouBrainDaemon {
     this.#lastSearch = startedAt;
     this.#lastVector = startedAt;
     this.#started = true;
+    this.#keepAwake = startKeepAwake({
+      platform: this.#platform,
+      env: this.#env,
+      ...(this.#options.keepAwake !== undefined ? { enabled: this.#options.keepAwake } : {}),
+    });
     if (this.#options.signals === true) {
       this.#onSignal = () => {
         void this.stop();
@@ -1559,6 +1568,8 @@ export class YouBrainDaemon {
     }
     this.#stopMemoryTrace?.();
     this.#stopMemoryTrace = null;
+    this.#keepAwake?.stop();
+    this.#keepAwake = null;
     if (this.#onSignal) {
       process.off("SIGINT", this.#onSignal);
       process.off("SIGTERM", this.#onSignal);
