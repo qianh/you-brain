@@ -8,6 +8,12 @@ import type { Tty7Session, Tty7SessionsView } from "./tty7.js";
  * 状态来自 tty7 的 agent hooks 或终端进程/屏幕活动监测（activity.ts）。
  * daemon 负责产生、收口过时条目并提供确认关闭接口；桌面壳弹系统通知并拉起置顶弹框。
  */
+export interface ExternalNoticeTarget {
+  appId: "grok-bot";
+  agentId: string;
+  taskId: string;
+}
+
 export interface SessionNotice {
   /** 从 1 递增；取的一方记住最大的 seq，只处理比它大的。 */
   seq: number;
@@ -15,6 +21,9 @@ export interface SessionNotice {
   kind: "waiting" | "done";
   /** open = 待处理（在置顶弹框队列里展示）；closed = 已确认、已跳转或会话状态已推进。 */
   status: "open" | "closed";
+  /** 缺省为 tty7 终端会话；外部来源（如 grok-bot）不参与 tty7 pane 存活对账。 */
+  source?: "tty7" | "grok-bot";
+  externalTarget?: ExternalNoticeTarget;
   sessionName: string;
   /** 这一轮在做的事（模型从屏幕概括，每轮都变）；没有时界面退回 sessionName。 */
   task?: string;
@@ -23,6 +32,17 @@ export interface SessionNotice {
   title: string;
   body: string;
   at: string;
+}
+
+export interface ExternalNoticeDraft {
+  source: "grok-bot";
+  externalTarget: ExternalNoticeTarget;
+  kind: "waiting" | "done";
+  sessionName: string;
+  task?: string;
+  agent: string;
+  title: string;
+  body: string;
 }
 
 export interface SessionNoticeDismissInput {
@@ -116,6 +136,7 @@ export function reconcileOpenNotices(
   let changed = false;
   for (const notice of notices) {
     if (notice.status !== "open") continue;
+    if (notice.source !== undefined && notice.source !== "tty7") continue;
     const current = byPane.get(notice.pane);
     const stale =
       current === undefined ||
@@ -171,6 +192,8 @@ export class SessionNoticeWatcher {
   readonly #summarizing = new Set<number>();
   /** 用户点了「忽略」的会话；会话关闭后移除（pane 编号可能被新会话复用）。 */
   readonly #muted = new Set<number>();
+  /** 用户点了「忽略」的外部任务（按 taskId 屏蔽，避免永久静音整个专岗）。 */
+  readonly #mutedExternal = new Set<string>();
   /** 每个会话最近一轮的任务名（来自提醒分析），会话列表用它做标题。 */
   readonly #tasks = new Map<number, string>();
 
@@ -220,15 +243,82 @@ export class SessionNoticeWatcher {
     if (input.mute === true) {
       if (input.pane !== undefined) this.#muted.add(input.pane);
       const bySeq = input.seq === undefined ? undefined : this.#notices.find((notice) => notice.seq === input.seq);
-      if (bySeq !== undefined) this.#muted.add(bySeq.pane);
+      if (bySeq !== undefined) {
+        if (bySeq.source === "grok-bot" && bySeq.externalTarget) {
+          this.#mutedExternal.add(bySeq.externalTarget.taskId);
+        } else {
+          this.#muted.add(bySeq.pane);
+        }
+      }
     }
     let changed = false;
     for (const notice of this.#notices) {
       if (notice.status !== "open") continue;
+      const isExternal = notice.source !== undefined && notice.source !== "tty7";
       const matchSeq = input.seq !== undefined && notice.seq === input.seq;
-      const matchPane = input.pane !== undefined && notice.pane === input.pane;
-      const matchMuted = input.mute === true && this.#muted.has(notice.pane);
+      const matchPane = !isExternal && input.pane !== undefined && notice.pane === input.pane;
+      const matchMuted =
+        input.mute === true &&
+        (isExternal
+          ? notice.externalTarget !== undefined && this.#mutedExternal.has(notice.externalTarget.taskId)
+          : this.#muted.has(notice.pane));
       if (matchSeq || matchPane || matchMuted) {
+        notice.status = "closed";
+        changed = true;
+      }
+    }
+    if (changed) {
+      try {
+        this.#options.onNotice();
+      } catch {
+        // 通知其他部分失败不影响状态更新。
+      }
+    }
+    return changed;
+  }
+
+  /** 外部来源（如 Grok Bot 任务）直接推入置顶提醒队列，复用既有推送与弹窗通道。 */
+  pushExternal(draft: ExternalNoticeDraft): boolean {
+    if (this.#mutedExternal.has(draft.externalTarget.taskId)) return false;
+    for (const existing of this.#notices) {
+      if (
+        existing.status === "open" &&
+        existing.source === draft.source &&
+        existing.externalTarget?.taskId === draft.externalTarget.taskId
+      ) {
+        existing.status = "closed";
+      }
+    }
+    const at = new Date(this.#now()).toISOString();
+    this.#notices.push({
+      seq: ++this.#seq,
+      pane: -1,
+      status: "open",
+      source: draft.source,
+      externalTarget: draft.externalTarget,
+      kind: draft.kind,
+      sessionName: draft.sessionName,
+      ...(draft.task !== undefined ? { task: draft.task } : {}),
+      agent: draft.agent,
+      cwd: "",
+      title: draft.title,
+      body: draft.body,
+      at,
+    });
+    if (this.#notices.length > NOTICES_KEPT) this.#notices.splice(0, this.#notices.length - NOTICES_KEPT);
+    try {
+      this.#options.onNotice();
+    } catch {
+      // 通知其他部分失败不影响状态更新。
+    }
+    return true;
+  }
+
+  /** 外部任务被用户追问或重新进入执行时收口旧的未处理提醒。 */
+  closeExternal(taskId: string): boolean {
+    let changed = false;
+    for (const notice of this.#notices) {
+      if (notice.status === "open" && notice.externalTarget?.taskId === taskId) {
         notice.status = "closed";
         changed = true;
       }

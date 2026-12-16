@@ -40,6 +40,7 @@ import {
   runtimePaths,
   supportedPlatform,
 } from "./env.js";
+import { registerMcpAuthCommand } from "./mcp-auth-command.js";
 import { registerProtocolCommand } from "./protocol-command.js";
 import { registerRefCommand } from "./ref-command.js";
 import {
@@ -537,6 +538,7 @@ brainhub
 registerServiceCommand(program);
 registerProtocolCommand(program);
 registerRefCommand(program);
+registerMcpAuthCommand(program);
 
 function parseCapabilities(text: string | undefined): DeviceCapability[] | undefined {
   if (text === undefined) return undefined;

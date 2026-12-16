@@ -13,6 +13,12 @@ import {
   type RuntimeModeName,
 } from "@you-brain/protocol";
 
+import type {
+  GrokBotAgentsView,
+  GrokBotDispatchInput,
+  GrokBotTask,
+} from "../deck/grok-bot-tasks.js";
+import type { RemoteTaskQueue } from "../mcp/remote-tasks.js";
 import type { RemoteDesktopPort } from "../deck/remote-desktop/session-manager.js";
 import { readDeviceInfo, type DeviceResource } from "../deck/device-overview.js";
 import {
@@ -54,6 +60,9 @@ const UNLEDGERED_READ_KINDS = new Set<string>([
   "rd.open",
   "rd.ice",
   "rd.close",
+  "grok_bot.agents",
+  "grok_bot.status",
+  "remote_tasks.get",
 ]);
 const BLOB_READ_DEFAULT_BYTES = 120 * 1024;
 const BLOB_READ_MAX_BYTES = 140 * 1024;
@@ -178,6 +187,13 @@ export interface DispatchExecutorDeviceSnapshot {
 export type DispatchTasksPort = Pick<TaskHttpPort, "board" | "create" | "update" | "action" | "review"> &
   Partial<Pick<TaskHttpPort, "image">>;
 
+export interface DispatchGrokBotPort {
+  agents(): Promise<GrokBotAgentsView>;
+  dispatch(input: GrokBotDispatchInput): Promise<GrokBotTask>;
+  get(taskId: string, refresh?: boolean): Promise<GrokBotTask | null>;
+  followup(taskId: string, message: string, waitSeconds?: number): Promise<GrokBotTask>;
+}
+
 export interface DispatchExecutorOptions {
   dataDir: string;
   deviceId: string;
@@ -185,6 +201,8 @@ export interface DispatchExecutorOptions {
   t3: DispatchT3Port;
   tasksPort?: DispatchTasksPort;
   remoteDesktopPort?: RemoteDesktopPort;
+  grokBotPort?: DispatchGrokBotPort;
+  remoteTasksPort?: () => RemoteTaskQueue | null;
   role?: "desktop" | "server";
   outboxPort?: DispatchOutboxPort;
   devicesPort?: () => Promise<DispatchExecutorDeviceSnapshot[]>;
@@ -240,6 +258,8 @@ export class DispatchExecutor {
   readonly #t3: DispatchT3Port;
   readonly #tasks: DispatchTasksPort | undefined;
   readonly #remoteDesktop: RemoteDesktopPort | undefined;
+  readonly #grokBot: DispatchGrokBotPort | undefined;
+  readonly #remoteTasks: (() => RemoteTaskQueue | null) | undefined;
   readonly #role: "desktop" | "server" | undefined;
   readonly #outbox: DispatchOutboxPort | undefined;
   readonly #devicesPort: DispatchExecutorOptions["devicesPort"];
@@ -266,6 +286,8 @@ export class DispatchExecutor {
     this.#t3 = options.t3;
     this.#tasks = options.tasksPort;
     this.#remoteDesktop = options.remoteDesktopPort;
+    this.#grokBot = options.grokBotPort;
+    this.#remoteTasks = options.remoteTasksPort;
     this.#role = options.role;
     this.#outbox = options.outboxPort;
     this.#devicesPort = options.devicesPort;
@@ -611,10 +633,72 @@ export class DispatchExecutor {
         return this.#rdCall(() => this.#remoteDesktop!.addIceCandidates(frame.from, command.args));
       case "rd.close":
         return this.#rdCall(() => this.#remoteDesktop!.closeSession(frame.from, command.args));
+      case "grok_bot.agents":
+        return this.#grokBotCall(policy, () => this.#grokBot!.agents());
+      case "grok_bot.dispatch":
+        return this.#grokBotCall(policy, async () => ({ task: await this.#grokBot!.dispatch(command.args) }));
+      case "grok_bot.status":
+        return this.#grokBotCall(policy, async () => {
+          const task = await this.#grokBot!.get(command.args.taskId, command.args.refresh === true);
+          if (!task) throw new DispatchFailure(`未找到 Grok Bot 任务：${command.args.taskId}`);
+          return { task };
+        });
+      case "grok_bot.followup":
+        return this.#grokBotCall(policy, async () => ({
+          task: await this.#grokBot!.followup(
+            command.args.taskId,
+            command.args.message,
+            command.args.waitSeconds ?? 0,
+          ),
+        }));
+      case "remote_tasks.create":
+        return this.#remoteTasksCall(policy, async (queue) => ({
+          task: await queue.create({
+            ...(command.args.id ? { id: command.args.id } : {}),
+            title: command.args.title,
+            instructions: command.args.instructions,
+            ...(command.args.contextBundle ? { contextBundle: command.args.contextBundle } : {}),
+            ...(command.args.agentHint ? { agentHint: command.args.agentHint } : {}),
+            ...(command.args.priority ? { priority: command.args.priority } : {}),
+          }),
+        }));
+      case "remote_tasks.get":
+        return this.#remoteTasksCall(policy, async (queue) => {
+          const task = await queue.get(command.args.taskId);
+          if (!task) throw new DispatchFailure(`未找到远程任务：${command.args.taskId}`);
+          return { task };
+        });
+      case "remote_tasks.followup":
+        return this.#remoteTasksCall(policy, async (queue) => ({
+          task: await queue.followup(command.args.taskId, command.args.message),
+        }));
       default: {
         const unreachable: never = command;
         return unreachable;
       }
+    }
+  }
+
+  async #remoteTasksCall<T>(policy: DispatchPolicy, fn: (queue: RemoteTaskQueue) => Promise<T>): Promise<T> {
+    if (!policy.allowGrokBot) throw new DispatchFailure("本机没有开放跨设备远程任务队列");
+    const queue = this.#remoteTasks?.() ?? null;
+    if (!queue) throw new DispatchFailure("本机未启用 Remote MCP 任务队列");
+    try {
+      return await fn(queue);
+    } catch (error) {
+      if (error instanceof DispatchFailure) throw error;
+      throw new DispatchFailure(error instanceof Error ? error.message : "远程任务队列操作失败");
+    }
+  }
+
+  async #grokBotCall<T>(policy: DispatchPolicy, fn: () => Promise<T>): Promise<T> {
+    if (!policy.allowGrokBot) throw new DispatchFailure("本机没有开放跨设备 Grok Bot 派活");
+    if (!this.#grokBot) throw new DispatchFailure("本机未启用 Grok Bot 桥接");
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof DispatchFailure) throw error;
+      throw new DispatchFailure(error instanceof Error ? error.message : "Grok Bot 派活执行失败");
     }
   }
 

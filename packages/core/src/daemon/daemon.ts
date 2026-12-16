@@ -64,7 +64,15 @@ import {
 import type { DriveEntry, DrivePort } from "../drive/drive-port.js";
 import { isInboxSessionFile } from "../drive/inbox-file.js";
 import { readInboxSession } from "../mcp/local.js";
-import { createDispatchHttpPort, HttpError } from "../http/handlers.js";
+import { createDispatchHttpPort, HttpError, referencePortsFromDeps } from "../http/handlers.js";
+import {
+  RemoteTaskQueue,
+  createLocalMcpServices,
+  startRemoteMcpServer,
+  type RemoteMcpServerHandle,
+  type RemoteWorkerTask,
+} from "../mcp/index.js";
+import { resolveReference } from "../reference/index.js";
 import { ChangeHub } from "../http/hub.js";
 import {
   listPortraitSnapshots,
@@ -982,6 +990,9 @@ export class YouBrainDaemon {
   #embedderClose: (() => Promise<void>) | null = null;
   #notion: NotionService | null = null;
   #deck: DeckService | null = null;
+  #cachedHttpDeps: HttpDeps | null = null;
+  #remoteTasks: RemoteTaskQueue | null = null;
+  #remoteMcp: RemoteMcpServerHandle | null = null;
   #relayAutoJoin: RelayAutoJoin | null = null;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
@@ -1285,6 +1296,7 @@ export class YouBrainDaemon {
     this.port = http.port;
     this.token = http.token;
     this.baseUrl = http.baseUrl;
+    this.#startRemoteMcp();
     const startedAt = this.#clock.nowMs();
     this.#lastFullScan = startedAt;
     this.#lastFlush = startedAt;
@@ -1595,11 +1607,19 @@ export class YouBrainDaemon {
             console.error(`switch: backup ${error instanceof Error ? error.message : "failed"}`);
           }
         }
+        this.#remoteMcp?.stop();
+        this.#remoteMcp = null;
+        this.#remoteTasks = null;
         await this.#http?.stop();
         this.#http = null;
       }, "shutdown");
     } finally {
       this.#closeWatchers();
+      if (this.#remoteMcp) {
+        this.#remoteMcp.stop();
+        this.#remoteMcp = null;
+      }
+      this.#remoteTasks = null;
       if (this.#http) {
         await this.#http.stop().catch(() => undefined);
         this.#http = null;
@@ -3428,6 +3448,7 @@ export class YouBrainDaemon {
       enabled: true,
       viewT3: true,
       remoteDesktop: this.#platform === "darwin" && this.#local.role !== "server",
+      allowGrokBot: this.#platform === "darwin" && this.#local.role !== "server",
       trustEnrolled: true,
       allProjects: true,
       maxMode: "full-access",
@@ -4009,7 +4030,7 @@ export class YouBrainDaemon {
       this.#ensureTasks();
       if (this.#taskAutomation) this.#startT3Watch(this.#taskAutomation);
     }
-    return {
+    const deps: HttpDeps = {
       today: () => readers.today(),
       topics: async (query) => {
         const response = await readers.topics(query);
@@ -4489,6 +4510,8 @@ export class YouBrainDaemon {
         emit: (type, data) => this.#emitUser(type, data),
       },
     };
+    this.#cachedHttpDeps = deps;
+    return deps;
   }
 
   /** 把 T3 会话接到 Telegram：推送做完一轮 / 等你处理，手机回复排进会话。 */
@@ -4593,6 +4616,29 @@ export class YouBrainDaemon {
           t3: automation,
           ...(tasks ? { tasksPort: tasks } : {}),
           remoteDesktopPort,
+          ...(this.#platform === "darwin"
+            ? {
+                grokBotPort: {
+                  agents: () => {
+                    if (!this.#deck) throw new Error("指挥台未就绪");
+                    return this.#deck.grokBot.agents();
+                  },
+                  dispatch: (input) => {
+                    if (!this.#deck) throw new Error("指挥台未就绪");
+                    return this.#deck.grokBot.dispatch(input);
+                  },
+                  get: (taskId, refresh) => {
+                    if (!this.#deck) throw new Error("指挥台未就绪");
+                    return this.#deck.grokBot.get(taskId, refresh);
+                  },
+                  followup: (taskId, message, waitSeconds) => {
+                    if (!this.#deck) throw new Error("指挥台未就绪");
+                    return this.#deck.grokBot.followup(taskId, message, waitSeconds);
+                  },
+                },
+              }
+            : {}),
+          remoteTasksPort: () => this.#remoteTasks,
           role: this.#local.role === "server" ? "server" : "desktop",
           outboxPort: {
             list: () => (hub ? hub.outbox() : Promise.resolve([])),
@@ -4837,6 +4883,20 @@ export class YouBrainDaemon {
       noticesEnabled: async () => (await this.#uiPrefsStore().read())[TERMINAL_NOTIFY_PREF_KEY] !== "0",
       onNotices: () => this.changes.publish("deck", this.#clock.now().toISOString()),
       noticeLlm: async () => this.#llm,
+      resolveContextRef: async (uri: string) => {
+        const deps = this.#cachedHttpDeps;
+        if (!deps) return null;
+        const resolved = await resolveReference({ uri }, referencePortsFromDeps(deps)).catch(() => ({ content: null }));
+        const content = resolved.content;
+        if (!content || content.error !== undefined || content.text.trim() === "") return null;
+        return { title: content.title, content: content.text };
+      },
+      grokBotRemoteBridge: {
+        create: async (input) => this.#callRemoteTasks<{ task: RemoteWorkerTask }>("remote_tasks.create", input).then((r) => r?.task ?? null),
+        get: async (taskId) => this.#callRemoteTasks<{ task: RemoteWorkerTask }>("remote_tasks.get", { taskId }).then((r) => r?.task ?? null),
+        followup: async (taskId, message) =>
+          this.#callRemoteTasks<{ task: RemoteWorkerTask }>("remote_tasks.followup", { taskId, message }).then((r) => r?.task ?? null),
+      },
       telegramToken: telegramTokenStore({ platform: this.#platform, backend: this.#secretBackend }),
       telegramRelayKey: telegramRelayKeyStore({ platform: this.#platform, backend: this.#secretBackend }),
       ...(this.#dispatchRelayToken ? { telegramRelayToken: this.#dispatchRelayToken } : {}),
@@ -4846,6 +4906,155 @@ export class YouBrainDaemon {
       ...(this.#dispatchDeviceId ? { deviceId: this.#dispatchDeviceId } : {}),
       onTelegram: () => this.changes.publish("deck", this.#clock.now().toISOString()),
     };
+  }
+
+  #startRemoteMcp(): void {
+    const paths = this.#paths;
+    const store = this.#store;
+    if (!paths || !store || this.#remoteMcp !== null) return;
+    const cfg = this.#local.remoteMcp;
+    const envOrigin = this.#env.YOU_BRAIN_REMOTE_MCP_ORIGIN?.trim() ?? "";
+    const publicOrigin = envOrigin || (cfg?.enabled ? cfg.publicOrigin.trim() : "");
+    if (!publicOrigin) return;
+
+    const envPort = Number(this.#env.YOU_BRAIN_REMOTE_MCP_PORT ?? "");
+    const port =
+      Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535
+        ? envPort
+        : (cfg?.port ?? 8788);
+    const allowWrite =
+      this.#env.YOU_BRAIN_REMOTE_MCP_ALLOW_WRITE === "1" ||
+      this.#env.YOU_BRAIN_REMOTE_MCP_ALLOW_WRITE === "true" ||
+      cfg?.allowWrite === true;
+    const allowSessions =
+      this.#env.YOU_BRAIN_REMOTE_MCP_ALLOW_SESSIONS === "1" ||
+      this.#env.YOU_BRAIN_REMOTE_MCP_ALLOW_SESSIONS === "true" ||
+      cfg?.allowSessions === true;
+    const extraHosts = [
+      ...(cfg?.allowedRedirectHosts ?? []),
+      ...(this.#env.YOU_BRAIN_REMOTE_MCP_REDIRECT_HOSTS?.split(",")
+        .map((s) => s.trim())
+        .filter(Boolean) ?? []),
+    ];
+
+    const tasks = new RemoteTaskQueue({
+      dataDir: paths.dataDir,
+      now: () => this.#clock.nowMs(),
+      onEvent: () => {
+        this.changes.publish("deck", this.#clock.now().toISOString());
+      },
+    });
+    this.#remoteTasks = tasks;
+
+    const lazyDrive = new Proxy({} as DrivePort, {
+      get: (_target, prop) => {
+        // 绝不把 Proxy 暴露为 thenable，避免被 await / Promise.resolve 误判。
+        if (prop === "then" || typeof prop === "symbol") return undefined;
+        return (...args: unknown[]) => {
+          if (!this.#drive) throw new YouBrainError("AUTH_REQUIRED", "Google Drive 尚未连接");
+          const fn = (this.#drive as unknown as Record<PropertyKey, unknown>)[prop];
+          if (typeof fn !== "function") return fn;
+          return fn.apply(this.#drive, args);
+        };
+      },
+    });
+
+    const runSearch = async (input: { query: string; limit: number; sources?: string[]; since?: string; until?: string }) => {
+      if (this.#cachedHttpDeps) {
+        return this.#cachedHttpDeps.search({
+          query: input.query,
+          limit: input.limit,
+          ...(input.sources ? { sources: input.sources } : {}),
+          ...(input.since ? { from: input.since } : {}),
+          ...(input.until ? { to: input.until } : {}),
+        });
+      }
+      return {
+        query: input.query,
+        indexStatus: "stale" as const,
+        searchMode: "keyword" as const,
+        results: [],
+        warnings: [],
+      };
+    };
+
+    const services = createLocalMcpServices({
+      store,
+      dataDir: paths.dataDir,
+      portraitDir: paths.portraitDir,
+      wikiDir: join(paths.outputDir, WIKI_TOPICS_DIR),
+      zone: this.#zone,
+      drive: lazyDrive,
+      search: {
+        search: runSearch,
+        query: runSearch,
+      },
+      status: () => {
+        if (!this.#cachedHttpDeps) throw new YouBrainError("INVALID_INPUT", "daemon 尚未就绪");
+        return this.#cachedHttpDeps.status();
+      },
+    });
+
+    try {
+      this.#remoteMcp = startRemoteMcpServer({
+        dataDir: paths.dataDir,
+        publicOrigin,
+        port,
+        allowWrite,
+        allowSessions,
+        allowedRedirectHosts: extraHosts,
+        services,
+        tasks,
+      });
+    } catch (error) {
+      this.#remoteTasks = null;
+      console.error(
+        `remote-mcp: 启动失败 ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async #callRemoteTasks<T>(kind: string, args: unknown): Promise<T | null> {
+    if (this.#remoteTasks) {
+      if (kind === "remote_tasks.create") {
+        const task = await this.#remoteTasks.create(args as Parameters<RemoteTaskQueue["create"]>[0]);
+        return { task } as T;
+      }
+      if (kind === "remote_tasks.get") {
+        const task = await this.#remoteTasks.get((args as { taskId: string }).taskId);
+        return task ? ({ task } as T) : null;
+      }
+      if (kind === "remote_tasks.followup") {
+        const input = args as { taskId: string; message: string };
+        const task = await this.#remoteTasks.followup(input.taskId, input.message);
+        return { task } as T;
+      }
+    }
+    const hub = this.#dispatchHub;
+    if (!hub) return null;
+    const devices = hub.devices().filter((d) => !d.self && d.online && d.enrolled);
+    if (devices.length === 0) return null;
+
+    const preferredId =
+      this.#env.YOU_BRAIN_REMOTE_MCP_DEVICE?.trim() || this.#roles.mainDevice || null;
+    const ordered = preferredId
+      ? [
+          ...devices.filter((d) => d.id === preferredId),
+          ...devices.filter((d) => d.id !== preferredId),
+        ]
+      : devices;
+
+    for (const target of ordered) {
+      const outcome = await hub.dispatch(target.id, kind, args, { timeoutMs: 12_000 });
+      if (outcome.ok) return outcome.result as T;
+      // 目标明确未开启 Remote MCP 时尝试下一台或降级 direct；
+      // 若是网络超时（状态未知），直接抛错绝不重复创建或静默降级 direct 造成双执行！
+      const msg = outcome.error ?? "";
+      if (msg.includes("超时") || msg.toLowerCase().includes("timeout")) {
+        throw new Error(`VPS 远程任务队列响应超时（状态未知，已停止降级防重复执行）：${msg}`);
+      }
+    }
+    return null;
   }
 
   #uiPrefsStore(): UiPrefsStore {
@@ -4869,6 +5078,20 @@ export class YouBrainDaemon {
       bridgeApps: async () => ({ apps: await deck.bridgeApps() }),
       bridgeSend: (body) => deck.bridgeSend(body.app, body.prompt),
       bridgeReplies: async (body) => ({ replies: await deck.bridgeReplies(body.app, body.sinceMs) }),
+      grokBotAgents: () => deck.grokBot.agents(),
+      grokBotDispatch: async (body) => ({ task: await deck.grokBot.dispatch(body) }),
+      grokBotTasks: async (limit) => ({ tasks: await deck.grokBot.list(limit) }),
+      grokBotTask: async (id, refresh) => {
+        const task = await deck.grokBot.get(id, refresh);
+        return task ? { task } : null;
+      },
+      grokBotFollowup: async (id, body) => ({
+        task: await deck.grokBot.followup(id, body.message, body.waitSeconds ?? 0),
+      }),
+      grokBotOpen: async () => {
+        await deck.grokBot.openApp();
+        return { ok: true };
+      },
       tty7Sessions: (deviceId) => deck.tty7Sessions(deviceId),
       tty7Delete: async (pane, deviceId) => {
         await deck.tty7Delete(pane, deviceId);

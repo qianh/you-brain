@@ -1,0 +1,418 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it } from "bun:test";
+
+import { GrokBotTaskManager } from "../../src/deck/grok-bot-tasks.js";
+import { RemoteOAuthService } from "../../src/mcp/remote-oauth.js";
+import { startRemoteMcpServer } from "../../src/mcp/remote-server.js";
+import { RemoteTaskQueue } from "../../src/mcp/remote-tasks.js";
+import type { McpServices } from "../../src/mcp/server.js";
+
+function stubServices(): McpServices {
+  return {
+    searchSessions: async () => ({
+      query: "",
+      indexStatus: "fresh",
+      searchMode: "keyword",
+      results: [],
+      warnings: [],
+    }),
+    getSession: async ({ source, conversationId }) => ({
+      source,
+      conversationId,
+      content: "原文",
+      updatedAt: "2026-12-16T00:00:00.000Z",
+    }),
+    getPortrait: async ({ variant }) => ({
+      variant: variant ?? "full",
+      portrait: "测试数字分身口径",
+      warnings: [],
+    }),
+    hubStatus: async () => ({ ok: true }),
+    uploadSessions: async () => ({ dryRun: true, scanned: 0, uploaded: 0, skipped: 0, errors: [], warnings: [] }),
+    getToday: async () => ({ date: "2026-12-16", sessions: [], reminders: [] }) as never,
+    getTopics: async () => ({ topics: [] }) as never,
+    getTopic: async () => ({ topic: { id: "t1", name: "测试话题" }, conclusions: [], todos: [], sessions: [] }) as never,
+    updateTopic: async () => ({ ok: true }) as never,
+    getReminders: async () => ({ reminders: [] }) as never,
+    addPortraitCorrection: async () => ({ ok: true }) as never,
+    getPortraitCorrections: async () => ({ corrections: [] }),
+    notionSearch: async () => ({ pages: [], syncedAt: null }) as never,
+    notionPage: async () => null as never,
+    searchMemory: async () => [],
+  };
+}
+
+async function rpc(baseUrl: string, token: string, payload: Record<string, unknown>) {
+  const response = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify(payload),
+  });
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
+  it("completes full OAuth 2.1 PKCE S256 flow, enforces redirect allowlist & scope isolation, and runs task lifecycle over /mcp", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "remote-mcp-"));
+    let clock = Date.parse("2026-12-16T06:00:00.000Z");
+    const oauth = new RemoteOAuthService({
+      dataDir: dir,
+      publicOrigin: "https://mcp.example.com",
+      allowWrite: false,
+      now: () => clock,
+    });
+    const tasks = new RemoteTaskQueue({ dataDir: dir, now: () => clock });
+    const server = startRemoteMcpServer({
+      dataDir: dir,
+      publicOrigin: "https://mcp.example.com",
+      port: 0,
+      services: stubServices(),
+      tasks,
+      oauth,
+    });
+
+    try {
+      // 1. Discovery metadata & 401 WWW-Authenticate
+      const prm = await fetch(`${server.baseUrl}/.well-known/oauth-protected-resource`).then((r) => r.json()) as Record<string, unknown>;
+      expect(prm.resource).toBe("https://mcp.example.com/mcp");
+      expect(prm.scopes_supported).toEqual(["brain:read", "tasks:worker"]);
+
+      const unauth = await fetch(`${server.baseUrl}/mcp`, { method: "POST" });
+      expect(unauth.status).toBe(401);
+      expect(unauth.headers.get("www-authenticate")).toContain(
+        'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+      );
+
+      // 2. Dynamic registration enforces exact redirect_uri host allowlist (blocks arbitrary subdomains)
+      const badReg = await fetch(`${server.baseUrl}/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: "Evil", redirect_uris: ["https://evil.grok.com/cb"] }),
+      });
+      expect(badReg.status).toBe(400);
+
+      const goodReg = await fetch(`${server.baseUrl}/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: "Grok Bot", redirect_uris: ["https://grok.com/oauth/cb"] }),
+      });
+      expect(goodReg.status).toBe(201);
+      const client = (await goodReg.json()) as { client_id: string };
+
+      // 3. Approval code + PKCE S256 consent flow
+      const verifier = "pkce_verifier_secret_value_0123456789abcdefghijklmnopqrstuvwxyz";
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      const authParams = new URLSearchParams({
+        client_id: client.client_id,
+        redirect_uri: "https://grok.com/oauth/cb",
+        response_type: "code",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "brain:read tasks:worker brain:write", // brain:write must be stripped when allowWrite=false
+        state: "st-42",
+      });
+      const consentRes = await fetch(`${server.baseUrl}/oauth/authorize?${authParams.toString()}`);
+      expect(consentRes.status).toBe(200);
+      // CSP form-action 必须放行已核验的 redirect_uri 源，否则 Chromium 会拦截 302 回调
+      expect(consentRes.headers.get("content-security-policy")).toContain("form-action 'self' https://grok.com");
+      const html = await consentRes.text();
+      expect(html).toContain("https://grok.com/oauth/cb");
+      const csrfMatch = /name="csrf" value="([a-f0-9]+)"/.exec(html);
+      expect(csrfMatch).not.toBeNull();
+      const csrf = csrfMatch![1]!;
+
+      const approval = await oauth.createApprovalCode();
+      const form = new URLSearchParams({
+        csrf,
+        client_id: client.client_id,
+        redirect_uri: "https://grok.com/oauth/cb",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "brain:read tasks:worker brain:write",
+        state: "st-42",
+        decision: "approve",
+        approval_code: approval.code,
+      });
+      const approved = await fetch(`${server.baseUrl}/oauth/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+        redirect: "manual",
+      });
+      expect(approved.status).toBe(302);
+      const location = new URL(approved.headers.get("location")!);
+      expect(location.searchParams.get("state")).toBe("st-42");
+      const authCode = location.searchParams.get("code")!;
+      expect(authCode.startsWith("ubac_")).toBe(true);
+
+      // 4. Token exchange rejects bad PKCE verifier, accepts valid verifier, and supports refresh rotation
+      const badTok = await fetch(`${server.baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: "wrong",
+          client_id: client.client_id,
+          redirect_uri: "https://grok.com/oauth/cb",
+          code_verifier: verifier,
+        }).toString(),
+      });
+      expect(badTok.status).toBe(400);
+
+      const tokRes = await fetch(`${server.baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: authCode,
+          client_id: client.client_id,
+          redirect_uri: "https://grok.com/oauth/cb",
+          code_verifier: verifier,
+        }).toString(),
+      });
+      expect(tokRes.status).toBe(200);
+      const tokens = (await tokRes.json()) as { access_token: string; refresh_token: string; scope: string };
+      expect(tokens.scope).toBe("brain:read tasks:worker");
+
+      // 5. List tools over Streamable HTTP and verify security allowlist
+      const listed = await rpc(server.baseUrl, tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+      });
+      expect(listed.status).toBe(200);
+      const toolNames = ((listed.json.result as { tools: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
+      expect(toolNames).toContain("get_portrait");
+      expect(toolNames).toContain("ubrain_task_list");
+      expect(toolNames).toContain("ubrain_task_claim");
+      expect(toolNames).toContain("ubrain_task_progress");
+      expect(toolNames).toContain("ubrain_task_complete");
+      // 严禁暴露的高危工具或未授予 brain:sessions / brain:write 的工具
+      expect(toolNames).not.toContain("dispatch_to_device");
+      expect(toolNames).not.toContain("grok_bot_dispatch");
+      expect(toolNames).not.toContain("upload_sessions");
+      expect(toolNames).not.toContain("memory_remember");
+      expect(toolNames).not.toContain("get_session");
+      expect(toolNames).not.toContain("get_notion_page");
+      expect(toolNames).not.toContain("get_reference");
+
+      // 6. Execute full remote task lifecycle via /mcp
+      const queued = await tasks.create({
+        title: "生成宣传视频",
+        instructions: "按参考口径做 30 秒产品视频",
+        contextBundle: "产品定位：个人 AI 大脑",
+        agentHint: "视频制作",
+      });
+      expect(queued.id).toBe("GB-0001");
+
+      const claimed = await rpc(server.baseUrl, tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "ubrain_task_claim", arguments: { task_id: "GB-0001" } },
+      });
+      const claimText = ((claimed.json.result as { content: Array<{ text: string }> }).content[0]?.text ?? "");
+      expect(claimText).toContain("个人 AI 大脑");
+
+      // Report waiting -> user followup -> complete with video artifact
+      await rpc(server.baseUrl, tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "ubrain_task_progress",
+          arguments: { task_id: "GB-0001", summary: "脚本已完成", needs_input: true, question: "是否按 16:9 导出？" },
+        },
+      });
+      expect((await tasks.get("GB-0001"))?.status).toBe("waiting");
+
+      await tasks.followup("GB-0001", "确认 16:9 导出");
+      expect((await tasks.get("GB-0001"))?.status).toBe("queued");
+
+      // 重新认领后才允许提交终态（防旧 worker 吞掉用户追问）
+      await rpc(server.baseUrl, tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 35,
+        method: "tools/call",
+        params: { name: "ubrain_task_claim", arguments: { task_id: "GB-0001" } },
+      });
+
+      await rpc(server.baseUrl, tokens.access_token, {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "ubrain_task_complete",
+          arguments: {
+            task_id: "GB-0001",
+            status: "done",
+            summary: "16:9 成品视频已输出",
+            result_markdown: "# 成品\n已完成渲染",
+            artifacts: [{ name: "promo.mp4", kind: "video", url: "https://cdn.example/promo.mp4" }],
+          },
+        },
+      });
+      const finished = await tasks.get("GB-0001");
+      expect(finished).toMatchObject({
+        status: "done",
+        summary: "16:9 成品视频已输出",
+        artifacts: [{ name: "promo.mp4", kind: "video", url: "https://cdn.example/promo.mp4" }],
+      });
+
+      // 7. Refresh rotation + RFC 9700 replay detection (reusing rotated refresh_token revokes the client)
+      const refreshed = await fetch(`${server.baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: tokens.refresh_token,
+          client_id: client.client_id,
+        }).toString(),
+      });
+      expect(refreshed.status).toBe(200);
+      const nextTokens = (await refreshed.json()) as { access_token: string };
+
+      const replay = await fetch(`${server.baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: tokens.refresh_token,
+          client_id: client.client_id,
+        }).toString(),
+      });
+      expect(replay.status).toBe(400);
+
+      // 重放触发整客户端吊销，新 access_token 立即 401
+      const afterReplay = await rpc(server.baseUrl, nextTokens.access_token, {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/list",
+        params: {},
+      });
+      expect(afterReplay.status).toBe(401);
+    } finally {
+      server.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reclaims expired task leases automatically", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "remote-lease-"));
+    let clock = 1_000_000;
+    try {
+      const queue = new RemoteTaskQueue({ dataDir: dir, now: () => clock });
+      const created = await queue.create({ id: "GB-IDEM-1", title: "长任务", instructions: "跑分析" });
+      // 相同 id 重复 create 幂等返回原任务，不重复建档
+      const dup = await queue.create({ id: "GB-IDEM-1", title: "长任务", instructions: "跑分析" });
+      expect(dup.id).toBe(created.id);
+      expect(await queue.list({ status: "queued" })).toHaveLength(1);
+
+      await queue.claim({ taskId: created.id, workerId: "worker-a", leaseMinutes: 5 });
+      expect((await queue.get(created.id))?.status).toBe("running");
+      // 其他 worker 在租约期内无法抢占或越权提交
+      await expect(queue.claim({ taskId: created.id, workerId: "worker-b" })).rejects.toThrow("租约未过期");
+      await expect(queue.complete({ taskId: created.id, workerId: "worker-b", status: "done", summary: "篡改" })).rejects.toThrow("归属其他 worker");
+
+      clock += 6 * 60_000; // 租约超时
+      expect((await queue.get(created.id))?.status).toBe("queued");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bridges P1 wake-up and P2 remote queue in mcp-backed mode (online wake + offline fallback + auto direct degrade)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "p1-p2-bridge-"));
+    const queue = new RemoteTaskQueue({ dataDir: dir });
+    const wokenPrompts: string[] = [];
+    const notices: Array<{ kind: string; body: string }> = [];
+    let appOnline = true;
+
+    try {
+      const manager = new GrokBotTaskManager({
+        dataDir: dir,
+        homeDir: dir,
+        resolveContextRef: async () => ({ title: "项目口径", content: "输出 1080p 中文配音" }),
+        onNotice: ({ kind, body }) => notices.push({ kind, body }),
+        remoteBridge: {
+          create: (input) => queue.create(input),
+          get: (id) => queue.get(id),
+          followup: (id, msg) => queue.followup(id, msg),
+        },
+        deps: {
+          watchDir: false,
+          readRoster: async () => ({
+            persistenceRoot: dir,
+            selectedAgentId: "agent-video",
+            sections: [],
+            agents: [
+              {
+                id: "agent-video",
+                name: "视频制作",
+                title: "视频制作",
+                description: "视频",
+                createdAtMs: 1,
+                updatedAtMs: 1,
+                hasUnread: false,
+                lastMessageId: null,
+                newestEntryId: null,
+                sectionId: null,
+                sectionName: null,
+              },
+            ],
+          }),
+          dispatch: async (prompt) => {
+            if (!appOnline) throw new Error("App 未运行");
+            wokenPrompts.push(prompt);
+            return { sentAtMs: Date.now(), switchedAgent: false };
+          },
+        },
+      });
+
+      // 1. 本机在线：只发极短唤醒指令，完整上下文在 VPS 队列
+      const t1 = await manager.dispatch({
+        agent: "视频制作",
+        prompt: "制作一段很长的产品发布视频脚本和成片",
+        contextRefs: ["you-brain://topic/p1"],
+      });
+      expect(t1.mode).toBe("mcp-backed");
+      expect(t1.remoteTaskId).toBe(t1.id);
+      expect(t1.status).toBe("dispatched");
+      expect(wokenPrompts[0]).toBe(`请用 u-brain MCP 认领并执行任务 ${t1.id}`);
+      expect((await queue.get(t1.id))?.contextBundle).toContain("输出 1080p 中文配音");
+
+      // Grok Bot 云端通过 Remote MCP 交差，本机同步并触发置顶提醒
+      await queue.claim({ taskId: t1.id, workerId: "grok-client" });
+      await queue.complete({
+        taskId: t1.id,
+        workerId: "grok-client",
+        status: "done",
+        summary: "成片已渲染完毕",
+        resultMarkdown: "已上传成片",
+        artifacts: [{ name: "launch.mp4", kind: "video", url: "https://cdn.example/launch.mp4" }],
+      });
+      await manager.pollActiveTasks();
+      const synced = await manager.get(t1.id);
+      expect(synced?.status).toBe("done");
+      expect(synced?.artifacts[0]?.fileName).toBe("launch.mp4");
+      expect(notices).toHaveLength(1);
+
+      // 2. 本机 Grok Bot 离线：不报错，留在 VPS 队列等待控制面看门狗领活
+      appOnline = false;
+      const t2 = await manager.dispatch({ agent: "视频制作", prompt: "离线时派发的任务" });
+      expect(t2.mode).toBe("mcp-backed");
+      expect(t2.status).toBe("queued");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

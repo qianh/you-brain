@@ -289,7 +289,8 @@ function displayName(message: TelegramMessage): string {
  * 推哪些提醒：「等你回复」都推；「已完成」只推 AI 会话（Claude、Codex 等，agent 非空）的——
  * AI 会话做完一轮就是在等下一条指令，普通脚本跑完不需要回复，推了只会吵。
  */
-export function pushable(notice: Pick<SessionNotice, "kind" | "agent">): boolean {
+export function pushable(notice: Pick<SessionNotice, "kind" | "agent" | "source">): boolean {
+  if (notice.source !== undefined && notice.source !== "tty7") return false;
   return notice.kind === "waiting" || (notice.kind === "done" && notice.agent !== null);
 }
 

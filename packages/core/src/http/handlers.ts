@@ -96,6 +96,8 @@ import {
   VirtualDeviceCreateBodySchema,
   DeckBridgeRepliesBodySchema,
   DeckBridgeSendBodySchema,
+  DeckGrokBotDispatchBodySchema,
+  DeckGrokBotFollowupBodySchema,
   DeckDshLoginBodySchema,
   DeckMuseActionBodySchema,
   DeckMuseSendBodySchema,
@@ -577,6 +579,67 @@ export async function handleApi(
     return method(request, "POST", async () => {
       const body = DeckBridgeRepliesBodySchema.parse(await readJson(request));
       return json(await deck(context).bridgeReplies(body));
+    });
+  }
+  if (path === "/api/deck/grok-bot/agents") {
+    return method(request, "GET", async () => {
+      const port = deck(context);
+      if (!port.grokBotAgents) return apiError(501, "NOT_IMPLEMENTED", "本机不支持 Grok Bot 专岗查询");
+      return json(await port.grokBotAgents());
+    });
+  }
+  if (path === "/api/deck/grok-bot/open") {
+    return method(request, "POST", async () => {
+      const port = deck(context);
+      if (!port.grokBotOpen) return apiError(501, "NOT_IMPLEMENTED", "本机不支持唤起 Grok Bot");
+      return json(await port.grokBotOpen());
+    });
+  }
+  if (path === "/api/deck/grok-bot/tasks") {
+    if (request.method === "GET") {
+      const port = deck(context);
+      if (!port.grokBotTasks) return apiError(501, "NOT_IMPLEMENTED", "本机不支持 Grok Bot 任务列表");
+      const rawLimit = url.searchParams.get("limit");
+      const limit = rawLimit !== null && /^\d+$/u.test(rawLimit) ? Number(rawLimit) : undefined;
+      return json(await port.grokBotTasks(limit));
+    }
+    return method(request, "POST", async () => {
+      const port = deck(context);
+      if (!port.grokBotDispatch) return apiError(501, "NOT_IMPLEMENTED", "本机不支持 Grok Bot 派活");
+      const body = DeckGrokBotDispatchBodySchema.parse(await readJson(request));
+      return json(await port.grokBotDispatch(body));
+    });
+  }
+  const grokTaskFollowup = /^\/api\/deck\/grok-bot\/tasks\/([^/]+)\/followup$/u.exec(path);
+  if (grokTaskFollowup) {
+    return method(request, "POST", async () => {
+      const port = deck(context);
+      if (!port.grokBotFollowup) return apiError(501, "NOT_IMPLEMENTED", "本机不支持 Grok Bot 追问");
+      let taskId: string;
+      try {
+        taskId = decodeURIComponent(grokTaskFollowup[1] ?? "");
+      } catch {
+        return apiError(400, "INVALID_INPUT", "任务 ID 编码不合法");
+      }
+      const body = DeckGrokBotFollowupBodySchema.parse(await readJson(request));
+      return json(await port.grokBotFollowup(taskId, body));
+    });
+  }
+  const grokTaskDetail = /^\/api\/deck\/grok-bot\/tasks\/([^/]+)$/u.exec(path);
+  if (grokTaskDetail) {
+    return method(request, "GET", async () => {
+      const port = deck(context);
+      if (!port.grokBotTask) return apiError(501, "NOT_IMPLEMENTED", "本机不支持 Grok Bot 任务查询");
+      let taskId: string;
+      try {
+        taskId = decodeURIComponent(grokTaskDetail[1] ?? "");
+      } catch {
+        return apiError(400, "INVALID_INPUT", "任务 ID 编码不合法");
+      }
+      const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+      const found = await port.grokBotTask(taskId, refresh);
+      if (!found) return apiError(404, "NOT_FOUND", `找不到 Grok Bot 任务：${taskId}`);
+      return json(found);
     });
   }
   if (path === "/api/deck/tty7/sessions") {
@@ -1379,21 +1442,25 @@ async function sessionContent(url: URL, context: ApiContext): Promise<Response> 
   );
 }
 
-function referencePorts(context: ApiContext): ReferencePorts {
-  const deckPort = context.deps.deck;
+export function referencePortsFromDeps(deps: HttpDeps): ReferencePorts {
+  const deckPort = deps.deck;
   return {
     ...(deckPort ? { tty7Sessions: () => deckPort.tty7Sessions(), tty7Screen: (pane, lines) => deckPort.tty7Screen(pane, lines) } : {}),
-    today: () => context.deps.today(),
-    recentSessions: context.deps.recentSessions,
-    search: (query) => context.deps.search(query),
-    ...(context.deps.sessionContent ? { sessionContent: (input) => context.deps.sessionContent!(input) } : {}),
-    topics: (query) => context.deps.topics(query),
-    topic: (id) => context.deps.topic(id),
-    ...(context.deps.notionSearch ? { notionSearch: (query, limit) => context.deps.notionSearch!(query, limit) } : {}),
-    ...(context.deps.notionRecent ? { notionRecent: (limit) => context.deps.notionRecent!(limit) } : {}),
-    ...(context.deps.notionPage ? { notionPage: (pageId) => context.deps.notionPage!(pageId) } : {}),
-    ...(context.deps.notionDatabase ? { notionDatabase: (databaseId) => context.deps.notionDatabase!(databaseId) } : {}),
+    today: () => deps.today(),
+    recentSessions: deps.recentSessions,
+    search: (query) => deps.search(query),
+    ...(deps.sessionContent ? { sessionContent: (input) => deps.sessionContent!(input) } : {}),
+    topics: (query) => deps.topics(query),
+    topic: (id) => deps.topic(id),
+    ...(deps.notionSearch ? { notionSearch: (query, limit) => deps.notionSearch!(query, limit) } : {}),
+    ...(deps.notionRecent ? { notionRecent: (limit) => deps.notionRecent!(limit) } : {}),
+    ...(deps.notionPage ? { notionPage: (pageId) => deps.notionPage!(pageId) } : {}),
+    ...(deps.notionDatabase ? { notionDatabase: (databaseId) => deps.notionDatabase!(databaseId) } : {}),
   };
+}
+
+function referencePorts(context: ApiContext): ReferencePorts {
+  return referencePortsFromDeps(context.deps);
 }
 
 function parseReferenceKinds(raw: string | null): ReferenceKind[] | undefined {
@@ -2434,6 +2501,7 @@ export function createDispatchHttpPort(options: DispatchHttpPortOptions): Dispat
       if (body.viewT3 !== undefined) patch.viewT3 = body.viewT3;
       if (body.remoteDesktop !== undefined) patch.remoteDesktop = body.remoteDesktop;
       if (body.browse !== undefined) patch.browse = body.browse;
+      if (body.allowGrokBot !== undefined) patch.allowGrokBot = body.allowGrokBot;
       if (body.trustEnrolled !== undefined) patch.trustEnrolled = body.trustEnrolled;
       if (body.allProjects !== undefined) patch.allProjects = body.allProjects;
       if (body.notify !== undefined) patch.notify = body.notify;

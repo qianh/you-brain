@@ -86,6 +86,11 @@ import type {
   DeckBridgeRepliesResponse,
   DeckBridgeSendBody,
   DeckBridgeSendResponse,
+  DeckGrokBotAgentsResponse,
+  DeckGrokBotDispatchBody,
+  DeckGrokBotFollowupBody,
+  DeckGrokBotTaskResponse,
+  DeckGrokBotTasksResponse,
   DeckDshLoginBody,
   DeckDeviceBrowserBody,
   DeckDeviceBrowserResponse,
@@ -270,6 +275,13 @@ export interface DeckHttpPort {
   bridgeApps(): Promise<DeckBridgeAppsResponse>;
   bridgeSend(body: DeckBridgeSendBody): Promise<DeckBridgeSendResponse>;
   bridgeReplies(body: DeckBridgeRepliesBody): Promise<DeckBridgeRepliesResponse>;
+  /** Grok Bot 专岗任务管理与异步回复回收（MCP / 置顶弹框 / 跨设备共用）。可选，旧测试替身可不提供。 */
+  grokBotAgents?(): Promise<DeckGrokBotAgentsResponse>;
+  grokBotDispatch?(body: DeckGrokBotDispatchBody): Promise<DeckGrokBotTaskResponse>;
+  grokBotTasks?(limit?: number): Promise<DeckGrokBotTasksResponse>;
+  grokBotTask?(id: string, refresh?: boolean): Promise<DeckGrokBotTaskResponse | null>;
+  grokBotFollowup?(id: string, body: DeckGrokBotFollowupBody): Promise<DeckGrokBotTaskResponse>;
+  grokBotOpen?(): Promise<{ ok: true }>;
   /** tty7 会话桥：列会话、看屏幕、发指令、新开会话；粘贴图片落盘换路径。传 deviceId 时经加密隧道操作对端设备。 */
   tty7Sessions(deviceId?: string): Promise<DeckTty7SessionsResponse>;
   tty7Delete(pane: number, deviceId?: string): Promise<{ ok: true }>;

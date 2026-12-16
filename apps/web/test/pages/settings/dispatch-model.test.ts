@@ -18,6 +18,7 @@ function makePolicyResponse(overrides?: Partial<DispatchPolicyResponse>): Dispat
       viewT3: false,
       remoteDesktop: false,
       browse: false,
+      allowGrokBot: false,
       trustEnrolled: true,
       allProjects: true,
       autoConfigured: true,

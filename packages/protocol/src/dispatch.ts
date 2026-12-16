@@ -51,6 +51,13 @@ export const DISPATCH_KINDS = [
   "rd.open",
   "rd.ice",
   "rd.close",
+  "grok_bot.agents",
+  "grok_bot.dispatch",
+  "grok_bot.status",
+  "grok_bot.followup",
+  "remote_tasks.create",
+  "remote_tasks.get",
+  "remote_tasks.followup",
 ] as const;
 
 export type DispatchKind = (typeof DISPATCH_KINDS)[number];
@@ -306,6 +313,54 @@ export const IceServerEntrySchema = z.strictObject({
 
 export type IceServerEntry = z.infer<typeof IceServerEntrySchema>;
 
+export const GrokBotAgentsArgsSchema = z.strictObject({});
+
+export const GrokBotDispatchArgsSchema = z.strictObject({
+  agent: z.string().trim().min(1).max(160).optional(),
+  title: z.string().trim().min(1).max(160).optional(),
+  prompt: z.string().min(1).max(60_000),
+  contextRefs: z.array(z.string().trim().min(1).max(400)).max(5).optional(),
+  /** 跨设备通道默认超时 45 秒，压低同步等待上限避免远端超时重试造成重复派活。 */
+  waitSeconds: z.number().min(0).max(15).optional(),
+});
+
+export const GrokBotStatusArgsSchema = z.strictObject({
+  taskId: z.string().trim().min(1).max(120),
+  refresh: z.boolean().optional(),
+});
+
+export const GrokBotFollowupArgsSchema = z.strictObject({
+  taskId: z.string().trim().min(1).max(120),
+  message: z.string().min(1).max(60_000),
+  waitSeconds: z.number().min(0).max(15).optional(),
+});
+
+export type GrokBotDispatchArgs = z.infer<typeof GrokBotDispatchArgsSchema>;
+export type GrokBotStatusArgs = z.infer<typeof GrokBotStatusArgsSchema>;
+export type GrokBotFollowupArgs = z.infer<typeof GrokBotFollowupArgsSchema>;
+
+export const RemoteTasksCreateArgsSchema = z.strictObject({
+  id: z.string().trim().min(1).max(80).optional(),
+  title: z.string().trim().min(1).max(160),
+  instructions: z.string().min(1).max(60_000),
+  contextBundle: z.string().max(40_000).optional(),
+  agentHint: z.string().trim().min(1).max(160).optional(),
+  priority: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+});
+
+export const RemoteTasksGetArgsSchema = z.strictObject({
+  taskId: z.string().trim().min(1).max(120),
+});
+
+export const RemoteTasksFollowupArgsSchema = z.strictObject({
+  taskId: z.string().trim().min(1).max(120),
+  message: z.string().min(1).max(60_000),
+});
+
+export type RemoteTasksCreateArgs = z.infer<typeof RemoteTasksCreateArgsSchema>;
+export type RemoteTasksGetArgs = z.infer<typeof RemoteTasksGetArgsSchema>;
+export type RemoteTasksFollowupArgs = z.infer<typeof RemoteTasksFollowupArgsSchema>;
+
 export const DispatchCommandSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("t3.projects"), args: T3ProjectsArgsSchema }),
   z.strictObject({ kind: z.literal("t3.start"), args: T3StartArgsSchema }),
@@ -330,6 +385,13 @@ export const DispatchCommandSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("rd.open"), args: RdOpenArgsSchema }),
   z.strictObject({ kind: z.literal("rd.ice"), args: RdIceArgsSchema }),
   z.strictObject({ kind: z.literal("rd.close"), args: RdCloseArgsSchema }),
+  z.strictObject({ kind: z.literal("grok_bot.agents"), args: GrokBotAgentsArgsSchema }),
+  z.strictObject({ kind: z.literal("grok_bot.dispatch"), args: GrokBotDispatchArgsSchema }),
+  z.strictObject({ kind: z.literal("grok_bot.status"), args: GrokBotStatusArgsSchema }),
+  z.strictObject({ kind: z.literal("grok_bot.followup"), args: GrokBotFollowupArgsSchema }),
+  z.strictObject({ kind: z.literal("remote_tasks.create"), args: RemoteTasksCreateArgsSchema }),
+  z.strictObject({ kind: z.literal("remote_tasks.get"), args: RemoteTasksGetArgsSchema }),
+  z.strictObject({ kind: z.literal("remote_tasks.followup"), args: RemoteTasksFollowupArgsSchema }),
 ]);
 
 export type DispatchCommand = z.infer<typeof DispatchCommandSchema>;

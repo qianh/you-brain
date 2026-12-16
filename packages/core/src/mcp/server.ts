@@ -18,6 +18,12 @@ import {
 import {
   ReferenceKindSchema,
   type ActionResponse,
+  type DeckGrokBotAgentsResponse,
+  type DeckGrokBotDispatchBody,
+  type DeckGrokBotFollowupBody,
+  type DeckGrokBotTask,
+  type DeckGrokBotTaskResponse,
+  type DeckGrokBotTasksResponse,
   type DispatchDevicesResponse,
   type DispatchFollowupBody,
   type DispatchFollowupResponse,
@@ -104,6 +110,14 @@ export interface McpDispatchClient {
   followup(dispatchId: string, body: DispatchFollowupBody): Promise<DispatchFollowupResponse>;
 }
 
+export interface McpGrokBotClient {
+  agents(): Promise<DeckGrokBotAgentsResponse>;
+  dispatch(body: DeckGrokBotDispatchBody): Promise<DeckGrokBotTaskResponse>;
+  tasks(limit?: number): Promise<DeckGrokBotTasksResponse>;
+  task(id: string, refresh?: boolean): Promise<DeckGrokBotTaskResponse>;
+  followup(id: string, body: DeckGrokBotFollowupBody): Promise<DeckGrokBotTaskResponse>;
+}
+
 export interface McpServices {
   searchSessions(input: SearchRequest & { limit?: number }): Promise<SearchResponse>;
   getSession(input: {
@@ -144,6 +158,8 @@ export interface McpServices {
   }): Promise<{ content: ReferenceContentView | null; candidates: ReferenceCandidateView[] }>;
   /** 跨设备派活（经本机 daemon HTTP）；未提供时工具返回明确错误。 */
   dispatch?: McpDispatchClient;
+  /** 本机 Grok Bot 专岗任务桥（经本机 daemon HTTP）；未提供时工具返回明确错误。 */
+  grokBot?: McpGrokBotClient;
   /** 会话中写入一条记忆，经 daemon；闸门关着时 daemon 返回 MEMORY_GATE_CLOSED。 */
   rememberMemory?(input: {
     text: string;
@@ -956,7 +972,111 @@ export function createToolHandlers(services: McpServices) {
         return failure(error);
       }
     },
+    grok_bot_agents: async (): Promise<ToolResult> => {
+      try {
+        const grokBot = requireGrokBot(services);
+        const view = await grokBot.agents();
+        const header = `Grok Bot 状态：${view.available ? "就绪" : `不可用（${view.detail}）`}（共 ${view.agents.length} 个专岗）`;
+        const lines = view.agents.map((agent) => {
+          const flags = [
+            agent.id === view.selectedAgentId ? "当前选中" : "",
+            agent.hasUnread ? "未读" : "",
+            agent.sectionName ? `分组:${agent.sectionName}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const desc = agent.description ? ` — ${agent.description.slice(0, 100)}` : "";
+          return `- ${agent.name}（id: ${agent.id}${flags ? ` · ${flags}` : ""}）${desc}`;
+        });
+        return success(view, [header, ...(lines.length > 0 ? ["", ...lines] : ["（未读取到专岗名单）"])].join("\n"));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    grok_bot_dispatch: async (input: {
+      agent?: string | undefined;
+      title?: string | undefined;
+      prompt: string;
+      context_refs?: string[] | undefined;
+      mode?: "auto" | "mcp-backed" | "direct" | undefined;
+      wait_seconds?: number | undefined;
+    }): Promise<ToolResult> => {
+      try {
+        const grokBot = requireGrokBot(services);
+        const body: DeckGrokBotDispatchBody = {
+          prompt: input.prompt,
+          ...(input.agent !== undefined ? { agent: input.agent } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.context_refs !== undefined ? { contextRefs: input.context_refs } : {}),
+          ...(input.mode !== undefined ? { mode: input.mode } : {}),
+          ...(input.wait_seconds !== undefined ? { waitSeconds: input.wait_seconds } : {}),
+        };
+        const { task } = await grokBot.dispatch(body);
+        return success({ task }, formatGrokBotTaskText(task));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    grok_bot_task_status: async (input: {
+      task_id: string;
+      refresh?: boolean | undefined;
+    }): Promise<ToolResult> => {
+      try {
+        const grokBot = requireGrokBot(services);
+        const { task } = await grokBot.task(input.task_id, input.refresh !== false);
+        return success({ task }, formatGrokBotTaskText(task));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+    grok_bot_followup: async (input: {
+      task_id: string;
+      message: string;
+      wait_seconds?: number | undefined;
+    }): Promise<ToolResult> => {
+      try {
+        const grokBot = requireGrokBot(services);
+        const body: DeckGrokBotFollowupBody = {
+          message: input.message,
+          ...(input.wait_seconds !== undefined ? { waitSeconds: input.wait_seconds } : {}),
+        };
+        const { task } = await grokBot.followup(input.task_id, body);
+        return success({ task }, formatGrokBotTaskText(task));
+      } catch (error) {
+        return failure(error);
+      }
+    },
   };
+}
+
+function requireGrokBot(services: McpServices): McpGrokBotClient {
+  if (!services.grokBot) {
+    throw new Error("当前环境未启用 Grok Bot 桥接（请确认本机 U-Brain daemon 正在运行）");
+  }
+  return services.grokBot;
+}
+
+function formatGrokBotTaskText(task: DeckGrokBotTask): string {
+  const parts = [
+    `Grok Bot 任务 ${task.id}（专岗：${task.agentName} · ${task.title}）`,
+    `模式：${task.mode}${task.remoteTaskId ? `（远程编号 ${task.remoteTaskId}）` : ""} | 状态：${task.status}${task.switchedAgent ? "（已自动切换专岗）" : ""}`,
+  ];
+  if (task.waitingReason) parts.push(`等待确认：${task.waitingReason}`);
+  if (task.error) parts.push(`错误：${task.error}`);
+  if (task.summary) parts.push("", `摘要：${task.summary}`);
+  if (task.replies.length > 0) {
+    parts.push("", "【回复内容】", task.replies.join("\n\n---\n\n"));
+  }
+  if (task.artifacts.length > 0) {
+    const artLines = task.artifacts.map((art) => {
+      if (art.kind === "widget") return `- [卡片] ${art.summary ?? "交互卡片"}`;
+      const name = art.fileName ?? art.alt ?? art.kind;
+      const target = art.url ?? art.sourcePath ?? "";
+      return `- [${name}] ${target}`.trim();
+    });
+    parts.push("", "【富媒体产物】", ...artLines);
+  }
+  return parts.join("\n");
 }
 
 export function createMcpServer(services: McpServices): McpServer {
@@ -1244,6 +1364,61 @@ export function createMcpServer(services: McpServices): McpServer {
       },
     },
     handlers.send_to_dispatch,
+  );
+  server.registerTool(
+    "grok_bot_agents",
+    {
+      description:
+        "列出本机 Grok Bot 的全部专岗/Agent 名单、分组、当前选中专岗及静默桥是否就绪。派活给 Grok Bot 前先调用它确认专岗名或 ID",
+      inputSchema: {},
+    },
+    handlers.grok_bot_agents,
+  );
+  server.registerTool(
+    "grok_bot_dispatch",
+    {
+      description:
+        "把任务静默派发给本机 Grok Bot（可选指定专岗 ID/名称，自动校验侧栏切换避免发错对话；支持附带 U-Brain 引用 URI 如 you-brain://topic/...）。默认异步立即返回 task_id，Grok Bot 完成后会经 U-Brain 置顶弹框提醒，也可传 wait_seconds 短等（最多 120 秒）",
+      inputSchema: {
+        agent: z.string().trim().min(1).max(160).optional(),
+        title: z.string().trim().min(1).max(160).optional(),
+        prompt: z
+          .string()
+          .max(60_000)
+          .refine((value) => value.trim().length > 0, { message: "任务内容不能为空" }),
+        context_refs: z.array(z.string().trim().min(1).max(400)).max(5).optional(),
+        mode: z.enum(["auto", "mcp-backed", "direct"]).optional(),
+        wait_seconds: z.number().min(0).max(120).optional(),
+      },
+    },
+    handlers.grok_bot_dispatch,
+  );
+  server.registerTool(
+    "grok_bot_task_status",
+    {
+      description:
+        "查询已派发给 Grok Bot 的任务状态（dispatched/running/waiting/done/failed）、回复正文及图片/视频/附件/卡片产物；默认实时刷新本地转录",
+      inputSchema: {
+        task_id: z.string().trim().min(1),
+        refresh: z.boolean().optional(),
+      },
+    },
+    handlers.grok_bot_task_status,
+  );
+  server.registerTool(
+    "grok_bot_followup",
+    {
+      description: "向一条已派发的 Grok Bot 任务在同一专岗下追加追问或确认信息",
+      inputSchema: {
+        task_id: z.string().trim().min(1),
+        message: z
+          .string()
+          .max(60_000)
+          .refine((value) => value.trim().length > 0, { message: "追问内容不能为空" }),
+        wait_seconds: z.number().min(0).max(120).optional(),
+      },
+    },
+    handlers.grok_bot_followup,
   );
   server.registerResource(
     "u-brain-reference",

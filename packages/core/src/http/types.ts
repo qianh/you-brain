@@ -1300,6 +1300,44 @@ export interface DeckBridgeRepliesResponse {
   replies: string[];
 }
 
+export const DeckGrokBotDispatchBodySchema = z
+  .object({
+    agent: z.string().trim().min(1).max(160).optional(),
+    title: z.string().trim().min(1).max(160).optional(),
+    prompt: z
+      .string()
+      .max(60_000)
+      .refine((value) => value.trim().length > 0, { message: "任务内容不能为空" }),
+    contextRefs: z.array(z.string().trim().min(1).max(400)).max(5).optional(),
+    mode: z.enum(["auto", "mcp-backed", "direct"]).optional(),
+    waitSeconds: z.number().min(0).max(120).optional(),
+  })
+  .strict();
+
+export const DeckGrokBotFollowupBodySchema = z
+  .object({
+    message: z
+      .string()
+      .max(60_000)
+      .refine((value) => value.trim().length > 0, { message: "追问内容不能为空" }),
+    waitSeconds: z.number().min(0).max(120).optional(),
+  })
+  .strict();
+
+export type DeckGrokBotDispatchBody = z.infer<typeof DeckGrokBotDispatchBodySchema>;
+export type DeckGrokBotFollowupBody = z.infer<typeof DeckGrokBotFollowupBodySchema>;
+
+export type DeckGrokBotAgentsResponse = import("../deck/grok-bot-tasks.js").GrokBotAgentsView;
+export type DeckGrokBotTask = import("../deck/grok-bot-tasks.js").GrokBotTask;
+
+export interface DeckGrokBotTaskResponse {
+  task: DeckGrokBotTask;
+}
+
+export interface DeckGrokBotTasksResponse {
+  tasks: DeckGrokBotTask[];
+}
+
 export const DeckDshLoginBodySchema = z.object({
   action: z.enum(["start", "cancel", "logout"]),
   provider: z.enum(DSH_LOGIN_PROVIDER_IDS),
@@ -1632,6 +1670,7 @@ export const DispatchPolicyPutBodySchema = z
     viewT3: z.boolean().optional(),
     remoteDesktop: z.boolean().optional(),
     browse: z.boolean().optional(),
+    allowGrokBot: z.boolean().optional(),
     trustEnrolled: z.boolean().optional(),
     allProjects: z.boolean().optional(),
     notify: z.boolean().optional(),

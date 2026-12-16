@@ -2,7 +2,13 @@ import { execFile } from "node:child_process";
 import { platform } from "node:os";
 import { promisify } from "node:util";
 
-import { readGrokBotTranscripts } from "../adapters/grok-bot.js";
+import {
+  readGrokBotReplica,
+  readGrokBotSelectedAgentId,
+  readGrokBotTranscripts,
+  type GrokBotArtifact,
+  type GrokBotWaitingSignal,
+} from "../adapters/grok-bot.js";
 import { runAxScript, type AxFailureCode, type AxRunner } from "./gui-ax.js";
 
 const run = promisify(execFile);
@@ -11,7 +17,34 @@ const run = promisify(execFile);
 const PROBE_TIMEOUT_MS = 4_000;
 /** 探测要遍历一次界面结构；投递还要等发送按钮和输入框清空。 */
 const AX_PROBE_TIMEOUT_MS = 8_000;
+const AX_SELECT_TIMEOUT_MS = 10_000;
 const AX_SEND_TIMEOUT_MS = 30_000;
+const DEFAULT_SWITCH_WAIT_MS = 3_000;
+const SWITCH_POLL_MS = 150;
+
+/** 同一个 GUI App 的投递严格串行，避免并发派活互相覆盖草稿或抢占侧栏切换。 */
+const dispatchLocks = new Map<string, Promise<void>>();
+
+async function withAppLock<T>(appId: string, task: () => Promise<T>): Promise<T> {
+  const previous = dispatchLocks.get(appId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => gate);
+  dispatchLocks.set(appId, chained);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (dispatchLocks.get(appId) === chained) dispatchLocks.delete(appId);
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function probe(cmd: string, args: string[]): ReturnType<typeof run> {
   return run(cmd, args, { timeout: PROBE_TIMEOUT_MS }) as ReturnType<typeof run>;
@@ -59,6 +92,10 @@ function axFailureMessage(app: GuiAppDef, code: AxFailureCode, detail?: string):
       return `没能打开 ${name} 的窗口，请手动打开后再试`;
     case "no_composer":
       return `${name} 当前版本的输入框没有开放给辅助功能，无法静默投递`;
+    case "agent_not_found":
+      return `没能在 ${name} 侧栏找到指定专岗（可能被折叠在分组里或名称已变更），已停止投递`;
+    case "agent_switch_failed":
+      return `尝试切换 ${name} 专岗失败，为避免发错对话已停止投递`;
     case "draft":
       return `${name} 的输入框里有未发送的内容，为避免覆盖已停止投递`;
     case "no_focus":
@@ -143,25 +180,150 @@ export async function guiAppStatus(
 
 export interface GuiDispatchResult {
   sentAtMs: number;
+  switchedAgent?: boolean;
+}
+
+export interface DispatchGuiAppOptions {
+  /** 指定目标专岗 ID（仅对支持多专岗的 App 生效，如 grok-bot）。 */
+  agentId?: string;
+  /** 侧栏切换时用于匹配目标专岗的候选标签（name / title）。 */
+  agentLabels?: string[];
+  /** 即使落盘选区已是目标专岗，也在发送前通过侧栏幂等点选做一次界面核对，防落盘滞后。 */
+  verifySelectionOnMatch?: boolean;
+  homeDir?: string;
+  waitSwitchMs?: number;
+  readSelected?: () => Promise<string | null>;
 }
 
 /**
  * 静默投递：直接写 App 的输入框，再把回车只发给该进程（见 gui-ax.ts）。
- * 做不到就报错，不退回“激活窗口 + 粘贴 + 回车”：那会打断用户，还可能把内容发进别的 App。
+ * 指定 agentId 时先校验当前选中专岗；未命中则切侧栏并确认落盘选区变更后才发送，
+ * 绝不盲发给错的对话。同一 App 内严格串行互斥。
  */
 export async function dispatchToGuiApp(
   app: GuiAppDef,
   prompt: string,
   ax: AxRunner = runAxScript,
+  options: DispatchGuiAppOptions = {},
 ): Promise<GuiDispatchResult> {
   if (!isMac()) throw new Error("GUI App 桥仅支持 macOS");
-  const sentAtMs = Date.now();
-  const result = await ax(
-    { action: "send", bundleId: app.bundleId, windowTitle: app.displayName, text: prompt },
-    AX_SEND_TIMEOUT_MS,
-  );
-  if (!result.ok) throw new Error(axFailureMessage(app, result.code, result.detail));
-  return { sentAtMs };
+  return withAppLock(app.id, async () => {
+    let switchedAgent = false;
+    if (options.agentId && app.id === "grok-bot") {
+      const readSelected = options.readSelected ?? (() => readGrokBotSelectedAgentId(options.homeDir));
+      const labels = (options.agentLabels ?? []).map((item) => item.trim()).filter((item) => item !== "");
+      const current = await readSelected();
+      // 落盘 selection.last-agent 可能落后于用户刚切过的界面，也可能因刚切过去尚未落盘：
+      // 用 Cmd+K 快速切换（若当前界面标题已是目标专岗则会瞬间直接返回 ok + activeTitle），
+      // 并在切换后用 activeTitle 或落盘 selection.last-agent 双重确认。
+      const needSelect = current !== options.agentId || (labels.length > 0 && options.verifySelectionOnMatch === true);
+      if (needSelect) {
+        if (labels.length === 0) {
+          throw new Error(axFailureMessage(app, "agent_not_found"));
+        }
+        const selected = await ax(
+          {
+            action: "select-agent",
+            bundleId: app.bundleId,
+            windowTitle: app.displayName,
+            selectLabels: labels,
+          },
+          AX_SELECT_TIMEOUT_MS,
+        );
+        if (!selected.ok) {
+          throw new Error(axFailureMessage(app, selected.code, selected.detail));
+        }
+        const titleConfirmed =
+          typeof selected.activeTitle === "string" &&
+          labels.some((label) => label.trim().toLowerCase() === selected.activeTitle!.trim().toLowerCase());
+        if (!titleConfirmed) {
+          const deadline = Date.now() + (options.waitSwitchMs ?? DEFAULT_SWITCH_WAIT_MS);
+          let confirmed = (await readSelected()) === options.agentId;
+          while (!confirmed && Date.now() < deadline) {
+            await sleepMs(SWITCH_POLL_MS);
+            confirmed = (await readSelected()) === options.agentId;
+          }
+          if (!confirmed) {
+            throw new Error(axFailureMessage(app, "agent_switch_failed"));
+          }
+        }
+        if (current !== options.agentId) switchedAgent = true;
+      }
+    }
+    const sentAtMs = Date.now();
+    const sendLabels =
+      options.agentId && app.id === "grok-bot"
+        ? (options.agentLabels ?? []).map((item) => item.trim()).filter((item) => item !== "")
+        : [];
+    const result = await ax(
+      {
+        action: "send",
+        bundleId: app.bundleId,
+        windowTitle: app.displayName,
+        text: prompt,
+        ...(sendLabels.length > 0 ? { selectLabels: sendLabels } : {}),
+      },
+      AX_SEND_TIMEOUT_MS,
+    );
+    if (!result.ok) throw new Error(axFailureMessage(app, result.code, result.detail));
+    return switchedAgent ? { sentAtMs, switchedAgent } : { sentAtMs };
+  });
+}
+
+export interface GrokBotReplicaUpdate {
+  replies: string[];
+  artifacts: GrokBotArtifact[];
+  waiting: GrokBotWaitingSignal | null;
+  streaming: boolean;
+  latestSeq: number;
+  hasUserEcho: boolean;
+}
+
+/**
+ * 按 agentId + baselineSeq 精确回收某一轮任务的回复、富媒体产物与等待阻塞信号。
+ * 相比全目录时间戳扫描，避免多专岗并发时的跨对话串扰，也不会把未完成的流式输出误判为结束。
+ */
+export async function recoverGrokBotReplicaUpdate(
+  agentId: string,
+  baselineSeq: number | null,
+  sinceMs: number,
+  homeDir?: string,
+): Promise<GrokBotReplicaUpdate | null> {
+  const replica = await readGrokBotReplica(agentId, homeDir);
+  if (replica === null) return null;
+
+  const afterBaseline = replica.entries.filter((entry) => {
+    if (baselineSeq !== null && entry.seq !== null) return entry.seq > baselineSeq;
+    return entry.atMs !== null && entry.atMs >= sinceMs - 5_000;
+  });
+
+  const userIndex = afterBaseline.findIndex((entry) => entry.role === "user");
+  const tail = userIndex >= 0 ? afterBaseline.slice(userIndex + 1) : afterBaseline;
+  // 遇到用户后续又发出的下一条消息即截断，不把下一轮手动对话混进本次任务。
+  const nextUserOffset = tail.findIndex((entry) => entry.role === "user");
+  const slice = nextUserOffset >= 0 ? tail.slice(0, nextUserOffset) : tail;
+
+  const replies: string[] = [];
+  const artifacts: GrokBotArtifact[] = [];
+  let waiting: GrokBotWaitingSignal | null = null;
+  let streaming = false;
+
+  for (const entry of slice) {
+    if (entry.role !== "assistant") continue;
+    if (entry.isStreaming) streaming = true;
+    if (entry.text !== null && !entry.isStreaming) replies.push(entry.text);
+    if (entry.artifacts.length > 0) artifacts.push(...entry.artifacts);
+    if (entry.waiting !== null) waiting = entry.waiting;
+  }
+
+  return {
+    replies,
+    artifacts,
+    waiting,
+    streaming,
+    latestSeq: replica.maxSeq,
+    hasUserEcho: userIndex >= 0,
+  };
 }
 
 /**

@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
  * 脚本跑在 osascript（JXA）里：不需要额外的原生组件，权限算在 U-Brain 头上。
  * 任务内容走 stdin，不进命令行参数，避免在进程列表里可见。
  */
-export type AxAction = "probe" | "send" | "dry-run";
+export type AxAction = "probe" | "send" | "dry-run" | "select-agent";
 
 export interface AxRequest {
   action: AxAction;
@@ -17,6 +17,8 @@ export interface AxRequest {
   /** 窗口关着时，从「Window」菜单里点这一项把它打开。 */
   windowTitle: string;
   text?: string;
+  /** 切专岗（Cmd+K 快速切换）和发送前界面核对用的目标专岗候选名（name / title）。 */
+  selectLabels?: string[];
 }
 
 export type AxFailureCode =
@@ -24,6 +26,8 @@ export type AxFailureCode =
   | "no_permission"
   | "no_window"
   | "no_composer"
+  | "agent_not_found"
+  | "agent_switch_failed"
   | "draft"
   | "no_focus"
   | "write_failed"
@@ -31,7 +35,14 @@ export type AxFailureCode =
   | "script";
 
 export type AxResult =
-  | { ok: true; hasWindow: boolean; hasComposer: boolean; openedWindow: boolean; refocused: boolean }
+  | {
+      ok: true;
+      hasWindow: boolean;
+      hasComposer: boolean;
+      openedWindow: boolean;
+      refocused: boolean;
+      activeTitle?: string;
+    }
   | { ok: false; code: AxFailureCode; detail?: string };
 
 export type AxRunner = (request: AxRequest, timeoutMs: number) => Promise<AxResult>;
@@ -100,12 +111,120 @@ function frontmostPid() {
 function setComposer(input, value) {
   return $.AXUIElementSetAttributeValue(input, $("AXValue"), $(value));
 }
-function postKey(pid, keyCode) {
-  $.CGEventPostToPid(pid, $.CGEventCreateKeyboardEvent($(), keyCode, true));
+function postKey(pid, keyCode, flags) {
+  const down = $.CGEventCreateKeyboardEvent($(), keyCode, true);
+  const up = $.CGEventCreateKeyboardEvent($(), keyCode, false);
+  if (flags) {
+    $.CGEventSetFlags(down, flags);
+    $.CGEventSetFlags(up, flags);
+  }
+  $.CGEventPostToPid(pid, down);
   delay(0.02);
-  $.CGEventPostToPid(pid, $.CGEventCreateKeyboardEvent($(), keyCode, false));
+  $.CGEventPostToPid(pid, up);
 }
 function isFocused(input) { return text(input, "AXFocused") === "true"; }
+function normLabel(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+function activeConversationTitle(win) {
+  let web = null;
+  (function findWeb(el, d) {
+    if (web || d > 10) return;
+    if (text(el, "AXRole") === "AXWebArea") { web = el; return; }
+    kids(el).forEach((child) => findWeb(child, d + 1));
+  })(win, 0);
+  if (!web) return "";
+  let hit = "";
+  (function walk(el, d) {
+    if (hit || d > 4) return;
+    const role = text(el, "AXRole");
+    const t = text(el, "AXTitle");
+    if (role === "AXGroup" && t && t !== "Grok Bot") { hit = t; return; }
+    kids(el).forEach((child) => walk(child, d + 1));
+  })(web, 0);
+  return hit;
+}
+function titleMatches(active, labels) {
+  const cur = normLabel(active);
+  if (!cur) return false;
+  return (labels || []).map(normLabel).filter((s) => s.length > 0).indexOf(cur) >= 0;
+}
+function findQuickSwitchers(win) {
+  const hits = [];
+  let budget = 8000;
+  (function walk(el, d) {
+    if (d > 30 || budget-- <= 0) return;
+    const role = text(el, "AXRole");
+    if (role === "AXComboBox" || role === "AXSearchField") { hits.push(el); return; }
+    kids(el).forEach((child) => walk(child, d + 1));
+  })(win, 0);
+  return hits;
+}
+/**
+ * 静默切专岗：先做草稿保护（输入框非空绝不发任何快捷键/回车），再经 Cmd+K 呼出新弹出的
+ * 快速切换框，写入目标专岗名并核对写入成功后再回车，最后用实时对话主标题校验切换结果。
+ */
+function switchAgentByQuickSearch(win, pid, labels) {
+  const clean = (labels || []).map((s) => String(s || "").trim()).filter((s) => s.length > 0);
+  if (clean.length === 0) return { ok: false, code: "agent_not_found" };
+  const current = activeConversationTitle(win);
+  if (titleMatches(current, clean)) return { ok: true, activeTitle: current };
+
+  // 防误发草稿：切换前如果当前对话输入框已有未发送内容，立即中止。
+  const composers = scan(win).inputs;
+  if (composers.some((el) => !isBlank(text(el, "AXValue")))) {
+    return { ok: false, code: "draft" };
+  }
+
+  const K_KEY = 40;
+  const RETURN_KEY = 36;
+  const ESC_KEY = 53;
+  for (const label of clean) {
+    const beforeCount = findQuickSwitchers(win).length;
+    postKey(pid, K_KEY, $.kCGEventFlagMaskCommand);
+    let listNow = findQuickSwitchers(win);
+    for (let i = 0; i < 8 && listNow.length <= beforeCount; i++) {
+      delay(0.1);
+      listNow = findQuickSwitchers(win);
+    }
+    if (listNow.length <= beforeCount) {
+      return { ok: false, code: "agent_not_found", detail: "未打开快速切换框" };
+    }
+    const box = listNow[listNow.length - 1];
+    if ($.AXUIElementSetAttributeValue(box, $("AXValue"), $(label)) !== 0) {
+      postKey(pid, ESC_KEY, 0);
+      delay(0.15);
+      return { ok: false, code: "agent_switch_failed", detail: "搜索框不接受写入" };
+    }
+    let wrote = false;
+    const wanted = squeeze(label);
+    for (let i = 0; i < 5 && !wrote; i++) {
+      delay(0.08);
+      wrote = squeeze(text(box, "AXValue")).indexOf(wanted) >= 0;
+    }
+    if (!wrote) {
+      postKey(pid, ESC_KEY, 0);
+      delay(0.15);
+      return { ok: false, code: "agent_switch_failed", detail: "搜索框写入未生效" };
+    }
+    delay(0.25);
+    // 确认快速切换框仍处于打开状态才发送回车。
+    if (findQuickSwitchers(win).length <= beforeCount) {
+      return { ok: false, code: "agent_switch_failed", detail: "快速切换框已意外关闭" };
+    }
+    postKey(pid, RETURN_KEY, 0);
+    for (let i = 0; i < 12; i++) {
+      delay(0.15);
+      const nowTitle = activeConversationTitle(win);
+      if (titleMatches(nowTitle, clean)) {
+        if (findQuickSwitchers(win).length > beforeCount) { postKey(pid, ESC_KEY, 0); delay(0.15); }
+        return { ok: true, activeTitle: nowTitle };
+      }
+    }
+    if (findQuickSwitchers(win).length > beforeCount) { postKey(pid, ESC_KEY, 0); delay(0.15); }
+  }
+  return { ok: false, code: "agent_switch_failed", detail: activeConversationTitle(win) };
+}
 /**
  * 把目标 App 窗口内部的光标移到输入框（和用户电脑的键盘焦点无关，不激活窗口）。
  * App 在后台时 AXFocused 写入不生效（实测返回成功但没有效果），而发给进程的 Tab 能移动页面焦点；
@@ -118,7 +237,7 @@ function focusComposer(input, pid) {
   $.AXUIElementSetAttributeValue(input, $("AXFocused"), $.kCFBooleanTrue);
   delay(0.1);
   for (let i = 0; i < MAX_TABS && !isFocused(input); i++) {
-    postKey(pid, TAB_KEY);
+    postKey(pid, TAB_KEY, 0);
     delay(0.08);
   }
   return isFocused(input);
@@ -137,6 +256,26 @@ function act(req, app, state) {
   // Electron 懒加载网页内容的辅助功能树：刚打开时只有几层空容器，要等一下。
   let found = scan(win);
   for (let i = 0; i < 8 && !found.hasWeb && found.inputs.length === 0; i++) { delay(0.4); found = scan(win); }
+
+  if (req.action === "select-agent") {
+    const switched = switchAgentByQuickSearch(win, state.pid, req.selectLabels);
+    if (!switched.ok) return switched;
+    const afterScan = scan(win);
+    return {
+      ok: true,
+      hasWindow: true,
+      hasComposer: afterScan.inputs.length === 1,
+      activeTitle: switched.activeTitle,
+    };
+  }
+
+  if (req.selectLabels && req.selectLabels.length > 0 && req.action === "send") {
+    const curTitle = activeConversationTitle(win);
+    if (curTitle && !titleMatches(curTitle, req.selectLabels)) {
+      return { ok: false, code: "agent_switch_failed", detail: curTitle };
+    }
+  }
+
   if (found.inputs.length !== 1) {
     if (req.action === "probe") return { ok: true, hasWindow: true, hasComposer: false };
     return { ok: false, code: "no_composer", detail: String(found.inputs.length) };

@@ -249,7 +249,11 @@ export function ReminderPopupPage() {
       setBusy("reply");
       setError(null);
       try {
-        await client.deckTty7Send({ pane: notice.pane, text: reply.trim(), enter: true });
+        if (notice.source === "grok-bot" && notice.externalTarget?.taskId) {
+          await client.deckGrokBotFollowup(notice.externalTarget.taskId, { message: reply.trim() });
+        } else {
+          await client.deckTty7Send({ pane: notice.pane, text: reply.trim(), enter: true });
+        }
         await client.deckNoticeDismiss({ seq: notice.seq });
         await settle("terminal_sent");
       } catch (caught) {
@@ -285,7 +289,11 @@ export function ReminderPopupPage() {
       setBusy("open");
       setError(null);
       try {
-        openMainAt(deckPaneHref(notice.pane));
+        if (notice.source === "grok-bot") {
+          await client.deckGrokBotOpen();
+        } else {
+          openMainAt(deckPaneHref(notice.pane));
+        }
         await client.deckNoticeDismiss({ seq: notice.seq }).catch(() => undefined);
         const rest = await refresh();
         if (rest.length === 0) {
@@ -352,11 +360,24 @@ export function ReminderPopupPage() {
                 className="popup-source"
                 disabled={busy !== null}
                 onClick={() => void openTerminalSession(notice)}
-                title={[notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")}
+                title={
+                  notice.source === "grok-bot"
+                    ? ["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")
+                    : [notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")
+                }
               >
-                <span>{[t("popupTerminal"), notice.task || notice.sessionName, notice.agent].filter(Boolean).join(" · ")}</span>
-                <span className="popup-pane">%{notice.pane}</span>
-                <Icon name="external-link" size={12} />
+                {notice.source === "grok-bot" ? (
+                  <>
+                    <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
+                    <Icon name="external-link" size={12} />
+                  </>
+                ) : (
+                  <>
+                    <span>{[t("popupTerminal"), notice.task || notice.sessionName, notice.agent].filter(Boolean).join(" · ")}</span>
+                    <span className="popup-pane">%{notice.pane}</span>
+                    <Icon name="external-link" size={12} />
+                  </>
+                )}
               </button>
             ) : reminder?.topicId ? (
               <button

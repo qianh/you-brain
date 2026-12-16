@@ -28,6 +28,10 @@ import { Tty7, type Tty7ScreenView, type Tty7SendInput, type Tty7SessionsView, t
 import type { TerminalConnection, TerminalSize, TerminalOpenOptions, Tty7TerminalEvents } from "./tty7-terminal.js";
 import { openRemoteTty7Terminal, remoteTty7Json, remoteTty7PasteImage } from "./tty7-tunnel.js";
 import {
+  GrokBotTaskManager,
+  type GrokBotTaskManagerOptions,
+} from "./grok-bot-tasks.js";
+import {
   GUI_APPS,
   accessibilityGranted,
   dispatchToGuiApp,
@@ -87,6 +91,12 @@ export interface DeckServiceOptions {
   /** Telegram 桥状态变了（连接、绑定）。 */
   onTelegram?: () => void;
   telegramFetch?: TelegramFetch;
+  /** 派发给 Grok Bot 时展开 U-Brain 引用 URI；未提供时跳过上下文内联。 */
+  resolveContextRef?: GrokBotTaskManagerOptions["resolveContextRef"];
+  /** 可选 P2 远程任务桥（VPS Remote MCP 双向队列）。 */
+  grokBotRemoteBridge?: GrokBotTaskManagerOptions["remoteBridge"];
+  /** 测试注入：覆盖 GrokBotTaskManager 底层依赖。 */
+  grokBotDeps?: GrokBotTaskManagerOptions["deps"];
   dsh?: {
     runtime?: Pick<DshRuntime, "close" | "webState" | "loginView" | "loginAction"> & Partial<Pick<DshRuntime, "refresh">>;
     sidecarDir?: string;
@@ -134,6 +144,8 @@ export class DeckService {
   readonly activity: ActivityMonitor;
   /** Muse SDK 会话桥：配对、主对话同步与独立子会话。 */
   readonly muse: MuseDeckRuntime;
+  /** Grok Bot 专岗任务账本与异步回复监听（接入置顶弹框与 MCP / 跨设备派活）。 */
+  readonly grokBot: GrokBotTaskManager;
   /** Telegram 桥：把「等你回复」推到手机，回复提醒即输入到会话；没配 Token 存储时为 null。 */
   readonly telegram: TelegramBridge | null;
 
@@ -196,6 +208,29 @@ export class DeckService {
       procs: (pane) => this.tty7.procs(pane),
       screen: (pane) => this.tty7.screen(pane, 10).then((view) => view.text),
       onChange: () => this.notices.poke(),
+    });
+    this.grokBot = new GrokBotTaskManager({
+      dataDir: options.dataDir,
+      homeDir: options.homeDir,
+      ...(options.resolveContextRef ? { resolveContextRef: options.resolveContextRef } : {}),
+      ...(options.grokBotRemoteBridge ? { remoteBridge: options.grokBotRemoteBridge } : {}),
+      ...(options.noticeLlm ? { noticeLlm: options.noticeLlm } : {}),
+      ...(options.grokBotDeps ? { deps: options.grokBotDeps } : {}),
+      onNotice: ({ task, kind, title, body }) => {
+        this.notices.pushExternal({
+          source: "grok-bot",
+          externalTarget: { appId: "grok-bot", agentId: task.agentId, taskId: task.id },
+          kind,
+          sessionName: task.agentName,
+          task: task.title,
+          agent: "grok-bot",
+          title,
+          body,
+        });
+      },
+      onTaskReopened: (taskId) => {
+        this.notices.closeExternal(taskId);
+      },
     });
     this.#dsh =
       options.dsh?.runtime ??
@@ -345,6 +380,7 @@ export class DeckService {
     this.notices.stop();
     this.telegram?.stop();
     this.activity.stop();
+    this.grokBot.stop();
     this.muse.stop();
     void this.#dsh.close().catch(() => undefined);
   }
@@ -367,6 +403,7 @@ export class DeckService {
     this.notices.start();
     this.tty7.setActivity((pane) => this.activity.detail(pane));
     this.activity.start();
+    this.grokBot.start();
     void this.telegram?.start().catch(() => undefined);
   }
 

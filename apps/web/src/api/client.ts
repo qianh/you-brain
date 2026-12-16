@@ -279,6 +279,8 @@ export interface BrowserDaemon
     options?: { signal?: AbortSignal },
   ): Promise<void>;
   deckNoticeDismiss(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
+  deckGrokBotFollowup(taskId: string, body: { message: string; waitSeconds?: number }): Promise<unknown>;
+  deckGrokBotOpen(): Promise<{ ok: true }>;
   deckTty7Screen(pane: number, lines?: number, deviceId?: string | null): Promise<DeckTty7ScreenResponse>;
   deckTty7Send(body: DeckTty7SendBody, deviceId?: string | null): Promise<{ ok: true }>;
   deckTty7Start(body: DeckTty7StartBody, deviceId?: string | null): Promise<DeckTty7StartResponse>;
@@ -546,6 +548,9 @@ export function createBrowserDaemon(options?: {
       readRdEvents(fetchImpl, token, listener, rdOptions?.signal),
     deckNoticeDismiss: (body: DeckNoticeDismissBody) =>
       request<{ ok: true }>("POST", "/api/deck/notices/dismiss", body),
+    deckGrokBotFollowup: (taskId: string, body: { message: string; waitSeconds?: number }) =>
+      request<unknown>("POST", `/api/deck/grok-bot/tasks/${encodeURIComponent(taskId)}/followup`, body),
+    deckGrokBotOpen: () => request<{ ok: true }>("POST", "/api/deck/grok-bot/open"),
     deckTty7Screen: (pane: number, lines?: number, deviceId?: string | null) =>
       request<DeckTty7ScreenResponse>(
         "GET",

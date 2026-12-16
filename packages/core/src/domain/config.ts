@@ -27,6 +27,17 @@ export const DeviceRoleSchema = z.enum(DEVICE_ROLES);
 
 export type DeviceRole = z.infer<typeof DeviceRoleSchema>;
 
+export const RemoteMcpConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  port: z.number().int().min(1024).max(65535).default(8788),
+  publicOrigin: z.string().default(""),
+  allowWrite: z.boolean().default(false),
+  allowSessions: z.boolean().default(false),
+  allowedRedirectHosts: z.array(z.string().min(1)).default([]),
+});
+
+export type RemoteMcpConfig = z.infer<typeof RemoteMcpConfigSchema>;
+
 export const LocalConfigSchema = z.object({
   version: z.literal(1),
   deviceId: z.uuid(),
@@ -45,6 +56,8 @@ export const LocalConfigSchema = z.object({
     permissionId: z.string(),
   }),
   dataDir: z.string().min(1),
+  /** VPS 服务器模式可选开启：对外暴露 OAuth 2.1 + Streamable HTTP Remote MCP。 */
+  remoteMcp: RemoteMcpConfigSchema.optional(),
 });
 
 export type LocalConfig = z.infer<typeof LocalConfigSchema>;

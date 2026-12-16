@@ -34,6 +34,8 @@ export interface DispatchPolicy {
    * 与 enabled、viewT3、remoteDesktop 各自独立，默认关。
    */
   browse: boolean;
+  /** 允许「允许的发起设备」经本机桥接向 Grok Bot 派活与追问。与 T3 派活独立，默认关。 */
+  allowGrokBot: boolean;
   /** 信任所有入网设备：云盘 you-brain/relay/members 里登记的设备都算允许的发起设备（公钥取自云盘）。 */
   trustEnrolled: boolean;
   /** 全部项目可派（含以后新加的），不看 allowedProjects。 */
@@ -56,6 +58,7 @@ export function defaultDispatchPolicy(): DispatchPolicy {
     viewT3: false,
     remoteDesktop: false,
     browse: false,
+    allowGrokBot: false,
     trustEnrolled: false,
     allProjects: false,
     autoConfigured: false,
@@ -141,6 +144,7 @@ export function normalizeDispatchPolicy(value: unknown): DispatchPolicy {
     viewT3: value.viewT3 === true,
     remoteDesktop: value.remoteDesktop === true,
     browse: value.browse === true,
+    allowGrokBot: value.allowGrokBot === true,
     trustEnrolled: value.trustEnrolled === true,
     allProjects: value.allProjects === true,
     autoConfigured: value.autoConfigured === true,
@@ -178,6 +182,7 @@ export class PolicyStore {
         viewT3: patch.viewT3 ?? current.viewT3,
         remoteDesktop: patch.remoteDesktop ?? current.remoteDesktop,
         browse: patch.browse ?? current.browse,
+        allowGrokBot: patch.allowGrokBot ?? current.allowGrokBot,
         trustEnrolled: patch.trustEnrolled ?? current.trustEnrolled,
         allProjects: patch.allProjects ?? current.allProjects,
         autoConfigured: patch.autoConfigured ?? current.autoConfigured,

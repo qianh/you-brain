@@ -30,6 +30,11 @@ import {
 import type { SqliteStore } from "../store/index.js";
 import type {
   ActionResponse,
+  DeckGrokBotAgentsResponse,
+  DeckGrokBotDispatchBody,
+  DeckGrokBotFollowupBody,
+  DeckGrokBotTaskResponse,
+  DeckGrokBotTasksResponse,
   DispatchDevicesResponse,
   DispatchFollowupBody,
   DispatchFollowupResponse,
@@ -343,6 +348,27 @@ export function createLocalMcpServices(options: LocalMcpOptions): McpServices {
         call<DispatchFollowupResponse>(
           "POST",
           `/api/dispatch/outbox/${encodeURIComponent(dispatchId)}/followup`,
+          body,
+        ),
+    },
+    grokBot: {
+      agents: () => call<DeckGrokBotAgentsResponse>("GET", "/api/deck/grok-bot/agents"),
+      dispatch: (body: DeckGrokBotDispatchBody) =>
+        call<DeckGrokBotTaskResponse>("POST", "/api/deck/grok-bot/tasks", body),
+      tasks: (limit?: number) =>
+        call<DeckGrokBotTasksResponse>(
+          "GET",
+          limit === undefined ? "/api/deck/grok-bot/tasks" : `/api/deck/grok-bot/tasks?limit=${limit}`,
+        ),
+      task: (id: string, refresh?: boolean) =>
+        call<DeckGrokBotTaskResponse>(
+          "GET",
+          `/api/deck/grok-bot/tasks/${encodeURIComponent(id)}${refresh ? "?refresh=1" : ""}`,
+        ),
+      followup: (id: string, body: DeckGrokBotFollowupBody) =>
+        call<DeckGrokBotTaskResponse>(
+          "POST",
+          `/api/deck/grok-bot/tasks/${encodeURIComponent(id)}/followup`,
           body,
         ),
     },
