@@ -11,13 +11,14 @@ import { TaskAlreadyMergedError, TaskBehindDevelopError, TaskDirtyWorktreeError,
 import { parseTaskImage, TaskImages } from "./images.js";
 import type { TaskRequirementClassifier, TaskRequirementKind } from "./classify.js";
 import { analyseMeetingImport, meetingImportDraft, meetingImportModel, type StoredMeetingImport } from "./meeting-import.js";
+import { mergeQueuedTasks } from "./merge.js";
 import { validProjectSelection } from "./project-selection.js";
 import { TaskStore } from "./store.js";
-import { dingTalkMinutesUrl, TASK_IMAGE_MAX_COUNT, taskProjectIds } from "./types.js";
+import { canDeleteTask, dingTalkMinutesUrl, TASK_IMAGE_MAX_COUNT, taskProjectIds } from "./types.js";
 import type {
   DevelopmentTask, DingTalkChatView, DingTalkInboxView, MeetingImportAction, MeetingImportHttpPort, MeetingImportResult, MeetingImportView,
   TaskActionInput, TaskAutomationPort, TaskBoard, TaskCreateInput,
-  TaskDiff, TaskGitPort, TaskGuard, TaskHttpPort, TaskImageData, TaskNewProject, TaskProject, TaskRepositoryRun, TaskReview, TaskRun, TaskStatus, TaskUpdateInput, TaskWorktreeRun,
+  TaskDiff, TaskGitPort, TaskGuard, TaskHttpPort, TaskImageData, TaskNewProject, TaskProject, TaskRepositoryRun, TaskReview, TaskRun, TaskStatus, TaskUpdateInput, TaskWorktreeBlock, TaskWorktreeRun,
 } from "./types.js";
 
 export class TaskError extends Error {
@@ -65,6 +66,30 @@ const RESUME_CHECK_MS = 60_000;
 const SYNC_RETRIES = 2;
 const LEGACY_DIRTY_WORKTREE = "任务工作树有未提交或未跟踪的内容，请在 T3 中提交后重新检查";
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const sameWorktreeBlock = (left: TaskWorktreeBlock | undefined, right: TaskWorktreeBlock): boolean =>
+  left?.uncommitted === right.uncommitted && left.untracked === right.untracked &&
+  (left.files ?? []).join("\0") === (right.files ?? []).join("\0");
+
+/**
+ * 用户点“让 T3 提交”时交回 T3 的说明。T3 若在等用户确认，不应被推着提交；
+ * 归属不明的文件可能是用户手动改的，只能保留。带上请求时间，避免与上一次同文的请求被 T3 去重。
+ */
+function commitPrompt(block: TaskWorktreeBlock, pending: Array<{ worktreePath: string; branch: string }> | null, requestedAt: string): string {
+  const counts = [
+    block.uncommitted ? `${block.uncommitted} 个有未提交改动的文件` : "",
+    block.untracked ? `${block.untracked} 个未跟踪文件` : "",
+  ].filter(Boolean).join("和 ");
+  const files = block.files?.length
+    ? `已发现：${block.files.join("、")}${block.files.length < block.uncommitted + block.untracked ? " 等" : ""}。`
+    : "";
+  return `任务工作树还留有 ${counts}，U-Brain 只能核对已提交到任务分支的版本。${files}` +
+    (pending ? `只允许处理以下尚未合并的任务工作树，已合并的仓库不得修改：\n${JSON.stringify(pending, null, 2)}\n` : "") +
+    "请逐个检查：确认属于本任务的改动，运行适用检查后提交到当前任务分支。" +
+    "无法确认归属的改动（可能是用户手动修改或临时文件）保留原样，不要撤销或删除，说明情况交给用户决定。" +
+    "提交前检查 diff，只提交相关文件，禁止提交 .env、凭证和密钥。" +
+    "如果你停下来是在等用户确认需求或回答问题，先不要提交，直接向用户说明需要确认什么。" +
+    `（提交请求时间：${requestedAt}）`;
+}
 const samePath = (a: string, b: string): boolean => a.replace(/\/+$/u, "") === b.replace(/\/+$/u, "");
 type RepositoryReview = NonNullable<TaskReview["batch"]>["repositories"][number];
 const requiresTaskPlan = (task: DevelopmentTask): true | undefined => task.dingtalk || task.chat ? true : task.manual;
@@ -780,6 +805,30 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
       } else {
         const task = await this.#task(body.id);
         guard?.(task);
+        if (body.action === "delete" || body.action === "merge") {
+          if (task.updatedAt !== body.updatedAt) throw new TaskError(409, "TODO 已变化，请刷新后重新确认。");
+          if (body.action === "delete") {
+            if (!canDeleteTask(task)) throw new TaskError(409, "只能删除待处理或已完成清理的 TODO。");
+            state.tasks = state.tasks.filter((item) => item !== task);
+            await this.#save();
+            this.#resumeCheckedAt.delete(task.id);
+            await this.#images.remove(task.images ?? []);
+          } else {
+            const source = await this.#task(body.sourceId);
+            guard?.(source);
+            if (source.updatedAt !== body.sourceUpdatedAt) throw new TaskError(409, "选中的 TODO 已变化，请刷新后重新确认。");
+            const merged = mergeQueuedTasks(task, source);
+            if ("error" in merged) throw new TaskError(409, merged.error);
+            guard?.(merged.task);
+            if (taskProjectIds(merged.task).length > taskProjectIds(task).length) await this.#taskProject(merged.task);
+            Object.assign(task, merged.task);
+            state.tasks = state.tasks.filter((item) => item !== source);
+            await this.#save(task);
+            this.#resumeCheckedAt.delete(source.id);
+            this.poke();
+          }
+          return this.#board();
+        }
         if (body.action === "complete") {
           if (task.status === "merging") throw new TaskError(409, "TODO 正在合并中，请等待处理结束。");
           if (task.status !== "done") {
@@ -853,6 +902,22 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
           task.status = "running";
           await this.#save(task);
           try { await this.#feedback(task); }
+          catch (error) { await this.#fail(task, error); throw new TaskError(409, message(error)); }
+        } else if (body.action === "commit") {
+          const run = task.run;
+          if (task.status !== "failed" || !task.worktreeBlock || !run?.threadId || run.branch === null || run.merged || run.batch?.approved) {
+            throw new TaskError(409, "只有工作树留有未提交内容的 TODO 可以交给 T3 提交。");
+          }
+          if (run.pendingFeedback) throw new TaskError(409, "已有一条消息等待发给 T3，请稍后再试。");
+          const block = task.worktreeBlock;
+          // T3 已在跑新一轮（用户直接在 T3 里回复过）时不再插话，等轮询把状态切回进行中。
+          const live = await this.options.automation.inspect(run.threadId, requiresTaskPlan(task));
+          if (live.state !== "ready") throw new TaskError(409, "T3 会话正在处理或已出错，请稍后再试。");
+          const pending = run.batch
+            ? run.batch.repositories.filter((repo) => repo.phase === "pending").map(({ worktreePath, branch }) => ({ worktreePath, branch }))
+            : null;
+          if (run.batch) this.#invalidateBatch(run);
+          try { await this.#handBack(task, run, commitPrompt(block, pending, this.#now())); }
           catch (error) { await this.#fail(task, error); throw new TaskError(409, message(error)); }
         } else {
           if (task.status !== "failed") throw new TaskError(409, "当前 TODO 不需要重试。");
@@ -1560,7 +1625,8 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     if (task) {
       this.#resumeCheckedAt.delete(task.id);
       if (task.status !== "failed") delete task.worktreeBlock;
-      task.updatedAt = this.#now();
+      const now = this.#now();
+      task.updatedAt = task.status === "queued" && now <= task.updatedAt ? new Date(Date.parse(task.updatedAt) + 1).toISOString() : now;
     }
     try { await this.#store.write(this.#state!); }
     catch {
@@ -1576,7 +1642,7 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
     if (error instanceof TaskPersistenceError) throw error;
     // 每轮自动复查时工作树还是老样子，就不重复写盘和通知界面。
     if (error instanceof TaskDirtyWorktreeError && task.status === "failed" && task.error === message(error) &&
-      task.worktreeBlock?.uncommitted === error.counts.uncommitted && task.worktreeBlock.untracked === error.counts.untracked) return;
+      sameWorktreeBlock(task.worktreeBlock, error.counts)) return;
     task.status = task.status === "merging" && error instanceof TaskMergeBlockedError ? "review" : "failed";
     if (task.status === "review" && task.run?.branch != null && task.run.batch) this.#invalidateBatch(task.run);
     if (error instanceof TaskDirtyWorktreeError) task.worktreeBlock = error.counts;

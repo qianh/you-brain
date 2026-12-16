@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { TaskBehindDevelopError, TaskGit } from "../../src/tasks/git.js";
+import { TaskBehindDevelopError, TaskDirtyWorktreeError, TaskGit } from "../../src/tasks/git.js";
 import type { TaskProject, TaskWorktreeRun } from "../../src/tasks/types.js";
 
 let dir: string;
@@ -277,11 +277,14 @@ describe("TaskGit", () => {
     commit(run.worktreePath);
     writeFileSync(join(repo, "unrelated.txt"), "outside the task\n");
     writeFileSync(join(run.worktreePath, "untracked\nfile.txt"), "untracked\n");
-    await expect(git.review(project, run)).rejects.toMatchObject({ counts: { uncommitted: 0, untracked: 1 } });
+    await expect(git.review(project, run)).rejects.toMatchObject({ counts: { uncommitted: 0, untracked: 1, files: ["untracked\nfile.txt"] } });
     writeFileSync(join(run.worktreePath, "task.txt"), "staged\n");
     command(run.worktreePath, ["add", "task.txt"]);
     writeFileSync(join(run.worktreePath, "task.txt"), "unstaged\n");
     await expect(git.review(project, run)).rejects.toMatchObject({ counts: { uncommitted: 1, untracked: 1 } });
+    const error = await git.review(project, run).then(() => null, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(TaskDirtyWorktreeError);
+    expect([...((error as TaskDirtyWorktreeError).counts.files ?? [])].sort()).toEqual(["task.txt", "untracked\nfile.txt"]);
   });
 
   test("develop 分叉不影响任务核对，只有合并才要求同步", async () => {

@@ -20,6 +20,7 @@ import type {
   ReminderView,
   ReminderDetailResponse,
   RemindersResponse,
+  SearchHit,
   SearchRequest,
   SearchResponse,
   SessionContentView,
@@ -148,6 +149,7 @@ export interface HttpDeps {
   portraitProbes?(): Promise<PortraitProbeView[]>;
   reviewPortraitProbe?(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
   search(query: SearchRequest): Promise<SearchResponse>;
+  recentSessions?(query: SearchRequest): Promise<SearchHit[]>;
   /** Load the vector cache and the query model ahead of a likely search. Returns at once. */
   searchWarm?(): void;
   /** 会话原文（Drive inbox，markdown）；Drive 未就绪时缺省。conversationId 与 sessionKey 任给一个。指挥台 @ 引用展开用。 */

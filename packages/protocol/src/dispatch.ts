@@ -218,7 +218,10 @@ export const TasksActionArgsSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("project"), projectId: z.string().min(1).max(200), enabled: z.boolean() }),
   z.strictObject({ action: z.literal("start"), id: z.string().min(1).max(200) }),
   z.strictObject({ action: z.literal("complete"), id: z.string().min(1).max(200) }),
+  z.strictObject({ action: z.literal("delete"), id: z.string().min(1).max(200), updatedAt: z.string().datetime() }),
+  z.strictObject({ action: z.literal("merge"), id: z.string().min(1).max(200), updatedAt: z.string().datetime(), sourceId: z.string().min(1).max(200), sourceUpdatedAt: z.string().datetime() }),
   z.strictObject({ action: z.literal("retry"), id: z.string().min(1).max(200) }),
+  z.strictObject({ action: z.literal("commit"), id: z.string().min(1).max(200) }),
   z.strictObject({ action: z.literal("approve"), id: z.string().min(1).max(200), reviewSha: z.string().regex(/^[a-f0-9]{40,64}$/u) }),
   z.strictObject({ action: z.literal("reject"), id: z.string().min(1).max(200), feedback: z.string().trim().min(1).max(10_000) }),
 ]);

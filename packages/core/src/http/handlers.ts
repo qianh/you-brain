@@ -1314,7 +1314,14 @@ async function search(url: URL, context: ApiContext): Promise<Response> {
     ...url.searchParams.getAll("source"),
   ].flatMap((value) => value.split(",").map((item) => item.trim()).filter(Boolean));
   if (sources.length > 0) request.sources = sources;
-  return json(await context.deps.search(request));
+  const [indexed, recent] = await Promise.all([
+    context.deps.search(request),
+    context.deps.recentSessions?.(request).catch(() => []),
+  ]);
+  if (!recent?.length) return json(indexed);
+  const seen = new Set(recent.map((hit) => `${hit.source}:${hit.conversationId}`));
+  const others = indexed.results.filter((hit) => !seen.has(`${hit.source}:${hit.conversationId}`));
+  return json({ ...indexed, results: [...recent, ...others].slice(0, request.limit ?? 10) });
 }
 
 async function devices(context: ApiContext): Promise<Response> {
@@ -1344,6 +1351,7 @@ function referencePorts(context: ApiContext): ReferencePorts {
   return {
     ...(deckPort ? { tty7Sessions: () => deckPort.tty7Sessions(), tty7Screen: (pane, lines) => deckPort.tty7Screen(pane, lines) } : {}),
     today: () => context.deps.today(),
+    recentSessions: context.deps.recentSessions,
     search: (query) => context.deps.search(query),
     ...(context.deps.sessionContent ? { sessionContent: (input) => context.deps.sessionContent!(input) } : {}),
     topics: (query) => context.deps.topics(query),

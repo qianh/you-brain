@@ -231,6 +231,16 @@ describe("dispatch tasks.* remote TODO management", () => {
     const ledgerText = await readFile(join(dir, "dispatch", "ledger.json"), "utf8");
     expect(ledgerText).not.toContain("+hello\\n");
 
+    await send("tasks.action", { action: "project", projectId: "p2", enabled: false });
+    const first = (await tasks.create({ title: "First", projectId: "p1" })).tasks.at(-1)!;
+    const second = (await tasks.create({ title: "Second", projectId: "p2" })).tasks.at(-1)!;
+    const merge = { action: "merge" as const, id: first.id, updatedAt: first.updatedAt, sourceId: second.id, sourceUpdatedAt: second.updatedAt };
+    expect((await send("tasks.action", merge)).ok).toBe(false);
+    const local = (await tasks.action(merge)).tasks.at(-1)!;
+    expect(local.relatedProjectIds).toEqual(["p2"]);
+    expect((await send("tasks.action", { action: "delete", id: local.id, updatedAt: local.updatedAt })).ok).toBe(false);
+    expect((await tasks.board()).tasks.at(-1)).toEqual(local);
+
     await tasks.stop();
   });
 
@@ -292,6 +302,18 @@ describe("dispatch tasks.* remote TODO management", () => {
     expect((await send("tasks.action", { action: "start", id: multiId })).ok).toBe(false);
     expect((await send("tasks.review", { id: multiId })).ok).toBe(false);
     expect((await send("tasks.blob.get", attachment)).ok).toBe(false);
+
+    const target = (await tasks.create({ title: "合并目标", projectId: "p1" })).tasks.at(-1)!;
+    const source = (await tasks.create({ title: "合并来源", projectId: "p1" })).tasks.at(-1)!;
+    const merge = { action: "merge", id: target.id, updatedAt: target.updatedAt, sourceId: source.id, sourceUpdatedAt: source.updatedAt };
+    expect((await send("tasks.action", { ...merge, sourceId: multiId, sourceUpdatedAt: multiTask.updatedAt })).ok).toBe(false);
+    expect((await send("tasks.action", { ...merge, id: multiId, updatedAt: multiTask.updatedAt })).ok).toBe(false);
+    expect((await send("tasks.action", { action: "delete", id: multiId, updatedAt: multiTask.updatedAt })).ok).toBe(false);
+    expect((await send("tasks.action", merge)).ok).toBe(true);
+    const combined = (await tasks.board()).tasks.find((item) => item.id === target.id)!;
+    expect(combined.description).toContain(source.title);
+    expect((await send("tasks.action", { action: "delete", id: combined.id, updatedAt: combined.updatedAt })).ok).toBe(true);
+    expect((await tasks.board()).tasks).toHaveLength(3);
 
     // Oversized diff is truncated to fit well inside relay's 256 KB result frame limit
     const reviewRes = await send("tasks.review", { id: p1TaskId });

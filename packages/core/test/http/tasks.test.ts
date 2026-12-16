@@ -34,6 +34,8 @@ test("TODO routes require auth, validate mutations and retain manual approval bo
     expect((await request("/api/tasks/action", "GET")).status).toBe(405);
     expect((await request("/api/tasks/action", "POST", { action: "start", id: "x", cwd: "/override" })).status).toBe(400);
     expect((await request("/api/tasks/action", "POST", { action: "complete" })).status).toBe(400);
+    expect((await request("/api/tasks/action", "POST", { action: "delete", id: "x" })).status).toBe(400);
+    expect((await request("/api/tasks/action", "POST", { action: "merge", id: "x", sourceId: "y" })).status).toBe(400);
     expect((await request("/api/tasks/action", "POST", { action: "approve", id: "x" })).status).toBe(400);
     expect((await request("/api/tasks/action", "POST", { action: "reject", id: "x", feedback: " " })).status).toBe(400);
     expect((await request("/api/tasks/review", "GET")).status).toBe(400);
@@ -43,7 +45,10 @@ test("TODO routes require auth, validate mutations and retain manual approval bo
     expect((await request("/api/tasks/action", "POST", { action: "start", id: "x" })).status).toBe(200);
     expect((await request("/api/tasks/action", "POST", { action: "approve", id: "x", reviewSha: "a".repeat(40) })).status).toBe(200);
     expect((await request("/api/tasks/action", "POST", { action: "complete", id: "x" })).status).toBe(200);
-    expect(calls).toEqual(["board", "create", "start", "approve", "complete"]);
+    const updatedAt = new Date().toISOString();
+    expect((await request("/api/tasks/action", "POST", { action: "merge", id: "x", updatedAt, sourceId: "y", sourceUpdatedAt: updatedAt })).status).toBe(200);
+    expect((await request("/api/tasks/action", "POST", { action: "delete", id: "x", updatedAt })).status).toBe(200);
+    expect(calls).toEqual(["board", "create", "start", "approve", "complete", "merge", "delete"]);
   } finally { await server.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 

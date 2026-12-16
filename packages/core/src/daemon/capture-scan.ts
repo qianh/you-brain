@@ -7,6 +7,7 @@ import { conversationKey } from "@you-brain/protocol";
 import { discoverSessions, type DiscoveryOptions } from "../adapters/index.js";
 import type { CapturePathFilter } from "../adapters/filter.js";
 import type { NormalizedSession, SessionSource } from "../domain/index.js";
+import { recentDocument, type RecentDocument } from "../search/recent-sessions.js";
 
 const CAPTURE_GC_BYTES = 8 * 1024 * 1024;
 const CAPTURE_GC_FILE_BYTES = 1024 * 1024;
@@ -31,6 +32,7 @@ export interface CaptureHit {
   stamp: string;
   key: string | null;
   meta: CaptureMeta | null;
+  recent?: RecentDocument | null;
   /** File bytes and flags matched the previous scan, so `meta` is filled by the parent. */
   unchanged: boolean;
 }
@@ -50,6 +52,7 @@ export interface CaptureScanRequest {
   generation: string;
   sources: SessionSource[];
   paths: DiscoveryOptions["paths"];
+  modifiedAfter?: DiscoveryOptions["modifiedAfter"];
   sourceFilters: Partial<Record<SessionSource, CapturePathFilter>>;
   cursors: Record<string, CaptureCursorInput>;
 }
@@ -130,6 +133,7 @@ export async function collectCaptureHits(
     sources: request.sources,
     ...(signal ? { signal } : {}),
     paths: request.paths,
+    ...(request.modifiedAfter ? { modifiedAfter: request.modifiedAfter } : {}),
     skipFile: async (path) => {
       release();
       const stamped = await captureFileStamp(path);
@@ -174,6 +178,7 @@ export async function collectCaptureHits(
         path,
         stamp: stamped?.stamp ?? "",
         key: conversationKey(session.source, session.conversationId),
+        ...(request.modifiedAfter?.[session.source] ? { recent: recentDocument(session) } : {}),
         meta: {
           source: session.source,
           conversationId: session.conversationId,
@@ -361,7 +366,8 @@ export async function runCaptureWorker(): Promise<void> {
   if (!requestPath || !resultPath) throw new Error("capture worker 缺少请求路径");
   const request = JSON.parse(await Bun.file(requestPath).text()) as CaptureScanRequest;
   const hits = await collectCaptureHits(request);
-  await Bun.write(resultPath, JSON.stringify(hits));
+  if (request.modifiedAfter) await Bun.write(Bun.stdout, JSON.stringify(hits));
+  else await Bun.write(resultPath, JSON.stringify(hits));
 }
 
 export function captureWorkerBinary(): boolean {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DevelopmentTask } from "../../../../packages/core/src/tasks/types.js";
-import { folderName, formatAttachmentSize, projectPickerRows, projectTask, projectTasks, taskCounts, taskStatusKey, taskThreadHref, taskThreadUrl, taskWorktreeHint, visibleTasks } from "../../src/pages/tasks/logic.js";
+import { canAskT3ToCommit, folderName, formatAttachmentSize, mergeCandidates, projectPickerRows, projectTask, projectTasks, taskCounts, taskStatusKey, taskStatusLabel, taskThreadHref, taskThreadUrl, taskWorktreeHint, visibleTasks } from "../../src/pages/tasks/logic.js";
 import { t3FrameSrc } from "../../src/lib/t3-frame.js";
 import { clipboardTaskImages } from "../../src/pages/tasks/images.js";
 
@@ -9,6 +9,15 @@ function task(id: string, patch: Partial<DevelopmentTask> = {}): DevelopmentTask
 }
 
 describe("TODO queue presentation", () => {
+  test("merge excludes the target and non-queued tasks, showing shared projects first", () => {
+    const target = task("target");
+    const other = task("other", { projectId: "two", priority: 0 });
+    const related = task("related", { projectId: "three", relatedProjectIds: ["one"] });
+    const tasks = [target, other, task("running", { status: "running" }), related, task("done", { status: "done" })];
+    expect(mergeCandidates(tasks, target, false)).toEqual([related, other]);
+    expect(mergeCandidates([...tasks, task("same")], target, true)).toEqual([task("same")]);
+  });
+
   test("keeps priority then creation order, and filters projects by exact id", () => {
     const tasks = [task("p3", { priority: 3 }), task("p0-new", { priority: 0, createdAt: "2026-11-16T01:00:00Z" }), task("p0-old", { priority: 0 }), task("other", { priority: 0, projectId: "two" }), task("no-project", { projectId: null })];
     expect(visibleTasks(tasks, "one", "all").map((item) => item.id)).toEqual(["p0-old", "p0-new", "p3"]);
@@ -56,10 +65,22 @@ describe("TODO queue presentation", () => {
     const onlyUntracked = { uncommitted: 0, untracked: 1 };
     expect(taskStatusKey(task("blocked", { status: "failed", worktreeBlock: onlyUntracked }))).toBe("tasksWorktreeBlocked");
     expect(taskStatusKey(task("failed", { status: "failed" }))).toBe("tasksFailed");
-    expect(taskWorktreeHint(onlyUntracked, "zh")).toBe("等待处理 1 个未跟踪文件。请在 T3 中确认后重新检查。");
+    expect(taskStatusLabel(task("blocked", { status: "failed", worktreeBlock: { uncommitted: 12, untracked: 1 } }), "zh")).toBe("13 个文件未提交");
+    expect(taskStatusLabel(task("failed", { status: "failed" }), "zh")).toBe("需要处理");
+    expect(taskWorktreeHint(onlyUntracked, "zh")).toBe("等待处理 1 个未跟踪文件。可点「让 T3 提交」，或自己在 T3 中提交；提交后约 1 分钟内自动转为待核对。不需要的改动请在 T3 中撤销。");
     expect(taskWorktreeHint({ uncommitted: 2, untracked: 0 }, "zh")).toContain("等待处理 2 个有未提交改动的文件");
+    expect(taskWorktreeHint({ uncommitted: 2, untracked: 0 }, "zh", false)).toBe("等待处理 2 个有未提交改动的文件。请在 T3 中处理这些文件后再继续。");
     expect(taskWorktreeHint({ uncommitted: 2, untracked: 3 }, "zh")).toContain("2 个有未提交改动的文件和 3 个未跟踪文件");
-    expect(taskWorktreeHint(onlyUntracked, "en")).toBe("Resolve untracked files (1). Check these files in T3, then recheck.");
+    expect(taskWorktreeHint(onlyUntracked, "en")).toBe("Resolve untracked files (1). Choose “Ask T3 to commit” or commit in T3 yourself; the task moves to review within about a minute. Discard unwanted changes in T3.");
+  });
+
+  test("only offers asking T3 to commit for a dirty worktree it can still hand back", () => {
+    const run = { projectCwd: "/repo", threadId: "thread", threadUrl: null, reviewSha: null, summary: "", error: null, branch: "task/x", worktreePath: "/w", baseSha: "b" };
+    const block = { uncommitted: 1, untracked: 0 };
+    expect(canAskT3ToCommit(task("dirty", { status: "failed", worktreeBlock: block, run }))).toBe(true);
+    expect(canAskT3ToCommit(task("failed", { status: "failed", run }))).toBe(false);
+    expect(canAskT3ToCommit(task("merged", { status: "failed", worktreeBlock: block, run: { ...run, merged: true } }))).toBe(false);
+    expect(canAskT3ToCommit(task("pending", { status: "failed", worktreeBlock: block, run: { ...run, pendingFeedback: { commandId: "c", prompt: "p" } } }))).toBe(false);
   });
 
   test("only offers local HTTP T3 links without embedded credentials", () => {

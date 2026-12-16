@@ -241,10 +241,19 @@
 .tasks-item-meta code { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .tasks-item-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-1) var(--sp-2); max-width: 100%; margin-inline-start: auto; padding-block: var(--sp-1); }
 .tasks-item-actions:empty { display: none; }
+.tasks-merge-choices { display: grid; gap: var(--sp-2); }
+.tasks-merge-choices label { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-chip); cursor: pointer; overflow-wrap: anywhere; }
+.tasks-merge-choices label:hover, .tasks-merge-choices label:has(:checked) { border-color: var(--accent); }
+.tasks-merge-choices label:has(:checked) { background: var(--accent-soft); }
+.tasks-merge-choices input { flex: none; accent-color: var(--accent); }
+.tasks-merge-choices .tasks-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: var(--sp-1); }
+.tasks-merge-choices small { display: block; margin-top: var(--sp-1); color: var(--text-3); }
 .tasks-thread-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none; font-size: var(--fs-sm); white-space: nowrap; }
 .tasks-thread-link:hover { text-decoration: underline; }
 .tasks-item-error { margin-top: var(--sp-2); color: var(--danger-text); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .tasks-status.is-worktree-blocked, .tasks-item-error.is-worktree-blocked { color: var(--warn-text); }
+.tasks-worktree-files { display: flex; flex-direction: column; gap: 2px; margin: var(--sp-1) 0 0; padding: 0; list-style: none; color: var(--text-2); font-size: var(--fs-sm); }
+.tasks-worktree-files code { font-family: var(--mono); word-break: break-all; }
 .tasks-queue-note { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-sm); line-height: var(--lh-zh); }
 .tasks-queue-note > svg { flex-shrink: 0; margin-top: 2px; }
 .tasks-loading { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); min-height: 150px; padding: var(--sp-5); color: var(--text-2); }

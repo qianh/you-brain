@@ -90,10 +90,12 @@ pub struct Image {
     pub kind: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeBlock {
     pub uncommitted: u32,
     pub untracked: u32,
+    /// 最多 20 个相对路径，其余只计数；旧数据没有。
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,10 +117,15 @@ pub struct Batch {
 pub struct Run {
     pub branch: Option<String>,
     pub worktree_path: Option<String>,
+    pub thread_id: Option<String>,
     pub thread_url: Option<String>,
     pub summary: String,
     pub error: Option<String>,
     pub batch: Option<Batch>,
+    /// 已合入本地 develop，只差推送或清理。
+    pub merged: bool,
+    /// 有一条消息还没确认发给 T3。
+    pub pending_feedback: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,11 +149,31 @@ pub struct Task {
     pub created_at: String,
     pub updated_at: String,
     pub run: Option<Run>,
+    pub pending_cleanup: bool,
     pub error: Option<String>,
     pub worktree_block: Option<WorktreeBlock>,
 }
 
 impl Task {
+    pub fn can_merge(&self) -> bool {
+        self.status == Status::Queued && self.run.is_none()
+    }
+
+    pub fn can_merge_with(&self, other: &Task, remote: bool) -> bool {
+        self.id != other.id && self.can_merge() && other.can_merge() && (!remote || (
+            self.related_project_ids.is_empty() && other.related_project_ids.is_empty()
+                && (self.project_id.is_none() || other.project_id.is_none() || self.project_id == other.project_id)
+        ))
+    }
+
+    pub fn can_delete(&self, remote: bool) -> bool {
+        (!remote || self.related_project_ids.is_empty()) && (self.can_merge() || (self.status == Status::Done && !self.pending_cleanup))
+    }
+
+    pub fn version(&self) -> TaskVersion {
+        TaskVersion { id: self.id.clone(), updated_at: self.updated_at.clone() }
+    }
+
     /// 网页 `taskProjectIds`：主项目在前，再接相关项目。
     pub fn project_ids(&self) -> Vec<&str> {
         self.project_id.iter().chain(&self.related_project_ids).map(String::as_str).collect()
@@ -204,10 +231,13 @@ fn parse_run(value: &Value) -> Run {
     Run {
         branch: text(value, "branch"),
         worktree_path: text(value, "worktreePath"),
+        thread_id: text(value, "threadId"),
         thread_url: text(value, "threadUrl"),
         summary: text(value, "summary").unwrap_or_default(),
         error: text(value, "error"),
         batch,
+        merged: value.get("merged").and_then(Value::as_bool).unwrap_or(false),
+        pending_feedback: value.get("pendingFeedback").is_some_and(Value::is_object),
     }
 }
 
@@ -228,10 +258,12 @@ pub fn parse_task(value: &Value) -> Option<Task> {
         created_at: text(value, "createdAt").unwrap_or_default(),
         updated_at: text(value, "updatedAt").unwrap_or_default(),
         run: value.get("run").filter(|run| run.is_object()).map(parse_run),
+        pending_cleanup: items(value, "pendingCleanupProjectIds").next().is_some(),
         error: text(value, "error"),
         worktree_block: value.get("worktreeBlock").filter(|block| block.is_object()).map(|block| WorktreeBlock {
             uncommitted: block.get("uncommitted").and_then(Value::as_u64).unwrap_or(0) as u32,
             untracked: block.get("untracked").and_then(Value::as_u64).unwrap_or(0) as u32,
+            files: items(block, "files").filter_map(|file| file.as_str().map(str::to_string)).collect(),
         }),
     })
 }
@@ -311,13 +343,29 @@ pub fn parse_review(body: &Value) -> Option<Review> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskVersion {
+    pub id: String,
+    pub updated_at: String,
+}
+
+impl TaskVersion {
+    pub fn matches(&self, task: &Task) -> bool {
+        self.id == task.id && self.updated_at == task.updated_at
+    }
+}
+
 /// `POST /api/tasks/action` 的请求体（网页 `TaskActionInput`）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Project { project_id: String, enabled: bool },
     Start(String),
     Complete(String),
+    Delete(TaskVersion),
+    Merge { target: TaskVersion, source: TaskVersion },
     Retry(String),
+    /// 把未提交的工作树交回原 T3 会话提交。
+    Commit(String),
     Approve { id: String, review_sha: String },
     ApproveBatch { id: String, review_token: String },
     Reject { id: String, feedback: String },
@@ -339,7 +387,10 @@ impl Action {
             Self::Project { project_id, enabled } => json!({ "action": "project", "projectId": project_id, "enabled": enabled }),
             Self::Start(id) => json!({ "action": "start", "id": id }),
             Self::Complete(id) => json!({ "action": "complete", "id": id }),
+            Self::Delete(task) => json!({ "action": "delete", "id": task.id, "updatedAt": task.updated_at }),
+            Self::Merge { target, source } => json!({ "action": "merge", "id": target.id, "updatedAt": target.updated_at, "sourceId": source.id, "sourceUpdatedAt": source.updated_at }),
             Self::Retry(id) => json!({ "action": "retry", "id": id }),
+            Self::Commit(id) => json!({ "action": "commit", "id": id }),
             Self::Approve { id, review_sha } => json!({ "action": "approve", "id": id, "reviewSha": review_sha }),
             Self::ApproveBatch { id, review_token } => json!({ "action": "approveBatch", "id": id, "reviewToken": review_token }),
             Self::Reject { id, feedback } => json!({ "action": "reject", "id": id, "feedback": feedback }),
@@ -371,9 +422,9 @@ mod tests {
                     "priority": 1, "status": "review", "createdAt": "2026-12-08T01:00:00.000Z", "updatedAt": "2026-12-08T02:00:00.000Z",
                     "images": [{ "id": "i1", "name": "a.png", "mimeType": "image/png", "sizeBytes": 2048 }],
                     "dingtalk": { "taskUuid": "u", "title": "周会" },
-                    "run": { "branch": "task/t1", "worktreePath": "/w/t1", "threadUrl": "http://127.0.0.1:3773/env/a/b", "summary": "好了", "error": null,
+                    "run": { "branch": "task/t1", "worktreePath": "/w/t1", "threadId": "a", "threadUrl": "http://127.0.0.1:3773/env/a/b", "summary": "好了", "error": null,
                              "batch": { "token": "tok", "repositories": [{ "projectId": "p1", "branch": "b", "worktreePath": "/w", "phase": "merged" }] } },
-                    "worktreeBlock": { "uncommitted": 2, "untracked": 0 }
+                    "worktreeBlock": { "uncommitted": 2, "untracked": 0, "files": ["a.rs", 3, "b.rs"] }
                 },
                 { "id": "bad", "title": "优先级越界", "priority": 9, "status": "queued" },
                 { "id": "bad2", "title": "状态未知", "priority": 1, "status": "paused" }
@@ -390,7 +441,8 @@ mod tests {
         assert_eq!(task.dingtalk.as_ref().map(|source| source.title.as_str()), Some("周会"));
         let run = task.run.as_ref().unwrap();
         assert_eq!(run.batch.as_ref().unwrap().repositories[0].phase, Phase::Merged);
-        assert_eq!(task.worktree_block, Some(WorktreeBlock { uncommitted: 2, untracked: 0 }));
+        assert_eq!((run.thread_id.as_deref(), run.merged, run.pending_feedback), (Some("a"), false, false));
+        assert_eq!(task.worktree_block, Some(WorktreeBlock { uncommitted: 2, untracked: 0, files: vec!["a.rs".into(), "b.rs".into()] }));
     }
 
     #[test]
@@ -399,7 +451,12 @@ mod tests {
         assert_eq!(Action::Approve { id: "t".into(), review_sha: "abc".into() }.body(), json!({ "action": "approve", "id": "t", "reviewSha": "abc" }));
         assert_eq!(Action::ApproveBatch { id: "t".into(), review_token: "tok".into() }.body(), json!({ "action": "approveBatch", "id": "t", "reviewToken": "tok" }));
         assert_eq!(Action::Reject { id: "t".into(), feedback: "改".into() }.body(), json!({ "action": "reject", "id": "t", "feedback": "改" }));
+        assert_eq!(Action::Commit("t".into()).body(), json!({ "action": "commit", "id": "t" }));
         assert_eq!(Action::Start("t".into()).body(), json!({ "action": "start", "id": "t" }));
+        let target = TaskVersion { id: "keep".into(), updated_at: "v1".into() };
+        let source = TaskVersion { id: "other".into(), updated_at: "v2".into() };
+        assert_eq!(Action::Delete(target.clone()).body(), json!({ "action": "delete", "id": "keep", "updatedAt": "v1" }));
+        assert_eq!(Action::Merge { target, source }.body(), json!({ "action": "merge", "id": "keep", "updatedAt": "v1", "sourceId": "other", "sourceUpdatedAt": "v2" }));
     }
 
     #[test]

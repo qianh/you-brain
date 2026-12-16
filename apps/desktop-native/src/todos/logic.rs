@@ -64,7 +64,25 @@ pub fn task_status_key(task: &Task) -> &'static str {
     if task.status == Status::Failed && task.worktree_block.is_some() { "tasksWorktreeBlocked" } else { status_key(task.status) }
 }
 
-pub fn worktree_hint(block: WorktreeBlock, language: Language) -> String {
+/// 网页 `taskStatusLabel`：未提交的工作树直接说有几个文件没提交。
+pub fn task_status_label(task: &Task, language: Language) -> String {
+    match task.worktree_block.as_ref().filter(|_| task.status == Status::Failed) {
+        Some(block) => t(language, "tasksWorktreeBlocked", &[("count", &(block.uncommitted + block.untracked).to_string())]),
+        None => t(language, task_status_key(task), &[]),
+    }
+}
+
+/// 网页 `canAskT3ToCommit`：与服务端 `commit` 动作的条件一致。
+pub fn can_ask_t3_to_commit(task: &Task) -> bool {
+    task.status == Status::Failed
+        && task.worktree_block.is_some()
+        && task.run.as_ref().is_some_and(|run| {
+            run.thread_id.as_deref().is_some_and(|id| !id.is_empty()) && run.branch.is_some() && !run.merged && !run.pending_feedback && !run.batch.as_ref().is_some_and(|batch| batch.approved)
+        })
+}
+
+/// `can_commit` 为假（如已批准的批量交付）时没有“让 T3 提交”，也不会自动转待核对。
+pub fn worktree_hint(block: &WorktreeBlock, language: Language, can_commit: bool) -> String {
     let key = if block.uncommitted > 0 {
         if block.untracked > 0 { "tasksWorktreeMixed" } else { "tasksWorktreeUncommitted" }
     } else {
@@ -73,7 +91,7 @@ pub fn worktree_hint(block: WorktreeBlock, language: Language) -> String {
     let params = [("uncommitted", block.uncommitted.to_string()), ("untracked", block.untracked.to_string())];
     let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
     let space = if language == Language::En { " " } else { "" };
-    format!("{}{space}{}", t(language, key, &params), t(language, "tasksWorktreeRecheck", &[]))
+    format!("{}{space}{}", t(language, key, &params), t(language, if can_commit { "tasksWorktreeRecheck" } else { "tasksWorktreeManual" }, &[]))
 }
 
 /// `status` 是 `all`、`active` 或某个状态名。先按优先级（P0 最高），再按创建时间。
@@ -87,6 +105,13 @@ pub fn visible_tasks<'a>(tasks: &'a [Task], project: &str, status: &str) -> Vec<
         .collect();
     shown.sort_by(|left, right| left.priority.cmp(&right.priority).then_with(|| left.created_at.cmp(&right.created_at)));
     shown
+}
+
+pub fn merge_candidates<'a>(tasks: &'a [Task], target: &Task, remote: bool) -> Vec<&'a Task> {
+    let projects = target.project_ids();
+    let mut candidates: Vec<_> = visible_tasks(tasks, "all", "queued").into_iter().filter(|task| target.can_merge_with(task, remote)).collect();
+    candidates.sort_by_key(|task| task.project_id != target.project_id && !task.project_ids().iter().any(|id| projects.contains(id)));
+    candidates
 }
 
 pub const TASKS_VIEW_PREF: &str = "you-brain.todos.view";
@@ -438,6 +463,28 @@ mod tests {
     }
 
     #[test]
+    fn merge_only_other_queued_tasks_and_prefer_shared_projects() {
+        let tasks = vec![
+            task("target", |_| {}),
+            task("other", |task| task.project_id = Some("two".into())),
+            task("running", |task| task.status = Status::Running),
+            task("related", |task| {
+                task.project_id = Some("three".into());
+                task.related_project_ids.push("one".into());
+            }),
+            task("done", |task| task.status = Status::Done),
+        ];
+        assert_eq!(ids(&merge_candidates(&tasks, &tasks[0], false)), ["related", "other"]);
+        assert!(merge_candidates(&tasks, &tasks[0], true).is_empty());
+        assert!(tasks[0].can_delete(true));
+        assert!(!tasks[2].can_delete(false));
+        assert!(!tasks[3].can_delete(true));
+        assert!(tasks[4].can_delete(false));
+        let pending = parse_task(&json!({ "id": "done", "title": "done", "priority": 2, "status": "done", "pendingCleanupProjectIds": ["one"] })).unwrap();
+        assert!(!pending.can_delete(false));
+    }
+
+    #[test]
     fn keeps_priority_then_creation_order_and_filters_projects_by_exact_id() {
         let tasks = vec![
             task("p3", |t| t.priority = 3),
@@ -595,17 +642,48 @@ mod tests {
 
     #[test]
     fn worktree_blockers_show_the_ended_run_and_exact_counts_unlike_t3_failures() {
-        let only_untracked = WorktreeBlock { uncommitted: 0, untracked: 1 };
+        let block = |uncommitted, untracked| WorktreeBlock { uncommitted, untracked, files: Vec::new() };
+        let only_untracked = block(0, 1);
         let blocked = task("blocked", |t| {
             t.status = Status::Failed;
-            t.worktree_block = Some(only_untracked);
+            t.worktree_block = Some(block(12, 1));
         });
         assert_eq!(task_status_key(&blocked), "tasksWorktreeBlocked");
+        assert_eq!(task_status_label(&blocked, Language::Zh), "13 个文件未提交");
         assert_eq!(task_status_key(&task("failed", |t| t.status = Status::Failed)), "tasksFailed");
-        assert_eq!(worktree_hint(only_untracked, Language::Zh), "等待处理 1 个未跟踪文件。请在 T3 中确认后重新检查。");
-        assert!(worktree_hint(WorktreeBlock { uncommitted: 2, untracked: 0 }, Language::Zh).contains("等待处理 2 个有未提交改动的文件"));
-        assert!(worktree_hint(WorktreeBlock { uncommitted: 2, untracked: 3 }, Language::Zh).contains("2 个有未提交改动的文件和 3 个未跟踪文件"));
-        assert_eq!(worktree_hint(only_untracked, Language::En), "Resolve untracked files (1). Check these files in T3, then recheck.");
+        assert_eq!(task_status_label(&task("failed", |t| t.status = Status::Failed), Language::Zh), "需要处理");
+        assert_eq!(worktree_hint(&only_untracked, Language::Zh, true), "等待处理 1 个未跟踪文件。可点「让 T3 提交」，或自己在 T3 中提交；提交后约 1 分钟内自动转为待核对。不需要的改动请在 T3 中撤销。");
+        assert!(worktree_hint(&block(2, 0), Language::Zh, true).contains("等待处理 2 个有未提交改动的文件"));
+        assert!(worktree_hint(&block(2, 3), Language::Zh, true).contains("2 个有未提交改动的文件和 3 个未跟踪文件"));
+        assert_eq!(worktree_hint(&block(2, 0), Language::Zh, false), "等待处理 2 个有未提交改动的文件。请在 T3 中处理这些文件后再继续。");
+        assert_eq!(
+            worktree_hint(&only_untracked, Language::En, true),
+            "Resolve untracked files (1). Choose “Ask T3 to commit” or commit in T3 yourself; the task moves to review within about a minute. Discard unwanted changes in T3."
+        );
+    }
+
+    #[test]
+    fn only_offers_asking_t3_to_commit_for_a_dirty_worktree_it_can_still_hand_back() {
+        let dirty = |id: &str, run: serde_json::Value| {
+            let mut task = parse_task(&json!({
+                "id": id, "title": id, "priority": 2, "projectId": "one", "status": "failed",
+                "createdAt": "2026-11-16T00:00:00Z", "updatedAt": "2026-11-16T00:00:00Z",
+                "run": run, "worktreeBlock": { "uncommitted": 1, "untracked": 0 }
+            }))
+            .unwrap();
+            task.status = Status::Failed;
+            task
+        };
+        let run = json!({ "threadId": "thread", "branch": "task/x", "worktreePath": "/w", "summary": "" });
+        assert!(can_ask_t3_to_commit(&dirty("dirty", run.clone())));
+        let mut merged = run.clone();
+        merged["merged"] = json!(true);
+        assert!(!can_ask_t3_to_commit(&dirty("merged", merged)));
+        let mut pending = run.clone();
+        pending["pendingFeedback"] = json!({ "commandId": "c", "prompt": "p" });
+        assert!(!can_ask_t3_to_commit(&dirty("pending", pending)));
+        assert!(!can_ask_t3_to_commit(&dirty("no-thread", json!({ "threadId": "", "branch": "task/x", "worktreePath": "/w", "summary": "" }))));
+        assert!(!can_ask_t3_to_commit(&task("failed", |t| t.status = Status::Failed)));
     }
 
     #[test]

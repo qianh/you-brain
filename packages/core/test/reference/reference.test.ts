@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { conversationKey } from "@you-brain/protocol";
 
 import {
   MAX_REFERENCE_CHARS,
@@ -184,6 +185,38 @@ function basePorts(overrides: Partial<ReferencePorts> = {}): ReferencePorts {
 }
 
 describe("@you-brain/core reference", () => {
+  it("合并今日与本机精确命中后再截断，忽略中英文间空格且不重复同一会话", async () => {
+    const base = basePorts();
+    const today = await base.today!();
+    const latest = {
+      ...today.sessions[0]!, source: "dsh", sessionKey: conversationKey("dsh", "latest"), title: "调研UU远程",
+    };
+    const hit = { ...(await base.search!({ query: "" })).results[0]!, source: "dsh", conversationId: "latest", updatedAt: latest.updatedAt! };
+    const ports = basePorts({
+      today: async () => ({ ...today, sessions: [
+        ...Array.from({ length: 8 }, (_, index) => ({ ...latest, sessionKey: String(index), title: "UU 远程旧会话", updatedAt: "2026-11-18T07:00:00Z" })),
+        latest,
+      ] }),
+      recentSessions: async () => [hit],
+      search: async (request) => ({ ...await base.search!(request), results: [hit] }),
+    });
+    const { length, 0: first } = await listReferenceCandidates({ query: "UU 远程", kinds: ["session"] }, ports);
+    expect(length).toBe(8);
+    expect(first?.label).toBe(latest.title);
+    const all = await listReferenceCandidates({ query: "uu远程", kinds: ["session"], limit: 50 }, ports);
+    expect(all).toHaveLength(9);
+  });
+
+  it("历史索引超时不丢失本机结果", async () => {
+    const ports = basePorts({
+      today: undefined,
+      recentSessions: async () => (await basePorts().search!({ query: "Magpie" })).results,
+      search: () => new Promise(() => {}),
+    });
+    const found = await listReferenceCandidates({ query: "Magpie", kinds: ["session"] }, ports);
+    expect(found[0]?.label).toContain("Magpie");
+  });
+
   it("编解码与三种 URI 格式解析一致", () => {
     const id = encodeReferenceId({ pageId: "page-1" });
     expect(decodeReferenceId(id)).toEqual({ pageId: "page-1" });

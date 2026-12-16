@@ -3,7 +3,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { foldEventsCached } from "../topics/book-cache.js";
 import { access, chmod, readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import { Database } from "bun:sqlite";
 import {
@@ -23,6 +23,7 @@ import {
 } from "@you-brain/protocol";
 
 import {
+  allowCapturePath,
   captureSourceFilters,
   dshSessionsRoot,
   getAdapter,
@@ -207,6 +208,7 @@ import {
   type Embedder,
   type SearchDrive,
 } from "../search/index.js";
+import { RECENT_SESSION_MS, RecentSessions } from "../search/recent-sessions.js";
 import { withSessionCounts } from "./topic-session-count.js";
 import { SqliteStore } from "../store/sqlite-store.js";
 import { zonedDayRange } from "../store/time.js";
@@ -1031,6 +1033,11 @@ export class YouBrainDaemon {
   #http: DaemonHttpServer | null = null;
   #lockRelease: (() => Promise<void>) | null = null;
   #live = new Map<string, LiveSession>();
+  readonly #recentSessions = new RecentSessions();
+  #pendingDsh = new Map<string, CaptureMeta>();
+  #dshCheckedAt = 0;
+  #dshChanged = true;
+  #dshCheck: Promise<void> | null = null;
   #files = new Map<string, CaptureFileCursor>();
   /** Working directory name per session key: read from file heads once, then kept up to date. */
   readonly #repos = new Map<string, string>();
@@ -2647,9 +2654,10 @@ export class YouBrainDaemon {
     }
   }
 
-  #captureCursors(): Record<string, CaptureCursorInput> {
+  #captureCursors(source?: SessionSource): Record<string, CaptureCursorInput> {
     const cursors: Record<string, CaptureCursorInput> = {};
     for (const [path, cursor] of this.#files) {
+      if (source && cursor.meta?.source !== source) continue;
       const live = cursor.key ? this.#live.get(cursor.key) : undefined;
       cursors[path] = {
         stamp: cursor.stamp,
@@ -2685,8 +2693,10 @@ export class YouBrainDaemon {
 
   async #scanInWorker(request: CaptureScanRequest): Promise<CaptureHit[]> {
     const directory = this.#paths.dataDir;
-    const requestPath = join(directory, "capture-request.json");
-    const resultPath = join(directory, "capture-result.json");
+    const quick = request.modifiedAfter !== undefined;
+    const prefix = quick ? `capture-${randomUUID()}` : "capture";
+    const requestPath = join(directory, `${prefix}-request.json`);
+    const resultPath = join(directory, `${prefix}-result.json`);
     await Bun.write(requestPath, JSON.stringify(request));
     let child: ReturnType<typeof Bun.spawn> | null = null;
     try {
@@ -2698,26 +2708,28 @@ export class YouBrainDaemon {
           YOU_BRAIN_CAPTURE_RESULT: resultPath,
         },
         stdin: "ignore",
-        stdout: "ignore",
+        stdout: quick ? "pipe" : "ignore",
         stderr: "pipe",
         signal: this.#abort.signal,
       });
+      const output = quick && child.stdout && typeof child.stdout !== "number"
+        ? new Response(child.stdout).text().catch(() => "") : null;
       const waited = await waitCaptureChild(child, {
-        timeoutMs: INTERVALS.captureWorkerMs,
+        timeoutMs: quick ? 1_200 : INTERVALS.captureWorkerMs,
         stallMs: INTERVALS.captureStallMs,
         pollMs: INTERVALS.captureStallPollMs,
       });
       if (waited.code !== 0) {
         throw new Error(waited.stderr.trim() || `capture worker exited ${waited.code}`);
       }
-      return JSON.parse(await Bun.file(resultPath).text()) as CaptureHit[];
+      return JSON.parse(await (output ?? Bun.file(resultPath).text())) as CaptureHit[];
     } finally {
       await unlink(requestPath).catch(() => undefined);
       await unlink(resultPath).catch(() => undefined);
     }
   }
 
-  async #materialize(live: LiveSession): Promise<NormalizedSession | null> {
+  async #materialize(live: CaptureMeta): Promise<NormalizedSession | null> {
     const parsed = await parseSourceFile(live.source, live.sourcePath, {
       device: live.device,
       includeSubagents: live.includeSubagents,
@@ -4135,10 +4147,42 @@ export class YouBrainDaemon {
         };
       },
       search: (query) => this.#searchLocal(query),
+      recentSessions: async (query) => {
+        const roots = this.#roots();
+        if (!query.sources?.length || query.sources.includes("dsh")) await this.#checkDsh(roots.dsh);
+        const sessions = new Map<string, CaptureMeta>(this.#live);
+        for (const [key, meta] of this.#pendingDsh) {
+          if ((sessions.get(key)?.updatedAt ?? "") <= meta.updatedAt) sessions.set(key, meta);
+        }
+        return this.#recentSessions.search(query, {
+          sessions: sessions.values(),
+          now: this.#clock.nowMs(),
+          read: (live) => this.#readLocal(live),
+          allowed: (live) => this.#canReadLocal(live, roots),
+          generation: captureGeneration(this.#shared.capture),
+        });
+      },
       searchWarm: () => {
         void this.#search?.warm().catch(() => undefined);
       },
       sessionContent: async (input) => {
+        const key = input.sessionKey ?? conversationKey(input.source, input.conversationId ?? "");
+        const live = this.#live.get(key) ?? this.#pendingDsh.get(key);
+        if (
+          live && live.source === input.source &&
+          (input.conversationId === undefined || input.conversationId === live.conversationId) &&
+          this.#canReadLocal(live, this.#roots())
+        ) {
+          const session = await this.#readLocal(live).catch(() => null);
+          if (session) {
+            return {
+              source: session.source,
+              conversationId: session.conversationId,
+              content: this.#renderUpload(live, session).markdown,
+              updatedAt: session.updatedAt,
+            };
+          }
+        }
         const drive = this.#drive;
         if (!drive) throw new HttpError(503, "DRIVE_UNAVAILABLE", "Drive 未就绪");
         return readInboxSession(drive, {
@@ -4870,6 +4914,70 @@ export class YouBrainDaemon {
             },
           }),
     };
+  }
+
+  async #checkDsh(roots: string[]): Promise<void> {
+    if (roots.length === 0 || !this.#shared.capture.sources.dsh.enabled) return;
+    if (this.#dshCheck) return this.#dshCheck;
+    const now = this.#clock.nowMs();
+    const interval = this.#dshChanged ? 1_000 : INTERVALS.watchMinGapMs;
+    if (this.#watchEnabled && now - this.#dshCheckedAt < interval) return;
+    this.#dshCheckedAt = now;
+    this.#dshChanged = false;
+    const capture = this.#shared.capture;
+    const request: CaptureScanRequest = {
+      device: this.#local.displayName,
+      includeSubagents: capture.includeSubagents,
+      keepToolCalls: capture.keepToolCalls,
+      redact: capture.redact,
+      generation: captureGeneration(capture),
+      sources: ["dsh"],
+      sourceFilters: captureSourceFilters(capture.sources),
+      paths: { claude: [], codex: [], grok: [], cursor: [], dsh: roots },
+      modifiedAfter: { dsh: new Date(now - RECENT_SESSION_MS).toISOString() },
+      cursors: this.#captureCursors("dsh"),
+    };
+    const check = captureWorkerBinary() ? this.#scanInWorker(request) : collectCaptureHits(request, this.#abort.signal);
+    this.#dshCheck = check.then((hits) => {
+      if (capture !== this.#shared.capture || this.#stopped) return;
+      this.#pendingDsh.clear();
+      for (const hit of hits) {
+        if (!hit.key || !hit.meta) continue;
+        const stored = this.#store?.getSession(hit.key);
+        if (stored?.updatedAt && Date.parse(stored.updatedAt) > Date.parse(hit.meta.updatedAt)) continue;
+        this.#pendingDsh.set(hit.key, hit.meta);
+        if (hit.recent !== undefined) this.#recentSessions.remember(hit.key, hit.meta.hash, request.generation, hit.recent);
+      }
+    }).catch(() => {
+      this.#dshChanged = true;
+    }).finally(() => {
+      this.#dshCheck = null;
+    });
+    return this.#dshCheck;
+  }
+
+  #canReadLocal(live: CaptureMeta, roots: Record<SessionSource, string[]>): boolean {
+    const filter = this.#shared.capture.sources[live.source];
+    if (!filter.enabled || !allowCapturePath(live.sourcePath, filter.include, filter.exclude)) return false;
+    const path = resolve(live.sourcePath);
+    return roots[live.source].some((root) => {
+      const base = resolve(root);
+      return path === base || path.startsWith(`${base}${sep}`) || path.startsWith(`${base}#`);
+    });
+  }
+
+  async #readLocal(live: CaptureMeta): Promise<NormalizedSession | null> {
+    const capture = this.#shared.capture;
+    const session = await this.#materialize({
+      ...live,
+      includeSubagents: capture.includeSubagents,
+      keepToolCalls: capture.keepToolCalls,
+      redact: capture.redact,
+    });
+    if (!session || session.source !== live.source || session.conversationId !== live.conversationId) return null;
+    const stored = this.#store?.getSession(conversationKey(live.source, live.conversationId));
+    if (stored?.updatedAt && Date.parse(stored.updatedAt) > Date.parse(session.updatedAt)) return null;
+    return session;
   }
 
   async #searchLocal(query: SearchRequest) {
@@ -5654,7 +5762,7 @@ export class YouBrainDaemon {
     this.changes.publish("today", this.#clock.now().toISOString());
   }
 
-  #renderUpload(live: LiveSession, session: NormalizedSession) {
+  #renderUpload(live: CaptureMeta, session: NormalizedSession) {
     const redacted = applyCaptureRedaction(session, {
       redact: this.#shared.capture.redact,
       redaction: {},
@@ -5783,8 +5891,10 @@ export class YouBrainDaemon {
 
   async #rewatch(): Promise<void> {
     this.#closeWatchers();
+    this.#dshCheckedAt = 0;
+    this.#pendingDsh.clear();
     if (!this.#watchEnabled || this.#stopped) return;
-    for (const dirs of Object.values(this.#roots())) {
+    for (const [source, dirs] of Object.entries(this.#roots())) {
       if (this.#stopped) return;
       for (const dir of dirs) {
         if (this.#stopped) return;
@@ -5796,6 +5906,7 @@ export class YouBrainDaemon {
         if (this.#stopped) return;
         try {
           const watcher = watch(dir, { recursive: true }, () => {
+            if (source === "dsh") this.#dshChanged = true;
             this.#scheduleWatch();
           });
           watcher.on("error", () => undefined);

@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TASK_IMAGE_MAX_COUNT, type DevelopmentTask, type TaskBoard, type TaskCreateInput, type TaskActionInput, type TaskUpdateInput } from "@you-brain/core/tasks/types.js";
+import { canDeleteTask, TASK_IMAGE_MAX_COUNT, type DevelopmentTask, type TaskBoard, type TaskCreateInput, type TaskActionInput, type TaskUpdateInput } from "@you-brain/core/tasks/types.js";
 import { parseTaskImage } from "../../../packages/core/src/tasks/images.js";
+import { mergeQueuedTasks } from "../../../packages/core/src/tasks/merge.js";
 
 const token = process.env.MOCK_TOKEN || "you-brain-mock-token";
 const port = Number(process.env.MOCK_PORT || 4731);
@@ -1198,7 +1199,19 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
       if (!("id" in input)) return fail(501, "NOT_SUPPORTED", "演示服务未连接钉钉听记。");
       const task = mockTaskBoard.tasks.find((task) => task.id === input.id);
       if (!task) return fail(404, "NOT_FOUND", "演示任务不存在");
-      if (input.action === "complete") {
+      if (input.action === "delete") {
+        if (!canDeleteTask(task) || task.updatedAt !== input.updatedAt) return fail(409, "INVALID_STATE", "任务已变化，请刷新后重试");
+        mockTaskBoard.tasks = mockTaskBoard.tasks.filter((item) => item !== task);
+        for (const image of task.images ?? []) mockTaskImages.delete(image.id);
+        return json(mockTaskBoard);
+      } else if (input.action === "merge") {
+        const source = mockTaskBoard.tasks.find((item) => item.id === input.sourceId);
+        if (!source || task.updatedAt !== input.updatedAt || source.updatedAt !== input.sourceUpdatedAt) return fail(409, "INVALID_STATE", "任务已变化，请刷新后重试");
+        const merged = mergeQueuedTasks(task, source);
+        if ("error" in merged) return fail(409, "INVALID_STATE", merged.error);
+        Object.assign(task, merged.task);
+        mockTaskBoard.tasks = mockTaskBoard.tasks.filter((item) => item !== source);
+      } else if (input.action === "complete") {
         if (task.status === "merging") return fail(409, "INVALID_STATE", "任务正在合并中");
         if (task.status === "done") return json(mockTaskBoard);
         task.status = "done";

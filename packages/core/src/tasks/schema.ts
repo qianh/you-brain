@@ -4,10 +4,10 @@ import { DingTalkInboxSchema } from "./dingtalk-inbox.js";
 import { dingTalkTaskId } from "./dingtalk-minutes.js";
 import { dingTalkActionKey, dingTalkMinutesSource, MEETING_IMPORT_MAX_ITEMS, StoredMeetingImportSchema } from "./meeting-import.js";
 import { projectSelectionMessage, TaskRelatedProjectsSchema, validProjectSelection } from "./project-selection.js";
-import { TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT } from "./types.js";
+import { TASK_DESCRIPTION_MAX_LENGTH, TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT, TASK_WORKTREE_BLOCK_FILES } from "./types.js";
 
 const title = z.string().trim().min(1).max(200);
-const description = z.string().max(20_000);
+const description = z.string().max(TASK_DESCRIPTION_MAX_LENGTH);
 const projectId = z.string().min(1).max(200).nullable();
 const priority = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 const id = z.string().min(1).max(200);
@@ -62,7 +62,10 @@ export const TaskActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("chat-ignore"), ...chatSelection }).strict(),
   z.object({ action: z.literal("start"), id }).strict(),
   z.object({ action: z.literal("complete"), id }).strict(),
+  z.object({ action: z.literal("delete"), id, updatedAt: z.string().datetime() }).strict(),
+  z.object({ action: z.literal("merge"), id, updatedAt: z.string().datetime(), sourceId: id, sourceUpdatedAt: z.string().datetime() }).strict(),
   z.object({ action: z.literal("retry"), id }).strict(),
+  z.object({ action: z.literal("commit"), id }).strict(),
   z.object({ action: z.literal("approve"), id, reviewSha: z.string().regex(/^[a-f0-9]{40,64}$/u) }).strict(),
   z.object({ action: z.literal("approveBatch"), id, reviewToken: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),
   z.object({ action: z.literal("reject"), id, feedback: z.string().trim().min(1).max(10_000) }).strict(),
@@ -96,7 +99,10 @@ export const TaskRecordSchema = z.object({
   status: z.enum(["queued", "preparing", "planning", "running", "review", "merging", "done", "failed"]),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
   error: z.string().nullable().optional(),
-  worktreeBlock: z.object({ uncommitted: z.number().int().nonnegative(), untracked: z.number().int().nonnegative() }).optional(),
+  worktreeBlock: z.object({
+    uncommitted: z.number().int().nonnegative(), untracked: z.number().int().nonnegative(),
+    files: z.array(z.string()).max(TASK_WORKTREE_BLOCK_FILES).optional(),
+  }).optional(),
   manual: z.literal(true).optional(),
   completedManually: z.literal(true).optional(),
   pendingCleanupProjectIds: z.array(id).optional(),

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
-import type { TaskDiff, TaskGitPort, TaskProject, TaskWorktreeBlock, TaskWorktreeRun } from "./types.js";
+import { TASK_WORKTREE_BLOCK_FILES, type TaskDiff, type TaskGitPort, type TaskProject, type TaskWorktreeBlock, type TaskWorktreeRun } from "./types.js";
 
 const DIFF_LIMIT = 128 * 1024;
 const COMMAND_LIMIT = 1024 * 1024;
@@ -333,10 +333,13 @@ export class TaskGit implements TaskGitPort {
     if (status.truncated) throw new Error("任务工作树变更过多，请在 T3 中确认未提交或未跟踪的内容后重新检查");
     if (status.text !== "") {
       const counts = { uncommitted: 0, untracked: 0 };
+      const files: string[] = [];
       for (const entry of status.text.split("\0")) {
-        if (entry) counts[entry.startsWith("?? ") ? "untracked" : "uncommitted"] += 1;
+        if (!entry) continue;
+        counts[entry.startsWith("?? ") ? "untracked" : "uncommitted"] += 1;
+        if (files.length < TASK_WORKTREE_BLOCK_FILES) files.push(entry.slice(3));
       }
-      throw new TaskDirtyWorktreeError(counts);
+      throw new TaskDirtyWorktreeError({ ...counts, files });
     }
     const headSha = await this.#sha(run.worktreePath, "HEAD");
     if (!(await this.#isAncestor(repo, run.baseSha, headSha))) throw new Error("任务分支已重写起点，请人工检查");

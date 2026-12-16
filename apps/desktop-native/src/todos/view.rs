@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::editor::ProjectChoice;
 use super::logic::{self, TasksView};
-use super::model::{self, Action, Board, Status};
+use super::model::{self, Action, Board, Status, TaskVersion};
 use super::t;
 use crate::deck::Endpoint;
 use crate::deck::endpoints::{self, Device};
@@ -52,6 +52,8 @@ pub(super) enum Menu {
 /// 等确认的操作。
 pub(super) enum Confirm {
     Complete(String),
+    Delete(TaskVersion),
+    Merge { target: TaskVersion, source: Option<TaskVersion> },
     StartProject(String),
 }
 

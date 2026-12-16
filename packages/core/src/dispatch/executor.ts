@@ -1105,7 +1105,8 @@ export class DispatchExecutor {
     if (args.action === "project") {
       this.#assertProjectAllowed(policy, args.projectId, undefined);
     }
-    const board = await tasks.action(args, this.#taskGuard(policy, args.action === "approve"));
+    const singleProjectOnly = args.action === "approve" || args.action === "merge" || args.action === "delete";
+    const board = await tasks.action(args, this.#taskGuard(policy, singleProjectOnly));
     return this.#presentTaskBoard(board, policy);
   }
 

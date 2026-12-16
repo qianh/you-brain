@@ -52,7 +52,7 @@ export function createSystemProxy(options: SystemProxyOptions = {}): () => Promi
 
 export const systemProxy = createSystemProxy();
 
-/** 只给发往 Google 的请求用。 */
+/** 给发往境外服务（Google、Anthropic 用量接口）的请求用。 */
 export async function fetchViaSystemProxy(
   url: string,
   init: RequestInit,

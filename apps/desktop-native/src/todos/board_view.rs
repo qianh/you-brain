@@ -93,7 +93,7 @@ impl Todos {
                 .text_ellipsis()
                 .text_size(px(11.0))
                 .text_color(color(status_tint(task.status, blocked, p)))
-                .child(self.text(logic::task_status_key(task)))
+                .child(logic::task_status_label(task, self.language))
         });
         let toggle_id = task.id.clone();
         let mut summary = div()

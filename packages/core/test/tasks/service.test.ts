@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { TaskAlreadyMergedError, TaskBehindDevelopError, TaskDirtyWorktreeError, TaskMergeBlockedError, TaskNoCommitError } from "../../src/tasks/git.js";
 import { PROJECT_PARALLEL_LIMIT, TaskService } from "../../src/tasks/service.js";
 import { TaskStore } from "../../src/tasks/store.js";
-import type { TaskAutomationPort, TaskGitPort, TaskRequirementKind } from "../../src/tasks/types.js";
+import type { DevelopmentTask, TaskAutomationPort, TaskGitPort, TaskRequirementKind } from "../../src/tasks/types.js";
 import type { TaskRequirementClassifier } from "../../src/tasks/classify.js";
 
 const SHA = "a".repeat(40);
@@ -115,6 +115,85 @@ async function enable(service: TaskService, projectId = "one") {
   await service.action({ action: "project", projectId, enabled: true });
   await service.tick();
 }
+
+function mergeAction(target: DevelopmentTask, source: DevelopmentTask) {
+  return { action: "merge" as const, id: target.id, updatedAt: target.updatedAt, sourceId: source.id, sourceUpdatedAt: source.updatedAt };
+}
+
+describe("TODO deletion and consolidation", () => {
+  test("merges into the chosen task, retains projects and files across restart, and rejects stale deletion", () => fixture(async (f) => {
+    const target = (await f.service.create({ title: "Keep", description: "First", projectId: "one", priority: 3 }, [new File(["A"], "one.txt")])).tasks[0]!;
+    const source = (await f.service.create({ title: "Related", description: "Second", projectId: "two", relatedProjectIds: ["one"], priority: 0 }, [new File(["B"], "two.txt")])).tasks[1]!;
+    const merged = await f.service.action(mergeAction(target, source));
+    expect(merged.tasks).toHaveLength(1);
+    const result = merged.tasks[0]!;
+    expect(result).toMatchObject({ id: target.id, title: "Keep", description: "First\n\n合并自：Related\nSecond", createdAt: target.createdAt,
+      projectId: "one", relatedProjectIds: ["two"], priority: 0, status: "queued", run: null, images: [...target.images!, ...source.images!] });
+    await expect(f.service.action({ action: "delete", id: target.id, updatedAt: target.updatedAt })).rejects.toMatchObject({ status: 409 });
+    await expect(f.service.action(mergeAction(result, source))).rejects.toMatchObject({ status: 404 });
+    const restarted = new TaskService(f.options);
+    try {
+      expect((await restarted.board()).tasks).toEqual([result]);
+      const imageId = source.images![0]!.id;
+      expect((await restarted.image(target.id, imageId)).bytes).toEqual(new Uint8Array([66]));
+      await expect(restarted.image(source.id, imageId)).rejects.toMatchObject({ status: 404 });
+      f.setOnline(false);
+      expect((await restarted.action({ action: "delete", id: target.id, updatedAt: result.updatedAt })).tasks).toEqual([]);
+      expect((await f.options.store.read()).tasks).toEqual([]);
+      for (const image of result.images!) await expect(readFile(join(f.dir, "tasks", "images", image.id))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await restarted.stop(); }
+    expect(f.starts).toEqual([]);
+    expect(f.cleanups).toEqual([]);
+  }));
+
+  test("collapses duplicate text without losing a DingTalk source or its planning boundary", () => fixture(async (f) => {
+    const target = (await f.service.create({ title: "Same", description: "Details", projectId: "one" })).tasks[0]!;
+    const source = (await f.service.create({ title: "Same", description: "Details" })).tasks[1]!;
+    await f.service.stop();
+    const saved = await f.options.store.read();
+    const meeting = { taskUuid: "meeting-1", title: "Meeting" };
+    saved.tasks[1]!.dingtalk = meeting;
+    await f.options.store.write(saved);
+    const service = new TaskService(f.options);
+    try {
+      const board = await service.action(mergeAction(target, source));
+      expect(board.tasks[0]).toMatchObject({ title: "Same", description: "Details", dingtalk: meeting });
+      await enable(service);
+      expect(f.starts[0]?.plan).toBe(true);
+      expect(f.starts[0]?.prompt).toContain("meeting-1");
+    } finally { await service.stop(); }
+  }));
+
+  test("rejects self, stale source, overflow and active tasks without removing either record", () => fixture(async (f) => {
+    const target = (await f.service.create({ title: "First", description: "x".repeat(20_000) })).tasks[0]!;
+    const source = (await f.service.create({ title: "Second", projectId: "one" })).tasks[1]!;
+    await expect(f.service.action(mergeAction(target, target))).rejects.toThrow("自身");
+    await expect(f.service.action(mergeAction(target, source))).rejects.toThrow("精简");
+    const files = Array.from({ length: 4 }, (_, index) => new File(["text"], `${index}.txt`));
+    const edited = (await f.service.update({ id: source.id, title: "Changed" }, files)).tasks[1]!;
+    await expect(f.service.action(mergeAction(target, source))).rejects.toThrow("已变化");
+    const first = (await f.service.update({ id: target.id, description: "" }, [files[0]!])).tasks[0]!;
+    await expect(f.service.action(mergeAction(first, edited))).rejects.toThrow("附件");
+    const active = (await f.service.action({ action: "start", id: edited.id })).tasks[1]!;
+    await expect(f.service.action(mergeAction(first, active))).rejects.toThrow("待处理");
+    await expect(f.service.action(mergeAction(active, first))).rejects.toThrow("待处理");
+    await expect(f.service.action({ action: "delete", id: active.id, updatedAt: active.updatedAt })).rejects.toMatchObject({ status: 409 });
+    const completed = (await f.service.action({ action: "complete", id: edited.id })).tasks[1]!;
+    await expect(f.service.action({ action: "delete", id: completed.id, updatedAt: completed.updatedAt })).rejects.toMatchObject({ status: 409 });
+    expect((await f.options.store.read()).tasks).toEqual([first, completed]);
+  }));
+
+  test("failed writes leave both tasks and attachments intact", () => fixture(async (f) => {
+    const target = (await f.service.create({ title: "Keep" })).tasks[0]!;
+    const source = (await f.service.create({ title: "Also keep" }, [new File(["note"], "note.txt")])).tasks[1]!;
+    await f.board();
+    f.options.store.write = async () => { throw new Error("disk full"); };
+    await expect(f.service.action(mergeAction(target, source))).rejects.toThrow("保存失败");
+    await expect(f.service.action({ action: "delete", id: source.id, updatedAt: source.updatedAt })).rejects.toThrow("保存失败");
+    expect((await f.board()).tasks).toEqual([target, source]);
+    expect((await f.service.image(source.id, source.images![0]!.id)).sizeBytes).toBe(4);
+  }));
+});
 
 describe("T3 TODO parallel queue", () => {
   test("P0 first, FIFO tie, unassigned TODO never starts", () => fixture(async (f) => {
@@ -335,6 +414,56 @@ describe("T3 TODO parallel queue", () => {
     const task = (await f.board()).tasks[0]!;
     expect(task).toMatchObject({ status: "review", error: null, run: { error: null, reviewSha: SHA } });
     expect(task.worktreeBlock).toBeUndefined();
+  }));
+
+  test("asks the original T3 thread to commit a dirty worktree and re-enters review once it does", () => fixture(async (f) => {
+    await f.service.create({ title: "task", projectId: "one" });
+    await enable(f.service);
+    const review = f.options.git.review;
+    const block = { uncommitted: 2, untracked: 1, files: ["a.ts", "b.ts", "new.ts"] };
+    f.options.git.review = async () => { throw new TaskDirtyWorktreeError(block); };
+    const blocked = await f.ready();
+    expect(blocked).toMatchObject({ status: "failed", worktreeBlock: block });
+
+    // 文件变了、数量没变，也要更新卡片上的清单。
+    const renamed = { ...block, files: ["a.ts", "c.ts", "new.ts"] };
+    f.options.git.review = async () => { throw new TaskDirtyWorktreeError(renamed); };
+    await f.service.tick();
+    expect((await f.board()).tasks[0]!.worktreeBlock).toEqual(renamed);
+
+    // 用户已在 T3 里让它继续时不插话。
+    f.states.set(blocked.run!.threadId!, "running");
+    await expect(f.service.action({ action: "commit", id: blocked.id })).rejects.toThrow("正在处理");
+    expect(f.followups).toHaveLength(0);
+    f.states.set(blocked.run!.threadId!, "ready");
+
+    await f.service.action({ action: "commit", id: blocked.id });
+    expect(f.followups).toHaveLength(1);
+    expect(f.followups[0]).toMatchObject({ threadId: blocked.run!.threadId! });
+    expect(f.followups[0]!.prompt).toContain("2 个有未提交改动的文件和 1 个未跟踪文件");
+    expect(f.followups[0]!.prompt).toContain("a.ts、c.ts、new.ts");
+    expect(f.followups[0]!.prompt).toContain("先不要提交");
+    expect(f.followups[0]!.prompt).toContain("保留原样，不要撤销或删除");
+    expect(f.followups[0]!.prompt).toContain("提交请求时间：");
+    const running = (await f.board()).tasks[0]!;
+    expect(running).toMatchObject({ status: "running", error: null, run: { error: null } });
+    expect(running.worktreeBlock).toBeUndefined();
+    await expect(f.service.action({ action: "commit", id: blocked.id })).rejects.toThrow("未提交内容");
+
+    f.options.git.review = review;
+    f.states.set(blocked.run!.threadId!, "ready");
+    await f.service.tick();
+    expect((await f.board()).tasks[0]).toMatchObject({ status: "review", run: { reviewSha: SHA } });
+  }));
+
+  test("only dirty-worktree failures can be handed to T3 for committing", () => fixture(async (f) => {
+    await f.service.create({ title: "task", projectId: "one" });
+    await enable(f.service);
+    f.options.git.review = async () => { throw new Error("boom"); };
+    const failed = await f.ready();
+    expect(failed).toMatchObject({ status: "failed" });
+    await expect(f.service.action({ action: "commit", id: failed.id })).rejects.toThrow("未提交内容");
+    expect(f.followups).toHaveLength(0);
   }));
 
   test("a merge blocked by develop history leaves the task reviewable until it is fixed and reapproved", () => fixture(async (f) => {

@@ -4,7 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::logic::{self, Counts, TasksView};
-use super::model::{Action, Phase, Status, Task};
+use super::model::{Action, Phase, Status, Task, TaskVersion};
 use super::view::{Confirm, Menu, Tab, Todos};
 use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
 use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
@@ -463,7 +463,7 @@ impl Todos {
     fn task_row(&self, task: &Task, last: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let expanded = self.expanded.contains(&task.id);
-        let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
+        let worktree_block = task.worktree_block.as_ref().filter(|_| task.status == Status::Failed);
 
         let toggle_id = task.id.clone();
         let summary = div()
@@ -504,7 +504,7 @@ impl Todos {
                     .whitespace_nowrap()
                     .text_size(px(11.0))
                     .text_color(color(status_tint(task.status, worktree_block.is_some(), p)))
-                    .child(self.text(logic::task_status_key(task))),
+                    .child(logic::task_status_label(task, self.language)),
             );
 
         let mut item = div()
@@ -529,7 +529,6 @@ impl Todos {
         item
     }
 
-    /// 任务能做的操作：开始、附件、编辑、核对、重试、标记完成、在 T3 中打开。
     /// `main_only` 只留这个状态下最该点的一个（看板上没展开的卡片）。
     pub(super) fn task_actions(&self, task: &Task, main_only: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -574,9 +573,21 @@ impl Todos {
                 disabled(inspect)
             });
         }
-        if task.status == Status::Failed {
+        let ask_commit = logic::can_ask_t3_to_commit(task);
+        if ask_commit {
             let id = task.id.clone();
-            let label = self.text(if batch.is_some_and(|batch| batch.approved) { "tasksResumeDelivery" } else { "tasksRetry" });
+            let commit = button(SharedString::from(format!("todos-commit-{}", task.id)), self.text("tasksAskCommit"), Variant::Primary, true, p);
+            actions = actions.child(if can_write {
+                commit.on_click(cx.listener(move |this, _, _, cx| this.act(Action::Commit(id.clone()), None, None, cx)))
+            } else {
+                disabled(commit)
+            });
+        }
+        // 收起的卡片只留一个主按钮：能交给 T3 提交时就不再放“重新检查”。
+        if task.status == Status::Failed && !(main_only && ask_commit) {
+            let id = task.id.clone();
+            let blocked = task.worktree_block.is_some();
+            let label = self.text(if batch.is_some_and(|batch| batch.approved) { "tasksResumeDelivery" } else if blocked { "tasksRecheck" } else { "tasksRetry" });
             let retry = button(SharedString::from(format!("todos-retry-{}", task.id)), label, Variant::Secondary, true, p);
             actions = actions.child(if can_write {
                 retry.on_click(cx.listener(move |this, _, _, cx| this.act(Action::Retry(id.clone()), None, None, cx)))
@@ -594,6 +605,32 @@ impl Todos {
                 }))
             } else {
                 disabled(complete)
+            });
+        }
+        let remote = self.device.is_some();
+        if !main_only && task.can_merge() && board.is_some_and(|board| board.tasks.iter().any(|other| task.can_merge_with(other, remote))) {
+            let target = task.version();
+            let merge = button_with_icon(SharedString::from(format!("todos-merge-{}", task.id)), "move-to", self.text("tasksMerge"), Variant::Ghost, true, p);
+            actions = actions.child(if can_write {
+                merge.on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm = Some(Confirm::Merge { target: target.clone(), source: None });
+                    cx.notify();
+                }))
+            } else {
+                disabled(merge)
+            });
+        }
+        if !main_only && task.can_delete(remote) {
+            let version = task.version();
+            let delete = button_with_icon(SharedString::from(format!("todos-delete-{}", task.id)), "trash", self.text("tasksDelete"), Variant::Ghost, true, p)
+                .hover(move |button| button.bg(color(p.danger_soft)).text_color(color(p.danger_text)));
+            actions = actions.child(if can_write {
+                delete.on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm = Some(Confirm::Delete(version.clone()));
+                    cx.notify();
+                }))
+            } else {
+                disabled(delete)
             });
         }
         let thread = logic::thread_href(task.run.as_ref().and_then(|run| run.thread_url.as_deref()), self.device.as_deref());
@@ -626,7 +663,7 @@ impl Todos {
         let linked = task.project_ids();
         let project_name = |id: &str| projects.iter().find(|project| project.id == id).map(|project| project.name.clone()).unwrap_or_else(|| self.text("tasksUnknownProject"));
         let batch = task.run.as_ref().filter(|run| run.branch.is_some()).and_then(|run| run.batch.as_ref());
-        let worktree_block = task.worktree_block.filter(|_| task.status == Status::Failed);
+        let worktree_block = task.worktree_block.as_ref().filter(|_| task.status == Status::Failed);
         let task_error = task.error.clone().or_else(|| task.run.as_ref().and_then(|run| run.error.clone())).filter(|error| !error.is_empty());
         {
             let mut detail = div().min_w_0().flex().flex_col().pr(px(16.0)).pb(px(12.0)).pl(px(pad_left));
@@ -689,7 +726,18 @@ impl Todos {
                     (Some(_), Some(error)) => format!("{error}。"),
                     _ => String::new(),
                 };
-                detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.warn_text)).child(format!("{lead}{}", logic::worktree_hint(block, self.language))));
+                detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.warn_text)).child(format!("{lead}{}", logic::worktree_hint(block, self.language, logic::can_ask_t3_to_commit(task)))));
+                if !block.files.is_empty() {
+                    let mut files = div().mt(px(4.0)).flex().flex_col().gap(px(2.0)).text_size(px(11.0)).text_color(color(p.text_2));
+                    for file in &block.files {
+                        files = files.child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(MONO).child(file.clone()));
+                    }
+                    let more = (block.uncommitted + block.untracked) as usize;
+                    if more > block.files.len() {
+                        files = files.child(self.text_with("tasksWorktreeMore", &[("count", &(more - block.files.len()).to_string())]));
+                    }
+                    detail = detail.child(files);
+                }
             } else if let Some(error) = task_error {
                 detail = detail.child(div().mt(px(8.0)).text_size(px(11.0)).text_color(color(p.danger_text)).child(error));
             }
@@ -889,10 +937,49 @@ impl Todos {
             .child(div().flex().flex_row().gap(px(8.0)).mt(px(8.0)).child(retry).child(back))
     }
 
+    fn merge_choices(&self, candidates: &[&Task], source: Option<&TaskVersion>, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
+        let mut choices = div().flex().flex_col().gap(px(6.0));
+        for task in candidates {
+            let selected = source.is_some_and(|version| version.matches(task));
+            let version = task.version();
+            let mut meta: Vec<_> = task.project_ids().iter().map(|id| {
+                projects.iter().find(|project| project.id == *id).map_or_else(|| self.text("tasksUnknownProject"), |project| project.name.clone())
+            }).collect();
+            if meta.is_empty() {
+                meta.push(self.text("tasksUnassigned"));
+            }
+            if !task.images.is_empty() {
+                meta.push(format!("{} {}", self.text("tasksAttachments"), task.images.len()));
+            }
+            let row = div()
+                .id(SharedString::from(format!("todos-merge-choice-{}", task.id)))
+                .flex_none().flex().flex_row().items_center().gap(px(8.0)).p(px(10.0)).rounded(px(8.0))
+                .border_1().border_color(color(if selected { p.accent } else { p.border }))
+                .when(selected, |row| row.bg(color(p.accent_soft)))
+                .child(priority_badge(task.priority, p))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.0))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(task.title.clone()))
+                    .when(!task.description.is_empty(), |row| row.child(div().text_color(color(p.text_2)).line_clamp(2).text_ellipsis().child(task.description.clone())))
+                    .child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(meta.join(" · "))))
+                .when(selected, |row| row.child(icon("check", 16.0, p.accent)))
+                .when(!self.busy, |row| row.cursor_pointer().hover(move |row| row.border_color(color(p.accent))).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Confirm::Merge { source, .. }) = &mut this.confirm {
+                        *source = Some(version.clone());
+                        cx.notify();
+                    }
+                })));
+            choices = choices.child(row);
+        }
+        choices
+    }
+
     fn confirm_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = self.palette;
         let confirm = self.confirm.as_ref()?;
         let board = self.board();
+        let mut body = None;
         let (title, description, label, action, success) = match confirm {
             Confirm::Complete(id) => {
                 let title = board.and_then(|board| board.tasks.iter().find(|task| &task.id == id)).map(|task| task.title.clone()).unwrap_or_default();
@@ -900,14 +987,36 @@ impl Todos {
                     format!("{} · {title}", self.text("tasksComplete")),
                     self.text("tasksCompleteHint"),
                     self.text("tasksComplete"),
-                    Action::Complete(id.clone()),
+                    Some(Action::Complete(id.clone())),
                     Some(self.text("tasksCompleted")),
                 )
+            }
+            Confirm::Delete(version) => {
+                let task = board.and_then(|board| board.tasks.iter().find(|task| version.matches(task) && task.can_delete(self.device.is_some())));
+                let title = task.map_or_else(|| self.text("tasksDelete"), |task| format!("{} · {}", self.text("tasksDelete"), task.title));
+                let hint = self.text(if task.is_some() { "tasksDeleteHint" } else { "tasksChanged" });
+                (title, hint, self.text("tasksDelete"), task.map(|_| Action::Delete(version.clone())), Some(self.text("tasksDeleted")))
+            }
+            Confirm::Merge { target, source } => {
+                let tasks = board.map_or(&[][..], |board| board.tasks.as_slice());
+                let current = tasks.iter().find(|task| target.matches(task) && task.can_merge());
+                let candidates = current.map(|task| logic::merge_candidates(tasks, task, self.device.is_some())).unwrap_or_default();
+                let selected = source.as_ref().filter(|version| candidates.iter().any(|task| version.matches(task)));
+                let action = selected.map(|source| Action::Merge { target: target.clone(), source: source.clone() });
+                let hint = if candidates.is_empty() || (source.is_some() && selected.is_none()) {
+                    self.text("tasksChanged")
+                } else {
+                    self.text_with("tasksMergeHint", &[("title", &current?.title)])
+                };
+                if !candidates.is_empty() {
+                    body = Some(self.merge_choices(&candidates, selected, cx).into_any_element());
+                }
+                (self.text("tasksMergeTitle"), hint, self.text("tasksMergeConfirm"), action, Some(self.text("tasksMerged")))
             }
             Confirm::StartProject(id) => {
                 let name = board.and_then(|board| board.projects.iter().find(|project| &project.id == id)).map(|project| project.name.clone()).unwrap_or_default();
                 let prefix = self.device_name().map(|device| format!("{device} / ")).unwrap_or_default();
-                (format!("{} · {prefix}{name}", self.text("tasksStart")), self.text("tasksStartHint"), self.text("tasksStart"), Action::Project { project_id: id.clone(), enabled: true }, None)
+                (format!("{} · {prefix}{name}", self.text("tasksStart")), self.text("tasksStartHint"), self.text("tasksStart"), Some(Action::Project { project_id: id.clone(), enabled: true }), None)
             }
         };
         let busy = self.busy;
@@ -921,13 +1030,17 @@ impl Todos {
                 cx.notify();
             }))
         };
-        let ok = button("todos-confirm-ok", label, Variant::Primary, false, p);
-        let ok = if busy { disabled(ok) } else { ok.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), success.clone(), None, cx))) };
+        let palette = if matches!(confirm, Confirm::Delete(_)) { Palette { accent_solid: p.danger, ..p } } else { p };
+        let ok = button("todos-confirm-ok", label, Variant::Primary, false, palette);
+        let ok = match action {
+            Some(action) if self.can_write() => ok.on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), success.clone(), None, cx))),
+            _ => disabled(ok),
+        };
         Some(ui::modal(
             "todos-confirm",
             window,
             p,
-            DialogParts { title: title.into(), description: Some(description.into()), body: None, footer: div().child(cancel).child(ok), wide: false },
+            DialogParts { title: title.into(), description: Some(description.into()), body, footer: div().child(cancel).child(ok), wide: matches!(confirm, Confirm::Merge { .. }) },
             move |_, cx| {
                 entity.update(cx, |this, cx| {
                     if !this.busy {

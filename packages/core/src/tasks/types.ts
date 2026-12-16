@@ -132,6 +132,7 @@ export const TASK_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/
 export const TASK_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const TASK_IMAGE_MAX_COUNT = 4;
 export const TASK_PROJECT_MAX_COUNT = 10;
+export const TASK_DESCRIPTION_MAX_LENGTH = 20_000;
 
 export type TaskAttachmentKind = "image" | "file";
 
@@ -154,9 +155,14 @@ export interface TaskImage {
 
 export type TaskImageData = TaskImage & { bytes: Uint8Array<ArrayBuffer> };
 
+/** 卡片上最多列出的未提交文件数，其余只计数。 */
+export const TASK_WORKTREE_BLOCK_FILES = 20;
+
 export interface TaskWorktreeBlock {
   uncommitted: number;
   untracked: number;
+  /** 相对任务工作树的路径，至多 {@link TASK_WORKTREE_BLOCK_FILES} 个；旧数据没有。 */
+  files?: string[] | undefined;
 }
 
 interface TaskRunDetails {
@@ -281,7 +287,10 @@ export type TaskActionInput =
   | { action: "chat-ignore"; conversationId: string; ids: string[] }
   | { action: "start"; id: string }
   | { action: "complete"; id: string }
+  | { action: "delete"; id: string; updatedAt: string }
+  | { action: "merge"; id: string; updatedAt: string; sourceId: string; sourceUpdatedAt: string }
   | { action: "retry"; id: string }
+  | { action: "commit"; id: string }
   | { action: "approve"; id: string; reviewSha: string }
   | { action: "approveBatch"; id: string; reviewToken: string }
   | { action: "reject"; id: string; feedback: string };
@@ -306,6 +315,14 @@ export interface TaskReview extends TaskDiff {
 
 export function taskProjectIds(task: { projectId?: string | null | undefined; relatedProjectIds?: string[] | undefined }): string[] {
   return [...(task.projectId ? [task.projectId] : []), ...task.relatedProjectIds ?? []];
+}
+
+export function canMergeTask(task: DevelopmentTask): boolean {
+  return task.status === "queued" && !task.run;
+}
+
+export function canDeleteTask(task: DevelopmentTask): boolean {
+  return canMergeTask(task) || (task.status === "done" && !task.pendingCleanupProjectIds?.length);
 }
 
 export type TaskGuard = (task: DevelopmentTask) => void;

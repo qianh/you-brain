@@ -1,5 +1,5 @@
 import type { DevelopmentTask, TaskProject, TaskStatus, TaskWorktreeBlock } from "@you-brain/core/tasks/types.js";
-import { taskProjectIds } from "@you-brain/core/tasks/types.js";
+import { canMergeTask, taskProjectIds } from "@you-brain/core/tasks/types.js";
 import { deckT3ThreadHref } from "../../lib/route.js";
 import { translate, type MessageKey } from "../../i18n/messages.js";
 import type { Language } from "../../lib/format.js";
@@ -41,10 +41,26 @@ export function taskStatusKey(task: DevelopmentTask): MessageKey {
   return TASK_STATUS_KEYS[task.status];
 }
 
-export function taskWorktreeHint({ uncommitted, untracked }: TaskWorktreeBlock, language: Language): string {
+/** 状态文字；未提交的工作树直接说有几个文件没提交。 */
+export function taskStatusLabel(task: DevelopmentTask, language: Language): string {
+  const block = task.status === "failed" ? task.worktreeBlock : undefined;
+  return block
+    ? translate(language, "tasksWorktreeBlocked", { count: block.uncommitted + block.untracked })
+    : translate(language, taskStatusKey(task));
+}
+
+/** 能否把未提交的工作树交回原 T3 会话提交；与服务端 `commit` 动作的条件一致。 */
+export function canAskT3ToCommit(task: DevelopmentTask): boolean {
+  const run = task.run;
+  return task.status === "failed" && !!task.worktreeBlock && !!run?.threadId && run.branch !== null &&
+    !run.merged && !run.batch?.approved && !run.pendingFeedback;
+}
+
+/** `canCommit` 为假（如已批准的批量交付）时没有“让 T3 提交”，也不会自动转待核对。 */
+export function taskWorktreeHint({ uncommitted, untracked }: TaskWorktreeBlock, language: Language, canCommit = true): string {
   const key = uncommitted > 0 ? (untracked > 0 ? "tasksWorktreeMixed" : "tasksWorktreeUncommitted") : "tasksWorktreeUntracked";
   const detail = translate(language, key, { uncommitted, untracked });
-  return `${detail}${language === "en" ? " " : ""}${translate(language, "tasksWorktreeRecheck")}`;
+  return `${detail}${language === "en" ? " " : ""}${translate(language, canCommit ? "tasksWorktreeRecheck" : "tasksWorktreeManual")}`;
 }
 
 export function visibleTasks(tasks: DevelopmentTask[], project: string, status: string): DevelopmentTask[] {
@@ -52,6 +68,19 @@ export function visibleTasks(tasks: DevelopmentTask[], project: string, status: 
     matchesProject(task, project) &&
     (status === "all" || (status === "active" ? isTaskActive(task.status) : task.status === status)),
   ).sort((left, right) => left.priority - right.priority || left.createdAt.localeCompare(right.createdAt));
+}
+
+export function canMergeWith(target: DevelopmentTask, other: DevelopmentTask, remote: boolean): boolean {
+  if (target.id === other.id || !canMergeTask(target) || !canMergeTask(other)) return false;
+  return !remote || (!target.relatedProjectIds?.length && !other.relatedProjectIds?.length &&
+    (!target.projectId || !other.projectId || target.projectId === other.projectId));
+}
+
+export function mergeCandidates(tasks: DevelopmentTask[], target: DevelopmentTask, remote: boolean): DevelopmentTask[] {
+  const projects = new Set(taskProjectIds(target));
+  const related = (task: DevelopmentTask) => task.projectId === target.projectId || taskProjectIds(task).some((id) => projects.has(id));
+  return visibleTasks(tasks, "all", "queued").filter((task) => canMergeWith(target, task, remote))
+    .sort((left, right) => Number(related(right)) - Number(related(left)));
 }
 
 /** 任务链接来自本机 T3；不能将任意协议当成可点击链接。 */

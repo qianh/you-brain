@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 
 import { SECRETS_FILE_ENV } from "../auth/secret-store-factory.js";
+import { fetchViaSystemProxy } from "../auth/system-proxy.js";
 import { MAGPIE_TIMEOUT_MS } from "./magpie.js";
 
 /**
@@ -54,8 +55,14 @@ export function readClaudeAccessToken(env: NodeJS.ProcessEnv = process.env): Pro
 }
 
 /** Fetches the live usage window. Rejects on any failure; the caller decides what to keep. */
-export async function readClaudeUsage(token: string, signal?: AbortSignal): Promise<ClaudeUsageWindows> {
-  const response = await fetch(USAGE_URL, {
+export async function readClaudeUsage(
+  token: string,
+  signal?: AbortSignal,
+  fetcher: (url: string, init: RequestInit) => Promise<Response> = fetchViaSystemProxy,
+): Promise<ClaudeUsageWindows> {
+  // The daemon starts without the shell's proxy variables; a direct fetch can be routed
+  // elsewhere by a VPN (wrong certificate) and the probe would fail forever, silently.
+  const response = await fetcher(USAGE_URL, {
     headers: { authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20" },
     ...(signal ? { signal } : {}),
   });

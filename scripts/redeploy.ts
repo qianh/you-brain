@@ -9,7 +9,7 @@
  *   - 执行 `build:server` 产出最新服务器包与 `relay/`；
  *   - 直接运行包内 `install.sh`：整体更新 `you-brain`（二进制、web、vendor），若本机装有 `u-brain-relay` 则自动同步中转源码、注销旧 Telegram Webhook、清空 `BOT_TOKEN`、检查 coturn 并重启 `u-brain-relay` 与 `you-brain` 服务。
  */
-import { cp, rm, stat } from "node:fs/promises";
+import { cp, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +25,24 @@ async function exists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+const LSREGISTER =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+/**
+ * 用新包替换已装的 App，但保留 `.app` 目录本身、只换里面的内容。
+ * Dock 里固定的图标按目录的文件身份找 App：整个删掉再复制，目录换了身份，Dock 就显示成禁止符号。
+ */
+async function replaceBundleInPlace(source: string, target: string): Promise<void> {
+  if (!(await exists(target))) {
+    await cp(source, target, { recursive: true, verbatimSymlinks: true });
+    return;
+  }
+  for (const name of await readdir(target)) await rm(join(target, name), { recursive: true, force: true });
+  for (const name of await readdir(source)) {
+    await cp(join(source, name), join(target, name), { recursive: true, verbatimSymlinks: true });
   }
 }
 
@@ -60,12 +78,12 @@ if (process.platform === "darwin") {
     await run(["osascript", "-e", 'quit app "U-Brain"']).catch(() => undefined);
     await run(["pkill", "-TERM", "-f", `${appPath}/Contents/MacOS/you-brain daemon`]).catch(() => undefined);
     await Bun.sleep(2_000);
-    await rm(appPath, { recursive: true, force: true });
-    await cp(join(root, "dist", "app.noindex", "U-Brain.app"), appPath, {
-      recursive: true,
-      verbatimSymlinks: true,
-    });
+    const built = join(root, "dist", "app.noindex", "U-Brain.app");
+    await replaceBundleInPlace(built, appPath);
     await run(["codesign", "--verify", "--deep", "--strict", appPath]);
+    // 构建产物和 /Applications 里的是同一个 bundle id，只让系统认 /Applications 这一份。
+    await run([LSREGISTER, "-u", built]).catch(() => undefined);
+    await run([LSREGISTER, "-f", appPath]).catch(() => undefined);
     await run(["open", "-a", appPath]);
   }
   console.log("macOS 本机重装部署完成。");

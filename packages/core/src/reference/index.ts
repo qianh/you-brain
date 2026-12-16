@@ -6,6 +6,7 @@ import { conversationKey } from "@you-brain/protocol";
 
 import type { Tty7ScreenView, Tty7SessionsView } from "../deck/tty7.js";
 import { writeFileAtomic } from "../domain/atomic.js";
+import { sessionMatchText } from "../search/recent-sessions.js";
 import type {
   NotionDatabaseView,
   NotionPageView,
@@ -13,6 +14,7 @@ import type {
   ReferenceCandidateView,
   ReferenceContentView,
   ReferenceKind,
+  SearchHit,
   SearchRequest,
   SearchResponse,
   SessionContentView,
@@ -58,6 +60,7 @@ export interface ReferencePorts {
   tty7Sessions?: (() => Promise<Tty7SessionsView>) | undefined;
   tty7Screen?: ((pane: number, lines?: number) => Promise<Tty7ScreenView>) | undefined;
   today?: (() => Promise<TodayResponse>) | undefined;
+  recentSessions?: ((query: SearchRequest) => Promise<SearchHit[]>) | undefined;
   search?: ((query: SearchRequest) => Promise<SearchResponse>) | undefined;
   sessionContent?: ((input: {
     source: string;
@@ -170,6 +173,14 @@ function boundText(text: string, limit: number): string {
   return `${normalized.slice(0, budget)}${suffix}`;
 }
 
+function boundSession(text: string): string {
+  const content = text.trim();
+  if (content.length <= MAX_REFERENCE_CHARS) return content;
+  const marker = "\n\n…（中间内容已截断）…\n\n";
+  const head = Math.floor(MAX_REFERENCE_CHARS / 4);
+  return content.slice(0, head) + marker + content.slice(head + marker.length - MAX_REFERENCE_CHARS);
+}
+
 function terminalLabel(session: Tty7SessionsView["sessions"][number]): string {
   const project = session.cwd?.split("/").filter(Boolean).at(-1);
   return [session.tabLabel || project, session.agent, `%${session.pane}`].filter(Boolean).join(" · ");
@@ -220,56 +231,56 @@ async function tty7Candidates(query: string, limit: number, ports: ReferencePort
     );
 }
 
-async function sessionCandidates(query: string, limit: number, ports: ReferencePorts): Promise<ReferenceCandidate[]> {
-  const trimmed = query.trim();
-  if (trimmed === "") {
-    if (!ports.today) return [];
-    const today = await ports.today();
-    return today.sessions.slice(0, limit).map((item) =>
-      toCandidate(
+function sessionHit(hit: SearchHit): ReferenceCandidate {
+  return toCandidate(
+    "session",
+    { source: hit.source, conversationId: hit.conversationId },
+    clipSingleLine(hit.excerpt, 80) || hit.conversationId,
+    `${hit.source} · ${clipSingleLine(hit.excerpt, 120)}`,
+  );
+}
+
+async function sessionCandidates(
+  query: string, limit: number, ports: ReferencePorts, signal?: AbortSignal,
+): Promise<ReferenceCandidate[]> {
+  const needle = sessionMatchText(query);
+  const request = { query, limit, remote: false };
+  const [today, recent, indexed] = await Promise.all([
+    withTimeout(ports.today?.().then((result) => result.sessions) ?? Promise.resolve([]), signal).catch(() => []),
+    withTimeout(ports.recentSessions?.(request) ?? Promise.resolve([]), signal).catch(() => []),
+    withTimeout(needle && ports.search ? ports.search(request).then((result) => result.results) : Promise.resolve([]), signal).catch(() => []),
+  ]);
+  const matches: Array<{ key: string; at: number; candidate: ReferenceCandidate }> = [];
+  for (const item of today) {
+    if (!item.title && recent.some((hit) => conversationKey(hit.source, hit.conversationId) === item.sessionKey)) continue;
+    if (needle && ![item.title, item.summary, item.topicName ?? ""].some((text) => sessionMatchText(text).includes(needle))) continue;
+    matches.push({
+      key: item.sessionKey,
+      at: Date.parse(item.updatedAt ?? item.startedAt ?? "") || 0,
+      candidate: toCandidate(
         "session",
         { source: item.source, sessionKey: item.sessionKey },
         item.title || "(未命名会话)",
         clipSingleLine(item.summary, 120),
       ),
-    );
+    });
   }
-  const needle = trimmed.toLowerCase();
-  const [todayResult, searchResult] = await Promise.all([
-    ports.today ? ports.today().catch(() => null) : Promise.resolve(null),
-    ports.search ? ports.search({ query: trimmed, limit, remote: false }).catch(() => null) : Promise.resolve(null),
-  ]);
+  for (const hit of recent) {
+    matches.push({ key: conversationKey(hit.source, hit.conversationId), at: Date.parse(hit.updatedAt), candidate: sessionHit(hit) });
+  }
   const out: ReferenceCandidate[] = [];
   const seen = new Set<string>();
-  for (const item of todayResult?.sessions ?? []) {
-    const matches =
-      item.title.toLowerCase().includes(needle) ||
-      item.summary.toLowerCase().includes(needle) ||
-      (item.topicName ?? "").toLowerCase().includes(needle);
-    if (!matches) continue;
-    seen.add(item.sessionKey);
-    out.push(
-      toCandidate(
-        "session",
-        { source: item.source, sessionKey: item.sessionKey },
-        item.title || "(未命名会话)",
-        clipSingleLine(item.summary, 120),
-      ),
-    );
+  for (const item of matches.sort((left, right) => right.at - left.at)) {
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
+    out.push(item.candidate);
     if (out.length >= limit) return out;
   }
-  for (const hit of searchResult?.results ?? []) {
+  for (const hit of indexed) {
     const key = conversationKey(hit.source, hit.conversationId);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(
-      toCandidate(
-        "session",
-        { source: hit.source, conversationId: hit.conversationId },
-        clipSingleLine(hit.excerpt, 80) || hit.conversationId,
-        `${hit.source} · ${clipSingleLine(hit.excerpt, 120)}`,
-      ),
-    );
+    out.push(sessionHit(hit));
     if (out.length >= limit) break;
   }
   return out;
@@ -344,7 +355,7 @@ async function withTimeout<T>(promise: Promise<T[]>, signal?: AbortSignal): Prom
 
 const DOMAIN_LOADERS: Record<
   ReferenceKind,
-  (query: string, limit: number, ports: ReferencePorts) => Promise<ReferenceCandidate[]>
+  (query: string, limit: number, ports: ReferencePorts, signal?: AbortSignal) => Promise<ReferenceCandidate[]>
 > = {
   tty7: tty7Candidates,
   session: sessionCandidates,
@@ -364,7 +375,8 @@ export async function listReferenceCandidates(
   const settled = await Promise.all(
     kinds.map(async (kind) => {
       try {
-        return await withTimeout(DOMAIN_LOADERS[kind](query, limit, ports), signal);
+        const pending = DOMAIN_LOADERS[kind](query, limit, ports, signal);
+        return await (kind === "session" ? pending : withTimeout(pending, signal));
       } catch {
         return [];
       }
@@ -524,7 +536,7 @@ export async function readReferenceContent(
         ...(conversationId !== undefined ? { conversationId } : {}),
         ...(sessionKey !== undefined ? { sessionKey } : {}),
       });
-      const text = boundText(content.content, MAX_REFERENCE_CHARS) || "（会话内容为空）";
+      const text = boundSession(content.content) || "（会话内容为空）";
       const title = renderSessionTitle(content.content);
       const label = input.label?.trim() || title || `${payload.source}`;
       return {
