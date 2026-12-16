@@ -33,6 +33,7 @@ import { TaskActionSchema, TaskCreateSchema, TaskImageIdSchema, TaskUpdateSchema
 import { TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT } from "../tasks/types.js";
 import { probeT3Web } from "../deck/t3/probe.js";
 import { RemoteDownloadSink } from "../deck/remote-desktop/file-transfer.js";
+import { recognizeFrame } from "../deck/remote-desktop/frame-ocr.js";
 import { DEFAULT_T3_URL, normalizeT3Url } from "../deck/t3/index.js";
 import type { QuotaView } from "../quota/types.js";
 import { acceptActivityAt } from "../reminders/activity.js";
@@ -675,6 +676,25 @@ export async function handleApi(
       }
     });
   }
+  const deviceInfo = /^\/api\/deck\/devices\/([^/]+)\/(thumbnail|services)$/u.exec(path);
+  if (deviceInfo) {
+    return method(request, "GET", async () => {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(deviceInfo[1]!);
+      } catch {
+        return apiError(400, "INVALID_INPUT", "设备 id 编码无效");
+      }
+      const deviceId = z.string().trim().min(1).max(200).parse(decoded);
+      const port = deck(context);
+      if (!port.deviceInfo) notSupported();
+      try {
+        return await port.deviceInfo(deviceId, deviceInfo[2] === "thumbnail" ? "thumbnail" : "services");
+      } catch (error) {
+        return apiError(409, "UNAVAILABLE", error instanceof Error ? error.message : "无法获取设备信息");
+      }
+    });
+  }
   if (path === "/api/deck/browser") {
     return method(request, "POST", async () => {
       const body = DeckDeviceBrowserBodySchema.parse(await readJson(request));
@@ -828,10 +848,23 @@ export async function handleApi(
       return json(await port.renameDevice(body));
     });
   }
+  if (path === "/api/dispatch/rd/ocr") {
+    return method(request, "POST", async () => {
+      try {
+        return json({ text: await recognizeFrame(request) });
+      } catch (error) {
+        throw new HttpError(400, "INVALID_INPUT", error instanceof Error ? error.message : "识别失败");
+      }
+    });
+  }
   if (path === "/api/dispatch/rd/save") {
     // 远程桌面下载落盘：控制端把收到的文件分片依次写入本机「下载」文件夹。
     return method(request, "POST", async () => {
       const token = url.searchParams.get("token") ?? "";
+      if (url.searchParams.get("abort") === "1") {
+        await rdDownloadSink().abort(token);
+        return json({ ok: true });
+      }
       const name = url.searchParams.get("name") ?? "file";
       const offset = Number(url.searchParams.get("offset") ?? "0");
       if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "INVALID_INPUT", "offset 无效");

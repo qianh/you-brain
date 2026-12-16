@@ -2,6 +2,9 @@ package ai.youbrain.mobile.ui
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
+import android.util.Rational
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -25,6 +28,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.ComponentActivity
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.util.Consumer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -38,6 +44,7 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +65,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,6 +75,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -254,11 +265,29 @@ private class RdWebBridge(
 @Composable
 fun RemoteDesktopScreen(
     device: RelayDevice,
+    mode: String,
+    outgoingFiles: List<Uri>,
+    onFilesQueued: () -> Unit,
     displayName: String,
     repository: UBrainRepository,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val filesOnly = mode == "files"
+    val control = mode == "control"
+    val hostActivity = context as? ComponentActivity
+    var inPip by remember { mutableStateOf(hostActivity?.isInPictureInPictureMode == true) }
+    DisposableEffect(hostActivity) {
+        val listener = Consumer<PictureInPictureModeChangedInfo> { info -> inPip = info.isInPictureInPictureMode }
+        hostActivity?.addOnPictureInPictureModeChangedListener(listener)
+        onDispose { hostActivity?.removeOnPictureInPictureModeChangedListener(listener) }
+    }
+    var privacy by remember { mutableStateOf(false) }
+    var audioEnabled by remember { mutableStateOf(false) }
+    var windowId by remember { mutableStateOf<Int?>(null) }
+    var windowChoices by remember { mutableStateOf<List<Pair<Int, String>>?>(null) }
+    var lockOnExit by remember { mutableStateOf(false) }
+    var features by remember { mutableStateOf(emptySet<String>()) }
     val view = LocalView.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -303,11 +332,15 @@ fun RemoteDesktopScreen(
 
     // 触控板虚拟光标位置（归一化 0..1）与按住状态
     var cursor by remember { mutableStateOf(NormPoint(0.5f, 0.5f)) }
+    var moveSequence by remember { mutableIntStateOf(0) }
     var pointerDownVisual by remember { mutableStateOf(false) }
 
     // 剪贴板、光标形状、统计、文件传输
     val prefs = remember { context.getSharedPreferences("rd_prefs", Context.MODE_PRIVATE) }
-    var clipboardSync by remember { mutableStateOf(prefs.getBoolean("clipboardSync", true)) }
+    var shortcuts by remember { mutableStateOf(prefs.getStringSet("shortcuts", emptySet()).orEmpty().toSet()) }
+    var editShortcut by remember { mutableStateOf(false) }
+    var clipboardSync by remember { mutableStateOf(control && prefs.getBoolean("clipboardSync", true)) }
+    var directTouch by remember { mutableStateOf(prefs.getBoolean("directTouch", true)) }
     val clipState = remember { RdClipState() }
     val clipboardManager = remember { context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager }
     var cursorShape by remember { mutableStateOf<RdCursorShape?>(null) }
@@ -318,16 +351,23 @@ fun RemoteDesktopScreen(
     var remoteFiles by remember { mutableStateOf<List<RdRemoteFile>>(emptyList()) }
     var transferItems by remember { mutableStateOf<List<RdTransferItem>>(emptyList()) }
     val uiHandler = remember { Handler(Looper.getMainLooper()) }
-    val transfers = remember {
+    val transfers = remember(device.id, filesOnly) {
         RdFileTransfers(
+            shared = filesOnly,
             context = context.applicationContext,
             mainHandler = uiHandler,
             onItems = { transferItems = it },
             onMessage = { msg -> uiHandler.post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() } },
         )
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(transfers) {
         onDispose { transfers.shutdown() }
+    }
+    LaunchedEffect(transfers, status, outgoingFiles) {
+        if (filesOnly && status == MobileRdStatus.Ready && outgoingFiles.isNotEmpty()) {
+            transfers.uploadUris(outgoingFiles)
+            onFilesQueued()
+        }
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -369,6 +409,7 @@ fun RemoteDesktopScreen(
     }
 
     fun sendToEngine(channel: String, payloadJson: String) {
+        if (!control && !payloadJson.startsWith("{\"t\":\"ping\"") && !payloadJson.startsWith("{\"t\":\"idr\"")) return
         val port = fastPortRef
         if (port != null) {
             runCatching {
@@ -434,9 +475,10 @@ fun RemoteDesktopScreen(
     fun sendFastMove(pt: NormPoint) {
         val msg = String.format(
             Locale.US,
-            "{\"t\":\"mm\",\"x\":%.5f,\"y\":%.5f}",
+            "{\"t\":\"mm\",\"x\":%.5f,\"y\":%.5f,\"seq\":%d}",
             pt.x,
             pt.y,
+            ++moveSequence,
         )
         sendToEngine("f", msg)
     }
@@ -458,12 +500,13 @@ fun RemoteDesktopScreen(
         val op = if (down) "md" else "mu"
         val msg = String.format(
             Locale.US,
-            "{\"t\":\"%s\",\"x\":%.5f,\"y\":%.5f,\"b\":%d,\"clicks\":%d}",
+            "{\"t\":\"%s\",\"x\":%.5f,\"y\":%.5f,\"b\":%d,\"clicks\":%d,\"seq\":%d}",
             op,
             pt.x,
             pt.y,
             button,
             clicks,
+            ++moveSequence,
         )
         sendToEngine("c", msg)
     }
@@ -517,7 +560,13 @@ fun RemoteDesktopScreen(
     }
 
     fun sendCfg() {
-        sendToEngine("c", "{\"t\":\"cfg\",\"localCursor\":true,\"clipboardSync\":$clipboardSync}")
+        if (!control) return
+        sendToEngine("c", "{\"t\":\"cfg\",\"localCursor\":true,\"clipboardSync\":${clipboardSync && !inPip}}")
+    }
+
+    LaunchedEffect(inPip) {
+        if (inPip) imeBarOpen = false
+        if (status == MobileRdStatus.Ready) sendCfg()
     }
 
     fun sendClipboardTextToRemote(text: String) {
@@ -556,6 +605,7 @@ fun RemoteDesktopScreen(
      * 同步完成后在远端按下 ⌘V。自动同步时内容未变就跳过。
      */
     fun syncLocalClipboardToRemote(manual: Boolean, thenPaste: Boolean) {
+        if (!control || inPip) return
         if (status != MobileRdStatus.Ready) return
         val pasteKeys = listOf("MetaLeft", "KeyV")
         val image = localClipboardImage()
@@ -650,7 +700,7 @@ fun RemoteDesktopScreen(
     }
 
     // 会话生命周期（WebView WebRTC + Trickle ICE + 信令握手）
-    DisposableEffect(device.id, reconnectNonce) {
+    DisposableEffect(device.id, mode, reconnectNonce) {
         val mainHandler = Handler(Looper.getMainLooper())
         var disposed = false
         var sessionId = "rd-" + UUID.randomUUID().toString().replace("-", "").take(20)
@@ -675,6 +725,11 @@ fun RemoteDesktopScreen(
         rttMs = null
         activeSessionId = ""
         appLauncher = false
+        features = emptySet()
+        val restorePrivacy = privacy
+        audioEnabled = false
+        windowChoices = null
+        val restoreLock = lockOnExit
         closeAppPicker()
         cursorShape = null
         statsText = ""
@@ -730,7 +785,7 @@ fun RemoteDesktopScreen(
 
         /** 已建立的连接掉线（宿主主动结束的不算）。 */
         fun dropConnection(reason: String) {
-            if (disposed || hostClosed) return
+            if (disposed || hostClosed || reconnectJob != null) return
             settled = false
             failWith(reason)
         }
@@ -779,6 +834,11 @@ fun RemoteDesktopScreen(
                         ev.activeDisplayId?.let { activeDisplayId = it }
                         ev.permissions?.let { permissions = it }
                         if (ev.state == "closed") {
+                            if (ev.error?.contains("异常退出") == true) {
+                                rdOpenReady = false
+                                dropConnection(ev.error ?: "远程桌面助手异常退出")
+                                return@collect
+                            }
                             hostClosed = true
                             settled = true
                             iceTimeoutJob?.cancel()
@@ -802,9 +862,11 @@ fun RemoteDesktopScreen(
                 scope.launch {
                     val res = repository.openRemoteDesktop(
                         toDeviceId = device.id,
+                        mode = mode,
                         offerSdp = offerSdp,
                         quality = quality,
                         displayId = activeDisplayId.takeIf { displays.isNotEmpty() },
+                        resumeWindowId = windowId.takeIf { control },
                         sessionId = sessionId,
                     )
                     if (disposed) {
@@ -871,6 +933,22 @@ fun RemoteDesktopScreen(
                 if (disposed) return@RdWebBridge
                 val obj = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return@RdWebBridge
                 when (obj["t"]?.jsonPrimitive?.contentOrNull) {
+                    "features" -> {
+                        features = (obj["available"] as? kotlinx.serialization.json.JsonArray)
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet().orEmpty()
+                        privacy = obj["privacy"]?.jsonPrimitive?.booleanOrNull == true
+                        lockOnExit = obj["lockOnExit"]?.jsonPrimitive?.booleanOrNull == true
+                        windowId = obj["windowId"]?.jsonPrimitive?.intOrNull
+                        audioEnabled = obj["audio"]?.jsonPrimitive?.booleanOrNull == true
+                        evalJs("window.__rdSound($audioEnabled)")
+                    }
+                    "windows.list" -> windowChoices = (obj["windows"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { entry ->
+                        val item = entry.jsonObject
+                        val id = item["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                        val name = item["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        id to name
+                    }.orEmpty()
+                    "feature.error" -> toast(obj["message"]?.jsonPrimitive?.contentOrNull ?: "操作未生效")
                     "pong" -> {
                         val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: return@RdWebBridge
                         val delta = (System.currentTimeMillis() - ts).toInt()
@@ -979,7 +1057,7 @@ fun RemoteDesktopScreen(
                     "connected", "completed" -> {
                         disconnectJob?.cancel()
                         disconnectJob = null
-                        markReady()
+                        if (!settled && !filesOnly) status = MobileRdStatus.Connecting("正在等待首帧…")
                     }
                     "failed" -> if (everReady) dropConnection("网络中断") else failWith(iceFailedReason())
                     // 短暂断网会先进入 disconnected：给 4 秒自愈，否则按断线重连
@@ -997,7 +1075,11 @@ fun RemoteDesktopScreen(
                 failWith(reason)
             },
             onControlOpen = {
-                if (!disposed) sendCfg()
+                if (!disposed) {
+                    sendCfg()
+                    if (restoreLock) sendToEngine("c", "{\"t\":\"lockOnExit\",\"enabled\":true}")
+                    if (restorePrivacy) sendToEngine("c", "{\"t\":\"privacy\",\"enabled\":true}")
+                }
             },
             onStats = { fps, kbps, loss, rtt ->
                 if (!disposed) {
@@ -1010,10 +1092,13 @@ fun RemoteDesktopScreen(
                 }
             },
             onFileOpen = {
-                if (!disposed) transfers.attach { script -> evalJs(script) }
+                if (!disposed && mode != "view") {
+                    transfers.attach { script -> evalJs(script) }
+                    if (filesOnly) markReady()
+                }
             },
             onFileClosed = {
-                transfers.detach("文件通道已关闭")
+                if (!disposed) transfers.detach("文件通道已关闭")
             },
         )
 
@@ -1052,7 +1137,7 @@ fun RemoteDesktopScreen(
                         }
                         val iceJson = json.encodeToString(iceServers)
                         val escaped = json.encodeToString(iceJson)
-                        view.evaluateJavascript("window.__rdStart($escaped);", null)
+                        view.evaluateJavascript("window.__rdStart($escaped, $control, $filesOnly);", null)
                     }
                 }
             }
@@ -1078,7 +1163,7 @@ fun RemoteDesktopScreen(
             fastPortRef = null
             if (rdOpenReady) {
                 rdOpenReady = false
-                repository.closeRemoteDesktopAsync(device.id, sessionId)
+                repository.closeRemoteDesktopAsync(device.id, sessionId, ending = (lockOnExit || privacy || windowId != null) && reconnectJob == null)
             }
             webViewRef = null
             runCatching {
@@ -1117,14 +1202,11 @@ fun RemoteDesktopScreen(
                     stageWidthPx = sz.width.toFloat().coerceAtLeast(1f)
                     stageHeightPx = sz.height.toFloat().coerceAtLeast(1f)
                 }
-                .pointerInput(Unit) {
-                    // 统一的 Mac 触控板手势：
-                    // 单指滑动移光标、轻点左键、双击双击、长按=按下左键（接着移动即拖拽）、轻点后再按住滑动也是拖拽；
-                    // 双指滑动滚动、双指轻点右键、双指捏合缩放画面（缩放时同时跟随双指平移），放大后画面自动跟随光标。
-                    // scale/panX/panY/cursor 是 remember 的状态对象，这里直接读取以拿到同一手势内刚写入的最新值。
+                .pointerInput(directTouch, activeDisplayId, reconnectNonce) {
                     val touchSlopPx = viewConfiguration.touchSlop
                     val longPressMs = 450L
                     var lastSingleTapUpTime = 0L
+                    var lastTapPosition = Offset.Zero
                     var lastFastSendMs = 0L
 
                     fun throttledMove(pt: NormPoint, force: Boolean = false) {
@@ -1156,7 +1238,16 @@ fun RemoteDesktopScreen(
                         if (latestStatus != MobileRdStatus.Ready) return@awaitEachGesture
 
                         val downTime = SystemClock.uptimeMillis()
-                        val isDoubleTapCandidate = (downTime - lastSingleTapUpTime) <= 280L
+                        val hit = if (!control) null else if (directTouch) RemoteDesktopMath.directHit(
+                            firstDown.position.x, firstDown.position.y, latestStageW, latestStageH,
+                            latestVideoBox, scale, panX, panY,
+                        ) else cursor
+                        val isDoubleTapCandidate = lastSingleTapUpTime != 0L && RemoteDesktopMath.isDoubleTap(
+                            downTime - lastSingleTapUpTime,
+                            if (directTouch) (firstDown.position - lastTapPosition).getDistance() else 0f, touchSlopPx,
+                        )
+                        lastSingleTapUpTime = 0L
+                        if (directTouch && hit != null) cursor = hit
 
                         var maxPointersSeen = 1
                         var movedPastSlop = false
@@ -1167,6 +1258,7 @@ fun RemoteDesktopScreen(
                         var startSpan = -1f
 
                         fun pressLeft(feedback: HapticFeedbackType) {
+                            if (hit == null) return
                             dragStarted = true
                             pointerDownVisual = true
                             haptic.performHapticFeedback(feedback)
@@ -1174,14 +1266,15 @@ fun RemoteDesktopScreen(
                         }
 
                         // 拖拽锁开启时，每次按下都直接按住左键
-                        if (latestDragLocked) {
+                        if (latestDragLocked && hit != null) {
                             dragStarted = true
                             pointerDownVisual = true
                             sendMouseButton(true, cursor, 0, 1)
                         }
 
+                        try {
                         while (true) {
-                            val holdPending = !movedPastSlop && maxPointersSeen == 1 && !dragStarted
+                            val holdPending = hit != null && !movedPastSlop && maxPointersSeen == 1 && !dragStarted
                             val event = if (holdPending) {
                                 val left = longPressMs - (SystemClock.uptimeMillis() - downTime)
                                 if (left > 0) withTimeoutOrNull(left) { awaitPointerEvent() } else null
@@ -1195,12 +1288,20 @@ fun RemoteDesktopScreen(
                             }
 
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
+                            if (pressed.isEmpty()) {
+                                if (directTouch && dragStarted && maxPointersSeen == 1) {
+                                    val end = event.changes.first().position
+                                    cursor = RemoteDesktopMath.screenToNormalizedDirect(
+                                        end.x, end.y, latestStageW, latestStageH, latestVideoBox, scale, panX, panY,
+                                    )
+                                }
+                                break
+                            }
                             if (pressed.size > maxPointersSeen) maxPointersSeen = pressed.size
 
                             if (pressed.size >= 2) {
                                 // 单指转双指时，若之前已按住左键（非拖拽锁），先松开
-                                if (dragStarted && !latestDragLocked) {
+                                if (dragStarted) {
                                     dragStarted = false
                                     pointerDownVisual = false
                                     sendMouseButton(false, cursor, 0, 1)
@@ -1251,7 +1352,7 @@ fun RemoteDesktopScreen(
                                         val dxDp = with(density) { split.scrollDx.toDp().value }
                                         val dyDp = with(density) { split.scrollDy.toDp().value }
                                         val (sx, sy) = RemoteDesktopMath.toMacScrollPixels(dxDp, dyDp)
-                                        if (sx != 0 || sy != 0) sendFastWheel(cursor, sx, sy)
+                                        if (hit != null && (sx != 0 || sy != 0)) sendFastWheel(cursor, sx, sy)
                                     }
                                     RdTwoFingerGesture.ZOOM -> {
                                         // 双指捏合缩放画面，围绕双指重心缩放并跟随双指平移
@@ -1279,13 +1380,13 @@ fun RemoteDesktopScreen(
                                 continue
                             }
 
-                            // 单指移动（且整段手势未曾出现过多指）：相对移动光标
-                            if (maxPointersSeen == 1) {
+                            if (maxPointersSeen == 1 && hit != null) {
                                 val change = pressed.first()
                                 val delta = change.position - change.previousPosition
                                 if (delta != Offset.Zero) {
                                     change.consume()
-                                    totalMovePx += hypot(delta.x, delta.y)
+                                    totalMovePx = if (directTouch) (change.position - firstDown.position).getDistance()
+                                        else totalMovePx + hypot(delta.x, delta.y)
                                     if (!movedPastSlop && totalMovePx > touchSlopPx) {
                                         movedPastSlop = true
                                         // 轻点后立即再按住滑动 → 拖拽
@@ -1294,7 +1395,18 @@ fun RemoteDesktopScreen(
                                         }
                                     }
 
-                                    if (movedPastSlop) {
+                                    if (directTouch && dragStarted) {
+                                        cursor = RemoteDesktopMath.screenToNormalizedDirect(
+                                            change.position.x, change.position.y, latestStageW, latestStageH,
+                                            latestVideoBox, scale, panX, panY,
+                                        )
+                                        throttledMove(cursor)
+                                    } else if (directTouch && movedPastSlop) {
+                                        val (scrollX, scrollY) = RemoteDesktopMath.toMacScrollPixels(
+                                            with(density) { delta.x.toDp().value }, with(density) { delta.y.toDp().value },
+                                        )
+                                        sendFastWheel(hit, scrollX, scrollY)
+                                    } else if (movedPastSlop) {
                                         val dxDp = with(density) { delta.x.toDp().value }
                                         val dyDp = with(density) { delta.y.toDp().value }
                                         val refWidthDp = with(density) { latestStageW.toDp().value }
@@ -1314,30 +1426,31 @@ fun RemoteDesktopScreen(
                             }
                         }
 
-                        // 手势结束结算
+                        } finally {
+                            if (dragStarted) {
+                                pointerDownVisual = false
+                                throttledMove(cursor, force = true)
+                                sendMouseButton(false, cursor, 0, 1)
+                            }
+                        }
                         val upTime = SystemClock.uptimeMillis()
-                        if (dragStarted) {
-                            pointerDownVisual = false
-                            val endPt = cursor
-                            throttledMove(endPt, force = true)
-                            sendMouseButton(false, endPt, 0, 1)
-                            lastSingleTapUpTime = 0L
-                        } else if (!movedPastSlop && (upTime - downTime) < longPressMs) {
+                        if (hit != null && !dragStarted && !movedPastSlop && (upTime - downTime) < longPressMs) {
                             if (maxPointersSeen == 2) {
                                 // 双指轻点 → 右键单击
-                                val pt = cursor
+                                val pt = hit
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 sendMouseButton(true, pt, 2, 1)
                                 sendMouseButton(false, pt, 2, 1)
                                 lastSingleTapUpTime = 0L
                             } else if (maxPointersSeen == 1) {
                                 // 单指轻点 → 在光标处左键；紧接着第二次轻点 → 双击
-                                val tapPt = cursor
+                                val tapPt = hit
                                 val clicks = if (isDoubleTapCandidate) 2 else 1
                                 sendFastMove(tapPt)
                                 sendMouseButton(true, tapPt, 0, clicks)
                                 sendMouseButton(false, tapPt, 0, clicks)
                                 lastSingleTapUpTime = if (clicks == 1) upTime else 0L
+                                lastTapPosition = firstDown.position
                             }
                         }
                     }
@@ -1347,16 +1460,18 @@ fun RemoteDesktopScreen(
             if (currentWv != null) {
                 // 缩放平移交给 WebView 里的 <video>（见 __rdView）：直接按解码原始帧缩放，放大后依然清晰；
                 // 对整个 WebView 做 graphicsLayer 缩放只是把屏幕分辨率的位图拉大，会糊。
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { currentWv },
-                    update = { _ -> },
-                )
+                key(currentWv) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { currentWv },
+                        update = { _ -> },
+                    )
+                }
             }
 
             // 远端光标：有形状时按远端真实形状绘制，否则画默认箭头
             val shape = cursorShape
-            if (status == MobileRdStatus.Ready) {
+            if (control && status == MobileRdStatus.Ready) {
                 // 光标位置、缩放与平移只在绘制阶段读取：光标每次移动只重绘这一层，不重组整个页面
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val (cx, cy) = RemoteDesktopMath.normalizedToScreen(
@@ -1480,8 +1595,8 @@ fun RemoteDesktopScreen(
             }
         }
 
-        // 顶部悬浮控制胶囊栏（可折叠）
-        Column(
+        if (filesOnly && status == MobileRdStatus.Ready) RemoteFileBrowser(transfers, transferItems, onClose)
+        if (!inPip && (!filesOnly || status != MobileRdStatus.Ready)) Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -1515,7 +1630,35 @@ fun RemoteDesktopScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HudChip(text = "← 退出", active = false, onClick = onClose)
-                    if (appLauncher && status == MobileRdStatus.Ready) {
+                    if (control) HudChip(text = if (directTouch) "直触" else "触控板", active = directTouch, onClick = {
+                        directTouch = !directTouch
+                        prefs.edit().putBoolean("directTouch", directTouch).apply()
+                    })
+                    if (!control) Text(if (filesOnly) "文件" else "仅观看", color = Color.White, fontSize = 12.sp)
+                    if (!filesOnly && status == MobileRdStatus.Ready && hostActivity != null &&
+                        context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                        HudChip(text = "画中画", active = false, onClick = {
+                            val ratio = (videoWidth.toFloat() / videoHeight.coerceAtLeast(1)).coerceIn(0.42f, 2.38f)
+                            val params = PictureInPictureParams.Builder().setAspectRatio(Rational((ratio * 1000).roundToInt(), 1000)).build()
+                            if (!runCatching { hostActivity.enterPictureInPictureMode(params) }.getOrDefault(false)) toast("请先允许画中画权限")
+                        })
+                    }
+                    if ("privacy" in features) HudChip(text = "防窥", active = privacy, onClick = {
+                        sendToEngine("c", "{\"t\":\"privacy\",\"enabled\":${!privacy}}")
+                    })
+                    if ("lockOnExit" in features) HudChip(text = "断开锁屏", active = lockOnExit, onClick = {
+                        sendToEngine("c", "{\"t\":\"lockOnExit\",\"enabled\":${!lockOnExit}}")
+                    })
+                    if ("audio" in features) HudChip(text = "系统声音", active = audioEnabled, onClick = {
+                        sendToEngine("c", "{\"t\":\"audio\",\"enabled\":${!audioEnabled}}")
+                    })
+                    if ("window" in features) HudChip(text = "窗口", active = windowId != null, onClick = {
+                        sendToEngine("c", "{\"t\":\"windows.list\"}")
+                    })
+                    if (windowId != null) HudChip(text = "返回整个桌面", active = false, onClick = {
+                        sendToEngine("c", "{\"t\":\"window\",\"id\":null}")
+                    })
+                    if (control && appLauncher && status == MobileRdStatus.Ready) {
                         HudChip(text = "应用", active = false, onClick = {
                             if (dragLocked) sendMouseButton(false, cursor, 0)
                             dragLocked = false
@@ -1550,10 +1693,10 @@ fun RemoteDesktopScreen(
                     }
 
                     // 多显示器切换
-                    if (displays.size > 1) {
+                    if (control && windowId == null && displays.size > 1) {
                         displays.forEachIndexed { idx, disp ->
                             HudChip(
-                                text = "屏${idx + 1}",
+                                text = if (disp.id == 0) "全部屏幕" else "屏${idx + 1}",
                                 active = disp.id == activeDisplayId,
                                 onClick = {
                                     activeDisplayId = disp.id
@@ -1564,7 +1707,7 @@ fun RemoteDesktopScreen(
                     }
 
                     // 画质循环切换
-                    HudChip(
+                    if (control) HudChip(
                         text = when (quality) {
                             "smooth" -> "流畅"
                             "ultra" -> "原画"
@@ -1590,17 +1733,17 @@ fun RemoteDesktopScreen(
                     )
 
                     // 剪贴板同步
-                    HudChip(
+                    if (control) HudChip(
                         text = "拉取剪贴板",
                         active = false,
                         onClick = { sendToEngine("c", "{\"t\":\"cb.get\"}") },
                     )
-                    HudChip(
+                    if (control) HudChip(
                         text = "发送剪贴板",
                         active = false,
                         onClick = { syncLocalClipboardToRemote(manual = true, thenPaste = false) },
                     )
-                    HudChip(
+                    if (control) HudChip(
                         text = if (clipboardSync) "自动剪贴板 开" else "自动剪贴板 关",
                         active = clipboardSync,
                         onClick = {
@@ -1611,7 +1754,7 @@ fun RemoteDesktopScreen(
                             toast(if (next) "已开启双向自动同步剪贴板（文字与图片）" else "已关闭自动同步剪贴板")
                         },
                     )
-                    HudChip(
+                    if (control) HudChip(
                         text = "上传文件",
                         active = false,
                         onClick = { runCatching { pickFiles.launch(arrayOf("*/*")) } },
@@ -1622,7 +1765,7 @@ fun RemoteDesktopScreen(
                 }
             }
 
-            if (!permissions.screenRecording || !permissions.accessibility) {
+            if (!filesOnly && (!permissions.screenRecording || (control && !permissions.accessibility))) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1653,7 +1796,7 @@ fun RemoteDesktopScreen(
         }
 
         // 底部修饰键、快捷键与输入法栏
-        if (hudExpanded || imeBarOpen) {
+        if (!inPip && control && (hudExpanded || imeBarOpen)) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1699,7 +1842,8 @@ fun RemoteDesktopScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RD_KEY_COMBOS.forEach { combo ->
+                        HudChip(text = "自定义", active = false, onClick = { editShortcut = true })
+                        (shortcuts.sorted().mapNotNull(::parseRdShortcut) + RD_KEY_COMBOS).forEach { combo ->
                             HudChip(text = combo.label, active = false, onClick = { sendCombo(combo.codes) })
                         }
                         listOf("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
@@ -1792,6 +1936,50 @@ fun RemoteDesktopScreen(
         }
     }
 
+    windowChoices?.let { choices ->
+        AlertDialog(
+            onDismissRequest = { windowChoices = null },
+            title = { Text("选择窗口") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (choices.isEmpty()) Text("没有可用窗口")
+                    choices.forEach { (id, name) ->
+                        TextButton(onClick = {
+                            sendToEngine("c", "{\"t\":\"window\",\"id\":$id}")
+                            windowChoices = null
+                        }) { Text(name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { windowChoices = null }) { Text("关闭") } },
+        )
+    }
+    if (editShortcut && !inPip) {
+        var value by remember { mutableStateOf("") }
+        val combo = parseRdShortcut(value)
+        fun save(next: Set<String>) {
+            shortcuts = next
+            prefs.edit().putStringSet("shortcuts", next).apply()
+        }
+        AlertDialog(
+            onDismissRequest = { editShortcut = false },
+            title = { Text("自定义快捷键") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(value = value, onValueChange = { value = it.take(48) }, singleLine = true,
+                        placeholder = { Text("Cmd+Shift+P") }, isError = value.isNotBlank() && combo == null)
+                    shortcuts.sorted().forEach { label ->
+                        TextButton(onClick = { save(shortcuts - label) }) { Text("移除 $label") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = combo != null && shortcuts.size < 8, onClick = {
+                combo?.let { save(shortcuts + it.label) }
+                editShortcut = false
+            }) { Text("添加") } },
+            dismissButton = { TextButton(onClick = { editShortcut = false }) { Text("关闭") } },
+        )
+    }
     if (status == MobileRdStatus.Ready && appPickerOpen) {
         RemoteDesktopApps(
             deviceName = displayName,
@@ -2076,25 +2264,34 @@ private const val RD_WEBVIEW_HTML = """
     return false;
   }
 
-  window.__rdFilePut = function(id, name, size, dest) {
-    if (!fileReady(id)) return;
-    var msg = { t: 'put', id: id, name: name, size: size };
-    if (dest) msg.dest = dest;
-    fileDc.send(JSON.stringify(msg));
+  window.__rdFileList = function(id, path, page) {
+    if (fileReady(id)) fileDc.send(JSON.stringify({ t: 'list', id: id, path: path, page: page }));
+  };
+
+  window.__rdFileBegin = function(id) {
     upId = id;
     setTimeout(pumpUpload, 0);
   };
 
-  window.__rdFileGet = function(id, path) {
+  window.__rdFilePut = function(id, name, size, dest, directory) {
+    if (!fileReady(id)) return;
+    var msg = { t: 'put', id: id, name: name, size: size };
+    if (dest) msg.dest = dest;
+    if (directory != null) msg.directory = directory;
+    fileDc.send(JSON.stringify(msg));
+    if (directory == null) window.__rdFileBegin(id);
+  };
+
+  window.__rdFileGet = function(id, path, offset, version) {
     if (!fileReady(id)) return;
     dlWant = id;
     dlId = null;
     dlParts = [];
     dlBytes = 0;
-    fileDc.send(JSON.stringify({ t: 'get', id: id, path: path }));
+    fileDc.send(JSON.stringify({ t: 'get', id: id, path: path, offset: offset, version: version }));
   };
 
-  window.__rdFileCancel = function(id) {
+  window.__rdFileCancel = function(id, pause) {
     if (upId === id) upId = null;
     if (dlWant === id || dlId === id) {
       dlWant = null;
@@ -2103,7 +2300,7 @@ private const val RD_WEBVIEW_HTML = """
       dlBytes = 0;
     }
     if (fileDc && fileDc.readyState === 'open') {
-      try { fileDc.send(JSON.stringify({ t: 'cancel', id: id })); } catch (e) {}
+      try { fileDc.send(JSON.stringify({ t: pause ? 'pause' : 'cancel', id: id })); } catch (e) {}
     }
   };
 
@@ -2228,7 +2425,38 @@ private const val RD_WEBVIEW_HTML = """
     }
   });
 
+  var audioContext = null;
+  var nextSample = 0;
+  window.__rdSound = function(enabled) {
+    if (!enabled) {
+      if (audioContext) audioContext.close().catch(function() {});
+      audioContext = null;
+      nextSample = 0;
+    } else if (!audioContext) {
+      audioContext = new AudioContext({ latencyHint: 'interactive' });
+      audioContext.resume().catch(function() {});
+    }
+  };
+
+  function receiveAudio(event) {
+    var ctx = audioContext;
+    if (!ctx || ctx.state !== 'running' || !(event.data instanceof ArrayBuffer)) return;
+    var now = ctx.currentTime;
+    if (nextSample > now + 0.2 || !event.data.byteLength || event.data.byteLength > 9600 || event.data.byteLength % 2) return;
+    var pcm = new Int16Array(event.data);
+    var frame = ctx.createBuffer(1, pcm.length, 24000);
+    var channel = frame.getChannelData(0);
+    for (var index = 0; index < pcm.length; index++) channel[index] = pcm[index] / 32768;
+    var source = ctx.createBufferSource();
+    source.buffer = frame;
+    source.connect(ctx.destination);
+    if (nextSample < now) nextSample = now + 0.04;
+    source.start(nextSample);
+    nextSample += frame.duration;
+  }
+
   window.__rdClose = function() {
+    window.__rdSound(false);
     if (statsTimer) clearInterval(statsTimer);
     statsTimer = null;
     lastStats = null;
@@ -2248,7 +2476,7 @@ private const val RD_WEBVIEW_HTML = """
     video.srcObject = null;
   };
 
-  window.__rdStart = function(iceServersJson) {
+  window.__rdStart = function(iceServersJson, control, filesOnly) {
     window.__rdClose();
     if (typeof RTCPeerConnection === 'undefined') {
       if (window.RdNative) window.RdNative.postError('当前系统 WebView 不支持 WebRTC');
@@ -2262,15 +2490,30 @@ private const val RD_WEBVIEW_HTML = """
     preferH264(tr);
     applyZeroDelay(tr.receiver);
 
-    fastDc = pc.createDataChannel('input-fast', { ordered: false, maxRetransmits: 0 });
+    if (control) {
+      fastDc = pc.createDataChannel('input-fast', { ordered: false, maxRetransmits: 0 });
+      var audioDc = pc.createDataChannel('audio', { ordered: false, maxRetransmits: 0 });
+      audioDc.binaryType = 'arraybuffer';
+      audioDc.onmessage = receiveAudio;
+    }
     ctrlDc = pc.createDataChannel('control', { ordered: true });
     ctrlDc.onopen = function() {
       if (window.RdNative) {
         window.RdNative.postControlOpen();
-        window.RdNative.postTrackReady();
       }
     };
 
+    if (control || filesOnly) openFileChannel();
+    statsTimer = setInterval(sampleStats, 1000);
+    ctrlDc.onmessage = function(ev) {
+      if (typeof ev.data === 'string' && window.RdNative) {
+        window.RdNative.postControl(ev.data);
+      }
+    };
+    startOffer();
+  };
+
+  function openFileChannel() {
     var dc = pc.createDataChannel('file', { ordered: true });
     fileDc = dc;
     dc.binaryType = 'arraybuffer';
@@ -2315,13 +2558,9 @@ private const val RD_WEBVIEW_HTML = """
       if (dlBytes >= 262144) flushDownload();
     };
 
-    statsTimer = setInterval(sampleStats, 1000);
-    ctrlDc.onmessage = function(ev) {
-      if (typeof ev.data === 'string' && window.RdNative) {
-        window.RdNative.postControl(ev.data);
-      }
-    };
+  }
 
+  function startOffer() {
     pc.ontrack = function(ev) {
       applyZeroDelay(ev.receiver);
       var stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);

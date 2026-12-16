@@ -294,6 +294,144 @@ class FakeChannel implements FileChannelLike {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe("RemoteFileClient", () => {
+  test("下载写入后报错会清理旧分片，重试使用新标识并保留文件夹", async () => {
+    const channel = new FakeChannel();
+    const writes: string[] = [];
+    const cancelled: string[] = [];
+    const sink = Object.assign(async ({ token }: { token: string }) => {
+      writes.push(token);
+      return undefined;
+    }, { abort: async (token: string) => { cancelled.push(token); } });
+    const client = new RemoteFileClient(channel, { shared: true, onUpdate: () => {}, sink });
+    client.download({ name: "report", path: "docs/report", size: 4 * 1024 * 1024 }, "docs/report");
+    const id = channel.json()[0]!.id;
+    channel.emit(JSON.stringify({ t: "meta", id, name: "report", size: 4 * 1024 * 1024 }));
+    channel.emit(new ArrayBuffer(4 * 1024 * 1024));
+    channel.emit(JSON.stringify({ t: "error", id, message: "文件已变化" }));
+    client.resume(client.items[0]!.id);
+    const retry = channel.json().at(-1)!.id;
+    channel.emit(JSON.stringify({ t: "meta", id: retry, name: "report", size: 1 }));
+    channel.emit(new Uint8Array([5]).buffer);
+    channel.emit(JSON.stringify({ t: "done", id: retry }));
+    await tick();
+    expect(cancelled).toEqual([writes[0]!]);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).not.toBe(writes[1]);
+    expect(writes[1]).toStartWith("folder-");
+    expect(client.items[0]!.status).toBe("done");
+  });
+
+  test("分页浏览支持下一页，整夹下载拒绝只传一页", async () => {
+    const channel = new FakeChannel();
+    const client = new RemoteFileClient(channel, { shared: true, onUpdate: () => {}, sink: async () => undefined });
+    const page = client.listPage("docs", 1);
+    expect(channel.json()[0]).toMatchObject({ page: 1, path: "docs" });
+    channel.emit(JSON.stringify({ t: "entries", id: channel.json()[0]!.id, entries: [], more: true, done: true }));
+    expect((await page).more).toBe(true);
+    const bulk = client.downloadDirectory({ name: "docs", path: "docs", directory: true, size: 0 });
+    channel.emit(JSON.stringify({ t: "entries", id: channel.json()[1]!.id, entries: [], more: true, done: true }));
+    await expect(bulk).rejects.toThrow("2000");
+    expect(client.items).toHaveLength(0);
+  });
+
+  test("下载子目录时从选中的目录名开始保留相对路径", async () => {
+    const channel = new FakeChannel();
+    const names: string[] = [];
+    const client = new RemoteFileClient(channel, { shared: true, onUpdate: () => {}, sink: async ({ name }) => {
+      names.push(name);
+      return undefined;
+    } });
+    const selected = client.downloadDirectory({ name: "jan", path: "reports/jan", directory: true, size: 0 });
+    channel.emit(JSON.stringify({ t: "entries", id: channel.json()[0]!.id, entries: [{ name: "file.txt", size: 1, directory: false }], done: true }));
+    expect(await selected).toBe(1);
+    const id = channel.json()[1]!.id;
+    channel.emit(JSON.stringify({ t: "meta", id, name: "file.txt", size: 1 }));
+    channel.emit(new Uint8Array([1]).buffer);
+    channel.emit(JSON.stringify({ t: "done", id }));
+    await tick();
+    expect(names).toEqual(["jan/file.txt"]);
+  });
+
+  test("独立传输等待远端确认偏移，暂停和重连仅发送缺失内容", async () => {
+    const first = new FakeChannel();
+    const client = new RemoteFileClient(first, { shared: true, onUpdate: () => {}, sink: async () => undefined });
+    client.upload([new File(["abcdef"], "sample.txt")], "folder");
+    const put = first.json()[0]!;
+    const id = put.id as string;
+    expect(put).toMatchObject({ t: "put", directory: "folder", size: 6 });
+    expect(first.sent.length).toBe(1);
+    first.emit(JSON.stringify({ t: "ready", id, offset: 0 }));
+    await tick();
+    client.pause(id);
+    await tick();
+    expect(first.json().at(-1)).toMatchObject({ t: "pause", id });
+    expect(client.items[0]?.status).toBe("paused");
+    client.detach();
+    const next = new FakeChannel();
+    client.attach(next);
+    expect(next.sent).toHaveLength(0);
+    client.resume(id);
+    expect(next.json()[0]).toEqual(put);
+    next.emit(JSON.stringify({ t: "ready", id, offset: 3 }));
+    await tick();
+    expect(next.sent[1]).toEqual(new TextEncoder().encode("def"));
+    client.detach();
+    const third = new FakeChannel();
+    client.attach(third);
+    await tick();
+    expect(third.json()[0]).toEqual(put);
+    third.emit(JSON.stringify({ t: "saved", id, path: "/saved", name: "sample.txt" }));
+    await tick();
+    expect(client.items[0]?.status).toBe("done");
+    expect(third.sent).toHaveLength(1);
+  });
+
+  test("独立下载续传保留已接收片段，忽略旧通道，拒绝不完整下载", async () => {
+    const first = new FakeChannel();
+    const chunks: Blob[] = [];
+    const client = new RemoteFileClient(first, { shared: true, onUpdate: () => {}, sink: async ({ chunk }) => {
+      chunks.push(chunk);
+      return undefined;
+    } });
+    client.download({ name: "doc", size: 4, path: "folder/doc" });
+    const oldId = first.json()[0]!.id;
+    first.emit(JSON.stringify({ t: "meta", id: oldId, version: "v1", name: "doc", size: 4, offset: 0 }));
+    first.emit(new Uint8Array([1, 2]).buffer);
+    client.detach();
+    const second = new FakeChannel();
+    client.attach(second);
+    expect(second.json()[0]).toMatchObject({ t: "get", offset: 2, version: "v1", path: "folder/doc" });
+    const id = second.json()[0]!.id;
+    expect(id).not.toBe(oldId);
+    second.emit(JSON.stringify({ t: "meta", id, version: "v1", name: "doc", size: 4, offset: 2 }));
+    first.emit(new Uint8Array([7, 7]).buffer);
+    second.emit(new Uint8Array([3, 4]).buffer);
+    second.emit(JSON.stringify({ t: "done", id }));
+    await tick();
+    expect([...new Uint8Array(await new Blob(chunks).arrayBuffer())]).toEqual([1, 2, 3, 4]);
+    expect(client.items[0]?.status).toBe("done");
+    client.download({ name: "bad", size: 1, path: "bad" });
+    const badId = second.json().at(-1)!.id;
+    second.emit(JSON.stringify({ t: "meta", id: badId, name: "bad", size: 1 }));
+    second.emit(JSON.stringify({ t: "done", id: badId }));
+    expect(client.items[1]?.status).toBe("error");
+    client.resume(client.items[1]!.id);
+    expect(second.json().at(-1)).toMatchObject({ t: "get", offset: 0, path: "bad" });
+  });
+
+  test("共享列表合并分批响应，拒绝远端返回的路径穿越项", async () => {
+    const channel = new FakeChannel();
+    const client = new RemoteFileClient(channel, { shared: true, onUpdate: () => {}, sink: async () => undefined });
+    const entries = client.list("reports");
+    const id = channel.json()[0]!.id;
+    channel.emit(JSON.stringify({ t: "entries", id, entries: [{ name: "A", size: 0, directory: true }], done: false }));
+    channel.emit(JSON.stringify({ t: "entries", id, entries: [{ name: "B", size: 1, directory: false }], done: true }));
+    expect((await entries).map((entry) => entry.path)).toEqual(["reports/A", "reports/B"]);
+    const unsafe = client.list("");
+    channel.emit(JSON.stringify({ t: "entries", id: channel.json().at(-1)!.id, entries: [{ name: "../bad" }], done: true }));
+    await expect(unsafe).rejects.toThrow("文件名无效");
+  });
+
   test("上传：put → 分片 → end，收到 saved 后完成", async () => {
     const dc = new FakeChannel();
     let items: Array<{ status: string; savedAt?: string }> = [];

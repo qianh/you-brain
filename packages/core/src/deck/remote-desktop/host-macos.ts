@@ -77,11 +77,20 @@ export interface RemoteDesktopHostBridge {
   readClipboardImage?(): Promise<Buffer | null>;
   listApplications?(): Promise<HostRemoteApp[] | null>;
   openApplication?(path: string): Promise<boolean>;
+  setPrivacy?(enabled: boolean): Promise<boolean>;
+  subscribePrivacy?(listener: (enabled: boolean) => void): () => void;
+  lockScreen?(): Promise<boolean>;
+  listWindows?(): Promise<Array<{ id: number; name: string }> | null>;
+  selectWindow?(windowId: number | null): Promise<boolean>;
+  subscribeWindow?(listener: (id: number | null, unavailable?: boolean) => void): () => void;
+  setAudio?(enabled: boolean): Promise<boolean>;
+  subscribeAudio?(listener: (pcm: Buffer) => void): () => void;
   subscribeVideo(listener: (frame: EncodedVideoFrame) => void): () => void;
   subscribeState(listener: (state: HostStateSnapshot) => void): () => void;
   subscribeClipboard(listener: (text: string, meta?: HostClipboardEvent) => void): () => void;
   subscribeCursor?(listener: (cursor: HostCursorShape) => void): () => void;
   subscribeError(listener: (error: string) => void): () => void;
+  subscribeExit?(listener: () => void): () => void;
   close(): Promise<void>;
 }
 
@@ -219,6 +228,10 @@ export async function buildMacOsRemoteHostHelper(home = homedir()): Promise<stri
           "ScreenCaptureKit",
           "-framework",
           "VideoToolbox",
+          "-framework",
+          "Vision",
+          "-framework",
+          "ImageIO",
         ],
         { timeout: 120_000 },
       );
@@ -354,14 +367,19 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   #pendingStateWaiters: Array<(state: HostStateSnapshot) => void> = [];
   readonly #decoder = new BinaryVideoFrameDecoder();
   readonly #videoListeners = new Set<(frame: EncodedVideoFrame) => void>();
+  readonly #privacyListeners = new Set<(enabled: boolean) => void>();
+  readonly #exitListeners = new Set<() => void>();
+  readonly #windowListeners = new Set<(id: number | null, unavailable?: boolean) => void>();
+  readonly #audioListeners = new Set<(pcm: Buffer) => void>();
   readonly #stateListeners = new Set<(state: HostStateSnapshot) => void>();
   readonly #clipboardListeners = new Set<(text: string, meta?: HostClipboardEvent) => void>();
   readonly #imageWaiters = new Map<string, (data: Buffer | null) => void>();
-  readonly #appWaiters = new Map<string, (data: Record<string, unknown> | null) => void>();
+  readonly #requestWaiters = new Map<string, (data: Record<string, unknown> | null) => void>();
   #imageSeq = 0;
   readonly #cursorListeners = new Set<(cursor: HostCursorShape) => void>();
   readonly #errorListeners = new Set<(error: string) => void>();
   #closed = false;
+  #lockExecutable: string | null = null;
   /** 最近一次流选项；助手重启后需要补发。 */
   #streamOptions: HostStreamOptions | null = null;
   /** 同一事件循环 tick 内合并连续鼠标移动，避免 SCTP 突发包向助手套接字灌入陈旧坐标。 */
@@ -596,7 +614,7 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   }
 
   async listApplications(): Promise<HostRemoteApp[] | null> {
-    const result = await this.#requestApp({ op: "apps.list" });
+    const result = await this.#request({ op: "apps.list" });
     if (!Array.isArray(result?.apps)) return null;
     return result.apps.filter((app): app is HostRemoteApp =>
       app && typeof app.path === "string" && typeof app.name === "string" &&
@@ -605,18 +623,65 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   }
 
   async openApplication(path: string): Promise<boolean> {
-    return (await this.#requestApp({ op: "apps.open", path }))?.ok === true;
+    return (await this.#request({ op: "apps.open", path }))?.ok === true;
   }
 
-  #requestApp(command: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  async setPrivacy(enabled: boolean): Promise<boolean> {
+    const result = await this.#request({ op: "privacy", enabled });
+    if (enabled && result === null) this.#sendCtrl({ op: "privacy", enabled: false });
+    return result?.ok === true;
+  }
+
+  subscribePrivacy(listener: (enabled: boolean) => void): () => void {
+    this.#privacyListeners.add(listener);
+    return () => this.#privacyListeners.delete(listener);
+  }
+
+  async lockScreen(): Promise<boolean> {
+    const reply = await this.#request({ op: "lock" });
+    if (reply) return reply.ok === true;
+    if (this.#closed || !this.#lockExecutable) return false;
+    return exec(this.#lockExecutable, ["--lock-only"], { timeout: 4_000 }).then(() => true, () => false);
+  }
+
+  async listWindows(): Promise<Array<{ id: number; name: string }> | null> {
+    const result = await this.#request({ op: "windows.list" });
+    if (!Array.isArray(result?.windows)) return null;
+    return result.windows.filter((item): item is { id: number; name: string } =>
+      item && Number.isSafeInteger(item.id) && item.id > 0 && typeof item.name === "string",
+    );
+  }
+
+  async selectWindow(windowId: number | null): Promise<boolean> {
+    if (windowId !== null && (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > 0xffffffff)) return false;
+    return (await this.#request({ op: "windows.select", windowId }))?.ok === true;
+  }
+
+  subscribeWindow(listener: (id: number | null, unavailable?: boolean) => void): () => void {
+    this.#windowListeners.add(listener);
+    return () => this.#windowListeners.delete(listener);
+  }
+
+  async setAudio(enabled: boolean): Promise<boolean> {
+    const result = await this.#request({ op: "audio", enabled });
+    if (enabled && result === null) this.#sendCtrl({ op: "audio", enabled: false });
+    return result?.ok === true;
+  }
+
+  subscribeAudio(listener: (pcm: Buffer) => void): () => void {
+    this.#audioListeners.add(listener);
+    return () => this.#audioListeners.delete(listener);
+  }
+
+  #request(command: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     if (!this.#ctrlSocket) return Promise.resolve(null);
     const id = randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
-        this.#appWaiters.delete(id);
+        this.#requestWaiters.delete(id);
         resolve(null);
       }, APP_REQUEST_TIMEOUT_MS);
-      this.#appWaiters.set(id, (result) => {
+      this.#requestWaiters.set(id, (result) => {
         clearTimeout(timer);
         resolve(result);
       });
@@ -657,6 +722,11 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
     return () => {
       this.#errorListeners.delete(listener);
     };
+  }
+
+  subscribeExit(listener: () => void): () => void {
+    this.#exitListeners.add(listener);
+    return () => this.#exitListeners.delete(listener);
   }
 
   async close(): Promise<void> {
@@ -751,10 +821,17 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
                   this.#imageWaiters.delete(msg.id);
                   waiter(typeof msg.png === "string" && msg.png ? Buffer.from(msg.png, "base64") : null);
                 }
-              } else if (ev === "apps" && typeof msg.id === "string") {
-                const waiter = this.#appWaiters.get(msg.id);
-                this.#appWaiters.delete(msg.id);
+              } else if ((ev === "apps" || ev === "reply") && typeof msg.id === "string") {
+                const waiter = this.#requestWaiters.get(msg.id);
+                this.#requestWaiters.delete(msg.id);
                 waiter?.(msg);
+              } else if (ev === "privacy" && typeof msg.enabled === "boolean") {
+                for (const listener of this.#privacyListeners) listener(msg.enabled);
+              } else if (ev === "window" && (msg.windowId === null || typeof msg.windowId === "number")) {
+                for (const listener of this.#windowListeners) listener(msg.windowId, msg.unavailable === true);
+              } else if (ev === "audio" && typeof msg.pcm === "string" && msg.pcm.length <= 1280) {
+                const pcm = Buffer.from(msg.pcm, "base64");
+                if (pcm.length && pcm.length % 2 === 0) for (const listener of this.#audioListeners) listener(pcm);
               } else if (ev === "cursor") {
                 const cursor = parseCursor(msg);
                 if (cursor) {
@@ -781,7 +858,6 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
       });
       socket.on("close", () => {
         if (this.#ctrlSocket === socket) {
-          this.#ctrlSocket = null;
           void this.#teardownSockets();
         }
       });
@@ -812,7 +888,7 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
       });
       socket.on("close", () => {
         if (this.#videoSocket === socket) {
-          this.#videoSocket = null;
+          void this.#teardownSockets();
         }
       });
       socket.on("error", () => {});
@@ -866,6 +942,7 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
     }, 15_000);
     try {
       await readyPromise;
+      this.#lockExecutable = join(appBundle, "Contents", "MacOS", "UBrainRemoteHost");
     } catch (error) {
       await this.#teardownSockets();
       throw error;
@@ -875,8 +952,9 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
   }
 
   async #teardownSockets(): Promise<void> {
-    for (const waiter of this.#appWaiters.values()) waiter(null);
-    this.#appWaiters.clear();
+    const unexpected = !this.#closed && this.#ctrlSocket !== null;
+    for (const waiter of this.#requestWaiters.values()) waiter(null);
+    this.#requestWaiters.clear();
     for (const waiter of this.#imageWaiters.values()) waiter(null);
     this.#imageWaiters.clear();
     this.#decoder.reset();
@@ -891,16 +969,11 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
       this.#videoSocket.destroy();
       this.#videoSocket = null;
     }
-    if (this.#ctrlServer) {
-      const s = this.#ctrlServer;
-      this.#ctrlServer = null;
-      await new Promise<void>((res) => s.close(() => res()));
-    }
-    if (this.#videoServer) {
-      const s = this.#videoServer;
-      this.#videoServer = null;
-      await new Promise<void>((res) => s.close(() => res()));
-    }
+    const servers = [this.#ctrlServer, this.#videoServer];
+    this.#ctrlServer = null;
+    this.#videoServer = null;
+    const dir = this.#sockDir;
+    this.#sockDir = null;
     if (this.#child) {
       const c = this.#child;
       this.#child = null;
@@ -910,9 +983,9 @@ export class MacOsRemoteDesktopBridge implements RemoteDesktopHostBridge {
         // ignore
       }
     }
-    if (this.#sockDir) {
-      const dir = this.#sockDir;
-      this.#sockDir = null;
+    if (unexpected) for (const listener of this.#exitListeners) listener();
+    await Promise.all(servers.map((server) => server && new Promise<void>((resolve) => server.close(() => resolve()))));
+    if (dir) {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }

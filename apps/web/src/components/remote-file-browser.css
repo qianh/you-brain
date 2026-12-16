@@ -1,0 +1,59 @@
+.rd-files {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.rd-files header,
+.rd-files-list > div,
+.rd-files aside > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rd-files header {
+  flex-wrap: wrap;
+  background: var(--surface);
+}
+
+.rd-files :is(strong, span),
+.rd-files-list > div > button:first-child {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.rd-files :is(strong, span, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rd-files :is(small, p) { color: var(--text-2); }
+.rd-files p { margin: 18px; }
+.rd-files strong { min-width: 100px; }
+.rd-files small { max-width: 38%; }
+.rd-files progress { width: 14%; accent-color: var(--accent); }
+.rd-files-list { flex: 1; overflow: auto; }
+.rd-files-list > div:hover { background: var(--surface); }
+.rd-files aside { max-height: 45%; overflow: auto; border-top: 1px solid var(--border-strong); }
+.rd-files aside header { position: sticky; top: 0; }
+.rd-files-list > div > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 6px 0;
+}

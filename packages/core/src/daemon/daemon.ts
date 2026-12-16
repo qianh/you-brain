@@ -4862,6 +4862,7 @@ export class YouBrainDaemon {
       t3Frame: (upstream) => deck.t3Frame(upstream),
       t3DeviceFrame: (deviceId) => deck.t3DeviceFrame(deviceId),
       deviceBrowser: (body) => deck.openDeviceBrowser(body.deviceId, body.name, body.url),
+      deviceInfo: (deviceId, resource) => deck.deviceInfo(deviceId, resource),
       t3Retain: (keep) => deck.t3Retain(keep),
       dshLogin: async () => ({ providers: await deck.dshLogin() }),
       dshLoginAction: async (body) => ({ providers: await deck.dshLoginAction(body.action, body.provider) }),

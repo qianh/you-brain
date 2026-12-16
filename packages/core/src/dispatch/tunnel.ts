@@ -50,6 +50,7 @@ const TERMINAL_COALESCE_MS = 33;
 const WS_GZIP_MIN_BYTES = 512;
 const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
 const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
+const DEVICE_INFO_CAP = "device-info-v1";
 
 const SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const IDLE_MS = 10 * 60_000;
@@ -418,6 +419,7 @@ export interface TunnelHostOptions {
   pairCredential(): Promise<string | null>;
   /** 本机 tty7 终端会话桥；提供后远端可通过同一条加密隧道操作本机终端会话。 */
   tty7?: TunnelTty7Handler;
+  deviceInfo?(sender: DispatchSender, resource: "thumbnail" | "services"): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
   /** 通道计时参数（测试用）。 */
@@ -487,6 +489,7 @@ interface HostSocket {
 }
 
 interface HostSession {
+  sender: DispatchSender;
   from: string;
   sid: string;
   wsGzip: boolean;
@@ -525,6 +528,7 @@ export class TunnelHost {
     const heartbeat = peerCaps.includes(TUNNEL_HEARTBEAT_CAP);
     const lanOffer = peerCaps.includes(TUNNEL_LAN_CAP) ? (this.#options.lan?.offer() ?? null) : null;
     const caps = [
+      ...(this.#options.deviceInfo && peerCaps.includes(DEVICE_INFO_CAP) ? [DEVICE_INFO_CAP] : []),
       ...(wsGzip ? [TUNNEL_WS_GZIP_CAP] : []),
       ...(heartbeat ? [TUNNEL_HEARTBEAT_CAP] : []),
       ...(lanOffer ? [TUNNEL_LAN_CAP] : []),
@@ -555,6 +559,7 @@ export class TunnelHost {
     );
     const session: HostSession = {
       from: frame.from,
+      sender: auth.sender,
       sid,
       wsGzip,
       channel: undefined as unknown as TunnelChannel,
@@ -692,7 +697,13 @@ export class TunnelHost {
   async #handle(session: HostSession, message: TunnelMessage): Promise<void> {
     switch (message.k) {
       case "req": {
-        if (!session.permits.view) {
+        if (message.target === "device") {
+          if (!this.#options.deviceInfo || message.method !== "GET" || !message.end || message.body ||
+              (message.path !== "/services" && message.path !== "/thumbnail")) {
+            await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
+            return;
+          }
+        } else if (!session.permits.view) {
           await session.channel.post({ k: "err", id: message.id, message: "本机没有开放 T3 查看" }).catch(() => undefined);
           return;
         }
@@ -702,7 +713,7 @@ export class TunnelHost {
           headers: message.headers,
           parts: [] as Buffer[],
           bytes: 0,
-          target: (message.target === "tty7" ? "tty7" : "t3") as TunnelTarget,
+          target: (message.target === "tty7" || message.target === "device" ? message.target : "t3") as TunnelTarget,
         };
         if (message.body) this.#append(session, message.id, entry, message.body);
         session.requests.set(message.id, entry);
@@ -779,7 +790,7 @@ export class TunnelHost {
       case "pair": {
         let credential: string | null = null;
         try {
-          credential = await this.#options.pairCredential();
+          if (session.permits.view) credential = await this.#options.pairCredential();
         } catch {
           credential = null;
         }
@@ -885,7 +896,10 @@ export class TunnelHost {
       const body = Buffer.concat(entry.parts);
       let response: Response;
       let localOrigin: string | null = null;
-      if (entry.target === "tty7") {
+      if (entry.target === "device") {
+        if (!this.#options.deviceInfo) throw new Error("对端不支持设备总览");
+        response = await this.#options.deviceInfo(session.sender, entry.path === "/thumbnail" ? "thumbnail" : "services");
+      } else if (entry.target === "tty7") {
         if (!this.#options.tty7) throw new Error("对端没有提供终端会话服务");
         response = await this.#options.tty7.fetch(entry.method, entry.path, this.#requestHeaders(entry.headers, null), body);
       } else {
@@ -1330,6 +1344,7 @@ export class TunnelSession {
     onClosed: () => void,
     wsGzip = false,
     headTimeoutMs = HEAD_TIMEOUT_MS,
+    readonly supportsDeviceInfo = false,
   ) {
     this.deviceId = deviceId;
     this.wsGzip = wsGzip;
@@ -1618,7 +1633,7 @@ export class TunnelClient {
     const outcome = await this.#options.dispatch(
       deviceId,
       TUNNEL_OPEN_KIND,
-      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP, ...(lanEnabled ? [TUNNEL_LAN_CAP] : [])] },
+      { sid, epk: ephemeral.publicKey, caps: [TUNNEL_WS_GZIP_CAP, TUNNEL_HEARTBEAT_CAP, DEVICE_INFO_CAP, ...(lanEnabled ? [TUNNEL_LAN_CAP] : [])] },
       { timeoutMs: OPEN_TIMEOUT_MS },
     );
     if (!outcome.ok) throw new Error(outcome.error);
@@ -1663,6 +1678,7 @@ export class TunnelClient {
       },
       wsGzip,
       this.#options.headTimeoutMs,
+      peerCaps.includes(DEVICE_INFO_CAP),
     );
     this.#sessions.set(deviceId, session);
     this.#bySid.set(key, session);

@@ -65,6 +65,63 @@ import CoreGraphics
 import Foundation
 import IOKit.pwr_mgt
 
+final class PrivacyCurtain {
+    private var panels: [NSPanel] = []
+    private var keyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    var onDismiss: (() -> Void)?
+    var visible: Bool { !panels.isEmpty && panels.allSatisfy { $0.isVisible } }
+
+    func show() -> Bool {
+        if visible { return true }
+        guard AXIsProcessTrusted(), !NSScreen.screens.isEmpty else { return false }
+        let ownPid = Int64(ProcessInfo.processInfo.processIdentifier)
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == kVK_Escape,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != ownPid else { return }
+            self?.hide()
+        }
+        guard keyMonitor != nil else { return false }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.hide() }
+        for screen in NSScreen.screens {
+            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.level = .screenSaver
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            panel.hidesOnDeactivate = false
+            panel.ignoresMouseEvents = true
+            panel.isOpaque = true
+            panel.hasShadow = false
+            panel.backgroundColor = .black
+            panel.setFrame(screen.frame, display: false)
+            let label = NSTextField(labelWithString: "U-Brain · 隐私屏幕")
+            label.font = .systemFont(ofSize: 16, weight: .medium)
+            label.textColor = .lightGray
+            label.sizeToFit()
+            label.setFrameOrigin(NSPoint(x: (screen.frame.width - label.frame.width) / 2,
+                                         y: (screen.frame.height - label.frame.height) / 2))
+            panel.contentView?.addSubview(label)
+            panel.orderFrontRegardless()
+            panels.append(panel)
+        }
+        guard visible, panels.count == NSScreen.screens.count else { hide(); return false }
+        return true
+    }
+
+    func hide() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        keyMonitor = nil
+        screenObserver = nil
+        guard !panels.isEmpty else { return }
+        for panel in panels { panel.orderOut(nil) }
+        panels.removeAll()
+        onDismiss?()
+    }
+}
+
 final class DesktopUiBridge {
     private var pressedButtons = Set<Int>()
     private var pressedKeys = Set<UInt16>()
@@ -90,6 +147,19 @@ final class DesktopUiBridge {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
         let axOk = AXIsProcessTrustedWithOptions(options)
         return (screenOk, axOk)
+    }
+
+    func lockScreen() -> Bool {
+        guard AXIsProcessTrusted(),
+              let down = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(kVK_ANSI_Q), keyDown: true),
+              let up = CGEvent(keyboardEventSource: eventSource, virtualKey: CGKeyCode(kVK_ANSI_Q), keyDown: false)
+            else { return false }
+        releaseAll()
+        down.flags = [.maskControl, .maskCommand]
+        up.flags = down.flags
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 
     private func resolvePoint(normX: Double, normY: Double, bounds: CGRect) -> CGPoint {

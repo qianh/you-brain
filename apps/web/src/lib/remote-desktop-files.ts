@@ -20,7 +20,14 @@ export interface FileChannelLike {
   removeEventListener(type: "bufferedamountlow" | "close", listener: () => void): void;
 }
 
-export type TransferStatus = "queued" | "active" | "done" | "error" | "cancelled";
+export type TransferStatus = "queued" | "active" | "paused" | "done" | "error" | "cancelled";
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  size: number;
+  directory: boolean;
+}
 
 export interface TransferItem {
   id: string;
@@ -37,24 +44,28 @@ export interface TransferItem {
 }
 
 /** 下载落盘：分片依次交付，`final` 为最后一片。返回保存位置描述。 */
-export type DownloadSink = (args: {
+export type DownloadSink = ((args: {
   token: string;
   name: string;
   offset: number;
   chunk: Blob;
   final: boolean;
-}) => Promise<string | undefined>;
+}) => Promise<string | undefined>) & { abort?: (token: string) => Promise<void> };
 
 type ServerFrame =
+  | { t: "entries"; id: string; entries: RemoteFileEntry[]; done: boolean; more?: boolean }
+  | { t: "ready"; id: string; offset: number }
   | { t: "ack"; id: string; received: number }
   | { t: "saved"; id: string; path: string; name: string }
-  | { t: "meta"; id: string; name: string; size: number }
+  | { t: "meta"; id: string; name: string; size: number; offset?: number; version?: string }
   | { t: "done"; id: string }
   | { t: "error"; id: string; message: string };
 
 interface UploadJob {
   item: TransferItem;
   file: Blob;
+  directory?: string;
+  begin?: (offset: number | null) => void;
   dest?: "clipboard";
   onDone?: ((error: string | null) => void) | undefined;
   settle?: (result: { ok: true; path: string } | { ok: false; message: string }) => void;
@@ -63,12 +74,17 @@ interface UploadJob {
 interface DownloadJob {
   item: TransferItem;
   path: string;
+  relative?: string;
+  version?: string;
+  wireId?: string;
+  finalizing?: boolean;
   /** 收到 meta 后才接收二进制分片，丢弃上一个已取消下载的残留分片。 */
   started: boolean;
   buffered: Blob[];
   bufferedBytes: number;
   flushedBytes: number;
   sinkChain: Promise<string | undefined>;
+  sinkToken?: string;
   /** 覆盖默认落盘方式（剪贴板图片收在内存里）。 */
   sink?: DownloadSink;
   onDone?: ((error: string | null) => void) | undefined;
@@ -84,7 +100,14 @@ function transferId(): string {
 }
 
 export class RemoteFileClient {
-  readonly #dc: FileChannelLike;
+  #dc: FileChannelLike;
+  readonly #shared: boolean;
+  #detached = false;
+  readonly #requests = new Map<string, {
+    path: string;
+    entries: RemoteFileEntry[];
+    finish: (reason?: string, more?: boolean) => void;
+  }>();
   readonly #onUpdate: (items: TransferItem[]) => void;
   readonly #sink: DownloadSink;
   readonly #items: TransferItem[] = [];
@@ -94,22 +117,89 @@ export class RemoteFileClient {
   #downloading: DownloadJob | null = null;
   #disposed = false;
 
-  constructor(dc: FileChannelLike, options: { onUpdate: (items: TransferItem[]) => void; sink: DownloadSink }) {
+  constructor(dc: FileChannelLike, options: { onUpdate: (items: TransferItem[]) => void; sink: DownloadSink; shared?: boolean }) {
     this.#dc = dc;
+    this.#shared = options.shared === true;
     this.#onUpdate = options.onUpdate;
     this.#sink = options.sink;
+    this.attach(dc);
+  }
+
+  attach(dc: FileChannelLike): void {
+    if (this.#disposed) return;
+    if (this.#dc !== dc && !this.#detached) this.detach();
+    this.#dc = dc;
+    this.#detached = false;
     dc.binaryType = "arraybuffer";
     dc.bufferedAmountLowThreshold = SEND_LOW_WATER;
-    dc.addEventListener("message", (event) => this.#onMessage(event.data));
-    dc.addEventListener("close", () => this.dispose("连接已断开"));
+    dc.addEventListener("message", (event) => {
+      if (dc === this.#dc && !this.#detached) this.#onMessage(event.data);
+    });
+    dc.addEventListener("close", () => {
+      if (dc === this.#dc) this.detach();
+    });
+    const start = () => {
+      if (this.#dc !== dc || this.#detached || this.#disposed) return;
+      void this.#pumpUploads();
+      this.#pumpDownloads();
+      this.#emit();
+    };
+    if (this.#isOpen()) start();
+    else (dc as unknown as RTCDataChannel).addEventListener("open", start, { once: true });
+  }
+
+  get ready(): boolean {
+    return this.#isOpen();
+  }
+
+  async list(path: string): Promise<RemoteFileEntry[]> {
+    const { entries, more } = await this.listPage(path, 0);
+    if (more) throw new Error("单次最多下载 2000 项");
+    return entries;
+  }
+
+  listPage(path: string, page: number): Promise<{ entries: RemoteFileEntry[]; more: boolean }> {
+    if (!this.#shared || !this.#isOpen()) return Promise.reject(new Error("文件通道未就绪"));
+    const id = transferId();
+    return new Promise((resolve, reject) => {
+      const entries: RemoteFileEntry[] = [];
+      const timer = setTimeout(() => finish("读取目录超时"), 15_000);
+      const finish = (reason?: string, more = false) => {
+        clearTimeout(timer);
+        this.#requests.delete(id);
+        if (reason) reject(new Error(reason));
+        else resolve({ entries, more });
+      };
+      this.#requests.set(id, { path, entries, finish });
+      try {
+        this.#sendJson({ t: "list", id, path, page });
+      } catch {
+        finish("读取目录失败");
+      }
+    });
+  }
+
+  async downloadDirectory(entry: RemoteFileEntry): Promise<number> {
+    const directories = [entry.path];
+    const files: RemoteFileEntry[] = [];
+    for (const directory of directories) {
+      for (const child of await this.list(directory)) {
+        if (child.directory) directories.push(child.path);
+        else files.push(child);
+        if (directories.length - 1 + files.length > 2000) throw new Error("单次最多下载 2000 项");
+      }
+    }
+    for (const file of files) this.download(file, file.path.slice(entry.path.length - entry.name.length));
+    return files.length;
   }
 
   get items(): readonly TransferItem[] {
     return this.#items;
   }
 
-  upload(files: Iterable<File>): void {
+  upload(files: Iterable<File>, directory = ""): void {
     for (const file of files) {
+      const folders = this.#shared ? (file.webkitRelativePath || "").split("/").slice(0, -1) : [];
       const item: TransferItem = {
         id: transferId(),
         direction: "up",
@@ -119,7 +209,7 @@ export class RemoteFileClient {
         status: "queued",
       };
       this.#items.push(item);
-      this.#uploads.push({ item, file });
+      this.#uploads.push({ item, file, directory: [directory, ...folders].filter(Boolean).join("/") });
     }
     this.#emit();
     void this.#pumpUploads();
@@ -180,9 +270,9 @@ export class RemoteFileClient {
     });
   }
 
-  download(file: { path: string; name: string; size: number }): void {
+  download(file: { path: string; name: string; size: number }, relative?: string): void {
     const item: TransferItem = {
-      id: transferId(),
+      id: (relative ? "folder-" : "") + transferId(),
       direction: "down",
       name: file.name,
       size: file.size,
@@ -193,6 +283,7 @@ export class RemoteFileClient {
     this.#downloads.push({
       item,
       path: file.path,
+      ...(relative ? { relative } : {}),
       started: false,
       buffered: [],
       bufferedBytes: 0,
@@ -204,47 +295,102 @@ export class RemoteFileClient {
   }
 
   cancel(id: string): void {
+    this.#stop(id, "cancelled");
+  }
+
+  pause(id: string): void {
+    if (this.#shared) this.#stop(id, "paused");
+  }
+
+  resume(id: string): void {
     const item = this.#items.find((entry) => entry.id === id);
-    if (!item || (item.status !== "queued" && item.status !== "active")) return;
-    item.status = "cancelled";
+    if (!this.#shared || !item || (item.status !== "paused" && item.status !== "error")) return;
+    item.status = "queued";
+    delete item.error;
+    this.#emit();
+    void this.#pumpUploads();
+    this.#pumpDownloads();
+  }
+
+  #stop(id: string, next: "cancelled" | "paused" | "queued"): void {
+    const item = this.#items.find((entry) => entry.id === id);
+    if (!item || !["queued", "active", "paused"].includes(item.status)) return;
+    if (this.#downloading?.item === item && this.#downloading.finalizing) return;
+    const download = this.#downloads.find((job) => job.item === item);
+    item.status = next;
     if (this.#isOpen()) {
-      this.#sendJson({ t: "cancel", id });
+      this.#sendJson({ t: next === "cancelled" ? "cancel" : "pause", id: download?.wireId ?? id });
     }
     if (this.#uploading?.item === item) {
+      this.#uploading.begin?.(null);
       this.#uploading.settle?.({ ok: false, message: "已取消" });
     }
     if (this.#downloading?.item === item) {
+      this.#downloading.started = false;
       this.#downloading.settle?.();
     }
+    if (next === "cancelled") {
+      if (download) this.#discardSink(download);
+      this.#forget(item);
+    }
     this.#emit();
+  }
+
+  #forget(item: TransferItem): void {
+    for (const jobs of [this.#uploads, this.#downloads]) {
+      const index = jobs.findIndex((job) => job.item === item);
+      if (index >= 0) jobs.splice(index, 1);
+    }
   }
 
   /** 清掉已结束的条目。 */
   clearFinished(): void {
     for (let i = this.#items.length - 1; i >= 0; i -= 1) {
       const status = this.#items[i]?.status;
-      if (status === "done" || status === "error" || status === "cancelled") this.#items.splice(i, 1);
+      if (status === "done" || status === "error" || status === "cancelled") {
+        this.#forget(this.#items[i]!);
+        this.#items.splice(i, 1);
+      }
     }
+    this.#emit();
+  }
+
+  detach(reason = "文件通道已断开"): void {
+    if (this.#detached) return;
+    this.#detached = true;
+    for (const request of this.#requests.values()) request.finish(reason);
+    for (const item of this.#items) {
+      if (this.#downloading?.item === item && this.#downloading.finalizing) continue;
+      if (this.#shared && !this.#disposed && !item.hidden) {
+        if (item.status === "active") this.#stop(item.id, "queued");
+      } else if (item.status === "queued" || item.status === "active" || item.status === "paused") {
+        item.status = "error";
+        item.error = reason;
+      }
+    }
+    if (this.#shared && !this.#disposed) {
+      this.#emit();
+      return;
+    }
+    this.#uploading?.begin?.(null);
+    this.#uploading?.settle?.({ ok: false, message: reason });
+    this.#downloading?.settle?.();
+    for (const job of this.#uploads) if (job !== this.#uploading) job.onDone?.(reason);
+    for (const job of this.#downloads) {
+      if (!job.finalizing) this.#discardSink(job);
+      job.onDone?.(reason);
+    }
+    if (this.#downloading) this.#downloading.onDone?.(reason);
+    this.#uploads.length = 0;
+    this.#downloads.length = 0;
     this.#emit();
   }
 
   dispose(reason = "传输已中止"): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    for (const item of this.#items) {
-      if (item.status === "queued" || item.status === "active") {
-        item.status = "error";
-        item.error = reason;
-      }
-    }
-    this.#uploading?.settle?.({ ok: false, message: reason });
-    this.#downloading?.settle?.();
-    for (const job of this.#uploads) job.onDone?.(reason);
-    for (const job of this.#downloads) job.onDone?.(reason);
-    if (this.#downloading) this.#downloading.onDone?.(reason);
-    this.#uploads.length = 0;
-    this.#downloads.length = 0;
-    this.#emit();
+    this.#detached = false;
+    this.detach(reason);
   }
 
   #emit(): void {
@@ -257,7 +403,7 @@ export class RemoteFileClient {
   }
 
   #isOpen(): boolean {
-    return this.#dc.readyState === "open";
+    return !this.#detached && !this.#disposed && this.#dc.readyState === "open";
   }
 
   #sendJson(frame: unknown): void {
@@ -265,26 +411,23 @@ export class RemoteFileClient {
   }
 
   async #waitDrain(): Promise<void> {
-    if (this.#dc.bufferedAmount <= SEND_HIGH_WATER) return;
+    const dc = this.#dc;
+    if (dc.bufferedAmount <= SEND_HIGH_WATER) return;
     await new Promise<void>((resolve) => {
       const done = () => {
-        this.#dc.removeEventListener("bufferedamountlow", done);
-        this.#dc.removeEventListener("close", done);
+        dc.removeEventListener("bufferedamountlow", done);
+        dc.removeEventListener("close", done);
         resolve();
       };
-      this.#dc.addEventListener("bufferedamountlow", done);
-      this.#dc.addEventListener("close", done);
+      dc.addEventListener("bufferedamountlow", done);
+      dc.addEventListener("close", done);
     });
   }
 
   async #pumpUploads(): Promise<void> {
-    if (this.#uploading || this.#disposed) return;
-    const job = this.#uploads.shift();
+    if (this.#uploading || !this.#isOpen()) return;
+    const job = this.#uploads.find((candidate) => candidate.item.status === "queued");
     if (!job) return;
-    if (job.item.status === "cancelled") {
-      void this.#pumpUploads();
-      return;
-    }
     this.#uploading = job;
     const { item, file } = job;
     item.status = "active";
@@ -293,9 +436,15 @@ export class RemoteFileClient {
       job.settle = resolve;
     });
     try {
-      if (!this.#isOpen()) throw new Error("文件通道未就绪");
-      this.#sendJson({ t: "put", id: item.id, name: item.name, size: item.size, ...(job.dest ? { dest: job.dest } : {}) });
-      let offset = 0;
+      const ready = this.#shared ? new Promise<number | null>((resolve) => { job.begin = resolve; }) : null;
+      this.#sendJson({
+        t: "put", id: item.id, name: item.name, size: item.size,
+        ...(this.#shared ? { directory: job.directory } : {}), ...(job.dest ? { dest: job.dest } : {}),
+      });
+      const start = ready ? await ready : 0;
+      let offset = start ?? file.size;
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw new Error("远端续传位置无效");
+      item.transferred = offset;
       let lastEmit = 0;
       while (offset < file.size) {
         if (item.status !== "active" || this.#disposed) break;
@@ -314,7 +463,7 @@ export class RemoteFileClient {
         }
       }
       if (item.status === "active" && this.#isOpen()) {
-        this.#sendJson({ t: "end", id: item.id });
+        if (start !== null) this.#sendJson({ t: "end", id: item.id });
         const outcome = await result;
         if (item.status === "active") {
           if (outcome.ok) {
@@ -334,6 +483,7 @@ export class RemoteFileClient {
       }
     } finally {
       this.#uploading = null;
+      if (item.status === "done" || !this.#shared) this.#forget(item);
       if (job.onDone) {
         const status = item.status as TransferItem["status"];
         job.onDone(status === "done" ? null : (item.error ?? (status === "cancelled" ? "已取消" : "上传失败")));
@@ -345,25 +495,16 @@ export class RemoteFileClient {
   }
 
   #pumpDownloads(): void {
-    if (this.#downloading || this.#disposed) return;
-    const job = this.#downloads.shift();
+    if (this.#downloading || !this.#isOpen()) return;
+    const job = this.#downloads.find((candidate) => candidate.item.status === "queued");
     if (!job) return;
-    if (job.item.status === "cancelled") {
-      this.#pumpDownloads();
-      return;
-    }
-    if (!this.#isOpen()) {
-      job.item.status = "error";
-      job.item.error = "文件通道未就绪";
-      job.onDone?.(job.item.error);
-      this.#emit();
-      return;
-    }
     this.#downloading = job;
+    job.wireId = transferId();
     job.item.status = "active";
     job.settle = () => {
       if (this.#downloading === job) {
         this.#downloading = null;
+        if (job.item.status === "done" || !this.#shared) this.#forget(job.item);
         if (job.onDone) {
           const st = job.item.status;
           job.onDone(st === "done" ? null : (job.item.error ?? (st === "cancelled" ? "已取消" : "下载失败")));
@@ -374,7 +515,7 @@ export class RemoteFileClient {
       }
     };
     this.#emit();
-    this.#sendJson({ t: "get", id: job.item.id, path: job.path });
+    this.#sendJson({ t: "get", id: job.wireId, path: job.path, offset: job.item.transferred, version: job.version });
   }
 
   #flushDownload(job: DownloadJob, final: boolean): void {
@@ -385,7 +526,34 @@ export class RemoteFileClient {
     job.buffered = [];
     job.bufferedBytes = 0;
     const sink = job.sink ?? this.#sink;
-    job.sinkChain = job.sinkChain.then(() => sink({ token: job.item.id, name: job.item.name, offset, chunk, final }));
+    const token = job.sinkToken ??= (job.relative ? "folder-" : "") + transferId();
+    job.sinkChain = job.sinkChain.then(() => sink({ token, name: job.relative ?? job.item.name, offset, chunk, final }));
+    if (!final) void job.sinkChain.catch((error: unknown) => {
+      if (job.sinkToken === token && !job.finalizing) this.#downloadError(job, error instanceof Error ? error.message : "保存失败");
+    });
+  }
+
+  #discardSink(job: DownloadJob): void {
+    const token = job.sinkToken;
+    if (!token) return;
+    delete job.sinkToken;
+    const sink = job.sink ?? this.#sink;
+    void job.sinkChain.catch(() => undefined).then(() => sink.abort?.(token)).catch(() => undefined);
+    job.sinkChain = Promise.resolve(undefined);
+  }
+
+  #downloadError(job: DownloadJob, message: string): void {
+    if (this.#isOpen()) this.#sendJson({ t: "cancel", id: job.wireId });
+    job.item.status = "error";
+    job.item.error = message;
+    job.item.transferred = 0;
+    job.buffered = [];
+    job.bufferedBytes = job.flushedBytes = 0;
+    this.#discardSink(job);
+    job.started = job.finalizing = false;
+    delete job.version;
+    job.settle?.();
+    this.#emit();
   }
 
   #onMessage(data: unknown): void {
@@ -395,6 +563,7 @@ export class RemoteFileClient {
       if (!job || job.item.status !== "active" || !job.started) return;
       const buffer = data instanceof ArrayBuffer ? data : null;
       if (!buffer) return;
+      if (job.item.transferred + buffer.byteLength > job.item.size) return this.#downloadError(job, "收到的数据超过声明大小");
       job.buffered.push(new Blob([buffer]));
       job.bufferedBytes += buffer.byteLength;
       job.item.transferred += buffer.byteLength;
@@ -412,27 +581,59 @@ export class RemoteFileClient {
     }
     if (!frame || typeof frame.id !== "string") return;
 
+    const request = this.#requests.get(frame.id);
+    if (request) {
+      if (frame.t === "error") request.finish(frame.message);
+      else if (frame.t === "entries") {
+        if (!Array.isArray(frame.entries) || request.entries.length + frame.entries.length > 2000) return request.finish("文件列表无效");
+        for (const entry of frame.entries) {
+          if (!entry || typeof entry.name !== "string" || !entry.name || entry.name.startsWith(".") || /[\\/]/u.test(entry.name)) {
+            return request.finish("文件名无效");
+          }
+          request.entries.push({ ...entry, path: [request.path, entry.name].filter(Boolean).join("/") });
+        }
+        if (frame.done) request.finish(undefined, frame.more === true);
+      }
+      return;
+    }
+
     const upload = this.#uploading;
     if (upload && upload.item.id === frame.id) {
-      if (frame.t === "ack") {
+      if (frame.t === "ready") {
+        upload.begin?.(frame.offset);
+      } else if (frame.t === "ack") {
         upload.item.transferred = Math.max(upload.item.transferred, frame.received);
         this.#emit();
       } else if (frame.t === "saved") {
+        upload.begin?.(null);
         upload.settle?.({ ok: true, path: frame.path });
       } else if (frame.t === "error") {
+        upload.begin?.(null);
+        if (upload.item.status === "active") {
+          upload.item.status = "error";
+          upload.item.error = frame.message;
+        }
         upload.settle?.({ ok: false, message: frame.message });
       }
       return;
     }
 
     const job = this.#downloading;
-    if (!job || job.item.id !== frame.id) return;
+    if (!job || job.wireId !== frame.id || job.finalizing) return;
     if (frame.t === "meta") {
+      if (job.started || !Number.isSafeInteger(frame.size) || frame.size < 0 || frame.size > 4 * 1024 ** 3 ||
+        (frame.offset ?? 0) !== job.item.transferred || (job.version && job.version !== frame.version)) {
+        return this.#downloadError(job, "文件信息已变化");
+      }
+      if (frame.version) job.version = frame.version;
       job.started = true;
       job.item.size = frame.size;
       job.item.name = frame.name || job.item.name;
       this.#emit();
     } else if (frame.t === "done") {
+      if (!job.started || job.item.transferred !== job.item.size) return this.#downloadError(job, "下载不完整");
+      job.finalizing = true;
+      job.started = false;
       this.#flushDownload(job, true);
       const item = job.item;
       void job.sinkChain.then(
@@ -442,16 +643,11 @@ export class RemoteFileClient {
           job.settle?.();
         },
         (error: unknown) => {
-          item.status = "error";
-          item.error = error instanceof Error ? error.message : String(error);
-          job.settle?.();
+          this.#downloadError(job, error instanceof Error ? error.message : String(error));
         },
       );
     } else if (frame.t === "error") {
-      job.item.status = "error";
-      job.item.error = frame.message;
-      job.buffered = [];
-      job.settle?.();
+      this.#downloadError(job, frame.message);
     }
   }
 }
@@ -459,7 +655,7 @@ export class RemoteFileClient {
 /** 普通浏览器：攒齐分片后触发浏览器下载。 */
 export function createBrowserDownloadSink(): DownloadSink {
   const parts = new Map<string, Blob[]>();
-  return async ({ token, name, chunk, final }) => {
+  const sink: DownloadSink = async ({ token, name, chunk, final }) => {
     const list = parts.get(token) ?? [];
     list.push(chunk);
     parts.set(token, list);
@@ -477,4 +673,6 @@ export function createBrowserDownloadSink(): DownloadSink {
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return undefined;
   };
+  sink.abort = async (token) => { parts.delete(token); };
+  return sink;
 }

@@ -971,7 +971,7 @@ impl Shell {
         // 指挥台换了设备时 TODO 分段上的设备名跟着变，网页 TODO 也换过去；终端和远程桌面开独立窗口。
         cx.subscribe(&deck, |this, deck, event: &DeckEvent, cx| match event {
             DeckEvent::OpenTerminal { device, pane } => this.windows.open_terminal(&deck, device.clone(), *pane, cx),
-            DeckEvent::OpenRemote { device, name } => this.windows.open_remote(&deck, device, name, cx),
+            DeckEvent::OpenRemote { device, name, mode } => this.windows.open_remote(&deck, device, name, *mode, cx),
             DeckEvent::Device { id, name } => {
                 this.device = name.clone();
                 this.run_script(&page_event("you-brain:select-device", &serde_json::json!(id)), cx);

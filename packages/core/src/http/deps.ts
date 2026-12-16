@@ -261,6 +261,7 @@ export interface DeckHttpPort {
   t3DeviceFrame?(deviceId: string): Promise<string>;
   /** 设备浏览器：本机拉起走那台设备网络的 Chrome；失败时抛带原因的错误。 */
   deviceBrowser?(body: DeckDeviceBrowserBody): Promise<DeckDeviceBrowserResponse>;
+  deviceInfo?(deviceId: string, resource: "thumbnail" | "services"): Promise<Response>;
   /** 只保留这些上游的 T3 转发，其余停掉（指挥台删除端点后回收）。 */
   t3Retain?(keep: string[]): void;
   dshLogin(): Promise<DeckDshLoginResponse>;

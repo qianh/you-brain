@@ -5,6 +5,7 @@
 
 mod actions;
 pub mod endpoints;
+mod overview;
 mod panel;
 pub(crate) mod rail;
 mod reference;
@@ -70,7 +71,7 @@ pub enum DeckEvent {
     /// 在独立窗口里打开一个终端会话（`device` 为 None 是本机）。
     OpenTerminal { device: Option<String>, pane: u32 },
     /// 在独立窗口里打开一台设备的远程桌面。
-    OpenRemote { device: String, name: String },
+    OpenRemote { device: String, name: String, mode: windows::RemoteMode },
 }
 
 /// 一台设备上整屏终端的标签和连接（切到别的设备时收起来，切回来接着用）。
@@ -249,6 +250,7 @@ pub struct Deck {
     menu_open: bool,
     /// 标题栏的设备下拉开着。
     device_menu: bool,
+    overview: Option<overview::Overview>,
     /// 设备下拉刚被「点到外面」收起的时间：按的正好是下拉按钮时，这次点击不要再打开。
     device_menu_closed: Option<Instant>,
     /// 终端会话面板只看等你回复的。
@@ -355,6 +357,7 @@ impl Deck {
             font_override: None,
             menu_open: false,
             device_menu: false,
+            overview: None,
             device_menu_closed: None,
             needs_only: false,
             dsh: Pane::Idle,
@@ -408,6 +411,9 @@ impl Deck {
             return;
         }
         self.visible = visible;
+        if !visible {
+            self.overview = None;
+        }
         if visible {
             self.reset_remote_poll_backoff();
             self.reload_sessions(cx);
@@ -961,7 +967,7 @@ impl Deck {
     /// 只有正在显示的那个页面的 webview 露出来；别的菜单上要藏起来（原生视图会盖在 GPUI 画面上）。
     /// 弹框开着时网页视图也要藏起来，不然会盖住弹框。
     fn sync_webviews(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.pending_delete.is_some() || self.settings.is_some() || self.device_rename.is_some();
+        let dialog = self.pending_delete.is_some() || self.settings.is_some() || self.device_rename.is_some() || self.overview.is_some();
         let base = self.visible && !self.screen_shown() && !dialog;
         let shown = if base { self.shown_webview() } else { None };
         for webview in self.all_webviews() {
@@ -1187,6 +1193,7 @@ impl Render for Deck {
         let overlays: Vec<AnyElement> = [
             self.delete_dialog(window, cx).map(IntoElement::into_any_element),
             self.settings_dialog(window, cx).map(IntoElement::into_any_element),
+            self.overview_dialog(window, cx).map(IntoElement::into_any_element),
             self.device_rename_dialog(window, cx).map(IntoElement::into_any_element),
             self.toast_view(window, cx).map(IntoElement::into_any_element),
             self.picker_view(window).map(IntoElement::into_any_element),

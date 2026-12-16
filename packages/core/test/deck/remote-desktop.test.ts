@@ -420,6 +420,128 @@ describe("BinaryVideoFrameDecoder & macOS keycodes", () => {
 });
 
 describe("RemoteDesktopHostManager WebRTC end-to-end loopback", () => {
+  for (const mode of ["view", "files", "control"] as const) {
+    test(`${mode} 会话在被控端隔离输入、剪贴板、采集与锁屏`, async () => {
+      const actions: string[] = [];
+      let clipboard: (text: string) => void = () => {};
+      const snapshot = { activeDisplayId: 1, displays: [], permissions: { screenRecording: true, accessibility: true } };
+      const bridge: RemoteDesktopHostBridge = {
+        async ensureStarted() { actions.push("capture"); return snapshot; },
+        async configure() { actions.push("configure"); return snapshot; },
+        getStateSnapshot: () => snapshot,
+        requestKeyframe() {}, requestPermissionsPrompt() {}, releaseInputs() {},
+        handleFastInput: (msg) => actions.push(msg.t),
+        handleControlInput: (msg) => actions.push(msg.t),
+        async setPrivacy(enabled) { actions.push(`privacy:${enabled}`); return true; },
+        async lockScreen() { actions.push("lock"); return true; },
+        async readClipboardImage() { actions.push("image"); return null; },
+        subscribeVideo: () => () => {}, subscribeState: () => () => {},
+        subscribeClipboard(listener) { clipboard = listener; return () => {}; }, subscribeError: () => () => {},
+        async close() {},
+      };
+      const manager = new RemoteDesktopHostManager({ supported: true, bridge, getIceServers: () => [] });
+      const client = new RTCPeerConnection({
+        iceServers: [], iceUseDefaultStunServer: false, iceAdditionalHostAddresses: ["127.0.0.1"],
+        codecs: { video: [new RTCRtpCodecParameters({ mimeType: "video/H264", clockRate: 90000,
+          parameters: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" })] },
+      });
+      try {
+        client.addTransceiver("video", { direction: "recvonly" });
+        const input = client.createDataChannel("input-fast");
+        const file = client.createDataChannel("file");
+        const commands = client.createDataChannel("control");
+        const replies: ControlServerMessage[] = [];
+        commands.onMessage.subscribe((raw) => replies.push(JSON.parse(raw.toString())));
+        await client.setLocalDescription(await client.createOffer());
+        const result = await manager.openSession("device", {
+          ...(mode !== "control" ? { mode } : {}), offerSdp: client.localDescription!.sdp,
+        });
+        await client.setRemoteDescription({ type: "answer", sdp: result.answerSdp });
+        const until = async (ready: () => boolean) => {
+          const deadline = Date.now() + 3500;
+          while (!ready() && Date.now() < deadline) await Bun.sleep(10);
+          expect(ready()).toBe(true);
+        };
+        await until(() => [input, commands, file].every((channel) => channel.readyState === "open"));
+        clipboard("host clipboard");
+        input.send(JSON.stringify({ t: "mm", x: 0.1, y: 0.2 }));
+        file.send(JSON.stringify({ t: "get", id: "image-123", path: "clipboard:image" }));
+        for (const message of [{ t: "kd", code: "KeyA" }, { t: "cb.set", text: "test" },
+          { t: "privacy", enabled: true }, { t: "lockOnExit", enabled: true }, { t: "ping", ts: 42 }]) {
+          commands.send(JSON.stringify(message));
+        }
+        await until(() => replies.some((reply) => reply.t === "pong"));
+        expect(replies.some((reply) => reply.t === "cb")).toBe(mode === "control");
+        if (mode === "control") await until(() => actions.includes("image") && replies.some((reply) => reply.t === "features" && reply.lockOnExit));
+        await manager.closeSession("device", { sessionId: result.sessionId, ending: true });
+        if (mode === "control") {
+          expect(actions).toEqual(expect.arrayContaining(["capture", "kd", "cb.set", "privacy:true", "privacy:false", "lock", "mm", "image"]));
+        } else {
+          expect(actions).toEqual(mode === "files" ? [] : ["capture"]);
+        }
+      } finally {
+        await client.close();
+        await manager.closeAll();
+      }
+    }, 12000);
+  }
+
+  test("原设备恢复单窗口时保留防窥和断开锁屏，退出采集失败也不会阻塞下次连接", async () => {
+    const actions: string[] = [];
+    const snapshot = { activeDisplayId: 1, displays: [], permissions: { screenRecording: true, accessibility: true } };
+    const bridge: RemoteDesktopHostBridge = {
+      async ensureStarted() { return snapshot; }, async configure() { return snapshot; }, getStateSnapshot: () => snapshot,
+      requestKeyframe() {}, requestPermissionsPrompt() {}, releaseInputs() {}, handleFastInput() {}, handleControlInput() {},
+      async listWindows() { return [{ id: 7, name: "window" }]; },
+      async selectWindow(id) { actions.push(`window:${id}`); return id !== null; },
+      async setPrivacy(enabled) { actions.push(`privacy:${enabled}`); return true; },
+      async lockScreen() { actions.push("lock"); return true; },
+      subscribeVideo: () => () => {}, subscribeState: () => () => {}, subscribeClipboard: () => () => {}, subscribeError: () => () => {},
+      async close() { actions.push("close"); },
+    };
+    const manager = new RemoteDesktopHostManager({ supported: true, bridge, getIceServers: () => [] });
+    const clients: RTCPeerConnection[] = [];
+    const connect = async (resumeWindowId?: number) => {
+      const client = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false, iceAdditionalHostAddresses: ["127.0.0.1"],
+        codecs: { video: [new RTCRtpCodecParameters({ mimeType: "video/H264", clockRate: 90000,
+          parameters: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" })] } });
+      clients.push(client);
+      client.addTransceiver("video", { direction: "recvonly" });
+      const commands = client.createDataChannel("control");
+      const replies: ControlServerMessage[] = [];
+      commands.onMessage.subscribe((raw) => replies.push(JSON.parse(raw.toString())));
+      await client.setLocalDescription(await client.createOffer());
+      const result = await manager.openSession("device", { offerSdp: client.localDescription!.sdp, ...(resumeWindowId ? { resumeWindowId } : {}) });
+      await client.setRemoteDescription({ type: "answer", sdp: result.answerSdp });
+      const waitFor = async (check: (reply: ControlServerMessage) => boolean) => {
+        const deadline = Date.now() + 3500;
+        while (!replies.some(check) && Date.now() < deadline) await Bun.sleep(10);
+        expect(replies.some(check)).toBe(true);
+      };
+      await waitFor((reply) => reply.t === "features");
+      return { commands, waitFor, sessionId: result.sessionId };
+    };
+    try {
+      const first = await connect();
+      for (const message of [{ t: "privacy", enabled: true }, { t: "lockOnExit", enabled: true }, { t: "windows.list" }, { t: "window", id: 7 }]) {
+        first.commands.send(JSON.stringify(message));
+      }
+      await first.waitFor((reply) => reply.t === "features" && reply.windowId === 7);
+      await manager.closeSession("device", { sessionId: first.sessionId });
+      expect(actions).toEqual(["privacy:true", "window:7"]);
+      await expect(manager.openSession("other", { offerSdp: "unused", resumeWindowId: 7 })).rejects.toThrow("原窗口");
+      const second = await connect(7);
+      await second.waitFor((reply) => reply.t === "features" && reply.privacy && reply.lockOnExit && reply.windowId === 7);
+      await manager.closeSession("device", { sessionId: second.sessionId, ending: true });
+      expect(actions).toEqual(["privacy:true", "window:7", "lock", "privacy:false", "window:null", "close"]);
+      await expect(manager.openSession("device", { offerSdp: "unused", resumeWindowId: 7 })).rejects.toThrow("原窗口");
+      await connect();
+    } finally {
+      await manager.closeAll();
+      for (const client of clients) await client.close();
+    }
+  }, 20000);
+
   test("establishes 60fps H.264 + dual DataChannels (input-fast & control) over localhost ICE", async () => {
     const fastInputs: FastInputMessage[] = [];
     const controlInputs: ControlClientMessage[] = [];

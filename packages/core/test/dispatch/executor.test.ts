@@ -454,6 +454,18 @@ describe("目标端执行器", () => {
     expect(await h.executor.authorizeView(open({ ts: h.now - 120_000, nonce: "n-5" }))).toMatchObject({ ok: false });
   });
 
+  test("设备总览每次检查能力与发送者公钥，T3 查看或浏览器权限不能单独获得快照", async () => {
+    const h = track(await make());
+    const sender = { deviceId: SENDER_ID, name: "Mac A", publicKey: h.keys.publicKey };
+    await h.executor.updatePolicy({ viewT3: true });
+    await expect(h.executor.deviceInfo(sender, "services")).rejects.toThrow("未开放");
+    await h.executor.updatePolicy({ browse: true });
+    await expect(h.executor.deviceInfo(sender, "thumbnail")).rejects.toThrow("未开放");
+    await expect(h.executor.deviceInfo({ ...sender, publicKey: h.other.publicKey }, "services")).rejects.toThrow("不接受");
+    await h.executor.updatePolicy({ allowedSenders: [] });
+    await expect(h.executor.deviceInfo(sender, "services")).rejects.toThrow("不接受");
+  });
+
   test("hello 只返回白名单里且 T3 存在的项目，T3 出错时 ready 为 false", async () => {
     const h = track(await make());
     expect(await h.executor.hello()).toEqual({

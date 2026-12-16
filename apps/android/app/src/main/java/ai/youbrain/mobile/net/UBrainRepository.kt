@@ -1391,8 +1391,10 @@ class UBrainRepository(context: Context) {
     suspend fun openRemoteDesktop(
         toDeviceId: String,
         offerSdp: String,
+        mode: String = "control",
         quality: String = "hd",
         displayId: Int? = null,
+        resumeWindowId: Int? = null,
         sessionId: String = "rd-" + UUID.randomUUID().toString().replace("-", "").take(20),
     ): Result<RdOpenResult> {
         if (!_uiState.value.enrolled) {
@@ -1404,6 +1406,8 @@ class UBrainRepository(context: Context) {
         val args = buildJsonObject {
             put("sessionId", sessionId)
             put("offerSdp", offerSdp)
+            if (mode != "control") put("mode", mode)
+            if (resumeWindowId != null) put("resumeWindowId", resumeWindowId)
             put("quality", quality)
             if (displayId != null && displayId >= 0) {
                 put("displayId", displayId)
@@ -1449,14 +1453,17 @@ class UBrainRepository(context: Context) {
         }
     }
 
-    fun closeRemoteDesktopAsync(toDeviceId: String, sessionId: String) {
+    fun closeRemoteDesktopAsync(toDeviceId: String, sessionId: String, ending: Boolean = false) {
         if (sessionId.isBlank()) return
         scope.launch {
             runCatching {
                 relayClient.dispatchCommand(
                     to = toDeviceId,
                     kind = "rd.close",
-                    args = buildJsonObject { put("sessionId", sessionId) },
+                    args = buildJsonObject {
+                        put("sessionId", sessionId)
+                        if (ending) put("ending", true)
+                    },
                     timeoutMs = 5_000L,
                 )
             }

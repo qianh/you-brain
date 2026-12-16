@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::endpoints::{self, AddError, DEVICE_PREFIX, Device, LOCAL_ID};
 use super::ui::{self, Variant, color};
+use super::windows::RemoteMode;
 use super::{Deck, DeckEvent, Page, Pane, encode_query, keys, t3_frame_url};
 use crate::topbar::Language;
 
@@ -41,7 +42,7 @@ pub(super) enum Kind {
 }
 
 impl Tab {
-    fn device(&self) -> Option<&Device> {
+    pub(super) fn device(&self) -> Option<&Device> {
         match &self.kind {
             Kind::Device(device) => Some(device),
             _ => None,
@@ -371,6 +372,9 @@ impl Deck {
             return;
         }
         self.devices = devices;
+        if self.overview.is_some() {
+            self.show_overview(window, cx);
+        }
         // 当前设备的名字这时才知道（启动时只记着编号）：告诉外壳更新顶栏上的设备名。
         if let Some(id) = self.active_device.clone() {
             let name = self.known_devices.get(&id).map(|device| device.name.clone()).unwrap_or_else(|| id.clone());
@@ -439,7 +443,7 @@ impl Deck {
                 self.set_active_device(Some(device.id.clone()), cx);
                 // 只开了远程桌面的设备，点它就开远程桌面窗口。
                 if device.online && !device.can_t3 && device.can_rd {
-                    cx.emit(DeckEvent::OpenRemote { device: device.id.clone(), name: device.name.clone() });
+                    cx.emit(DeckEvent::OpenRemote { device: device.id.clone(), name: device.name.clone(), mode: RemoteMode::Control });
                 }
             }
             _ => {
@@ -602,13 +606,16 @@ impl Deck {
 
     // ---- 设备浏览器 ----
 
-    fn open_browser(&mut self, device: &Device, cx: &mut Context<Self>) {
+    pub(super) fn open_browser(&mut self, device: &Device, url: Option<&str>, cx: &mut Context<Self>) {
         if self.browser_opening.is_some() {
             return;
         }
         self.browser_opening = Some(device.id.clone());
         let name = device.name.clone();
-        let body = json!({ "deviceId": device.id, "name": name });
+        let mut body = json!({ "deviceId": device.id, "name": name });
+        if let Some(url) = url {
+            body["url"] = json!(url);
+        }
         let client = self.endpoint.client();
         let send = cx.background_executor().spawn(async move { client.send_json("POST", "/api/deck/browser", &body) });
         cx.spawn(async move |this, cx| {
@@ -1120,7 +1127,7 @@ impl Deck {
         let mut menu = div()
             .id("deck-device-menu")
             .occlude()
-            .w(px(320.0))
+            .w(px(390.0))
             .flex()
             .flex_col()
             .p(px(4.0))
@@ -1213,21 +1220,23 @@ impl Deck {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_device_menu(cx);
-                                this.open_browser(&target, cx);
+                                this.open_browser(&target, None, cx);
                             })),
                     );
                 }
                 if device.online && device.can_rd {
-                    let target = device.clone();
-                    row = row.child(
-                        ui::tool_button(SharedString::from(format!("menu-rd-{}", device.id)), "screen-share", palette, palette.accent, palette.accent_soft)
-                            .tooltip_label(fill(texts.rd_open, &[("name", &device.name)]))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_device_menu(cx);
-                                cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() });
-                            })),
-                    );
+                    for mode in RemoteMode::ALL {
+                        let target = device.clone();
+                        row = row.child(
+                            ui::tool_button(SharedString::from(format!("menu-{}-{}", mode.icon(), device.id)), mode.icon(), palette, palette.accent, palette.accent_soft)
+                                .tooltip_label(format!("{} · {}", mode.label(zh), device.name))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_device_menu(cx);
+                                    cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone(), mode });
+                                })),
+                        );
+                    }
                 }
                 let target = device.clone();
                 row = row.child(
@@ -1243,6 +1252,13 @@ impl Deck {
             menu = menu.child(row);
         }
         menu.child(div().h(px(1.0)).mx(px(4.0)).my(px(4.0)).bg(color(palette.border))).child(
+            ui::button_with_icon("deck-overview", "grid", if zh { "设备总览" } else { "Device overview" }, Variant::Ghost, false, palette)
+                .justify_start()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_device_menu(cx);
+                    this.show_overview(window, cx);
+                })),
+        ).child(
             div()
                 .id("deck-device-settings")
                 .flex()
@@ -1287,7 +1303,7 @@ impl Deck {
                 if device.can_rd {
                     let target = device.clone();
                     actions = actions.child(ui::button("t3-open-rd", fill(texts.rd_open, &[("name", &device.name)]), Variant::Secondary, true, palette).on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone() })),
+                        cx.listener(move |_, _, _, cx| cx.emit(DeckEvent::OpenRemote { device: target.id.clone(), name: target.name.clone(), mode: RemoteMode::Control })),
                     ));
                 }
                 return self
@@ -1331,7 +1347,7 @@ fn kind_icon(kind: &Kind) -> &'static str {
 }
 
 /// 悬停提示（网页的 `title`）。
-trait TooltipLabel {
+pub(super) trait TooltipLabel {
     fn tooltip_label(self, text: impl Into<SharedString>) -> Self;
 }
 

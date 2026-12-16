@@ -80,6 +80,29 @@ data class RdKeyEvent(
 
 data class RdKeyCombo(val label: String, val codes: List<String>)
 
+fun parseRdShortcut(text: String): RdKeyCombo? {
+    val parts = text.split('+').map { it.trim().uppercase(java.util.Locale.ROOT) }
+    if (parts.size !in 2..5 || parts.distinct().size != parts.size) return null
+    val codes = parts.dropLast(1).map {
+        when (it) {
+            "CMD" -> "MetaLeft"
+            "CTRL" -> "ControlLeft"
+            "ALT" -> "AltLeft"
+            "SHIFT" -> "ShiftLeft"
+            else -> return null
+        }
+    }
+    val key = parts.last()
+    val code = when {
+        key.length == 1 && key[0] in 'A'..'Z' -> "Key$key"
+        key.length == 1 && key[0] in '0'..'9' -> "Digit$key"
+        key.matches(Regex("F([1-9]|1[0-2])")) -> key
+        else -> listOf("Tab", "Space", "Enter", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace")
+            .firstOrNull { it.equals(key, ignoreCase = true) } ?: return null
+    }
+    return RdKeyCombo(parts.joinToString("+"), codes + code)
+}
+
 val RD_KEY_COMBOS: List<RdKeyCombo> = listOf(
     RdKeyCombo("⌘Tab 切换应用", listOf("MetaLeft", "Tab")),
     RdKeyCombo("⌘Space 聚焦搜索", listOf("MetaLeft", "Space")),

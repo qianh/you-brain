@@ -356,6 +356,7 @@ export class DispatchHub {
             deviceId: this.#deviceId,
             authorize: (frame) => this.#executor!.authorizeView(frame),
             permits: () => this.#executor!.tunnelPermits(),
+            deviceInfo: (sender, resource) => this.#executor!.deviceInfo(sender, resource),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,

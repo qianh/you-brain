@@ -172,10 +172,16 @@ export type ControlClientMessage =
   | { t: "ping"; ts: number }
   | { t: "apps.list"; id: string }
   | { t: "apps.open"; id: string; appId: string }
+  | { t: "privacy" | "lockOnExit" | "audio"; enabled: boolean }
+  | { t: "windows.list" }
+  | { t: "window"; id: number | null }
   /** 控制端能力声明：本地渲染光标、自动双向剪贴板。旧客户端不发送，行为保持不变。 */
   | { t: "cfg"; localCursor?: boolean; clipboardSync?: boolean };
 
 export type ControlServerMessage =
+  | { t: "features"; privacy: boolean; lockOnExit: boolean; audio: boolean; windowId: number | null; available: string[] }
+  | { t: "windows.list"; windows: { id: number; name: string }[] }
+  | { t: "feature.error"; message: string }
   | { t: "pong"; ts: number }
   | {
       t: "state";

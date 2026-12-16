@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import ai.youbrain.mobile.data.ActiveTerminalTarget
 import ai.youbrain.mobile.data.ConnectionState
@@ -74,6 +75,7 @@ import ai.youbrain.mobile.ui.theme.UBrainTheme
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private var sharedUris by mutableStateOf(emptyList<Uri>())
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
     private var pairingUriState by mutableStateOf<String?>(null)
 
@@ -140,6 +142,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     MainTabsShell(
                         repository = repo,
+                        sharedUris = sharedUris,
+                        onShareHandled = { sharedUris = emptyList() },
                         onFileChooser = { cb, intent ->
                             pendingFileCallback?.onReceiveValue(null)
                             pendingFileCallback = cb
@@ -175,6 +179,16 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?, repo: ai.youbrain.mobile.net.UBrainRepository) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            sharedUris = runCatching {
+                val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                streams.distinct().filter { it.scheme == "content" && it.authority != "$packageName.rdfiles" }
+            }.getOrDefault(emptyList())
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            return
+        }
         val data = intent.data
         if (data != null && data.scheme == "ubrain" && data.host == "enroll") {
             pairingUriState = data.toString()
@@ -226,6 +240,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MainTabsShell(
     repository: ai.youbrain.mobile.net.UBrainRepository,
+    sharedUris: List<Uri>,
+    onShareHandled: () -> Unit,
     onFileChooser: (ValueCallback<Array<Uri>>, Intent) -> Unit,
     onToggleBackgroundService: (Boolean) -> Unit,
     onUnenroll: () -> Unit,
@@ -243,6 +259,8 @@ private fun MainTabsShell(
     var t3SplitTerminal by rememberSaveable { mutableStateOf(false) }
     var splitTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var remoteDesktopDeviceId by remember { mutableStateOf<String?>(null) }
+    var remoteMode by remember { mutableStateOf("control") }
+    var outgoingFiles by remember { mutableStateOf(emptyList<Uri>()) }
     var activeTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -409,7 +427,7 @@ private fun MainTabsShell(
                 preferredFilterSeq = preferredTerminalFilterSeq,
                 onOpenTerminal = { activeTerminal = it },
                 onOpenT3 = { devId -> openDeviceT3(devId, null) },
-                onOpenRemoteDesktop = { dev -> remoteDesktopDeviceId = dev.id },
+                onOpenRemoteDesktop = { dev, mode -> remoteMode = mode; remoteDesktopDeviceId = dev.id },
             )
             AppTab.TODOS -> Column(modifier = Modifier.fillMaxSize()) {
                 UPageHeader(title = "TODO")
@@ -445,7 +463,7 @@ private fun MainTabsShell(
                 preferredThreadSeq = targetT3ThreadSeq,
                 onFileChooser = onFileChooser,
                 onJumpSettings = { settingsOpen = true },
-                onOpenRemoteDesktop = { dev -> remoteDesktopDeviceId = dev.id },
+                onOpenRemoteDesktop = { dev -> remoteMode = "control"; remoteDesktopDeviceId = dev.id },
                 modifier = t3Modifier,
                 onBack = { t3Open = false },
                 onOpenDeviceTerminal = { devId -> openDeviceTerminal(devId, null, "") },
@@ -543,11 +561,37 @@ private fun MainTabsShell(
         }
 
         if (activeRdDevice != null) {
-            RemoteDesktopScreen(
-                device = activeRdDevice,
-                displayName = state.displayName(activeRdDevice),
-                repository = repository,
-                onClose = { remoteDesktopDeviceId = null },
+            androidx.compose.runtime.key(activeRdDevice.id, remoteMode) {
+                RemoteDesktopScreen(
+                    device = activeRdDevice,
+                    mode = remoteMode,
+                    outgoingFiles = outgoingFiles,
+                    onFilesQueued = { outgoingFiles = emptyList() },
+                    displayName = state.displayName(activeRdDevice),
+                    repository = repository,
+                    onClose = { outgoingFiles = emptyList(); remoteDesktopDeviceId = null },
+                )
+            }
+        }
+        if (sharedUris.isNotEmpty()) {
+            val targets = managedDevices.filter { it.online && it.dispatch?.remoteDesktop == true }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = onShareHandled,
+                title = { androidx.compose.material3.Text("将 ${sharedUris.size} 个文件发送到") },
+                text = {
+                    Column {
+                        if (targets.isEmpty()) androidx.compose.material3.Text("暂无可接收的在线设备")
+                        for (target in targets) {
+                            androidx.compose.material3.TextButton(onClick = {
+                                outgoingFiles = sharedUris
+                                remoteMode = "files"
+                                remoteDesktopDeviceId = target.id
+                                onShareHandled()
+                            }) { androidx.compose.material3.Text(state.displayName(target)) }
+                        }
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = onShareHandled) { androidx.compose.material3.Text("取消") } },
             )
         }
     }

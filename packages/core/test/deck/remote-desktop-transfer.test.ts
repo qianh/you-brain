@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -61,6 +61,100 @@ describe("LossBasedBitrateController", () => {
 });
 
 describe("HostFileTransfer", () => {
+  test("共享目录仅列出普通文件和子目录，拒绝目录逃逸、链接、剪贴板和越界大小", async () => {
+    const dir = await tempDir();
+    const root = join(dir, "U-Brain");
+    await mkdir(join(root, "nested"), { recursive: true });
+    await writeFile(join(dir, "private"), "private");
+    await writeFile(join(root, "hello"), "hi");
+    await writeFile(join(root, ".hidden"), "hidden");
+    await symlink(dir, join(root, "escape"));
+    await symlink(join(dir, "private"), join(root, "symlink"));
+    await link(join(dir, "private"), join(root, "hardlink"));
+    const port = new FakePort();
+    const transfer = new HostFileTransfer(port, {
+      downloadsDir: dir, shared: true, peerDeviceId: "a", isDownloadAllowed: () => true,
+      readClipboardImage: async () => Buffer.from("clipboard"),
+    });
+    transfer.handleMessage(JSON.stringify({ t: "list", id: "list", path: "" }));
+    await waitFor(() => port.json().length > 0);
+    expect(port.json()[0]).toMatchObject({ t: "entries", done: true, entries: [
+      { name: "nested", directory: true, size: 0 }, { name: "hello", directory: false, size: 2 },
+    ] });
+    const rejected = [
+      { t: "get", path: "escape/private" }, { t: "get", path: "symlink" }, { t: "get", path: "hardlink" },
+      { t: "get", path: "/hello" }, { t: "get", path: "../private" }, { t: "get", path: "clipboard:image" },
+      { t: "get", path: ".hidden" }, { t: "list", path: "nested/../" },
+      { t: "put", name: "bad", size: 0, directory: "escape" }, { t: "put", name: "../bad", size: 0 },
+      { t: "put", name: "bad", size: 4_294_967_297 }, { t: "put", name: "bad", size: 1, dest: "clipboard" },
+    ];
+    for (const [index, message] of rejected.entries()) {
+      const id = `r${index}`;
+      transfer.handleMessage(JSON.stringify({ id, ...message }));
+      await waitFor(() => port.json().some((frame) => frame.id === id));
+      expect(port.json().find((frame) => frame.id === id)?.t).toBe("error");
+    }
+    expect(port.sent.every((frame) => typeof frame === "string")).toBe(true);
+    await transfer.dispose();
+  });
+
+  test("共享上传按设备隔离断点，重连续传，最后确认丢失不生成副本", async () => {
+    const dir = await tempDir();
+    const start = (peerDeviceId: string) => {
+      const port = new FakePort();
+      return { port, transfer: new HostFileTransfer(port, {
+        downloadsDir: dir, shared: true, peerDeviceId, isDownloadAllowed: () => false,
+      }) };
+    };
+    const put = JSON.stringify({ t: "put", id: "one", size: 5, name: "notes.txt", directory: "folder/notes" });
+    const first = start("a");
+    first.transfer.handleMessage(put);
+    first.transfer.handleMessage(Buffer.from("hel"));
+    await first.transfer.dispose();
+    const second = start("b");
+    second.transfer.handleMessage(put);
+    second.transfer.handleMessage(JSON.stringify({ t: "cancel", id: "one" }));
+    await second.transfer.dispose();
+    expect(second.port.json()[0]).toMatchObject({ t: "ready", offset: 0 });
+    const resumed = start("a");
+    resumed.transfer.handleMessage(put);
+    resumed.transfer.handleMessage(Buffer.from("lo"));
+    resumed.transfer.handleMessage(JSON.stringify({ t: "end", id: "one" }));
+    await resumed.transfer.dispose();
+    expect(resumed.port.json()[0]).toMatchObject({ t: "ready", offset: 3 });
+    expect(resumed.port.json()[1]?.t).toBe("saved");
+    const again = start("a");
+    again.transfer.handleMessage(put);
+    await again.transfer.dispose();
+    expect(again.port.json()[0]).toEqual(resumed.port.json()[1]!);
+    const folder = join(dir, "U-Brain", "folder", "notes");
+    expect(await readdir(folder)).toEqual(["notes.txt"]);
+    expect(await readFile(join(folder, "notes.txt"), "utf8")).toBe("hello");
+  });
+
+  test("共享下载从指定偏移续传，版本变化时拒绝拼接", async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, "U-Brain"));
+    const file = join(dir, "U-Brain", "text");
+    await writeFile(file, "abcde");
+    const download = async (offset = 0, version?: string) => {
+      const port = new FakePort();
+      const transfer = new HostFileTransfer(port, { downloadsDir: dir, shared: true, peerDeviceId: "a", isDownloadAllowed: () => false });
+      transfer.handleMessage(JSON.stringify({ t: "get", id: "read", path: "text", offset, version }));
+      await waitFor(() => port.json().some((frame) => frame.t === "done" || frame.t === "error"));
+      await transfer.dispose();
+      return port;
+    };
+    const first = await download();
+    const version = first.json()[0]?.version as string;
+    expect(version).toBeTruthy();
+    const partial = await download(2, version);
+    expect(partial.json()[0]).toMatchObject({ t: "meta", offset: 2 });
+    expect(partial.sent[1]?.toString()).toBe("cde");
+    await writeFile(file, "uvwxyz");
+    expect((await download(2, version)).json()[0]?.t).toBe("error");
+  });
+
   test("sanitizeFileName 去掉路径与控制字符", () => {
     expect(sanitizeFileName("../../etc/passwd")).toBe("passwd");
     expect(sanitizeFileName("a\u0000b:c.txt")).toBe("a_b_c.txt");
@@ -161,6 +255,30 @@ describe("HostFileTransfer", () => {
 });
 
 describe("RemoteDownloadSink", () => {
+  test("中止下载等候在途写入并清理半截文件，不影响下次重试", async () => {
+    const dir = await tempDir();
+    const sink = new RemoteDownloadSink({ downloadsDir: dir });
+    const args = { token: "old", name: "report.txt", offset: 0, bytes: Buffer.from("partial"), final: false };
+    await Promise.all([sink.append(args), sink.abort(args.token)]);
+    expect(await readdir(dir)).toEqual([]);
+    const saved = await sink.append({ ...args, token: "new", bytes: Buffer.from("complete"), final: true });
+    await sink.abort(args.token);
+    expect(saved.name).toBe("report.txt");
+    expect(await readFile(saved.path, "utf8")).toBe("complete");
+  });
+
+  test("整目录下载保留根目录和文件名，拒绝链接和上层路径", async () => {
+    const dir = await tempDir();
+    const sink = new RemoteDownloadSink({ downloadsDir: dir });
+    const args = { token: "folder-task", offset: 0, bytes: Buffer.from("complete"), final: true };
+    const saved = await sink.append({ ...args, name: "reports/jan/file.txt" });
+    expect(saved.path).toBe(join(dir, "U-Brain", "reports", "jan", "file.txt"));
+    expect(await readFile(saved.path, "utf8")).toBe("complete");
+    await symlink(dir, join(dir, "U-Brain", "shortcut"));
+    await expect(sink.append({ ...args, name: "shortcut/escape" })).rejects.toThrow();
+    await expect(sink.append({ ...args, name: "../escape" })).rejects.toThrow();
+  });
+
   test("按偏移顺序追加写入，顺序错误时报错并清理", async () => {
     const dir = await tempDir();
     const sink = new RemoteDownloadSink({ downloadsDir: dir });

@@ -235,6 +235,11 @@ export interface RemoteDesktopPort {
 }
 
 interface ActiveRdSession {
+  readonly mode: "control" | "view" | "files";
+  lockOnExit: boolean;
+  audio: boolean;
+  audioDc: RTCDataChannel | null;
+  windows: Set<number>;
   readonly sessionId: string;
   readonly peerDeviceId: string;
   readonly pc: RTCPeerConnection;
@@ -420,6 +425,11 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   #events: RemoteDesktopSignalingEvents | null = null;
   #idleTimer: ReturnType<typeof setInterval> | null = null;
   #helperStopTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #recovery = new Map<string, { timer: ReturnType<typeof setTimeout>; lock: boolean; deadline: number }>();
+  #privacy = false;
+  #windowId: number | null = null;
+  #windowOwner: string | null = null;
+  #featureChain: Promise<void> = Promise.resolve();
   #unsubVideo: (() => void) | null = null;
   #unsubState: (() => void) | null = null;
   #unsubClipboard: (() => void) | null = null;
@@ -473,23 +483,49 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     }
 
     const sessionId = args.sessionId ?? `rd-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+    const mode = args.mode ?? "control";
+    const filesOnly = mode === "files";
     const existing = this.#sessions.get(sessionId);
     if (existing) {
+      if (existing.peerDeviceId !== fromDeviceId) throw new Error("会话标识冲突");
       await this.#disposeSession(existing, false);
     }
+    const checkSource = () => {
+      if (args.resumeWindowId !== undefined) {
+        if (mode !== "control" || this.#windowId !== args.resumeWindowId || this.#windowOwner !== fromDeviceId) {
+          throw new Error("原窗口会话已结束，请退出后重新选择窗口");
+        }
+      } else if (!filesOnly && this.#windowId !== null) {
+        throw new Error("正在共享单个窗口，请先结束该会话");
+      }
+    };
+    if (!filesOnly) await this.#featureChain;
+    checkSource();
+    if (args.resumeWindowId !== undefined) {
+      for (const previous of this.#videoSessions()) await this.#disposeSession(previous, false);
+    }
+    const pendingRecovery = mode === "control" ? this.#recovery.get(fromDeviceId) : undefined;
+    if (pendingRecovery) {
+      clearTimeout(pendingRecovery.timer);
+      const remaining = Math.max(0, Math.min(20_000, pendingRecovery.deadline - Date.now()));
+      pendingRecovery.timer = setTimeout(() => void this.#endRecovery(fromDeviceId), remaining);
+      pendingRecovery.timer.unref?.();
+    }
 
-    while (this.#sessions.size >= MAX_SESSIONS) {
+    const sameKind = (item: ActiveRdSession) => (item.mode === "files") === filesOnly;
+    while ([...this.#sessions.values()].filter(sameKind).length >= MAX_SESSIONS) {
       let oldest: ActiveRdSession | null = null;
       for (const item of this.#sessions.values()) {
+        if (!sameKind(item) || (mode === "view" && item.mode === "control")) continue;
         if (!oldest || item.lastActiveAt < oldest.lastActiveAt) {
           oldest = item;
         }
       }
-      if (!oldest) break;
+      if (!oldest) throw new Error("桌面正在使用，请稍后再试");
       await this.#disposeSession(oldest, true, "新远程桌面会话已抢占连接");
     }
 
-    if (this.#helperStopTimer) {
+    if (!filesOnly && this.#helperStopTimer) {
       clearTimeout(this.#helperStopTimer);
       this.#helperStopTimer = null;
     }
@@ -498,7 +534,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     const mdnsCache = new Map<string, Promise<string | null>>();
     const localIce = inspectLocalIceInterfaces();
     const [snapshot, iceEntries, rewrittenOfferSdp] = await Promise.all([
-      this.#bridge.ensureStarted({
+      filesOnly ? { activeDisplayId: 0, displays: [], permissions: { accessibility: false, screenRecording: false } } : this.#bridge.ensureStarted({
         quality,
         ...(args.displayId !== undefined ? { displayId: args.displayId } : {}),
         promptPermissions: false,
@@ -511,11 +547,11 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       ).then((entries) => resolveDirectStunIceServers(entries)),
       rewriteMdnsInSdp(args.offerSdp, mdnsCache, this.#mdnsLookup, localIce.blockedIps),
     ]);
-    // 新开流以预设码率起步；自适应控制器随后按丢包调整。
-    this.#appliedBitrate = null;
-    // ensureStarted 按该画质预设配置了助手，档位需重新比对下发。
-    this.#appliedProfileKey = profileKey(QUALITY_PRESETS[quality]);
-    this.#appliedH264High = null;
+    if (!filesOnly) {
+      this.#appliedBitrate = null;
+      this.#appliedProfileKey = profileKey(QUALITY_PRESETS[quality]);
+      this.#appliedH264High = null;
+    }
     const highFmtp = highProfileFmtpInOffer(rewrittenOfferSdp);
 
     const hasIceServers = iceEntries.length > 0;
@@ -593,6 +629,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     );
 
     const session: ActiveRdSession = {
+      mode, lockOnExit: pendingRecovery?.lock ?? false, audio: false, audioDc: null, windows: new Set(),
       sessionId,
       peerDeviceId: fromDeviceId,
       pc,
@@ -677,6 +714,14 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       if (session.closed) return;
       if (state === "connected") {
         session.lastActiveAt = Date.now();
+        if (filesOnly) return;
+        const recovery = this.#recovery.get(fromDeviceId);
+        if (mode === "control" && recovery) {
+          clearTimeout(recovery.timer);
+          this.#recovery.delete(fromDeviceId);
+          session.lockOnExit ||= recovery.lock;
+          this.#publishFeatures();
+        }
         session.relay = isPeerConnectionUsingRelay(pc);
         session.bitrate.setRelayMode(session.relay);
         this.#applyStreamProfile();
@@ -719,12 +764,16 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       const answerSdp = stripBlockedIceCandidatesFromSdp(rawAnswerSdp, session.blockedIps);
       session.h264High =
         sender.codec?.mimeType.toLowerCase() === "video/h264" && isH264HighProfile(sender.codec.parameters);
+      if (!filesOnly) await this.#featureChain;
+      checkSource();
+      if (args.resumeWindowId !== undefined && this.#videoSessions().length) throw new Error("窗口已在其他会话中恢复");
       this.#sessions.set(session.sessionId, session);
-      this.#applyStreamOptions();
-      // 立即按协商结果切换编码档，不等第一次统计。
-      this.#applyStreamProfile();
+      if (!filesOnly) {
+        this.#applyStreamOptions();
+        this.#applyStreamProfile();
+        this.#keyframes.force();
+      }
       this.#ensureIdleSweep();
-      this.#keyframes.force();
       return {
         sessionId: session.sessionId,
         answerSdp,
@@ -786,7 +835,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     if (session.peerDeviceId !== fromDeviceId) {
       throw new Error("无权关闭其他设备的远程桌面会话");
     }
-    await this.#disposeSession(session, false);
+    await this.#disposeSession(session, false, undefined, args.ending === true);
     return { ok: true };
   }
 
@@ -800,10 +849,14 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       this.#helperStopTimer = null;
     }
     const active = [...this.#sessions.values()];
-    this.#sessions.clear();
     for (const session of active) {
-      await this.#disposeSession(session, Boolean(reason), reason);
+      await this.#disposeSession(session, Boolean(reason), reason, true);
     }
+    for (const peer of this.#recovery.keys()) await this.#endRecovery(peer);
+    this.#windowId = this.#windowOwner = null;
+    this.#privacy = false;
+    if (this.#helperStopTimer) clearTimeout(this.#helperStopTimer);
+    this.#helperStopTimer = null;
     this.#appliedStreamOptions = null;
     this.#appliedBitrate = null;
     this.#appliedProfileKey = null;
@@ -818,10 +871,38 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   }
 
   #bindBridge(bridge: RemoteDesktopHostBridge): void {
+    bridge.subscribeExit?.(() => {
+      this.#windowId = this.#windowOwner = null;
+      this.#privacy = false;
+      for (const session of this.#videoSessions()) {
+        void this.#disposeSession(session, true, "远程桌面助手异常退出");
+      }
+    });
+    bridge.subscribePrivacy?.((enabled) => {
+      this.#privacy = enabled;
+      this.#publishFeatures();
+    });
+    bridge.subscribeWindow?.((id, unavailable) => {
+      this.#windowId = id;
+      if (id === null) this.#windowOwner = null;
+      this.#publishFeatures();
+      if (unavailable) {
+        for (const item of this.#videoSessions()) {
+          this.#sendControlMessage(item, { t: "feature.error", message: "所选窗口已关闭或不可见，画面与输入已暂停" });
+        }
+      }
+    });
+    bridge.subscribeAudio?.((pcm) => {
+      for (const session of this.#sessions.values()) {
+        const channel = session.audioDc;
+        if (!session.audio || !channel || channel.readyState !== "open" || channel.bufferedAmount > 8_000) continue;
+        try { channel.send(pcm); } catch { continue; }
+      }
+    });
     this.#unsubVideo = bridge.subscribeVideo((frame) => {
       if (frame.keyframe) this.#keyframes.noteKeyframe();
       for (const session of this.#sessions.values()) {
-        if (!session.closed) {
+        if (!session.closed && session.mode !== "files") {
           session.streamer.enqueue(frame);
         }
       }
@@ -829,7 +910,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
 
     this.#unsubState = bridge.subscribeState((state) => {
       for (const session of this.#sessions.values()) {
-        if (session.closed) continue;
+        if (session.closed || session.mode === "files") continue;
         session.displayId = state.activeDisplayId;
         this.#sendControlMessage(session, this.#stateMessage(session, state));
         this.#events?.onState(session.peerDeviceId, session.sessionId, {
@@ -857,7 +938,11 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
 
     this.#unsubError = bridge.subscribeError((message) => {
       for (const session of this.#sessions.values()) {
-        if (session.closed) continue;
+        if (session.closed || session.mode === "files") continue;
+        if (this.#windowId !== null) {
+          this.#sendControlMessage(session, { t: "feature.error", message });
+          continue;
+        }
         this.#events?.onState(session.peerDeviceId, session.sessionId, {
           state: "error",
           error: message,
@@ -867,7 +952,12 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   }
 
   #attachDataChannel(session: ActiveRdSession, dc: RTCDataChannel): void {
+    if (dc.label === "audio" && session.mode === "control") {
+      session.audioDc = dc;
+      return;
+    }
     if (dc.label === "input-fast") {
+      if (session.mode !== "control") return;
       dc.onMessage.subscribe((raw) => {
         if (session.closed) return;
         session.lastActiveAt = Date.now();
@@ -889,7 +979,10 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     }
 
     if (dc.label === "file") {
+      if (session.mode === "view") return;
       const transfer = new HostFileTransfer(fileChannelPort(dc), {
+        peerDeviceId: session.peerDeviceId,
+        shared: session.mode === "files",
         isDownloadAllowed: (path) => session.allowedDownloads.has(path),
         readClipboardImage: async () => (await this.#bridge?.readClipboardImage?.()) ?? null,
         writeClipboardImage: (data) => {
@@ -917,9 +1010,10 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       session.controlDc = dc;
       session.appPaths.clear();
       const sendInitialState = () => {
-        if (session.closed || !this.#bridge) return;
+        if (session.closed || !this.#bridge || session.mode === "files") return;
         const snap: HostStateSnapshot = this.#bridge.getStateSnapshot();
         this.#sendControlMessage(session, this.#stateMessage(session, snap));
+        this.#publishFeatures();
         // 主动推送已缓存的系统光标形状，免去控制端等待 cfg 往返（高 RTT TURN 链路可立省 400ms+）。
         if (this.#lastCursor) {
           this.#sendControlMessage(session, { t: "cursor", ...this.#lastCursor });
@@ -945,8 +1039,19 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
           return;
         }
         if (!msg || typeof msg !== "object" || typeof msg.t !== "string") return;
+        if (session.mode === "files" && msg.t !== "ping") return;
+        if (session.mode === "view" && msg.t !== "ping" && msg.t !== "idr" && msg.t !== "cfg") return;
 
         switch (msg.t) {
+          case "privacy":
+          case "lockOnExit":
+          case "audio":
+          case "windows.list":
+          case "window":
+            this.#featureChain = this.#featureChain.then(() => this.#feature(session, msg)).catch(() => {
+              this.#sendControlMessage(session, { t: "feature.error", message: "远端操作未生效，请检查系统权限或重试" });
+            });
+            return;
           case "apps.list":
           case "apps.open":
             if (session.controlDc === dc && typeof msg.id === "string" && /^[\w-]{1,64}$/.test(msg.id)) {
@@ -959,6 +1064,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
             }
             return;
           case "disp":
+            if (this.#windowId !== null) return;
             if (typeof msg.displayId === "number" && msg.displayId >= 0) {
               session.displayId = Math.trunc(msg.displayId);
               void this.#reconfigureBridge(session);
@@ -973,7 +1079,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
             return;
           case "cfg":
             session.localCursor = msg.localCursor === true;
-            session.clipboardSync = msg.clipboardSync === true;
+            session.clipboardSync = session.mode === "control" && msg.clipboardSync === true;
             this.#applyStreamOptions();
             if (session.localCursor) {
               if (this.#lastCursor) {
@@ -1007,6 +1113,84 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
         }
       });
     }
+  }
+
+  #videoSessions(): ActiveRdSession[] {
+    return [...this.#sessions.values()].filter((item) => !item.closed && item.mode !== "files");
+  }
+
+  async #endRecovery(peer: string): Promise<void> {
+    const recovery = this.#recovery.get(peer);
+    if (!recovery) return;
+    this.#recovery.delete(peer);
+    clearTimeout(recovery.timer);
+    if (recovery.lock) await this.#bridge?.lockScreen?.().catch(() => false);
+    await this.#resetIdleFeatures();
+    this.#scheduleHelperStopIfIdle();
+  }
+
+  async #resetIdleFeatures(): Promise<void> {
+    if (this.#recovery.size || this.#videoSessions().some((item) => item.mode === "control")) return;
+    if (this.#privacy && await this.#bridge?.setPrivacy?.(false).catch(() => false)) this.#privacy = false;
+    if (this.#windowId !== null && !this.#videoSessions().length) {
+      this.#windowId = this.#windowOwner = null;
+      if (!await this.#bridge?.selectWindow?.(null).catch(() => false)) {
+        await this.#bridge?.close().catch(() => {});
+        this.#privacy = false;
+      }
+    }
+  }
+
+  #publishFeatures(): void {
+    const bridge = this.#bridge;
+    if (!bridge) return;
+    const available: string[] = [];
+    if (bridge.setPrivacy) available.push("privacy");
+    if (bridge.lockScreen) available.push("lockOnExit");
+    if (bridge.setAudio && bridge.subscribeAudio) available.push("audio");
+    if (bridge.listWindows && bridge.selectWindow) available.push("window");
+    for (const item of this.#videoSessions()) {
+      if (item.mode !== "control") continue;
+      this.#sendControlMessage(item, {
+        t: "features", available, privacy: this.#privacy, windowId: this.#windowId,
+        audio: item.audio, lockOnExit: item.lockOnExit,
+      });
+    }
+  }
+
+  async #feature(session: ActiveRdSession, msg: ControlClientMessage): Promise<void> {
+    const bridge = this.#bridge;
+    if (!bridge || session.closed || session.mode !== "control") return;
+    if (msg.t === "windows.list") {
+      const windows = (await bridge.listWindows?.())?.slice(0, 100);
+      if (!windows) throw new Error("windows");
+      session.windows = new Set(windows.map((item) => item.id));
+      this.#sendControlMessage(session, { t: "windows.list", windows });
+      return;
+    }
+    if (msg.t === "window") {
+      if (this.#videoSessions().length !== 1) {
+        this.#sendControlMessage(session, { t: "feature.error", message: "请先关闭该设备上的其他桌面会话" });
+        return;
+      }
+      if (msg.id !== null && !session.windows.has(msg.id)) return;
+      if (!await bridge.selectWindow?.(msg.id)) throw new Error("window");
+      this.#windowId = msg.id;
+      this.#windowOwner = msg.id === null ? null : session.peerDeviceId;
+      this.#keyframes.force();
+    } else if ("enabled" in msg && typeof msg.enabled === "boolean") {
+      if (msg.t === "privacy") {
+        if (msg.enabled !== this.#privacy && !await bridge.setPrivacy?.(msg.enabled)) throw new Error("privacy");
+        this.#privacy = msg.enabled;
+      } else if (msg.t === "lockOnExit" && bridge.lockScreen) {
+        session.lockOnExit = msg.enabled;
+      } else if (msg.t === "audio") {
+        const needed = msg.enabled || this.#videoSessions().some((item) => item !== session && item.audio);
+        if (!await bridge.setAudio?.(needed)) throw new Error("audio");
+        session.audio = msg.enabled;
+      }
+    }
+    this.#publishFeatures();
   }
 
   async #handleAppRequest(
@@ -1085,19 +1269,19 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       permissions: snap.permissions,
       quality: session.quality,
       ...(snap.doubleClickMs !== undefined ? { doubleClickMs: snap.doubleClickMs } : {}),
-      ...(this.#bridge?.listApplications && this.#bridge.openApplication ? { appLauncher: true } : {}),
+      ...(session.mode === "control" && this.#bridge?.listApplications && this.#bridge.openApplication ? { appLauncher: true } : {}),
     };
   }
 
   /** 宿主剪贴板变化：主动拉取的结果只回给请求方；监听到的变化推给开了自动同步的会话。 */
   #onHostClipboard(text: string, meta?: HostClipboardEvent): void {
-    const live = [...this.#sessions.values()].filter((item) => !item.closed);
+    const live = [...this.#sessions.values()].filter((item) => !item.closed && item.mode === "control");
     let targets: ActiveRdSession[];
     if (meta?.auto) {
       targets = live.filter((item) => item.clipboardSync);
     } else {
       const target = this.#latestClipboardRecipient;
-      targets = target && !target.closed ? [target] : live;
+      targets = target && live.includes(target) ? [target] : live;
     }
     const imageId = meta?.image && !text ? `img${++this.#clipboardImageSeq}` : "";
     for (const session of targets) {
@@ -1187,7 +1371,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   /** 汇总所有会话的能力声明下发给助手：全部会话都本地渲染光标时，光标才不进画面。 */
   #applyStreamOptions(): void {
     if (!this.#bridge?.setStreamOptions) return;
-    const live = [...this.#sessions.values()].filter((item) => !item.closed);
+    const live = this.#videoSessions();
     const options: HostStreamOptions = {
       showCursorInVideo: live.length === 0 || live.some((item) => !item.localCursor),
       cursorShape: live.some((item) => item.localCursor),
@@ -1225,13 +1409,13 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     if (!this.#bridge?.setBitrate) return;
     let target = Number.POSITIVE_INFINITY;
     for (const session of this.#sessions.values()) {
-      if (!session.closed) target = Math.min(target, session.bitrate.targetBps);
+      if (!session.closed && session.mode !== "files") target = Math.min(target, session.bitrate.targetBps);
     }
     if (!Number.isFinite(target)) return;
     if (this.#appliedBitrate === null) {
       // 编码器此时为预设码率；目标与预设一致时无需下发。
       const presetMax = Math.min(
-        ...[...this.#sessions.values()].filter((item) => !item.closed).map((item) => item.bitrate.maxBps),
+        ...this.#videoSessions().map((item) => item.bitrate.maxBps),
       );
       this.#appliedBitrate = presetMax;
     }
@@ -1246,7 +1430,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
    */
   #applyStreamProfile(): void {
     if (!this.#bridge?.setStreamProfile) return;
-    const live = [...this.#sessions.values()].filter((item) => !item.closed);
+    const live = this.#videoSessions();
     if (live.length === 0) return;
     const now = Date.now();
     const targetBps = Math.min(...live.map((item) => item.bitrate.targetBps));
@@ -1359,6 +1543,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     session: ActiveRdSession,
     notifyPeer: boolean,
     errorMessage?: string,
+    ending = false,
   ): Promise<void> {
     if (session.closed) return;
     session.closed = true;
@@ -1376,13 +1561,29 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
       this.#latestClipboardRecipient = null;
     }
     session.streamer.close();
-    this.#bridge?.releaseInputs();
+    if (session.mode === "control") {
+      this.#bridge?.releaseInputs();
+      await this.#featureChain;
+      const controls = this.#videoSessions().filter((item) => item.mode === "control");
+      if (session.audio && !controls.some((item) => item.audio)) await this.#bridge?.setAudio?.(false).catch(() => false);
+      const peer = session.peerDeviceId;
+      const pending = this.#recovery.get(peer);
+      if (ending) {
+        if (pending) await this.#endRecovery(peer);
+        if (session.lockOnExit && !pending?.lock) await this.#bridge?.lockScreen?.().catch(() => false);
+        await this.#resetIdleFeatures();
+      } else if (!pending && (session.lockOnExit || (!controls.length && (this.#privacy || this.#windowId !== null)))) {
+        const timer = setTimeout(() => void this.#endRecovery(peer), 20_000);
+        timer.unref?.();
+        this.#recovery.set(peer, { timer, lock: session.lockOnExit, deadline: Date.now() + 45_000 });
+      }
+    }
     const transfer = session.fileTransfer;
     session.fileTransfer = null;
     session.clipboardInbound = null;
     await transfer?.dispose().catch(() => {});
     await session.pc.close().catch(() => {});
-    if (this.#sessions.size > 0) {
+    if (this.#videoSessions().length > 0) {
       this.#applyStreamOptions();
       this.#applyBitrate();
       this.#applyStreamProfile();
@@ -1419,7 +1620,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
   }
 
   #scheduleHelperStopIfIdle(): void {
-    if (this.#sessions.size > 0 || !this.#bridge) return;
+    if (this.#videoSessions().length || this.#recovery.size || !this.#bridge) return;
     if (this.#helperStopTimer) clearTimeout(this.#helperStopTimer);
     if (this.#helperIdleGraceMs <= 0) {
       void this.#bridge.close().catch(() => {});
@@ -1427,7 +1628,7 @@ export class RemoteDesktopHostManager implements RemoteDesktopPort {
     }
     this.#helperStopTimer = setTimeout(() => {
       this.#helperStopTimer = null;
-      if (this.#sessions.size === 0) {
+      if (!this.#videoSessions().length && !this.#recovery.size) {
         void this.#bridge?.close().catch(() => {});
       }
     }, this.#helperIdleGraceMs);

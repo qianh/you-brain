@@ -20,6 +20,9 @@ export const MACOS_REMOTE_HOST_APP_SWIFT = `import AppKit
 import CoreGraphics
 import Darwin
 import Foundation
+import ImageIO
+import ScreenCaptureKit
+import Vision
 
 private func connectLocalSocket(_ path: String) -> Int32 {
     let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -74,7 +77,7 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
     private let clipboardWatcher = ClipboardWatcher()
     private let cursorMonitor = CursorShapeMonitor()
     private let wakeGuard = DisplayWakeGuard()
-    private var currentBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
+    private let curtain = PrivacyCurtain()
     private var stopping = false
 
     private func onMain(_ work: @escaping () -> Void) {
@@ -99,7 +102,17 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
             self?.sendVideoFrame(keyframe: keyframe, ptsUs: ptsUs, sps: sps, pps: pps, avcc: avcc)
         }
         capture.onError = { [weak self] message in
+            self?.curtain.hide()
             self?.emitCtrl(["ev": "error", "message": message])
+        }
+        capture.privacyActive = { [weak self] in self?.curtain.visible == true }
+        curtain.onDismiss = { [weak self] in self?.emitCtrl(["ev": "privacy", "enabled": false]) }
+        capture.onWindow = { [weak self] windowId, unavailable in
+            self?.ui.releaseAll()
+            self?.emitCtrl(["ev": "window", "windowId": windowId.map { Int($0) as Any } ?? NSNull(), "unavailable": unavailable])
+        }
+        capture.onAudio = { [weak self] pcm in
+            self?.emitCtrl(["ev": "audio", "pcm": pcm.base64EncodedString()])
         }
         clipboardWatcher.ui = ui
         clipboardWatcher.onChange = { [weak self] payload in
@@ -111,9 +124,6 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
 
         let displays = ScreenCapturePipeline.enumerateDisplays()
         let mainId = CGMainDisplayID()
-        if let active = displays.first(where: { $0.id == mainId }) ?? displays.first {
-            currentBounds = active.frame
-        }
         let perms = DesktopUiBridge.checkPermissions(prompt: false)
         emitCtrl([
             "ev": "ready",
@@ -238,7 +248,55 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleCommand(_ cmd: [String: Any]) {
         guard let op = cmd["op"] as? String else { return }
+        if ["mm", "wh", "md", "mu", "kd", "ku", "txt", "release", "lock", "br"].contains(op), !Thread.isMainThread {
+            onMain { self.handleCommand(cmd) }
+            return
+        }
+        var currentBounds = CGRect.zero
+        if ["mm", "wh", "md", "mu", "kd", "ku", "txt"].contains(op) {
+            guard let bounds = capture.boundsForInput(x: cmd["x"] as? Double, y: cmd["y"] as? Double) else {
+                if op == "mu" || op == "ku" { ui.releaseAll() }
+                return
+            }
+            currentBounds = bounds
+        }
         switch op {
+        case "privacy", "audio", "windows.select", "windows.list", "lock":
+            let id = cmd["id"] as? String ?? ""
+            let enabled = cmd["enabled"] as? Bool == true
+            let reply: (Bool) -> Void = { ok in self.emitCtrl(["ev": "reply", "id": id, "ok": ok]) }
+            DispatchQueue.main.async {
+                guard !self.stopping else { return }
+                switch op {
+                case "privacy":
+                    if !enabled {
+                        self.capture.restoreCurtain { ok in
+                            guard ok else { reply(false); return }
+                            self.curtain.hide()
+                            self.emitCtrl(["ev": "privacy", "enabled": false])
+                            reply(true)
+                        }
+                        return
+                    }
+                    guard self.capture.isRunning, self.curtain.show() else { reply(false); return }
+                    self.capture.excludeCurtain { ok in
+                        guard ok, self.curtain.visible else { self.curtain.hide(); reply(false); return }
+                        self.emitCtrl(["ev": "privacy", "enabled": true])
+                        reply(true)
+                    }
+                case "audio": self.capture.setAudio(enabled, completion: reply)
+                case "lock": reply(self.ui.lockScreen())
+                case "windows.list":
+                    DesktopWindow.list { windows in
+                        guard let windows else { reply(false); return }
+                        self.emitCtrl(["ev": "reply", "id": id, "windows": windows])
+                    }
+                case "windows.select":
+                    guard cmd["windowId"] is NSNull || cmd["windowId"] is CGWindowID else { reply(false); return }
+                    self.capture.selectWindow(cmd["windowId"] as? CGWindowID, completion: reply)
+                default: reply(false)
+                }
+            }
         case "mm":
             guard let x = cmd["x"] as? Double, let y = cmd["y"] as? Double else { return }
             ui.movePointer(normX: x, normY: y, bounds: currentBounds)
@@ -359,7 +417,7 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self.wakeGuard.engage()
                 let perms = DesktopUiBridge.checkPermissions(prompt: prompt)
-                let reqDisplay = displayIdNum.map { CGDirectDisplayID($0) }
+                let reqDisplay = displayIdNum.flatMap { CGDirectDisplayID(exactly: $0) }
                 self.capture.startOrUpdate(
                     displayId: reqDisplay,
                     maxDimension: maxDimension,
@@ -367,9 +425,6 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
                     bitrateBps: bitrateBps,
                     highProfile: h264High
                 ) { activeId, displays in
-                    if let matched = displays.first(where: { $0.id == activeId }) {
-                        self.currentBounds = matched.frame
-                    }
                     let refreshedPerms = DesktopUiBridge.checkPermissions(prompt: false)
                     self.emitCtrl([
                         "ev": "state",
@@ -395,6 +450,7 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
     func shutdown() {
         guard !stopping else { return }
         stopping = true
+        curtain.hide()
         ui.releaseAll()
         clipboardWatcher.stop()
         cursorMonitor.stop()
@@ -410,10 +466,60 @@ final class RemoteHostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        curtain.hide()
         ui.releaseAll()
         wakeGuard.release()
         capture.stop()
     }
+}
+
+if CommandLine.arguments.contains("--lock-only") {
+    exit(DesktopUiBridge().lockScreen() ? 0 : 1)
+}
+
+if CommandLine.arguments.contains("--ocr") {
+    let limit = 16 * 1024 * 1024
+    var png = Data()
+    while png.count <= limit {
+        let chunk = FileHandle.standardInput.readData(ofLength: min(65_536, limit + 1 - png.count))
+        if chunk.isEmpty { break }
+        png.append(chunk)
+    }
+    guard png.count <= limit, png.starts(with: [137,80,78,71,13,10,26,10]),
+          let source = CGImageSourceCreateWithData(png as CFData, nil), CGImageSourceGetCount(source) == 1,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0,
+          width <= 16_000_000 / height, let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { exit(1) }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+    request.usesLanguageCorrection = false
+    do {
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+        let result = Data(lines.joined(separator: "\\n").utf8)
+        exit(writeAll(STDOUT_FILENO, result) ? 0 : 1)
+    } catch { exit(1) }
+}
+
+if CommandLine.arguments.contains("--thumbnail") {
+    guard #available(macOS 14.0, *), CGPreflightScreenCaptureAccess(), CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { exit(1) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { exit(1) }
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+        guard let display = content?.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { exit(1) }
+        let scale = min(1, 480.0 / Double(max(1, display.width, display.height)))
+        let config = SCStreamConfiguration()
+        config.width = max(1, Int(Double(display.width) * scale))
+        config.height = max(1, Int(Double(display.height) * scale))
+        config.showsCursor = false
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, _ in
+            guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { exit(1) }
+            exit(writeAll(STDOUT_FILENO, data) ? 0 : 1)
+        }
+    }
+    dispatchMain()
 }
 
 let app = NSApplication.shared

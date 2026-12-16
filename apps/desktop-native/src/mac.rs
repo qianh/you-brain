@@ -31,6 +31,12 @@ pub fn is_visible(window: &Window) -> bool {
     ns_window(window).is_some_and(|ns| ns.isVisible())
 }
 
+pub fn set_floating(window: &Window, floating: bool) {
+    if let Some(ns) = ns_window(window) {
+        ns.setLevel(if floating { objc2_app_kit::NSFloatingWindowLevel } else { objc2_app_kit::NSNormalWindowLevel });
+    }
+}
+
 /// 摆到最前面但不激活 U-Brain：用户正在用的应用保持焦点（同 Tauri 壳 `present_without_focus`）。
 pub fn present_without_focus(window: &Window) {
     if let Some(ns) = ns_window(window) {

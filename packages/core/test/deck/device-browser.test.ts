@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { TUNNEL_RESET_FRAME, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
 import { DeviceBrowsers, parseSocksRequest, startPage, startSocksProxy, stablePort } from "../../src/deck/device-browser.js";
-import { PeerPins, TunnelClient, TunnelHost, formatNetTarget, parseNetTarget, type TunnelPermits } from "../../src/dispatch/tunnel.js";
+import { requestDeviceInfo } from "../../src/deck/device-overview.js";
+import { PeerPins, TunnelClient, TunnelHost, formatNetTarget, parseNetTarget, type TunnelHostOptions, type TunnelPermits } from "../../src/dispatch/tunnel.js";
 
 const A = "device-a";
 const B = "device-b";
@@ -28,7 +29,7 @@ async function echoServer(): Promise<number> {
   return (server.address() as { port: number }).port;
 }
 
-async function pair(permits: TunnelPermits = { view: false, browse: true }) {
+async function pair(permits: TunnelPermits = { view: false, browse: true }, deviceInfo?: TunnelHostOptions["deviceInfo"]) {
   const dir = await mkdtemp(join(tmpdir(), "ub-browser-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const bKey = generateKeyPair();
@@ -41,7 +42,8 @@ async function pair(permits: TunnelPermits = { view: false, browse: true }) {
     permits: async () => current.permits,
     signTranscript: async (transcript) => signTunnelTranscript(bKey.privateKey, transcript),
     localUrl: async () => "http://127.0.0.1:9/",
-    pairCredential: async () => null,
+    pairCredential: async () => "test-only",
+    ...(deviceInfo ? { deviceInfo } : {}),
     send: async (_to, sid, data) => {
       queueMicrotask(() => {
         const known = client.onFrame(B, sid, data);
@@ -161,6 +163,26 @@ describe("设备浏览器：隧道 net 连接", () => {
     const { client } = await pair({ view: false, browse: true });
     const session = await client.session(B);
     await expect(session.fetch("/", { method: "GET", headers: [] })).rejects.toThrow("本机没有开放 T3 查看");
+    expect(await session.pair()).toBeNull();
+    await expect(requestDeviceInfo(session, "services")).rejects.toThrow("请先更新");
+  });
+
+  it("设备总览只允许两种读取，复用隧道但不授权 T3 或配对", async () => {
+    const calls: string[] = [];
+    const { client } = await pair({ view: false, browse: false }, async (sender, resource) => {
+      calls.push(`${sender.deviceId}:${resource}`);
+      return resource === "services" ? Response.json([{ port: 5173 }]) : new Response("bad-png");
+    });
+    const session = await client.session(B);
+    await expect(session.fetch("/", { method: "GET", headers: [] })).rejects.toThrow("本机没有开放 T3 查看");
+    expect(await session.pair()).toBeNull();
+    await expect(session.fetch("/services", { method: "POST", target: "device", headers: [] })).rejects.toThrow("无效");
+    await expect(session.fetch("/unknown", { method: "GET", target: "device", headers: [] })).rejects.toThrow("无效");
+    const result = await requestDeviceInfo(session, "services");
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    expect(await result.json()).toEqual([{ port: 5173 }]);
+    await expect(requestDeviceInfo(session, "thumbnail")).rejects.toThrow("预览图无效");
+    expect(calls).toEqual([`${A}:services`, `${A}:thumbnail`]);
   });
 
   it("目标端口没有服务时回错误，不挂住", async () => {

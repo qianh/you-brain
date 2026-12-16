@@ -71,8 +71,11 @@ export function DeckPartPage() {
     );
   } else if (part === "rd") {
     const deviceId = readQuery(href, "device") ?? "";
+    const mode = readQuery(href, "mode");
     body = deviceId === "" ? null : (
       <DeckRemoteDesktopPane
+        key={`${deviceId}:${mode}`}
+        mode={mode === "view" || mode === "files" ? mode : "control"}
         deviceId={deviceId}
         deviceName={readQuery(href, "name") ?? deviceId}
         active

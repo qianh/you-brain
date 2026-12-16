@@ -13,6 +13,7 @@ import {
 } from "../../src/lib/remote-desktop-input.js";
 import { T3_ACTIVE_KEY, T3_ENDPOINTS_KEY, T3_URL_KEY } from "../../src/lib/t3-endpoints.js";
 import { generateRdSessionId, hasTurnIceServer } from "../../src/pages/deck-remote-desktop.js";
+import { frameRect } from "../../src/components/remote-frame.js";
 import { DeckT3Panel } from "../../src/pages/deck-t3.js";
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -36,6 +37,10 @@ afterEach(() => {
 });
 
 describe("remote-desktop-input 坐标与低延迟参数辅助函数", () => {
+  test("截图支持反向框选、限制在帧内，轻点恢复整帧", () => {
+    expect(frameRect({ x: 320, y: 200 }, { x: -22, y: 10 }, 300, 180)).toEqual({ left: 0, top: 10, width: 300, height: 170 });
+    expect(frameRect({ x: 6, y: 1 }, { x: 5, y: 1 }, 300, 180)).toEqual({ left: 0, top: 0, width: 300, height: 180 });
+  });
   test("computeVideoContentBox + normalizeVideoPoint 精确排除黑边（letterbox / pillarbox）", () => {
     // 16:9 画面放入 1000x1000 正方形容器 -> 上下各 218.75px 黑边
     const box = computeVideoContentBox(1000, 1000, 1920, 1080);
@@ -107,7 +112,8 @@ describe("DeckT3Panel 远端设备桌面协同按钮", () => {
     expect(html).toContain("工作室 Mac Studio");
     expect(html).toContain("新加坡 VPS");
     // 只有工作室 Mac Studio 渲染了 .deck-t3-rd-btn
-    expect(html.match(/class="deck-t3-rd-btn"/g)).toHaveLength(1);
+    expect(html.match(/class="deck-t3-rd-btn"/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="仅观看"');
     expect(html).toContain('aria-label="桌面画面协同：工作室 Mac Studio"');
   });
 });

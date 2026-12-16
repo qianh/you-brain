@@ -34,9 +34,13 @@ import type {
 
 import { Banner } from "../components/banner.js";
 import { Button, IconButton } from "../components/button.js";
+import { Dialog } from "../components/dialog.js";
 import { Icon } from "../components/icons.js";
 import { Menu, type MenuItem } from "../components/menu.js";
 import { RemoteAppPicker } from "../components/remote-app-picker.js";
+import { RemoteFileBrowser } from "../components/remote-file-browser.js";
+import { RemoteFrame } from "../components/remote-frame.js";
+import { RemoteAudio } from "../lib/remote-audio.js";
 import { Spinner } from "../components/spinner.js";
 import { useOptionalToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
@@ -116,7 +120,7 @@ function formatFrameRate(value: number | null): string {
   return value === null ? "—" : `${value} fps`;
 }
 
-export type ConnectStage = "turn" | "signaling" | "ice";
+export type ConnectStage = "turn" | "signaling" | "ice" | "video";
 
 type SessionStatus =
   | { kind: "connecting"; stage: ConnectStage }
@@ -292,6 +296,7 @@ const COMBO_LABEL_KEYS = {
 } as const;
 
 export interface DeckRemoteDesktopPaneProps {
+  mode?: "control" | "view" | "files";
   deviceId: string;
   deviceName: string;
   active: boolean;
@@ -329,6 +334,7 @@ function ImeCompositionPreview({
 }
 
 export function DeckRemoteDesktopPane({
+  mode = "control",
   deviceId,
   deviceName,
   active,
@@ -337,6 +343,30 @@ export function DeckRemoteDesktopPane({
   onBackToT3,
 }: DeckRemoteDesktopPaneProps) {
   const { client, t } = useDaemon();
+  const filesOnly = mode === "files";
+  const control = mode === "control";
+  const [features, setFeatures] = useState<Extract<ControlServerMessage, { t: "features" }> | null>(null);
+  const [windows, setWindows] = useState<{ id: number; name: string }[] | null>(null);
+  const singleWindow = useRef<number | null>(null);
+  const privacyEnabled = useRef(false);
+  const audio = useMemo(() => new RemoteAudio(), []);
+  const lockOnExit = useRef(false);
+  const [featureError, setFeatureError] = useState("");
+  const [editKeys, setEditKeys] = useState(false);
+  const [frame, setFrame] = useState<HTMLCanvasElement | null>(null);
+  const [recorded, setRecorded] = useState<string[]>([]);
+  const [shortcuts, setShortcuts] = useState<string[][]>(() => {
+    try {
+      const saved = JSON.parse(readPref<string>("shortcuts", "[]"));
+      return Array.isArray(saved) ? saved.filter((codes) => Array.isArray(codes) && codes.length <= 5 &&
+        codes.every((code) => typeof code === "string" && /^[A-Za-z0-9]+$/.test(code))).slice(0, 8) : [];
+    } catch { return []; }
+  });
+  const updateShortcuts = (next: string[][]) => {
+    setShortcuts(next);
+    writePref("shortcuts", JSON.stringify(next));
+  };
+  const shortcutLabel = (codes: readonly string[]) => codes.map((code) => code.replace(/^(Key|Digit)/, "").replace(/^(Meta|Control|Alt|Shift)Left$/, "$1")).join("+");
   const toast = useOptionalToast();
   const push = useCallback(
     (options: { message: string; tone?: "info" | "success" | "warn" | "danger" }) => {
@@ -443,7 +473,7 @@ export function DeckRemoteDesktopPane({
   const qualityRef = useRef<RdQuality>(quality);
   qualityRef.current = quality;
   const clipboardSyncRef = useRef(clipboardSync);
-  clipboardSyncRef.current = clipboardSync;
+  clipboardSyncRef.current = control && clipboardSync;
   const localCursorRef = useRef(localCursor);
   localCursorRef.current = localCursor;
   const swapCtrlCmdRef = useRef(swapCtrlCmd);
@@ -518,6 +548,7 @@ export function DeckRemoteDesktopPane({
   applyZoomRef.current = applyZoom;
 
   const sendFast = useCallback((msg: FastInputMessage) => {
+    if (!control) return;
     const dc = fastDcRef.current;
     if (!dc || dc.readyState !== "open") return;
     if (dc.bufferedAmount > 64 * 1024) return;
@@ -526,9 +557,10 @@ export function DeckRemoteDesktopPane({
     } catch {
       // 高频通道瞬时发送失败可安全丢弃。
     }
-  }, []);
+  }, [control]);
 
   const sendControl = useCallback((msg: ControlClientMessage): boolean => {
+    if (!control && msg.t !== "ping" && msg.t !== "idr") return false;
     const dc = controlDcRef.current;
     if (!dc || dc.readyState !== "open") return false;
     try {
@@ -537,7 +569,7 @@ export function DeckRemoteDesktopPane({
     } catch {
       return false;
     }
-  }, []);
+  }, [control]);
 
   const sendCfg = useCallback(() => {
     sendControl({
@@ -881,11 +913,25 @@ export function DeckRemoteDesktopPane({
     };
   }, [releaseAllKeys, resetClipboardSource]);
 
-  // 主 WebRTC 会话生命周期：仅当面板处于激活态时维持连接，切走立即释放编码器开销
+  const paneMounted = useRef(false);
+  useEffect(() => {
+    paneMounted.current = true;
+    return () => {
+      paneMounted.current = false;
+      fileClientRef.current?.dispose();
+      fileClientRef.current = null;
+    };
+  }, [deviceId, mode]);
+
+  const keepConnection = active || filesOnly;
   useEffect(() => {
     setAppLauncher(false);
+    setWindows(null);
+    setFrame(null);
+    setFeatures(null);
+    setFeatureError("");
     closeAppPicker();
-    if (!active) return;
+    if (!keepConnection) return;
     if (typeof client.dispatchSend !== "function") {
       setStatus({ kind: "error", reason: t("dshDeckUnavailable") });
       return;
@@ -893,6 +939,8 @@ export function DeckRemoteDesktopPane({
 
     let disposed = false;
     let sessionId = generateRdSessionId();
+    const restorePrivacy = privacyEnabled.current;
+    const restoreLock = lockOnExit.current;
     let rdOpenReady = false;
     let remoteDescriptionReady = false;
     let settled = false;
@@ -944,7 +992,7 @@ export function DeckRemoteDesktopPane({
     const iceFailedReason = () =>
       hasTurn ? t("deckRdIceFailedWithTurn") : t("deckRdIceFailedNoTurn");
 
-    const sendCloseIfOpened = () => {
+    const sendCloseIfOpened = (ending = false) => {
       if (!rdOpenReady || typeof client.dispatchSend !== "function") return;
       rdOpenReady = false;
       const closingId = sessionId;
@@ -952,7 +1000,7 @@ export function DeckRemoteDesktopPane({
         .dispatchSend({
           to: deviceId,
           kind: "rd.close",
-          args: { sessionId: closingId },
+          args: { sessionId: closingId, ...(ending && (lockOnExit.current || privacyEnabled.current || singleWindow.current !== null) ? { ending: true } : {}) },
         })
         .catch(() => undefined);
     };
@@ -978,6 +1026,7 @@ export function DeckRemoteDesktopPane({
 
     /** 已经连上过的会话因网络或宿主进程中断时，按退避自动重连。 */
     const scheduleReconnect = (reason: string): boolean => {
+      if (reconnectTimer !== null) return true;
       if (disposed || !everReady) return false;
       const attempt = autoReconnectRef.current + 1;
       if (attempt > MAX_AUTO_RECONNECTS) {
@@ -1076,6 +1125,20 @@ export function DeckRemoteDesktopPane({
 
     const onServerMessage = (msg: ControlServerMessage) => {
       switch (msg.t) {
+        case "features":
+          setFeatures(msg);
+          singleWindow.current = msg.windowId;
+          privacyEnabled.current = msg.privacy;
+          if (!msg.audio) audio.close();
+          lockOnExit.current = msg.lockOnExit;
+          setFeatureError("");
+          return;
+        case "windows.list":
+          setWindows(msg.windows);
+          return;
+        case "feature.error":
+          setFeatureError(msg.message);
+          return;
         case "state":
           setAppLauncher(msg.appLauncher === true);
           setDisplays(msg.displays);
@@ -1222,14 +1285,21 @@ export function DeckRemoteDesktopPane({
       preferH264Transceiver(transceiver, fecEnabledRef.current);
       applyZeroPlayoutDelay(transceiver.receiver);
 
-      const fastDc = pc.createDataChannel("input-fast", {
+      const fastDc = control ? pc.createDataChannel("input-fast", {
         ordered: false,
         maxRetransmits: 0,
-      });
+      }) : null;
       const controlDc = pc.createDataChannel("control", {
         ordered: true,
       });
-      const fileDc = pc.createDataChannel("file", { ordered: true });
+      if (control) {
+        const audioDc = pc.createDataChannel("audio", { ordered: false, maxRetransmits: 0 });
+        audioDc.binaryType = "arraybuffer";
+        audioDc.onmessage = (event) => {
+          if (!disposed && event.data instanceof ArrayBuffer) audio.receive(event.data);
+        };
+      }
+      const fileDc = mode === "view" ? null : pc.createDataChannel("file", { ordered: true });
       fastDcRef.current = fastDc;
       controlDcRef.current = controlDc;
 
@@ -1240,18 +1310,24 @@ export function DeckRemoteDesktopPane({
               return final ? saved.path : undefined;
             }
           : createBrowserDownloadSink();
-      const fileClient = new RemoteFileClient(fileDc as unknown as ConstructorParameters<typeof RemoteFileClient>[0], {
-        onUpdate: (items) => {
-          if (!disposed) setTransfers(items);
-        },
-        sink: downloadSink,
-      });
-      fileClientRef.current = fileClient;
+      if (client.dispatchRdSave && client.dispatchRdAbort) {
+        downloadSink.abort = async (token) => { await client.dispatchRdAbort!(token); };
+      }
+      if (fileDc) {
+        const channel = fileDc as unknown as ConstructorParameters<typeof RemoteFileClient>[0];
+        if (fileClientRef.current) fileClientRef.current.attach(channel);
+        else fileClientRef.current = new RemoteFileClient(channel, {
+          onUpdate: setTransfers, sink: downloadSink, shared: filesOnly,
+        });
+        if (filesOnly) fileDc.addEventListener("open", markReady);
+      }
 
       const onControlOpen = () => {
         if (disposed) return;
-        markReady();
+        if (!settled && !filesOnly) setStatus({ kind: "connecting", stage: "video" });
         sendCfg();
+        if (control && restoreLock) sendControl({ t: "lockOnExit", enabled: true });
+        if (control && restorePrivacy) sendControl({ t: "privacy", enabled: true });
         sendControl({ t: "ping", ts: Math.round(performance.now()) });
         if (pingTimer === null) {
           pingTimer = setInterval(() => {
@@ -1262,7 +1338,7 @@ export function DeckRemoteDesktopPane({
           statsTimer = setInterval(() => void collectStats(), 1_000);
         }
         // 远端不上报光标形状（旧版宿主或采集失败）时回落到画面内光标。
-        if (localCursorRef.current && !cursorReceivedRef.current) {
+        if (control && localCursorRef.current && !cursorReceivedRef.current) {
           cursorTimer = setTimeout(() => {
             cursorTimer = null;
             if (disposed || cursorReceivedRef.current || !localCursorRef.current) return;
@@ -1325,7 +1401,6 @@ export function DeckRemoteDesktopPane({
         if (iceState === "connected" || iceState === "completed") {
           clearDisconnectTimer();
           for (const receiver of pc.getReceivers()) applyZeroPlayoutDelay(receiver);
-          markReady();
         } else if (iceState === "failed") {
           connectionLost(iceFailedReason());
         } else if (iceState === "disconnected" && everReady && disconnectTimer === null) {
@@ -1342,7 +1417,6 @@ export function DeckRemoteDesktopPane({
         if (disposed || !pc) return;
         if (pc.connectionState === "connected") {
           for (const receiver of pc.getReceivers()) applyZeroPlayoutDelay(receiver);
-          markReady();
         } else if (pc.connectionState === "failed") {
           connectionLost(iceFailedReason());
         } else if (pc.connectionState === "closed" && everReady) {
@@ -1376,6 +1450,9 @@ export function DeckRemoteDesktopPane({
           sessionId,
           offerSdp: signaledOfferSdp,
           quality: qualityRef.current,
+          ...(control && singleWindow.current !== null ? { resumeWindowId: singleWindow.current } : {}),
+          ...(control ? {} : { mode }),
+          ...(control && displaysRef.current.length ? { displayId: activeDisplayIdRef.current } : {}),
         },
       });
       if (disposed) {
@@ -1431,7 +1508,7 @@ export function DeckRemoteDesktopPane({
 
       if (!settled) {
         iceTimeoutTimer = setTimeout(() => {
-          failWith(iceFailedReason());
+          failWith(!filesOnly && controlDc.readyState === "open" ? t("deckRdFirstFrameTimeout") : iceFailedReason());
         }, ICE_CONNECT_TIMEOUT_MS);
       }
     };
@@ -1452,8 +1529,8 @@ export function DeckRemoteDesktopPane({
       if (localIceTimer !== null) clearTimeout(localIceTimer);
       if (pingTimer !== null) clearInterval(pingTimer);
       if (statsTimer !== null) clearInterval(statsTimer);
-      fileClientRef.current?.dispose();
-      fileClientRef.current = null;
+      fileClientRef.current?.detach();
+      audio.close();
       fastDcRef.current = null;
       controlDcRef.current = null;
       resetClipboardSource();
@@ -1466,9 +1543,9 @@ export function DeckRemoteDesktopPane({
       const video = videoRef.current;
       if (video) video.srcObject = null;
       teardownPc();
-      sendCloseIfOpened();
+      sendCloseIfOpened(!paneMounted.current && autoReconnectRef.current === 0);
     };
-  }, [active, client, closeAppPicker, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, resetClipboardSource, setVideoSize, t]);
+  }, [keepConnection, control, filesOnly, mode, audio, client, closeAppPicker, deviceId, reconnectNonce, reloadCount, sendCfg, sendControl, refreshCursor, resetClipboardSource, setVideoSize, t]);
 
   // 离开面板时重置自动重连计数，避免下次进入沿用旧的退避状态
   useEffect(() => {
@@ -2198,16 +2275,42 @@ export function DeckRemoteDesktopPane({
     on ? <Icon name="check" size={13} /> : <span style={{ display: "inline-block", width: 13 }} />;
 
   const keyItems: MenuItem[] = useMemo(
-    () =>
-      REMOTE_KEY_COMBOS.map((combo) => ({
+    () => [
+      { id: "edit", label: t("deckRdEditKeys"), onSelect: () => { setRecorded([]); setEditKeys(true); } },
+      ...shortcuts.map((codes) => ({ id: codes.join("+"), label: shortcutLabel(codes), onSelect: () => sendCombo(codes) })),
+      ...REMOTE_KEY_COMBOS.map((combo) => ({
         id: combo.id,
         label: t(COMBO_LABEL_KEYS[combo.id as keyof typeof COMBO_LABEL_KEYS]),
         onSelect: () => sendCombo(combo.codes),
       })),
-    [sendCombo, t],
+    ],
+    [sendCombo, shortcuts, t],
   );
 
   const settingItems: MenuItem[] = [
+    ...(features?.available.includes("window") ? [{ id: "window", label: t("deckRdWindow"), onSelect: () => sendControl({ t: "windows.list" }) }] : []),
+    ...(features?.available.includes("audio") ? [{ id: "audio", label: t("deckRdAudio"), icon: check(features.audio), onSelect: async () => {
+      try {
+        if (!features.audio) await audio.start();
+        else audio.close();
+        sendControl({ t: "audio", enabled: !features.audio });
+      } catch (error) { setFeatureError(String(error)); }
+    } }] : []),
+    { id: "capture", label: t("deckRdCapture"), disabled: status.kind !== "ready", onSelect: () => {
+      const video = videoRef.current;
+      if (!video?.videoWidth || !video.videoHeight) return;
+      const source = document.createElement("canvas");
+      source.width = video.videoWidth;
+      source.height = video.videoHeight;
+      source.getContext("2d")?.drawImage(video, 0, 0);
+      setFrame(source);
+    } },
+    ...(["privacy", "lockOnExit"] as const).flatMap((feature) => features?.available.includes(feature) ? [{
+      id: feature,
+      label: t(feature === "privacy" ? "deckRdPrivacy" : "deckRdLockExit"),
+      icon: check(features[feature]),
+      onSelect: () => sendControl({ t: feature, enabled: !features[feature] }),
+    }] : []),
     {
       id: "clipboardSync",
       label: t("deckRdClipboardAuto"),
@@ -2279,7 +2382,7 @@ export function DeckRemoteDesktopPane({
           ) : null}
           <span className="deck-rd-device-pill">
             <Icon name="monitor" size={13} />
-            <span>{deviceName}</span>
+            <span>{deviceName}{mode === "view" ? ` · ${t("deckRdViewOnly")}` : filesOnly ? ` · ${t("deckRdTransfers")}` : ""}</span>
           </span>
           {status.kind === "ready" ? (
             <button
@@ -2296,14 +2399,16 @@ export function DeckRemoteDesktopPane({
               {stats?.relay ? <span>{t("deckRdStatsPathRelay")}</span> : null}
             </button>
           ) : null}
-          {status.kind === "ready" ? (
+          {control && status.kind === "ready" ? (
             <span className={["deck-rd-focus-pill", focused ? "is-focused" : ""].filter(Boolean).join(" ")}>
               {focused ? t("deckRdInputActive") : t("deckRdFocusHint")}
             </span>
           ) : null}
         </div>
 
-        <div className="deck-rd-toolbar-right">
+        {!filesOnly && <div className="deck-rd-toolbar-right">
+          {features?.windowId != null && <Button size="sm" onClick={() => sendControl({ t: "window", id: null })}>{t("deckRdFullDesktop")}</Button>}
+          {features?.privacy && <Button size="sm" onClick={() => sendControl({ t: "privacy", enabled: false })}>{t("deckRdPrivacy")} ✓</Button>}
           {appLauncher && status.kind === "ready" ? (
             <Button
               size="sm"
@@ -2315,7 +2420,7 @@ export function DeckRemoteDesktopPane({
               {t("deckRdApps")}
             </Button>
           ) : null}
-          {displays.length > 1 ? (
+          {control && features?.windowId == null && displays.length > 1 ? (
             <div className="deck-rd-segmented" role="group" aria-label={t("deckRdDisplays")}>
               {displays.map((disp, idx) => (
                 <button
@@ -2326,13 +2431,13 @@ export function DeckRemoteDesktopPane({
                   onClick={() => switchDisplay(disp.id)}
                   title={`${disp.name} (${disp.width}×${disp.height})`}
                 >
-                  {t("deckRdDisplayLabel", { index: idx + 1 })}
+                  {disp.id === 0 ? t("deckRdAllDisplays") : t("deckRdDisplayLabel", { index: idx + 1 })}
                 </button>
               ))}
             </div>
           ) : null}
 
-          <div className="deck-rd-segmented" role="group" aria-label={t("deckRdQuality")}>
+          {control && <div className="deck-rd-segmented" role="group" aria-label={t("deckRdQuality")}>
             {(["smooth", "hd", "ultra"] as const).map((preset) => (
               <button
                 key={preset}
@@ -2348,7 +2453,7 @@ export function DeckRemoteDesktopPane({
                     : t("deckRdQualityUltra")}
               </button>
             ))}
-          </div>
+          </div>}
 
           <div className="deck-rd-zoom" role="group" aria-label={t("deckRdZoomLabel")}>
             <button
@@ -2392,7 +2497,7 @@ export function DeckRemoteDesktopPane({
             ) : null}
           </div>
 
-          <Menu
+          {control && <Menu
             label={t("deckRdKeys")}
             items={keyItems}
             trigger={
@@ -2400,11 +2505,11 @@ export function DeckRemoteDesktopPane({
                 {t("deckRdKeys")}
               </Button>
             }
-          />
+          />}
 
-          <IconButton label={t("deckRdUpload")} onClick={() => fileInputRef.current?.click()}>
+          {control && <IconButton label={t("deckRdUpload")} onClick={() => fileInputRef.current?.click()}>
             <Icon name="arrow-up" size={14} />
-          </IconButton>
+          </IconButton>}
           <input
             ref={fileInputRef}
             className="deck-rd-file-input"
@@ -2424,7 +2529,7 @@ export function DeckRemoteDesktopPane({
           </IconButton>
           <Menu
             label={t("deckRdStats")}
-            items={settingItems}
+            items={control ? settingItems : settingItems.filter((item) => item.id.startsWith("scale") || item.id.startsWith("zoom-") || item.id === "stats")}
             trigger={
               <IconButton label={t("dshDeckT3Settings")}>
                 <Icon name="sliders" size={14} />
@@ -2437,14 +2542,44 @@ export function DeckRemoteDesktopPane({
           >
             <Icon name="maximize" size={14} />
           </IconButton>
-        </div>
+        </div>}
       </div>
+      {featureError && <Banner tone="warn">{featureError}</Banner>}
+      <Dialog open={windows !== null} title={t("deckRdWindow")} onClose={() => setWindows(null)}>
+        {windows?.length === 0 && <p>{t("deckRdNoWindow")}</p>}
+        <div style={{ display: "grid", gap: 4, maxHeight: "55vh", overflow: "auto" }}>
+          {windows?.map((entry) => <Button key={entry.id} size="sm" variant="ghost" onClick={() => {
+            sendControl({ t: "window", id: entry.id });
+            setWindows(null);
+          }}>{entry.name}</Button>)}
+        </div>
+      </Dialog>
+      {active && frame && <RemoteFrame source={frame} onClose={() => setFrame(null)} />}
+      <Dialog open={editKeys} title={t("deckRdEditKeys")} onClose={() => setEditKeys(false)}>
+        <input readOnly value={shortcutLabel(recorded)} placeholder={t("deckRdRecordKey")} aria-label={t("deckRdRecordKey")}
+          onKeyDown={(event) => {
+            if (event.code === "Escape" || event.code === "Tab" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (!event.code || MODIFIER_CODES.has(event.code)) return;
+            const codes = [event.metaKey && "MetaLeft", event.ctrlKey && "ControlLeft", event.altKey && "AltLeft",
+              event.shiftKey && "ShiftLeft"].filter((code): code is string => !!code);
+            if (codes.length) setRecorded([...codes, event.code]);
+          }} />
+        <Button size="sm" disabled={!recorded.length || shortcuts.length >= 8 || shortcuts.some((codes) => shortcutLabel(codes) === shortcutLabel(recorded))}
+          onClick={() => { updateShortcuts([...shortcuts, recorded]); setRecorded([]); }}>{t("add")}</Button>
+        {shortcuts.map((codes) => (
+          <p key={codes.join("+")}>{shortcutLabel(codes)} <Button size="sm" variant="ghost" onClick={() => updateShortcuts(shortcuts.filter((item) => item !== codes))}>{t("remove")}</Button></p>
+        ))}
+      </Dialog>
+      {filesOnly && status.kind === "ready" && fileClientRef.current && (
+        <RemoteFileBrowser client={fileClientRef.current} transfers={transfers} />
+      )}
 
       {active && appLauncher && status.kind === "ready" && appPickerOpen && controlDcRef.current ? (
         <RemoteAppPicker channel={controlDcRef.current} deviceName={deviceName} onClose={closeAppPicker} />
       ) : null}
 
-      {!permissions.screenRecording ? (
+      {filesOnly ? null : !permissions.screenRecording ? (
         <Banner
           tone="danger"
           action={
@@ -2455,7 +2590,7 @@ export function DeckRemoteDesktopPane({
         >
           {t("deckRdPermScreenMissing")}
         </Banner>
-      ) : !permissions.accessibility ? (
+      ) : control && !permissions.accessibility ? (
         <Banner
           tone="warn"
           action={
@@ -2470,6 +2605,7 @@ export function DeckRemoteDesktopPane({
 
       <div
         ref={stageRef}
+        style={filesOnly && status.kind === "ready" ? { display: "none" } : undefined}
         className={["deck-rd-stage", focused ? "is-focused" : ""].filter(Boolean).join(" ")}
         role="application"
         aria-label={`${deviceName} remote desktop`}
@@ -2532,6 +2668,7 @@ export function DeckRemoteDesktopPane({
         </div>
 
         <textarea
+          disabled={!control}
           ref={imeRef}
           className="deck-rd-ime"
           style={{ left: imeAnchor.x, top: imeAnchor.y - 20 }}
@@ -2738,7 +2875,7 @@ export function DeckRemoteDesktopPane({
                   ? t("deckRdStageTurn")
                   : status.stage === "signaling"
                     ? t("deckRdStageSignaling")
-                    : t("deckRdStageIce")}
+                    : status.stage === "video" ? t("deckRdFirstFrame") : t("deckRdStageIce")}
             </p>
           </div>
         ) : status.kind === "closed" ? (

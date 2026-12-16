@@ -20,6 +20,7 @@ import {
 import type { DeviceIdentity } from "../dispatch/identity.js";
 import type { TunnelSession } from "../dispatch/tunnel.js";
 import { DeviceBrowsers, type DeviceBrowserOpenResult } from "./device-browser.js";
+import { requestDeviceInfo, type DeviceResource } from "./device-overview.js";
 import { T3AssetCache } from "./t3/asset-cache.js";
 import { startT3Proxy, type T3Proxy } from "./t3/proxy.js";
 import { TelegramBridge, createLlmRouteJudge, type TelegramDispatchPort, type TelegramFetch } from "./telegram/index.js";
@@ -326,6 +327,11 @@ export class DeckService {
     if (this.#stopped || !tunnel) throw new Error("本机不支持设备浏览器（还没加入设备网络）");
     this.#deviceBrowsers ??= new DeviceBrowsers({ dataDir: this.#options.dataDir, tunnel });
     return this.#deviceBrowsers.open(deviceId, deviceName, url);
+  }
+
+  async deviceInfo(deviceId: string, resource: DeviceResource): Promise<Response> {
+    if (this.#stopped || !this.#options.t3Tunnel) throw new Error("本机未加入设备网络");
+    return requestDeviceInfo(await this.#options.t3Tunnel(deviceId), resource);
   }
 
   stop(): void {

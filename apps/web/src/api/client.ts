@@ -267,6 +267,8 @@ export interface BrowserDaemon
   dispatchTrustDevice?(body: DispatchTrustDeviceBody): Promise<DispatchPolicyResponse>;
   dispatchRenameDevice?(body: DispatchRenameDeviceBody): Promise<DispatchDevicesResponse>;
   dispatchTurn?(): Promise<DispatchTurnResponse>;
+  dispatchRdOcr?(frame: Blob): Promise<{ text: string }>;
+  dispatchRdAbort?(token: string): Promise<{ ok: true }>;
   /** 远程桌面下载分片写入本机「下载」文件夹。 */
   dispatchRdSave?(
     params: { token: string; name: string; offset: number; final: boolean },
@@ -532,6 +534,8 @@ export function createBrowserDaemon(options?: {
     dispatchRenameDevice: (body: DispatchRenameDeviceBody) =>
       request<DispatchDevicesResponse>("POST", "/api/dispatch/devices/rename", body),
     dispatchTurn: () => request<DispatchTurnResponse>("GET", "/api/dispatch/turn"),
+    dispatchRdOcr: (frame) => request<{ text: string }>("POST", "/api/dispatch/rd/ocr", frame),
+    dispatchRdAbort: (transfer) => request<{ ok: true }>("POST", `/api/dispatch/rd/save?abort=1&token=${encodeURIComponent(transfer)}`),
     dispatchRdSave: (params, chunk) =>
       request<{ path: string; name: string; size: number }>(
         "POST",

@@ -5,6 +5,7 @@ import ai.youbrain.mobile.ui.chunkClipboardText
 import ai.youbrain.mobile.ui.expandKeyCombo
 import ai.youbrain.mobile.ui.formatTransferBytes
 import ai.youbrain.mobile.ui.rdReconnectDelayMs
+import ai.youbrain.mobile.ui.parseRdShortcut
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,6 +13,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteDesktopInputTest {
+    @Test
+    fun customShortcutValidatesModifiersAndKey() {
+        assertEquals(listOf("MetaLeft", "ShiftLeft", "KeyP"), parseRdShortcut("Cmd + Shift + p")?.codes)
+        assertEquals(listOf("ControlLeft", "F12"), parseRdShortcut("ctrl+f12")?.codes)
+        assertNull(parseRdShortcut("cmd+cmd+c"))
+        assertNull(parseRdShortcut("cmd+shift"))
+        assertNull(parseRdShortcut("Z"))
+    }
+
     @Test
     fun chunkTextKeepsSurrogatePairs() {
         val text = "a".repeat(4) + "😀" + "b".repeat(5)

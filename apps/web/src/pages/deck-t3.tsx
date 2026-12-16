@@ -60,6 +60,7 @@ function savedActive(endpoints: readonly T3Endpoint[], threadUrl: string | null)
 }
 
 import { DeckRemoteDesktopPane } from "./deck-remote-desktop.js";
+import { Menu } from "../components/menu.js";
 
 /** 同时挂着的 T3 页面上限（当前的 + 上一个），切回更早用过的设备时重新加载。 */
 const T3_MOUNTED_MAX = 2;
@@ -254,6 +255,7 @@ export function DeckT3Panel({
   });
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([activeId]));
   const [rdOpenDevices, setRdOpenDevices] = useState<ReadonlySet<string>>(() => new Set());
+  const [rdModes, setRdModes] = useState<Record<string, "control" | "view" | "files">>({});
   const [reloadCounts, setReloadCounts] = useState<Record<string, number>>({});
   const [threadByEndpoint, setThreadByEndpoint] = useState<Record<string, string | null>>(() =>
     threadTarget
@@ -403,14 +405,15 @@ export function DeckT3Panel({
     }
   };
 
-  const openOrToggleRd = (tabId: string, deviceId: string, canT3: boolean): void => {
+  const openOrToggleRd = (tabId: string, deviceId: string, canT3: boolean, mode: "control" | "view" | "files" = "control"): void => {
     const isCurrentDevice = activeId === tabId;
     const isRdOpen = rdOpenDevices.has(deviceId);
-    if (isCurrentDevice && isRdOpen && canT3) {
+    if (isCurrentDevice && isRdOpen && canT3 && (rdModes[deviceId] ?? "control") === mode) {
       closeRdForDevice(deviceId, tabId);
       return;
     }
     setActiveId(tabId);
+    setRdModes((current) => ({ ...current, [deviceId]: mode }));
     selectGlobalDevice(deviceId);
     setRdOpenDevices((current) => (current.has(deviceId) ? current : new Set([...current, deviceId])));
   };
@@ -712,6 +715,16 @@ export function DeckT3Panel({
                       <Icon name="screen-share" size={13} />
                     </button>
                   ) : null}
+                  {item.canRd ? (
+                    <Menu
+                      label={t("deckRdOpen", { name: item.name })}
+                      trigger={<button type="button" className="deck-t3-rd-btn" aria-label={t("deckRdViewOnly")}><Icon name="chevron-down" size={12} /></button>}
+                      items={[
+                        { id: "view", label: t("deckRdViewOnly"), onSelect: () => openOrToggleRd(item.id, targetDeviceId, item.canT3, "view") },
+                        { id: "files", label: t("deckRdTransfers"), onSelect: () => openOrToggleRd(item.id, targetDeviceId, item.canT3, "files") },
+                      ]}
+                    />
+                  ) : null}
                 </div>
               );
             }
@@ -772,6 +785,8 @@ export function DeckT3Panel({
               ) : null}
               {item.deviceId !== undefined && item.online !== false && item.canRd && rdOpenDevices.has(item.deviceId) ? (
                 <DeckRemoteDesktopPane
+                  key={`${item.deviceId}:${rdModes[item.deviceId] ?? "control"}`}
+                  mode={rdModes[item.deviceId] ?? "control"}
                   deviceId={item.deviceId}
                   deviceName={item.name}
                   active={isActiveItem && isRdActive}

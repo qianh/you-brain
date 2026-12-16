@@ -1,5 +1,4 @@
-import { createReadStream } from "node:fs";
-import { mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
+import { mkdir, open, rm, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
@@ -11,6 +10,17 @@ import {
   type FileClientMessage,
   type FileServerMessage,
 } from "./types.js";
+import {
+  beginUpload, closePartial, discardPaused, fileVersion, listSharedFiles, openSharedFile, pauseUpload, publishUpload,
+  sharedDirectory, uploadKey, type PartialUpload, type SharedEntry,
+} from "./shared-files.js";
+
+type ClientFrame = (FileClientMessage & { directory?: string; offset?: number; version?: string })
+  | { t: "list"; id: string; path: string; page?: number }
+  | { t: "pause"; id: string };
+type ServerFrame = (FileServerMessage & { offset?: number; version?: string })
+  | { t: "ready"; id: string; offset: number }
+  | { t: "entries"; id: string; entries: SharedEntry[]; done: boolean; more: boolean };
 
 /** `file` DataChannel 的最小抽象，便于单测。 */
 export interface FileChannelPort {
@@ -22,6 +32,8 @@ export interface FileChannelPort {
 }
 
 export interface HostFileTransferOptions {
+  shared?: boolean;
+  peerDeviceId?: string;
   /** 上传文件保存目录，默认 `~/Downloads`。 */
   downloadsDir?: string;
   /** 仅允许下载宿主主动通告过的文件（远端剪贴板里复制的文件）。 */
@@ -67,6 +79,7 @@ async function openUnique(dir: string, name: string): Promise<{ handle: FileHand
 }
 
 interface UploadState {
+  partial?: PartialUpload;
   id: string;
   size: number;
   received: number;
@@ -83,6 +96,8 @@ interface UploadState {
  * 一个通道同一时刻只处理一个上传与一个下载，消息按到达顺序串行处理。
  */
 export class HostFileTransfer {
+  readonly #shared: boolean;
+  readonly #peer: string;
   readonly #port: FileChannelPort;
   readonly #dir: string;
   readonly #isDownloadAllowed: (path: string) => boolean;
@@ -97,6 +112,8 @@ export class HostFileTransfer {
   #disposed = false;
 
   constructor(port: FileChannelPort, options: HostFileTransferOptions) {
+    this.#shared = options.shared === true;
+    this.#peer = options.peerDeviceId ?? "";
     this.#port = port;
     this.#dir = options.downloadsDir ?? join(homedir(), "Downloads");
     this.#isDownloadAllowed = options.isDownloadAllowed;
@@ -111,33 +128,35 @@ export class HostFileTransfer {
       this.#chain = this.#chain.then(() => this.#onChunk(chunk)).catch(() => undefined);
       return;
     }
-    let msg: FileClientMessage;
+    let msg: ClientFrame;
     try {
-      msg = JSON.parse(raw) as FileClientMessage;
+      msg = JSON.parse(raw) as ClientFrame;
     } catch {
       return;
     }
     if (!msg || typeof msg !== "object" || typeof msg.id !== "string" || !ID_RE.test(msg.id)) return;
     if (msg.t === "get") {
       // 下载不进入串行链：与上传并行，且取消能即时生效。
-      void this.#download(msg.id, msg.path);
+      void this.#download(msg.id, msg.path, msg.offset, msg.version);
       return;
     }
-    if (msg.t === "cancel" && this.#downloadId === msg.id) {
+    if ((msg.t === "cancel" || msg.t === "pause") && this.#downloadId === msg.id) {
       this.#cancelledDownloads.add(msg.id);
       return;
     }
-    this.#chain = this.#chain.then(() => this.#onControl(msg)).catch(() => undefined);
+    this.#chain = this.#chain.then(() => this.#onControl(msg)).catch((error: unknown) => {
+      this.#send({ t: "error", id: msg.id, message: error instanceof Error ? error.message : "文件操作失败" });
+    });
   }
 
   async dispose(): Promise<void> {
     this.#disposed = true;
     if (this.#downloadId) this.#cancelledDownloads.add(this.#downloadId);
     await this.#chain.catch(() => undefined);
-    await this.#abortUpload();
+    await this.#abortUpload(true);
   }
 
-  #send(msg: FileServerMessage): void {
+  #send(msg: ServerFrame): void {
     if (!this.#port.isOpen) return;
     try {
       this.#port.send(JSON.stringify(msg));
@@ -146,15 +165,37 @@ export class HostFileTransfer {
     }
   }
 
-  async #onControl(msg: FileClientMessage): Promise<void> {
+  async #onControl(msg: ClientFrame): Promise<void> {
     switch (msg.t) {
+      case "list": {
+        if (!this.#shared) throw new Error("请使用独立文件会话");
+        const { entries, more } = await listSharedFiles(this.#dir, msg.path, msg.page);
+        for (let index = 0; index === 0 || index < entries.length; index += 16) {
+          if (this.#disposed || !this.#port.isOpen) return;
+          this.#send({ t: "entries", id: msg.id, entries: entries.slice(index, index + 16), done: index + 16 >= entries.length, more });
+          if (this.#port.bufferedAmount > SEND_HIGH_WATER) await this.#port.waitDrain();
+        }
+        return;
+      }
       case "put": {
         await this.#abortUpload();
         this.#uploadFailed = null;
         const size = Number(msg.size);
-        if (!Number.isFinite(size) || size < 0 || size > FILE_MAX_BYTES) {
+        if (!Number.isSafeInteger(size) || size < 0 || size > FILE_MAX_BYTES) {
           this.#uploadFailed = msg.id;
           this.#send({ t: "error", id: msg.id, message: "文件过大或大小无效" });
+          return;
+        }
+        if (this.#shared) {
+          if (msg.dest === "clipboard" || typeof msg.name !== "string") throw new Error("文件会话不支持剪贴板");
+          const directory = await sharedDirectory(this.#dir, msg.directory ?? "", true);
+          const partial = await beginUpload(uploadKey(this.#dir, this.#peer, msg.id), directory, msg.name, size);
+          if (typeof partial === "string") {
+            this.#send({ t: "saved", id: msg.id, name: basename(partial), path: partial });
+            return;
+          }
+          this.#upload = { ...partial, partial, chunks: null, id: msg.id, lastAck: partial.received };
+          this.#send({ t: "ready", id: msg.id, offset: partial.received });
           return;
         }
         if (msg.dest === "clipboard") {
@@ -222,6 +263,17 @@ export class HostFileTransfer {
           this.#send({ t: "saved", id: up.id, path: "clipboard", name: up.name });
           return;
         }
+        if (up.partial) {
+          let path: string;
+          try {
+            if (up.received !== up.size) throw new Error("文件未完整传输");
+            path = await publishUpload(up.partial);
+          } finally {
+            await closePartial(up.partial);
+          }
+          this.#send({ t: "saved", id: up.id, path, name: basename(path) });
+          return;
+        }
         await up.handle?.close().catch(() => undefined);
         if (up.received !== up.size) {
           await rm(up.path, { force: true }).catch(() => undefined);
@@ -231,8 +283,10 @@ export class HostFileTransfer {
         this.#send({ t: "saved", id: up.id, path: up.path, name: up.name });
         return;
       }
+      case "pause":
       case "cancel": {
-        if (this.#upload?.id === msg.id) await this.#abortUpload();
+        if (this.#upload?.id === msg.id) await this.#abortUpload(msg.t === "pause");
+        else if (msg.t === "cancel" && this.#shared) await discardPaused(uploadKey(this.#dir, this.#peer, msg.id));
         return;
       }
       default:
@@ -251,7 +305,7 @@ export class HostFileTransfer {
     }
     try {
       if (up.chunks) up.chunks.push(Buffer.from(chunk));
-      else await up.handle?.write(chunk);
+      else if (up.handle) await up.handle.writeFile(chunk);
     } catch (error) {
       await this.#abortUpload();
       this.#uploadFailed = up.id;
@@ -265,16 +319,21 @@ export class HostFileTransfer {
     }
   }
 
-  async #abortUpload(): Promise<void> {
+  async #abortUpload(allowResume = false): Promise<void> {
     const up = this.#upload;
     if (!up) return;
     this.#upload = null;
     if (!up.handle) return;
+    if (up.partial) {
+      if (allowResume) await pauseUpload({ ...up.partial, received: up.received });
+      else await closePartial(up.partial);
+      return;
+    }
     await up.handle.close().catch(() => undefined);
     await rm(up.path, { force: true }).catch(() => undefined);
   }
 
-  async #download(id: string, path: string): Promise<void> {
+  async #download(id: string, path: string, offset = 0, version?: string): Promise<void> {
     // 上一个下载刚被取消、还在收尾时，等它结束再开始新的。
     if (this.#downloadId && this.#cancelledDownloads.has(this.#downloadId) && this.#downloadDone) {
       await this.#downloadDone;
@@ -288,45 +347,51 @@ export class HostFileTransfer {
       finish = resolve;
     });
     try {
-      await this.#runDownload(id, path);
+      await this.#runDownload(id, path, offset, version);
     } finally {
       this.#downloadDone = null;
       finish();
     }
   }
 
-  async #runDownload(id: string, path: string): Promise<void> {
-    if (path === CLIPBOARD_IMAGE_PATH) {
+  async #runDownload(id: string, path: string, offset: number, version?: string): Promise<void> {
+    if (!this.#shared && path === CLIPBOARD_IMAGE_PATH) {
       await this.#sendClipboardImage(id);
       return;
     }
-    if (typeof path !== "string" || !path.startsWith("/") || !this.#isDownloadAllowed(path)) {
+    if (typeof path !== "string" || (!this.#shared && (!path.startsWith("/") || !this.#isDownloadAllowed(path)))) {
       this.#send({ t: "error", id, message: "只能下载远端剪贴板中复制的文件" });
       return;
     }
     this.#downloadId = id;
+    let handle: FileHandle | undefined;
     try {
-      const info = await stat(path);
+      handle = this.#shared ? await openSharedFile(this.#dir, path) : await open(path, "r");
+      const info = await handle.stat();
       if (!info.isFile()) throw new Error("不是普通文件");
       if (info.size > FILE_MAX_BYTES) throw new Error("文件过大");
-      this.#send({ t: "meta", id, name: basename(path), size: info.size });
-      const stream = createReadStream(path, { highWaterMark: FILE_CHUNK_BYTES });
-      for await (const chunk of stream as AsyncIterable<Buffer>) {
-        if (this.#cancelledDownloads.has(id) || !this.#port.isOpen) {
-          stream.destroy();
-          return;
-        }
-        for (let offset = 0; offset < chunk.length; offset += FILE_CHUNK_BYTES) {
-          this.#port.send(chunk.subarray(offset, Math.min(chunk.length, offset + FILE_CHUNK_BYTES)));
-        }
+      const currentVersion = fileVersion(info);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > info.size) throw new Error("无效的续传位置");
+      if (offset > 0 && version !== currentVersion) throw new Error("远端文件已变化，请重新下载");
+      this.#send({ t: "meta", id, name: basename(path), size: info.size, version: currentVersion, offset });
+      let sent = offset;
+      while (sent < info.size) {
+        const chunk = Buffer.allocUnsafe(Math.min(FILE_CHUNK_BYTES, info.size - sent));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, sent);
+        if (this.#cancelledDownloads.has(id) || !this.#port.isOpen) return;
+        if (bytesRead === 0) throw new Error("远端文件已变化，请重新下载");
+        this.#port.send(chunk.subarray(0, bytesRead));
+        sent += bytesRead;
         if (this.#port.bufferedAmount > SEND_HIGH_WATER) {
           await this.#port.waitDrain();
         }
       }
+      if (currentVersion !== fileVersion(await handle.stat())) throw new Error("远端文件已变化，请重新下载");
       this.#send({ t: "done", id });
     } catch (error) {
       this.#send({ t: "error", id, message: error instanceof Error ? error.message : String(error) });
     } finally {
+      await handle?.close().catch(() => undefined);
       this.#downloadId = null;
       this.#cancelledDownloads.delete(id);
     }
@@ -360,6 +425,7 @@ interface DownloadSinkEntry {
   name: string;
   size: number;
   touchedAt: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 const SINK_IDLE_MS = 10 * 60_000;
@@ -376,6 +442,12 @@ export class RemoteDownloadSink {
 
   constructor(options?: { downloadsDir?: string }) {
     this.#dir = options?.downloadsDir ?? join(homedir(), "Downloads");
+  }
+
+  abort(token: string): Promise<void> {
+    const run = this.#chain.then(() => this.#abort(token));
+    this.#chain = run.catch(() => undefined);
+    return run;
   }
 
   /** 串行执行，保证同一文件的分片按请求顺序写入。 */
@@ -405,7 +477,10 @@ export class RemoteDownloadSink {
       if (args.offset !== 0) throw new Error("下载分片顺序错误");
       if (this.#entries.size >= SINK_MAX_ENTRIES) throw new Error("同时进行的下载过多");
       await mkdir(this.#dir, { recursive: true });
-      const opened = await openUnique(this.#dir, sanitizeFileName(args.name));
+      const parts = args.token.startsWith("folder-") ? args.name.split("/") : [args.name];
+      const name = sanitizeFileName(parts.pop() ?? "");
+      const dir = parts.length ? await sharedDirectory(this.#dir, parts.join("/"), true) : this.#dir;
+      const opened = await openUnique(dir, name);
       entry = { handle: opened.handle, path: opened.path, name: opened.name, size: 0, touchedAt: Date.now() };
       this.#entries.set(args.token, entry);
     }
@@ -417,12 +492,23 @@ export class RemoteDownloadSink {
       await this.#abort(args.token);
       throw new Error("文件过大");
     }
-    if (args.bytes.byteLength > 0) await entry.handle.write(args.bytes);
+    try {
+      if (args.bytes.byteLength > 0) await entry.handle.writeFile(args.bytes);
+    } catch (error) {
+      await this.#abort(args.token);
+      throw error;
+    }
     entry.size += args.bytes.byteLength;
     entry.touchedAt = Date.now();
+    clearTimeout(entry.timer);
     if (args.final) {
       this.#entries.delete(args.token);
       await entry.handle.close().catch(() => undefined);
+    } else {
+      entry.timer = setTimeout(() => {
+        this.#chain = this.#chain.then(() => this.#sweep()).catch(() => undefined);
+      }, SINK_IDLE_MS + 1);
+      entry.timer.unref?.();
     }
     return { path: entry.path, name: entry.name, size: entry.size };
   }
@@ -431,14 +517,14 @@ export class RemoteDownloadSink {
     const entry = this.#entries.get(token);
     if (!entry) return;
     this.#entries.delete(token);
-    await entry.handle.close().catch(() => undefined);
-    await rm(entry.path, { force: true }).catch(() => undefined);
+    clearTimeout(entry.timer);
+    await closePartial(entry);
   }
 
   async #sweep(): Promise<void> {
     const now = Date.now();
     for (const [token, entry] of [...this.#entries]) {
-      if (now - entry.touchedAt > SINK_IDLE_MS) await this.#abort(token);
+      if (now - entry.touchedAt >= SINK_IDLE_MS) await this.#abort(token);
     }
   }
 }

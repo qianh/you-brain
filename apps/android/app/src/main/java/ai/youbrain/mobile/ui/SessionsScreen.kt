@@ -125,7 +125,7 @@ fun SessionsScreen(
     preferredFilterSeq: Long,
     onOpenTerminal: (ActiveTerminalTarget) -> Unit,
     onOpenT3: (deviceId: String) -> Unit,
-    onOpenRemoteDesktop: (RelayDevice) -> Unit,
+    onOpenRemoteDesktop: (RelayDevice, String) -> Unit,
 ) {
     val c = IosTheme.colors
     val devices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
@@ -202,10 +202,19 @@ fun SessionsScreen(
         )
     }
 
+    var desktopMode by remember { mutableStateOf("control") }
     val listContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxSize()) {
             header()
             segs()
+            if (segment == SessionSegment.DESKTOP) {
+                IosSegmentedControl(
+                    items = listOf("control" to "直接控制", "view" to "仅观看", "files" to "文件"),
+                    selectedKey = desktopMode,
+                    onSelect = { desktopMode = it },
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 10.dp),
+                )
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (segment) {
                     SessionSegment.TERMINAL -> TerminalDeckScreen(
@@ -215,7 +224,7 @@ fun SessionsScreen(
                         preferredFilterDeviceId = terminalDeviceFilter,
                         preferredFilterSeq = preferredFilterSeq,
                         onOpenTerminal = onOpenTerminal,
-                        onOpenRemoteDesktop = onOpenRemoteDesktop,
+                        onOpenRemoteDesktop = { onOpenRemoteDesktop(it, "control") },
                         useExternalFilter = true,
                         externalFilterDeviceId = terminalDeviceFilter,
                     )
@@ -240,7 +249,11 @@ fun SessionsScreen(
                     SessionSegment.DESKTOP -> DeviceEntryList(
                         state = state,
                         devices = devices,
-                        hint = "桌面画面协同：横屏全屏显示，手势与触控板一致",
+                        hint = when (desktopMode) {
+                            "files" -> "共享目录 · 下载/U-Brain"
+                            "view" -> "仅观看 · 不同步键鼠和剪贴板"
+                            else -> "远程桌面"
+                        },
                         isAvailable = { it.online && it.dispatch?.remoteDesktop == true },
                         subtitleOf = { dev ->
                             when {
@@ -252,7 +265,7 @@ fun SessionsScreen(
                         emptyText = "暂无开启桌面画面协同的设备。请在电脑端 U-Brain「设置 → 接入 → 跨设备派活」开启「允许桌面画面协同」。",
                         onClick = { dev ->
                             repository.selectDevice(dev.id)
-                            onOpenRemoteDesktop(dev)
+                            onOpenRemoteDesktop(dev, desktopMode)
                         },
                     )
                 }

@@ -10,6 +10,19 @@ import org.junit.Test
 
 class RemoteDesktopMathTest {
     @Test
+    fun directTapsTargetTheFingerAndIgnoreBlackBars() {
+        val box = RemoteDesktopMath.computeVideoBox(1000f, 1000f, 2000, 1000)
+        fun hit(touchX: Float, touchY: Float, scale: Float = 1f) =
+            RemoteDesktopMath.directHit(touchX, touchY, 1000f, 1000f, box, scale, 0f, 0f)
+        assertEquals(NormPoint(0.8f, 0.2f), hit(800f, 350f))
+        assertEquals(null, hit(800f, 100f))
+        assertEquals(NormPoint(0.65f, 0.1f), hit(800f, 100f, 2f))
+        assertTrue(RemoteDesktopMath.isDoubleTap(180, 5f, 8f))
+        assertTrue(!RemoteDesktopMath.isDoubleTap(110, 200f, 8f))
+        assertTrue(!RemoteDesktopMath.isDoubleTap(400, 1f, 8f))
+    }
+
+    @Test
     fun computeVideoBoxHandlesLetterboxAndPillarbox() {
         // 16:9 video in portrait 1080x1920 container -> letterbox top/bottom
         val portrait = RemoteDesktopMath.computeVideoBox(1080f, 1920f, 1920, 1080)

@@ -14,6 +14,7 @@ import {
 } from "@you-brain/protocol";
 
 import type { RemoteDesktopPort } from "../deck/remote-desktop/session-manager.js";
+import { readDeviceInfo, type DeviceResource } from "../deck/device-overview.js";
 import {
   MASTER_AGENT_PREAMBLE_END,
   MASTER_AGENT_PREAMBLE_START,
@@ -401,8 +402,7 @@ export class DispatchExecutor {
       await this.#reject(now, from, kind, reason, error);
       return { ok: false, error };
     };
-    // 隧道同时承载 T3/终端查看与设备浏览器，开了任一项都能握手；每条流再按 tunnelPermits 单独把关。
-    if (!policy.viewT3 && !policy.browse) return fail("未开放 T3 查看", "本机没有开放 T3 查看");
+    if (!policy.viewT3 && !policy.browse && !this.#canPreview(policy)) return fail("未开放 T3 查看", "本机没有开放 T3 查看");
     const sender = await this.#sender(policy, from);
     if (!sender) return fail("发送方未允许");
     if (!verifyCommand(sender.publicKey, frame)) return fail("验签失败");
@@ -414,12 +414,27 @@ export class DispatchExecutor {
     return { ok: true, sender };
   }
 
+  #canPreview(policy: DispatchPolicy): boolean {
+    return Boolean(policy.remoteDesktop && this.#remoteDesktop?.supported && this.#role !== "server");
+  }
+
+  async deviceInfo(sender: DispatchSender, resource: DeviceResource): Promise<Response> {
+    const check = async () => {
+      const policy = await this.#policy.read();
+      if (resource === "thumbnail" ? !this.#canPreview(policy) : !policy.browse) throw new Error("目标设备未开放此功能");
+      const current = await this.#sender(policy, sender.deviceId);
+      if (!current || current.publicKey !== sender.publicKey) throw new Error(REJECTED);
+    };
+    await check();
+    const result = await readDeviceInfo(resource);
+    await check();
+    return result;
+  }
+
   async hello(): Promise<HelloDispatch> {
     const policy = await this.#policy.read();
     const rolePart = this.#role ? { role: this.#role } : {};
-    const remoteDesktop = Boolean(
-      policy.remoteDesktop && this.#remoteDesktop?.supported && this.#role !== "server",
-    );
+    const remoteDesktop = this.#canPreview(policy);
     try {
       return {
         enabled: policy.enabled,

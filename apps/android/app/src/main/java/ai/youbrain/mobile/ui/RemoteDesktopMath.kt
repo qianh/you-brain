@@ -33,6 +33,18 @@ data class PanScrollSplit(
 )
 
 object RemoteDesktopMath {
+    fun directHit(
+        touchX: Float, touchY: Float, containerWidth: Float, containerHeight: Float,
+        box: VideoBox, scale: Float, panX: Float, panY: Float,
+    ): NormPoint? {
+        val point = screenToNormalizedDirect(touchX, touchY, containerWidth, containerHeight, box, scale, panX, panY)
+        val (mappedX, mappedY) = normalizedToScreen(point.x, point.y, containerWidth, containerHeight, box, scale, panX, panY)
+        return point.takeIf { hypot(mappedX - touchX, mappedY - touchY) < 0.5f }
+    }
+
+    fun isDoubleTap(elapsedMs: Long, distancePx: Float, slopPx: Float): Boolean =
+        elapsedMs in 1L..280L && distancePx <= 2f * slopPx
+
     /**
      * 计算 `object-fit: contain` 视频在容器中的真实显示矩形（排除上下或左右黑边）。
      */
