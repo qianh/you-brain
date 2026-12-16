@@ -67,6 +67,7 @@ import { readInboxSession } from "../mcp/local.js";
 import { createDispatchHttpPort, HttpError, referencePortsFromDeps } from "../http/handlers.js";
 import {
   RemoteTaskQueue,
+  RemoteWebhookDispatcher,
   createLocalMcpServices,
   startRemoteMcpServer,
   type RemoteMcpServerHandle,
@@ -4937,9 +4938,14 @@ export class YouBrainDaemon {
         .filter(Boolean) ?? []),
     ];
 
+    const webhooks = new RemoteWebhookDispatcher({
+      dataDir: paths.dataDir,
+      now: () => this.#clock.nowMs(),
+    });
     const tasks = new RemoteTaskQueue({
       dataDir: paths.dataDir,
       now: () => this.#clock.nowMs(),
+      webhooks,
       onEvent: () => {
         this.changes.publish("deck", this.#clock.now().toISOString());
       },

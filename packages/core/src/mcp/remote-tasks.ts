@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { writeFileAtomic } from "../domain/atomic.js";
+import type { RemoteCloudWakeResult, RemoteWebhookDispatcher } from "./remote-webhook.js";
 
 const MAX_TASKS_KEPT = 200;
 const DEFAULT_LEASE_MINUTES = 30;
@@ -39,6 +40,8 @@ export interface RemoteWorkerTask {
   resultMarkdown?: string;
   artifacts: RemoteWorkerArtifact[];
   followups: RemoteWorkerFollowup[];
+  /** VPS 侧通过 Grok Bot 云端 Webhook 触发唤醒的最近一次结果（不含任何密钥或完整 URL）。 */
+  cloudWake?: RemoteCloudWakeResult;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -53,6 +56,8 @@ interface PersistedQueue {
 export interface RemoteTaskQueueOptions {
   dataDir: string;
   now?: () => number;
+  /** 可选：配置后在任务入队/追问时自动经 Grok Bot 云端 Webhook 秒级唤醒，完全脱离 Mac。 */
+  webhooks?: RemoteWebhookDispatcher;
   onEvent?: (event: {
     kind: "enqueued" | "claimed" | "progress" | "waiting" | "completed" | "followup";
     task: RemoteWorkerTask;
@@ -81,12 +86,14 @@ function matchesAgentHint(task: RemoteWorkerTask, hint?: string): boolean {
 export class RemoteTaskQueue {
   readonly #filePath: string;
   readonly #now: () => number;
+  readonly #webhooks: RemoteWebhookDispatcher | undefined;
   readonly #onEvent: RemoteTaskQueueOptions["onEvent"];
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: RemoteTaskQueueOptions) {
     this.#filePath = join(options.dataDir, "remote-mcp", "tasks.json");
     this.#now = options.now ?? Date.now;
+    this.#webhooks = options.webhooks;
     this.#onEvent = options.onEvent;
   }
 
@@ -151,12 +158,12 @@ export class RemoteTaskQueue {
     if (instructions === "") throw new Error("任务说明不能为空");
     const title = input.title.trim() || instructions.split(/\r?\n/u)[0]?.slice(0, 60) || "Grok Bot 任务";
 
-    return this.#enqueue(async () => {
+    const created = await this.#enqueue(async () => {
       const state = await this.#read();
       const explicitId = input.id?.trim();
       if (explicitId) {
         const existing = state.tasks.find((item) => item.id === explicitId);
-        if (existing) return structuredClone(existing);
+        if (existing) return { task: structuredClone(existing), isNew: false };
       }
       const nowIso = new Date(this.#now()).toISOString();
       state.seq += 1;
@@ -179,7 +186,32 @@ export class RemoteTaskQueue {
       state.tasks.unshift(task);
       await this.#write(state);
       this.#emit("enqueued", task);
-      return structuredClone(task);
+      return { task: structuredClone(task), isNew: true };
+    });
+
+    if (created.isNew && this.#webhooks) {
+      const wake = await this.#webhooks.triggerTask({
+        event: "ubrain.task.created",
+        taskId: created.task.id,
+        title: created.task.title,
+        priority: created.task.priority,
+        ...(created.task.agentHint ? { agentHint: created.task.agentHint } : {}),
+      });
+      if (wake) {
+        return (await this.#recordCloudWake(created.task.id, wake)) ?? { ...created.task, cloudWake: wake };
+      }
+    }
+    return created.task;
+  }
+
+  async #recordCloudWake(taskId: string, wake: RemoteCloudWakeResult): Promise<RemoteWorkerTask | null> {
+    return this.#enqueue(async () => {
+      const state = await this.#read();
+      const target = state.tasks.find((item) => item.id === taskId);
+      if (!target) return null;
+      target.cloudWake = wake;
+      await this.#write(state);
+      return structuredClone(target);
     });
   }
 
@@ -345,15 +377,18 @@ export class RemoteTaskQueue {
   async followup(taskId: string, message: string): Promise<RemoteWorkerTask> {
     const clean = message.trim();
     if (clean === "") throw new Error("追问内容不能为空");
-    return this.#enqueue(async () => {
+    const result = await this.#enqueue(async () => {
       const state = await this.#read();
       this.#reclaimExpiredLeases(state);
       const task = state.tasks.find((item) => item.id === taskId);
       if (!task) throw new Error(`找不到任务：${taskId}`);
       const nowIso = new Date(this.#now()).toISOString();
       task.followups.push({ message: clean, at: nowIso });
-      // 正在执行且租约有效的任务不降回 queued（避免第二个 worker 抢走重复执行），仅追加追问记录。
-      if (task.status !== "running") {
+      // 清除上一轮唤醒记录，避免删除 Webhook 后残留旧的 cloudWake.ok=true 导致误跳过兜底唤醒。
+      delete task.cloudWake;
+      // 正在执行且租约有效的任务不降回 queued 且不再发云端 Webhook，避免同一任务被并行执行两次。
+      const shouldWake = task.status !== "running";
+      if (shouldWake) {
         task.status = "queued";
         delete task.workerId;
         delete task.leaseExpiresAtMs;
@@ -363,8 +398,23 @@ export class RemoteTaskQueue {
       task.updatedAt = nowIso;
       await this.#write(state);
       this.#emit("followup", task);
-      return structuredClone(task);
+      return { task: structuredClone(task), shouldWake };
     });
+
+    if (result.shouldWake && this.#webhooks) {
+      const wake = await this.#webhooks.triggerTask({
+        event: "ubrain.task.followup",
+        taskId: result.task.id,
+        title: result.task.title,
+        priority: result.task.priority,
+        ...(result.task.agentHint ? { agentHint: result.task.agentHint } : {}),
+        followupMessage: clean,
+      });
+      if (wake) {
+        return (await this.#recordCloudWake(result.task.id, wake)) ?? { ...result.task, cloudWake: wake };
+      }
+    }
+    return result.task;
   }
 
   #emit(

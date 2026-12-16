@@ -396,7 +396,9 @@ export class GrokBotTaskManager {
     if (wantedMode !== "direct" && this.#options.remoteBridge) {
       const contextBundle = await this.#buildContextBundle(input.contextRefs);
       const agentHint = targetAgent?.name ?? input.agent?.trim();
-      const idempotentId = `GB-${ulid().slice(0, 8).toUpperCase()}`;
+      const rawUlid = ulid().toUpperCase();
+      // ULID 前 10 位仅含毫秒时间戳，必须拼接尾部随机位避免 1 秒内连续派活发生 ID 碰撞。
+      const idempotentId = `GB-${rawUlid.slice(0, 6)}${rawUlid.slice(-6)}`;
       const remoteTask = await this.#options.remoteBridge.create({
         id: idempotentId,
         title,
@@ -412,10 +414,11 @@ export class GrokBotTaskManager {
           ? [...new Set([targetAgent.name, targetAgent.title].filter((v) => v.trim() !== ""))]
           : [];
         const wakePrompt = `请用 u-brain MCP 认领并执行任务 ${remoteTask.id}`;
-        let status: GrokBotTaskStatus = "queued";
+        let status: GrokBotTaskStatus = remoteTask.cloudWake?.ok ? "dispatched" : "queued";
         let sentAtMs = this.#now();
         let switchedAgent = false;
-        if (!agentId.startsWith("remote:")) {
+        // VPS 已通过 Grok Bot 云端 Webhook 完成秒级唤醒时，跳过本机 AX 唤醒避免重复发消息。
+        if (!remoteTask.cloudWake?.ok && !agentId.startsWith("remote:")) {
           const dispatchOptions: DispatchGuiAppOptions = {
             homeDir: this.#options.homeDir,
             agentId,
@@ -491,9 +494,10 @@ export class GrokBotTaskManager {
       ? await this.#options.deps.dispatch(fullPrompt, dispatchOptions)
       : await dispatchToGuiApp(app, fullPrompt, undefined, dispatchOptions);
 
+    const directUlid = ulid().toLowerCase();
     const nowIso = new Date(this.#now()).toISOString();
     const task: GrokBotTask = {
-      id: `gb-${ulid().slice(0, 10).toLowerCase()}`,
+      id: `gb-${directUlid.slice(0, 6)}${directUlid.slice(-6)}`,
       mode: "direct",
       agentId,
       agentName,
@@ -535,11 +539,16 @@ export class GrokBotTaskManager {
       if (!updatedRemote) throw new Error(`VPS 远程任务队列不可用，无法追问 ${task.remoteTaskId}`);
       const nowIso = new Date(this.#now()).toISOString();
       task.followups.push({ message: clean, at: nowIso, baselineSeq: null });
-      task.status = "queued";
+      task.status =
+        updatedRemote.status === "running"
+          ? "running"
+          : updatedRemote.cloudWake?.ok
+            ? "dispatched"
+            : "queued";
       delete task.waitingReason;
       delete task.error;
       task.updatedAt = nowIso;
-      if (!task.agentId.startsWith("remote:")) {
+      if (updatedRemote.status !== "running" && !updatedRemote.cloudWake?.ok && !task.agentId.startsWith("remote:")) {
         const roster = this.#options.deps?.readRoster
           ? await this.#options.deps.readRoster()
           : await readGrokBotRoster(this.#options.homeDir);

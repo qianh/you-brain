@@ -9,6 +9,7 @@ import { GrokBotTaskManager } from "../../src/deck/grok-bot-tasks.js";
 import { RemoteOAuthService } from "../../src/mcp/remote-oauth.js";
 import { startRemoteMcpServer } from "../../src/mcp/remote-server.js";
 import { RemoteTaskQueue } from "../../src/mcp/remote-tasks.js";
+import { RemoteWebhookDispatcher, validateWebhookUrl } from "../../src/mcp/remote-webhook.js";
 import type { McpServices } from "../../src/mcp/server.js";
 
 function stubServices(): McpServices {
@@ -448,6 +449,124 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
       const t2 = await manager.dispatch({ agent: "视频制作", prompt: "离线时派发的任务" });
       expect(t2.mode).toBe("mcp-backed");
       expect(t2.status).toBe("queued");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("wakes Grok Bot via cloud Webhook on create/followup, skips local AX wake when cloud wake succeeds, and blocks SSRF URLs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cloud-webhook-"));
+    const received: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
+    let failNext = false;
+
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      received.push({ url, auth: headers.get("authorization"), body });
+      if (failNext) return new Response("upstream error", { status: 502 });
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    try {
+      // 1. SSRF / scheme / IPv4-mapped IPv6 / embedded-cred rejection
+      for (const bad of [
+        "http://api.grok.com/webhook/1",
+        "https://localhost/webhook",
+        "https://127.0.0.1/webhook",
+        "https://10.0.0.1/webhook",
+        "https://169.254.169.254/latest",
+        "https://[::ffff:127.0.0.1]/webhook",
+        "https://[::ffff:169.254.169.254]/latest",
+        "https://[fe90::1]/webhook",
+        "https://user:pass@api.grok.com/webhook",
+      ]) {
+        expect(() => validateWebhookUrl(bad)).toThrow();
+      }
+      expect(validateWebhookUrl("https://api.x.ai/automations/webhook/abc").host).toBe("api.x.ai");
+
+      // 2. Configure default + per-agent webhooks
+      const webhooks = new RemoteWebhookDispatcher({ dataDir: dir, fetch: fakeFetch });
+      await webhooks.set({
+        target: "default",
+        url: "https://api.x.ai/automations/webhook/default-hook",
+        bearerKey: "whk_default_secret_123456",
+      });
+      await webhooks.set({
+        target: "X探寻",
+        url: "https://api.x.ai/automations/webhook/x-hook",
+        bearerKey: "whk_x_secret_654321",
+      });
+      const listed = await webhooks.list();
+      expect(listed.map((i) => i.target)).toEqual(["default", "X探寻"]);
+      expect(listed[0]?.host).toBe("api.x.ai");
+
+      const queue = new RemoteTaskQueue({ dataDir: dir, webhooks });
+      const localAxCalls: string[] = [];
+      const manager = new GrokBotTaskManager({
+        dataDir: dir,
+        homeDir: dir,
+        remoteBridge: {
+          create: (input) => queue.create(input),
+          get: (id) => queue.get(id),
+          followup: (id, msg) => queue.followup(id, msg),
+        },
+        deps: {
+          watchDir: false,
+          // 模拟无本地 Grok Bot（纯 VPS / Mac 关机）
+          readRoster: async () => null,
+          dispatch: async (prompt) => {
+            localAxCalls.push(prompt);
+            return { sentAtMs: Date.now(), switchedAgent: false };
+          },
+        },
+      });
+
+      // 3. Dispatch to per-agent webhook (no Mac roster needed; skips local AX)
+      const t1 = await manager.dispatch({ agent: "X探寻", prompt: "扫一下今日 AI 大事件" });
+      expect(t1.mode).toBe("mcp-backed");
+      expect(t1.status).toBe("dispatched");
+      expect(localAxCalls).toHaveLength(0);
+      expect(received).toHaveLength(1);
+      expect(received[0]?.url).toBe("https://api.x.ai/automations/webhook/x-hook");
+      expect(received[0]?.auth).toBe("Bearer whk_x_secret_654321");
+      expect(received[0]?.body.event).toBe("ubrain.task.created");
+      expect(received[0]?.body.task_id).toBe(t1.id);
+
+      // 4. Unmapped agent falls back to default webhook; followup also triggers cloud webhook
+      const t2 = await manager.dispatch({ agent: "AI News", prompt: "汇总今日 AI 资讯" });
+      expect(t2.status).toBe("dispatched");
+      expect(received[1]?.url).toBe("https://api.x.ai/automations/webhook/default-hook");
+      expect(received[1]?.auth).toBe("Bearer whk_default_secret_123456");
+
+      await manager.followup(t2.id, "只保留前 3 条要点");
+      expect(received[2]?.body.event).toBe("ubrain.task.followup");
+      expect(received[2]?.body.followup).toBe("只保留前 3 条要点");
+
+      // 4b. Followup on an actively running task does NOT fire a duplicate cloud webhook
+      await queue.claim({ taskId: t2.id, workerId: "grok-client" });
+      const beforeRunningFollowup = received.length;
+      const t2Running = await manager.followup(t2.id, "顺便附原始链接");
+      expect(t2Running.status).toBe("running");
+      expect(received.length).toBe(beforeRunningFollowup);
+
+      // 4c. After removing webhooks, followup clears stale cloudWake so task falls back to queued (not falsely dispatched)
+      await queue.complete({ taskId: t2.id, workerId: "grok-client", status: "done", summary: "初版完成" });
+      await webhooks.remove("all");
+      const t2NoHook = await manager.followup(t2.id, "删掉 Webhook 后再次追问");
+      expect(t2NoHook.status).toBe("queued");
+      expect((await queue.get(t2.id))?.cloudWake).toBeUndefined();
+
+      // 5. Cloud webhook failure does not break queueing; falls back to queued when Mac offline
+      await webhooks.set({
+        target: "default",
+        url: "https://api.x.ai/automations/webhook/default-hook",
+        bearerKey: "whk_default_secret_123456",
+      });
+      failNext = true;
+      const t3 = await manager.dispatch({ agent: "AI News", prompt: "Webhook 偶发失败兜底测试" });
+      expect(t3.status).toBe("queued");
+      expect((await queue.get(t3.id))?.cloudWake?.ok).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

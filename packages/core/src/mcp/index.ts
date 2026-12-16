@@ -36,6 +36,14 @@ export {
   type RemoteWorkerTaskStatus,
 } from "./remote-tasks.js";
 export {
+  RemoteWebhookDispatcher,
+  validateWebhookUrl,
+  type CloudWebhookEntry,
+  type CloudWebhookSummary,
+  type RemoteCloudWakeResult,
+  type RemoteWebhookDispatcherOptions,
+} from "./remote-webhook.js";
+export {
   createScopedRemoteMcpServer,
   startRemoteMcpServer,
   type RemoteMcpServerHandle,
