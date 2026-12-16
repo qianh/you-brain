@@ -432,13 +432,18 @@ export function startRemoteMcpServer(options: StartRemoteMcpOptions): RemoteMcpS
         if (request.method !== "POST") return Response.json({ error: "invalid_request" }, { status: 405 });
         const body = await request.json().catch(() => null);
         const res = await oauth.registerClient(body);
+        console.info(`remote-mcp: POST /oauth/register -> ${res.status}${res.json.error ? ` (${String(res.json.error)})` : ""}`);
         return Response.json(res.json, { status: res.status });
       }
       if (path === "/oauth/authorize") {
-        return oauth.handleAuthorize(request);
+        const res = await oauth.handleAuthorize(request);
+        console.info(`remote-mcp: ${request.method} /oauth/authorize -> ${res.status}`);
+        return res;
       }
       if (path === "/oauth/token") {
-        return oauth.handleToken(request);
+        const res = await oauth.handleToken(request);
+        console.info(`remote-mcp: ${request.method} /oauth/token -> ${res.status}`);
+        return res;
       }
       if (path === "/oauth/revoke") {
         return oauth.handleRevoke(request);

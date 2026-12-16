@@ -31,6 +31,12 @@ const DEFAULT_REDIRECT_HOSTS = [
   "127.0.0.1",
 ];
 
+/** 仅精确放行已知外部大站的专用 OAuth 回调路径，避免按整站域名放行扩大攻击面。 */
+const DEFAULT_EXACT_REDIRECT_URIS = new Set([
+  "https://cursor.com/agents/mcp/oauth/callback",
+  "https://www.cursor.com/agents/mcp/oauth/callback",
+]);
+
 const DEFAULT_REDIRECT_SCHEMES = ["grokbot:", "sand:"];
 
 export interface OAuthClientRecord {
@@ -136,23 +142,14 @@ function isAllowedRedirectUri(raw: string, extraHosts: readonly string[]): boole
     return host === "127.0.0.1" || host === "localhost";
   }
   if (parsed.protocol !== "https:") return false;
+  if (!parsed.search && !parsed.hash && DEFAULT_EXACT_REDIRECT_URIS.has(`${parsed.origin}${parsed.pathname}`)) {
+    return true;
+  }
   const hosts = new Set([
     ...DEFAULT_REDIRECT_HOSTS,
     ...extraHosts.map((h) => h.trim().toLowerCase()).filter(Boolean),
   ]);
   return hosts.has(host);
-}
-
-function formActionOrigin(redirectUri: string): string {
-  try {
-    const parsed = new URL(redirectUri);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.origin;
-    }
-    return parsed.protocol;
-  } catch {
-    return "'self'";
-  }
 }
 
 function escapeHtml(text: string): string {
@@ -506,7 +503,7 @@ export class RemoteOAuthService {
       if (decision === "deny") {
         redirect.searchParams.set("error", "access_denied");
         if (checked.value.state) redirect.searchParams.set("state", checked.value.state);
-        return Response.redirect(redirect.toString(), 302);
+        return this.#renderRedirectBridge(redirect.toString(), "已拒绝授权，正在返回客户端…");
       }
 
       if (this.#isRateLimited(checked.value.client.clientId)) {
@@ -531,7 +528,7 @@ export class RemoteOAuthService {
       if (granted.length === 0) {
         redirect.searchParams.set("error", "invalid_scope");
         if (checked.value.state) redirect.searchParams.set("state", checked.value.state);
-        return Response.redirect(redirect.toString(), 302);
+        return this.#renderRedirectBridge(redirect.toString(), "权限范围不匹配，正在返回客户端…");
       }
       const authCode = `ubac_${randomBytes(24).toString("base64url")}`;
       const codeHash = sha256Hex(authCode);
@@ -545,7 +542,7 @@ export class RemoteOAuthService {
       });
       redirect.searchParams.set("code", authCode);
       if (checked.value.state) redirect.searchParams.set("state", checked.value.state);
-      return Response.redirect(redirect.toString(), 302);
+      return this.#renderRedirectBridge(redirect.toString(), "授权成功，正在返回客户端…");
     }
 
     return new Response("Method Not Allowed", { status: 405 });
@@ -556,6 +553,35 @@ export class RemoteOAuthService {
     const params = await this.#readFormOrJson(request);
     if (!params) {
       return Response.json({ error: "invalid_request", error_description: "无法解析参数" }, { status: 400 });
+    }
+    // 兼容部分公开客户端（token_endpoint_auth_method=none）通过 HTTP Basic 传递 client_id；不做密钥认证。
+    const auth = request.headers.get("authorization") ?? "";
+    const basicMatch = /^basic\s+(.+)$/iu.exec(auth.trim());
+    if (basicMatch?.[1]) {
+      let decoded = "";
+      try {
+        decoded = Buffer.from(basicMatch[1].trim(), "base64").toString("utf8");
+      } catch {
+        return Response.json({ error: "invalid_request", error_description: "无效的 Basic 认证头" }, { status: 400 });
+      }
+      const colon = decoded.indexOf(":");
+      const rawCid = colon >= 0 ? decoded.slice(0, colon) : decoded;
+      let basicCid = rawCid;
+      try {
+        basicCid = decodeURIComponent(rawCid.replaceAll("+", " "));
+      } catch {
+        basicCid = rawCid;
+      }
+      const bodyCid = params.get("client_id");
+      if (bodyCid && basicCid && bodyCid !== basicCid) {
+        return Response.json(
+          { error: "invalid_request", error_description: "请求体与 Basic 头中的 client_id 不一致" },
+          { status: 400 },
+        );
+      }
+      if (!bodyCid && basicCid) {
+        params.set("client_id", basicCid);
+      }
     }
     const grantType = params.get("grant_type") ?? "";
     if (grantType === "authorization_code") {
@@ -850,7 +876,6 @@ export class RemoteOAuthService {
     const errHtml = data.errorMessage
       ? `<div class="err">${escapeHtml(data.errorMessage)}</div>`
       : "";
-    const redirectOrigin = formActionOrigin(data.redirectUri);
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -906,8 +931,45 @@ export class RemoteOAuthService {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "x-frame-options": "DENY",
-        // Chromium 会对 POST 后的 302 重定向应用 form-action，必须放行已校验白名单的 redirectOrigin。
-        "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'`,
+        // 表单页严格限制 form-action 'self' 防止表单注入外泄审批码；
+        // 授权结果通过 200 中转页（meta refresh）跳转，避免 Chromium 把 form-action 沿多跳 302 链误拦截客户端回调。
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      },
+    });
+  }
+
+  #renderRedirectBridge(targetUrl: string, heading: string): Response {
+    const escapedUrl = escapeHtml(targetUrl);
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta http-equiv="refresh" content="0;url=${escapedUrl}" />
+<title>U-Brain Remote MCP</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f1115; color: #e6e8ec; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+  .card { max-width: 420px; width: 100%; background: #171a21; border: 1px solid #2a303c; border-radius: 14px; padding: 24px; text-align: center; }
+  h1 { font-size: 17px; margin: 0 0 10px; }
+  p { font-size: 13px; color: #a7b0c0; margin: 0 0 18px; }
+  a { display: inline-block; padding: 10px 18px; border-radius: 8px; background: #4f7cff; color: #fff; text-decoration: none; font-size: 14px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${escapeHtml(heading)}</h1>
+    <p>如果浏览器未自动跳转，请点击下方按钮完成返回。</p>
+    <a href="${escapedUrl}">继续返回客户端</a>
+  </div>
+</body>
+</html>`;
+    return new Response(html, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-frame-options": "DENY",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
       },
     });
   }

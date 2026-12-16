@@ -91,28 +91,39 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
         'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
       );
 
-      // 2. Dynamic registration enforces exact redirect_uri host allowlist (blocks arbitrary subdomains)
-      const badReg = await fetch(`${server.baseUrl}/oauth/register`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_name: "Evil", redirect_uris: ["https://evil.grok.com/cb"] }),
-      });
-      expect(badReg.status).toBe(400);
+      // 2. Dynamic registration enforces exact redirect_uri allowlist (blocks arbitrary subdomains & non-callback cursor paths)
+      for (const badUri of [
+        "https://evil.grok.com/cb",
+        "https://www.cursor.com/other",
+        "https://evil.cursor.com/agents/mcp/oauth/callback",
+        "https://cursor.com.evil.com/agents/mcp/oauth/callback",
+      ]) {
+        const badReg = await fetch(`${server.baseUrl}/oauth/register`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ client_name: "Evil", redirect_uris: [badUri] }),
+        });
+        expect(badReg.status).toBe(400);
+      }
 
       const goodReg = await fetch(`${server.baseUrl}/oauth/register`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_name: "Grok Bot", redirect_uris: ["https://grok.com/oauth/cb"] }),
+        body: JSON.stringify({
+          client_name: "Grok Bot",
+          redirect_uris: ["https://grok.com/oauth/cb", "https://www.cursor.com/agents/mcp/oauth/callback"],
+        }),
       });
       expect(goodReg.status).toBe(201);
       const client = (await goodReg.json()) as { client_id: string };
 
-      // 3. Approval code + PKCE S256 consent flow
+      // 3. Approval code + PKCE S256 consent flow (using Cursor exact callback URI + 200 meta-refresh bridge)
+      const cursorCallback = "https://www.cursor.com/agents/mcp/oauth/callback";
       const verifier = "pkce_verifier_secret_value_0123456789abcdefghijklmnopqrstuvwxyz";
       const challenge = createHash("sha256").update(verifier).digest("base64url");
       const authParams = new URLSearchParams({
         client_id: client.client_id,
-        redirect_uri: "https://grok.com/oauth/cb",
+        redirect_uri: cursorCallback,
         response_type: "code",
         code_challenge: challenge,
         code_challenge_method: "S256",
@@ -121,10 +132,12 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
       });
       const consentRes = await fetch(`${server.baseUrl}/oauth/authorize?${authParams.toString()}`);
       expect(consentRes.status).toBe(200);
-      // CSP form-action 必须放行已核验的 redirect_uri 源，否则 Chromium 会拦截 302 回调
-      expect(consentRes.headers.get("content-security-policy")).toContain("form-action 'self' https://grok.com");
+      // 授权表单页保留最严 form-action 'self' 防注入
+      const csp = consentRes.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("form-action 'self'");
       const html = await consentRes.text();
-      expect(html).toContain("https://grok.com/oauth/cb");
+      expect(html).toContain(cursorCallback);
       const csrfMatch = /name="csrf" value="([a-f0-9]+)"/.exec(html);
       expect(csrfMatch).not.toBeNull();
       const csrf = csrfMatch![1]!;
@@ -133,7 +146,7 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
       const form = new URLSearchParams({
         csrf,
         client_id: client.client_id,
-        redirect_uri: "https://grok.com/oauth/cb",
+        redirect_uri: cursorCallback,
         code_challenge: challenge,
         code_challenge_method: "S256",
         scope: "brain:read tasks:worker brain:write",
@@ -147,13 +160,19 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
         body: form.toString(),
         redirect: "manual",
       });
-      expect(approved.status).toBe(302);
-      const location = new URL(approved.headers.get("location")!);
+      expect(approved.status).toBe(200);
+      const bridgeCsp = approved.headers.get("content-security-policy") ?? "";
+      expect(bridgeCsp).not.toContain("form-action");
+      const bridgeHtml = await approved.text();
+      const refreshMatch = /http-equiv="refresh" content="0;url=([^"]+)"/.exec(bridgeHtml);
+      expect(refreshMatch).not.toBeNull();
+      const location = new URL(refreshMatch![1]!.replaceAll("&amp;", "&"));
+      expect(`${location.origin}${location.pathname}`).toBe(cursorCallback);
       expect(location.searchParams.get("state")).toBe("st-42");
       const authCode = location.searchParams.get("code")!;
       expect(authCode.startsWith("ubac_")).toBe(true);
 
-      // 4. Token exchange rejects bad PKCE verifier, accepts valid verifier, and supports refresh rotation
+      // 4. Token exchange rejects bad PKCE verifier & conflicting client_id, accepts lowercase Basic client_id fallback
       const badTok = await fetch(`${server.baseUrl}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -161,20 +180,38 @@ describe("P2 VPS Remote MCP (OAuth 2.1 + Streamable HTTP + Task Queue)", () => {
           grant_type: "authorization_code",
           code: "wrong",
           client_id: client.client_id,
-          redirect_uri: "https://grok.com/oauth/cb",
+          redirect_uri: cursorCallback,
           code_verifier: verifier,
         }).toString(),
       });
       expect(badTok.status).toBe(400);
 
-      const tokRes = await fetch(`${server.baseUrl}/oauth/token`, {
+      const conflictTok = await fetch(`${server.baseUrl}/oauth/token`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          authorization: `Basic ${Buffer.from("other_client:").toString("base64")}`,
+        },
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code: authCode,
           client_id: client.client_id,
-          redirect_uri: "https://grok.com/oauth/cb",
+          redirect_uri: cursorCallback,
+          code_verifier: verifier,
+        }).toString(),
+      });
+      expect(conflictTok.status).toBe(400);
+
+      const tokRes = await fetch(`${server.baseUrl}/oauth/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          authorization: `basic ${Buffer.from(`${encodeURIComponent(client.client_id)}:`).toString("base64")}`,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: authCode,
+          redirect_uri: cursorCallback,
           code_verifier: verifier,
         }).toString(),
       });
