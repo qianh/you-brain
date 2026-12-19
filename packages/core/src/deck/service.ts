@@ -21,6 +21,7 @@ import type { DeviceIdentity } from "../dispatch/identity.js";
 import type { TunnelSession } from "../dispatch/tunnel.js";
 import { DeviceBrowsers, type DeviceBrowserOpenResult } from "./device-browser.js";
 import { requestDeviceInfo, type DeviceResource } from "./device-overview.js";
+import { PhoneFiles } from "./phone-files.js";
 import { T3AssetCache } from "./t3/asset-cache.js";
 import { startT3Proxy, type T3Proxy } from "./t3/proxy.js";
 import { TelegramBridge, createLlmRouteJudge, type TelegramDispatchPort, type TelegramFetch } from "./telegram/index.js";
@@ -54,6 +55,8 @@ export interface DeckServiceOptions {
   t3PairCredential?: (upstream: string) => Promise<string | null>;
   /** 到另一台设备的 T3 隧道（指挥台设备栏）；不给则不支持。 */
   t3Tunnel?: (deviceId: string) => Promise<TunnelSession>;
+  /** 手机能不能连回本机取文件；能时返回 null。不给则不支持发文件到手机。 */
+  phonePullBlocked?: (deviceId: string) => Promise<string | null>;
   /** 设置里的各供应商 Key 经这里交给 dsh 做环境层凭据（daemon 传钥匙串读取）。 */
   getApiKey?: (provider: LlmProvider) => string | null | undefined | Promise<string | null | undefined>;
   /** 设置里的 LLM 选择（provider + 地址）；选了 magpie 时指挥台照它挂网关路由。 */
@@ -148,6 +151,8 @@ export class DeckService {
   readonly grokBot: GrokBotTaskManager;
   /** Telegram 桥：把「等你回复」推到手机，回复提醒即输入到会话；没配 Token 存储时为 null。 */
   readonly telegram: TelegramBridge | null;
+  /** 发到手机的文件：本机留快照，手机经加密隧道来取。 */
+  readonly phoneFiles: PhoneFiles;
 
   constructor(options: DeckServiceOptions) {
     this.#options = options;
@@ -203,6 +208,16 @@ export class DeckService {
             ...(options.onTelegram ? { onChange: options.onTelegram } : {}),
             ...(options.telegramFetch ? { fetch: options.telegramFetch } : {}),
           });
+    this.phoneFiles = new PhoneFiles({
+      dir: join(options.dataDir, "deck", "phone-files"),
+      blocked: async (deviceId) =>
+        options.phonePullBlocked ? await options.phonePullBlocked(deviceId) : "本机还没加入设备网络，不能发送文件",
+      notify: async (offer) => {
+        if (!this.telegram) throw new Error("本机没连上中转，暂时通知不了手机");
+        await this.telegram.pushFile(offer);
+      },
+    });
+    this.phoneFiles.start();
     this.activity = new ActivityMonitor({
       sessions: () => this.tty7.sessions({ withActivity: false }),
       procs: (pane) => this.tty7.procs(pane),
@@ -379,6 +394,7 @@ export class DeckService {
     this.#t3DeviceProxies.clear();
     this.notices.stop();
     this.telegram?.stop();
+    this.phoneFiles.stop();
     this.activity.stop();
     this.grokBot.stop();
     this.muse.stop();

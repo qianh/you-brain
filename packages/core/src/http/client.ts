@@ -91,6 +91,7 @@ import {
   type DeckTelegramActionBody,
   type DeckTelegramEnrollInviteResponse,
   type DeckTelegramStatusResponse,
+  type DeckPhoneFileResponse,
   type DispatchDevicesResponse,
   type DispatchFollowupBody,
   type DispatchFollowupResponse,
@@ -224,6 +225,8 @@ export interface DaemonClient {
   deckTelegramAction?(body: DeckTelegramActionBody): Promise<DeckTelegramStatusResponse>;
   deckTelegramEnrollInvite?(): Promise<DeckTelegramEnrollInviteResponse>;
   dispatchDevices?(): Promise<DispatchDevicesResponse>;
+  deckSendPhoneFile?(deviceId: string, path: string): Promise<DeckPhoneFileResponse>;
+  deckPhoneFile?(id: string): Promise<DeckPhoneFileResponse>;
   dispatchStartThread?(body: DispatchStartThreadBody): Promise<DispatchStartThreadResponse>;
   dispatchFollowup?(dispatchId: string, body: DispatchFollowupBody): Promise<DispatchFollowupResponse>;
   dispatchOutbox?(): Promise<DispatchOutboxResponse>;
@@ -404,6 +407,9 @@ export function createDaemonClient(options: DaemonClientOptions): DaemonClient {
     deckTelegramAction: (body) => request("POST", "/api/deck/telegram", body),
     deckTelegramEnrollInvite: () => request("POST", "/api/deck/telegram/enroll-invite"),
     dispatchDevices: () => request("GET", "/api/dispatch/devices"),
+    deckSendPhoneFile: (deviceId, path) =>
+      request("POST", `/api/deck/devices/${encodeURIComponent(deviceId)}/files`, { path }),
+    deckPhoneFile: (id) => request("GET", `/api/deck/phone-files/${encodeURIComponent(id)}`),
     dispatchStartThread: (body) => request("POST", "/api/dispatch/threads", body),
     dispatchFollowup: (dispatchId, body) =>
       request("POST", `/api/dispatch/outbox/${encodeURIComponent(dispatchId)}/followup`, body),

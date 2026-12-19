@@ -420,6 +420,8 @@ export interface TunnelHostOptions {
   /** 本机 tty7 终端会话桥；提供后远端可通过同一条加密隧道操作本机终端会话。 */
   tty7?: TunnelTty7Handler;
   deviceInfo?(sender: DispatchSender, resource: "thumbnail" | "services"): Promise<Response>;
+  /** 手机来取发给它的文件（`/files/<id>`）；能不能取由实现方按发件记录判断。 */
+  deviceFile?(sender: DispatchSender, path: string): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
   /** 通道计时参数（测试用）。 */
@@ -698,8 +700,10 @@ export class TunnelHost {
     switch (message.k) {
       case "req": {
         if (message.target === "device") {
-          if (!this.#options.deviceInfo || message.method !== "GET" || !message.end || message.body ||
-              (message.path !== "/services" && message.path !== "/thumbnail")) {
+          const allowed = message.path.startsWith("/files/")
+            ? this.#options.deviceFile !== undefined
+            : this.#options.deviceInfo !== undefined && (message.path === "/services" || message.path === "/thumbnail");
+          if (!allowed || message.method !== "GET" || !message.end || message.body) {
             await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
             return;
           }
@@ -896,7 +900,10 @@ export class TunnelHost {
       const body = Buffer.concat(entry.parts);
       let response: Response;
       let localOrigin: string | null = null;
-      if (entry.target === "device") {
+      if (entry.target === "device" && entry.path.startsWith("/files/")) {
+        if (!this.#options.deviceFile) throw new Error("对端不支持发送文件");
+        response = await this.#options.deviceFile(session.sender, entry.path);
+      } else if (entry.target === "device") {
         if (!this.#options.deviceInfo) throw new Error("对端不支持设备总览");
         response = await this.#options.deviceInfo(session.sender, entry.path === "/thumbnail" ? "thumbnail" : "services");
       } else if (entry.target === "tty7") {

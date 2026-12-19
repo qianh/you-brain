@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +60,11 @@ import androidx.compose.ui.unit.sp
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.data.MobilePushItem
 import ai.youbrain.mobile.net.AppUiState
+import ai.youbrain.mobile.net.FileOffer
+import ai.youbrain.mobile.net.FileReceiveState
+import ai.youbrain.mobile.net.FileReceiveStatus
 import ai.youbrain.mobile.net.UBrainRepository
+import ai.youbrain.mobile.net.parseFileOffer
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.UCard
 import ai.youbrain.mobile.ui.components.UCircleIconButton
@@ -726,8 +731,10 @@ private fun RecentRow(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PushBody(item = item, markdownMaxWidth = markdownMaxWidth)
+                val offer = remember(item.link) { parseFileOffer(item) }
+                if (offer != null) IncomingFileRow(item, offer, state.incomingFiles[offer.id], repository)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (canViewT3) {
+                    if (canViewT3 && offer == null) {
                         val isTty7 = item.kind == "tty7"
                         SoftButton(
                             label = if (isTty7) "打开终端" else "打开 T3",
@@ -742,6 +749,49 @@ private fun RecentRow(
                 }
             }
         }
+    }
+}
+
+/** 电脑发来的文件：接收、看进度、打开。 */
+@Composable
+private fun IncomingFileRow(item: MobilePushItem, offer: FileOffer, file: FileReceiveState?, repository: UBrainRepository) {
+    val c = IosTheme.colors
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (file?.status) {
+            FileReceiveStatus.RECEIVING -> Unit
+            FileReceiveStatus.DONE -> SoftButton(label = "打开", onClick = { openReceivedFile(context, file) })
+            FileReceiveStatus.FAILED -> SoftButton(label = "重试", onClick = { repository.receiveIncomingFile(item) })
+            else -> SoftButton(label = "接收", onClick = { repository.receiveIncomingFile(item) })
+        }
+        Text(
+            text = when (file?.status) {
+                FileReceiveStatus.RECEIVING -> "正在接收 ${formatTransferBytes(file.received)} / ${formatTransferBytes(file.size)}"
+                FileReceiveStatus.DONE -> ai.youbrain.mobile.net.savedPlaceLabel
+                FileReceiveStatus.FAILED -> file.error ?: "接收失败"
+                else -> formatTransferBytes(offer.size)
+            },
+            fontSize = 13.sp,
+            color = c.text2,
+        )
+    }
+}
+
+/**
+ * 打开收到的文件。安装包交给系统「下载」里点：直接拉起安装需要额外的「安装未知应用」权限。
+ */
+internal fun openReceivedFile(context: android.content.Context, file: FileReceiveState?) {
+    val uri = file?.uri?.let(android.net.Uri::parse)
+    val apk = file?.name?.endsWith(".apk", ignoreCase = true) == true
+    // 安卓 9 及更早存在应用目录里，系统「下载」看不到，安装包也只能直接打开。
+    val listed = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+    val view = if (uri == null || (apk && listed)) null else android.content.Intent(android.content.Intent.ACTION_VIEW)
+        .setDataAndType(uri, file.mimeType ?: "*/*")
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    val downloads = android.content.Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (listOfNotNull(view, downloads).none { runCatching { context.startActivity(it) }.isSuccess }) {
+        android.widget.Toast.makeText(context, "没有能打开这个文件的应用，${ai.youbrain.mobile.net.savedPlaceLabel}", android.widget.Toast.LENGTH_LONG).show()
     }
 }
 

@@ -17,6 +17,8 @@ use crate::todos::{logic, model};
 use crate::topbar::Language;
 
 const WAIT: Duration = Duration::from_secs(30);
+/// 大文件要先留快照、算校验值。
+const SEND_WAIT: Duration = Duration::from_secs(180);
 const FAVORITES: &str = "you-brain.deck.service-favorites";
 type Bookmarks = BTreeSet<(String, String)>;
 
@@ -32,6 +34,18 @@ struct Card {
     terminals: Option<Result<Vec<Session>, ()>>,
     services: Option<Load<Vec<Service>>>,
     preview: Option<Load<Arc<gpui::Image>>>,
+}
+
+/// 最近一次发文件到手机的结果；放在 Deck 上，总览刷新或关掉重开都不丢。
+pub(super) enum Sent {
+    Sending,
+    Done(usize),
+    Failed(String),
+}
+
+/// 手机的设备 id 由安卓端生成，固定带这个前缀（同 core 的 `PHONE_ID_PREFIX`）。
+fn is_phone(device: &Device) -> bool {
+    device.id.starts_with("android-")
 }
 
 enum Load<Item> {
@@ -160,6 +174,46 @@ impl Deck {
         cx.notify();
     }
 
+    /// 选文件发到手机：daemon 留快照并通知手机，手机自己经加密隧道来取。
+    fn send_files(&mut self, device: &Device, cx: &mut Context<Self>) {
+        let zh = self.language == Language::Zh;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true, directories: false, multiple: true,
+            prompt: Some((if zh { "发送" } else { "Send" }).into()),
+        });
+        let id = device.id.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            if paths.is_empty() { return; }
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.sent_files.get(&id), Some(Sent::Sending)) { return; }
+                this.sent_files.insert(id.clone(), Sent::Sending);
+                let url = format!("/api/deck/devices/{}/files", encode_query(&id));
+                let client = this.endpoint.client();
+                let task = cx.background_executor().spawn(async move {
+                    for path in &paths {
+                        let body = serde_json::json!({ "path": path.to_string_lossy() });
+                        client.send_json_within("POST", &url, &body, SEND_WAIT).map_err(|message| {
+                            format!("{}：{message}", path.file_name().unwrap_or_default().to_string_lossy())
+                        })?;
+                    }
+                    Ok::<_, String>(paths.len())
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.sent_files.insert(id, match result {
+                            Ok(count) => Sent::Done(count),
+                            Err(message) => Sent::Failed(message),
+                        });
+                        cx.notify();
+                    });
+                }).detach();
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn close_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overview = None;
         self.sync_webviews(window, cx);
@@ -212,6 +266,23 @@ impl Deck {
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(tab.name.clone()))
             .child(note(status));
         let mut row = div().flex().flex_col().gap(px(8.0)).p(px(12.0)).border_1().border_color(color(palette.border)).rounded(px(8.0)).child(header);
+        // 手机离线也能发：上线后会自动来取。
+        if let Some(phone) = device.filter(|item| is_phone(item)) {
+            let target = phone.clone();
+            row = row.child(div().flex().child(button(SharedString::from(format!("send-{}", tab.id)), if zh { "发送文件" } else { "Send files" }, Variant::Secondary, true, palette)
+                .on_click(cx.listener(move |this, _, _, cx| this.send_files(&target, cx)))));
+            match self.sent_files.get(&phone.id) {
+                Some(Sent::Sending) => row = row.child(note(if zh { "发送中…" } else { "Sending…" })),
+                Some(Sent::Done(count)) => row = row.child(note(&match (zh, online) {
+                    (true, true) => format!("已通知手机接收 {count} 个文件"),
+                    (true, false) => format!("{count} 个文件会在手机上线后接收，3 天内有效"),
+                    (false, true) => format!("Phone notified: {count} file(s)"),
+                    (false, false) => format!("{count} file(s) will arrive when the phone is online (within 3 days)"),
+                })),
+                Some(Sent::Failed(message)) => row = row.child(div().text_size(px(11.0)).text_color(color(palette.text_2)).child(message.clone())),
+                None => {}
+            }
+        }
         if !online { return row; }
         let mut actions = div().flex().flex_wrap().gap(px(4.0)).items_center();
         if device.is_none_or(|item| item.can_t3) {

@@ -7,6 +7,7 @@ import type { SecretStore } from "../../auth/secret-store.js";
 import type { DeviceIdentity } from "../../dispatch/identity.js";
 import { YouBrainError } from "../../domain/errors.js";
 import { readJsonFile, writeJsonFile } from "../../daemon/local-state.js";
+import { phoneFileLink } from "../phone-files.js";
 import type { SessionNotice, SessionNoticeDismissInput, SessionNoticeList } from "../session-notices.js";
 import type { Tty7SendInput, Tty7SessionsView } from "../tty7.js";
 import {
@@ -1273,6 +1274,18 @@ export class TelegramBridge {
       } catch {
         // 推送失败只丢这一条。
       }
+    });
+  }
+
+  /** 通知手机来取一个文件。与其他推送不同，没发出去要让调用方知道。 */
+  async pushFile(offer: { id: string; deviceId: string; name: string; size: number }): Promise<void> {
+    if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");
+    await this.#relay.notify({
+      kind: "notice",
+      status: "info",
+      title: `📎 ${offer.name}`,
+      body: "电脑发来一个文件",
+      link: phoneFileLink(offer),
     });
   }
 

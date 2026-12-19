@@ -4687,6 +4687,10 @@ export class YouBrainDaemon {
             if (!this.#deck?.telegram) return { ok: false, error: "移动端回复通道未就绪" };
             return this.#deck.telegram.deliverMobileReply(replyToken, text);
           },
+          phoneFilePort: async (from, path) => {
+            if (!this.#deck) throw new Error("本机还没准备好，请稍后重试");
+            return this.#deck.phoneFiles.serve(from, path);
+          },
           emitEvent: (to, frame) => {
             hub?.emitEvent(to, frame);
           },
@@ -4914,6 +4918,7 @@ export class YouBrainDaemon {
       ...(this.#dispatchRelayToken ? { telegramRelayToken: this.#dispatchRelayToken } : {}),
       ...(this.#dispatchHub ? { dispatch: this.#dispatchHub } : {}),
       ...(this.#dispatchHub ? { t3Tunnel: (deviceId: string) => this.#dispatchHub!.t3Tunnel(deviceId) } : {}),
+      ...(this.#dispatchHub ? { phonePullBlocked: (deviceId: string) => this.#dispatchHub!.pullBlocked(deviceId) } : {}),
       ...(this.#dispatchIdentity ? { dispatchIdentity: this.#dispatchIdentity } : {}),
       ...(this.#dispatchDeviceId ? { deviceId: this.#dispatchDeviceId } : {}),
       onTelegram: () => this.changes.publish("deck", this.#clock.now().toISOString()),
@@ -5089,6 +5094,8 @@ export class YouBrainDaemon {
       t3DeviceFrame: (deviceId) => deck.t3DeviceFrame(deviceId),
       deviceBrowser: (body) => deck.openDeviceBrowser(body.deviceId, body.name, body.url),
       deviceInfo: (deviceId, resource) => deck.deviceInfo(deviceId, resource),
+      sendPhoneFile: (deviceId, path) => deck.phoneFiles.send(deviceId, path),
+      phoneFile: (id) => deck.phoneFiles.get(id),
       t3Retain: (keep) => deck.t3Retain(keep),
       dshLogin: async () => ({ providers: await deck.dshLogin() }),
       dshLoginAction: async (body) => ({ providers: await deck.dshLoginAction(body.action, body.provider) }),

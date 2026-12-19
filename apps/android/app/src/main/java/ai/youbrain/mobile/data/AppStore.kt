@@ -1,6 +1,7 @@
 package ai.youbrain.mobile.data
 
 import android.content.Context
+import ai.youbrain.mobile.net.FileReceiveState
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -116,6 +117,33 @@ class AppStore(context: Context) {
             val trimmed = items.sortedByDescending { it.seq }.take(300)
             pushesFile.writeText(json.encodeToString(trimmed))
         }
+    }
+
+    /** 正在接收、还没收完的下载条目；正常结束会移除，留下的是 App 被杀时的半截文件。 */
+    @Synchronized
+    fun unfinishedDownloads(): Set<String> = prefs.getStringSet("unfinished_downloads", null)?.toSet().orEmpty()
+
+    @Synchronized
+    fun setDownloadUnfinished(uri: String, unfinished: Boolean) {
+        val next = if (unfinished) unfinishedDownloads() + uri else unfinishedDownloads() - uri
+        // 立刻落盘：记录的用途就是应付进程被杀。
+        prefs.edit().putStringSet("unfinished_downloads", next).commit()
+    }
+
+    /** 电脑发来的文件的最终结果，按文件编号；只留最近的，推送过期后就用不到了。 */
+    @Synchronized
+    fun loadReceivedFiles(): Map<String, FileReceiveState> {
+        val raw = prefs.getString("received_files", null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, FileReceiveState>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    @Synchronized
+    fun saveReceivedFile(id: String, state: FileReceiveState) {
+        val next = LinkedHashMap(loadReceivedFiles())
+        next.remove(id)
+        next[id] = state
+        val kept = next.entries.toList().takeLast(200).associate { it.key to it.value }
+        prefs.edit().putString("received_files", json.encodeToString(kept)).apply()
     }
 
     @Synchronized

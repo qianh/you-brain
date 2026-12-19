@@ -20,6 +20,10 @@ import ai.youbrain.mobile.R
 import ai.youbrain.mobile.UBrainApp
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.data.MobilePushItem
+import ai.youbrain.mobile.net.FileReceiveState
+import ai.youbrain.mobile.net.FileReceiveStatus
+import ai.youbrain.mobile.net.parseFileOffer
+import ai.youbrain.mobile.ui.formatTransferBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +54,7 @@ class RelayForegroundService : Service() {
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_THREAD_URL = "extra_thread_url"
         const val EXTRA_TERMINAL_PANE = "extra_terminal_pane"
+        const val EXTRA_FILE_ID = "extra_file_id"
 
         fun start(context: Context) {
             val intent = Intent(context, RelayForegroundService::class.java)
@@ -98,6 +103,9 @@ class RelayForegroundService : Service() {
         repo.onNewLivePush = { item ->
             postPushNotification(item)
         }
+        repo.onFileReceive = { item, file ->
+            postFileNotification(item, file)
+        }
 
         stateJob = serviceScope.launch {
             repo.uiState.collectLatest { state ->
@@ -128,6 +136,7 @@ class RelayForegroundService : Service() {
     override fun onDestroy() {
         val repo = (application as UBrainApp).repository
         repo.onNewLivePush = null
+        repo.onFileReceive = null
         unregisterNetworkWatcher()
         switchJob?.cancel()
         stateJob?.cancel()
@@ -186,6 +195,51 @@ class RelayForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
             .build()
+    }
+
+    private var lastFilePercent = HashMap<Int, Int>()
+
+    /** 电脑发来的文件：同一条通知从进度更新到结果，点开直接打开文件或回到收件箱。 */
+    private fun postFileNotification(item: MobilePushItem, file: FileReceiveState) {
+        val notificationId = (2000 + (item.seq % 10000)).toInt()
+        val percent = if (file.size > 0) (file.received * 100 / file.size).toInt() else 0
+        synchronized(lastFilePercent) {
+            if (file.status == FileReceiveStatus.RECEIVING) {
+                // 系统会限制更新过快的通知，进度没变就不刷。
+                if (lastFilePercent[notificationId] == percent) return
+                lastFilePercent[notificationId] = percent
+            } else {
+                lastFilePercent.remove(notificationId)
+            }
+        }
+        val openIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_TAB, "pushes")
+                if (file.status == FileReceiveStatus.DONE) putExtra(EXTRA_FILE_ID, parseFileOffer(item)?.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val sender = (application as UBrainApp).repository.resolveDisplayName(item.deviceId, item.deviceName)
+        val receiving = file.status == FileReceiveStatus.RECEIVING
+        val text = when (file.status) {
+            FileReceiveStatus.WAITING -> "${formatTransferBytes(file.size)}，点按查看并接收"
+            FileReceiveStatus.RECEIVING -> "正在接收… $percent%"
+            FileReceiveStatus.DONE -> "${ai.youbrain.mobile.net.savedPlaceLabel}，点按打开"
+            FileReceiveStatus.FAILED -> "接收失败：${file.error.orEmpty()}"
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_PUSH)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("$sender · ${item.title}")
+            .setContentText(text)
+            .setOngoing(receiving)
+            .setSilent(receiving)
+            .setAutoCancel(!receiving)
+            .setContentIntent(openIntent)
+        if (receiving) builder.setProgress(100, percent, file.received == 0L)
+        runCatching { NotificationManagerCompat.from(this).notify(notificationId, builder.build()) }
     }
 
     private fun postPushNotification(item: MobilePushItem) {

@@ -51,7 +51,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -157,6 +159,8 @@ data class AppUiState(
     val todoBoards: Map<String, DeviceTodoState> = emptyMap(),
     val tty7Boards: Map<String, DeviceTty7State> = emptyMap(),
     val navTarget: NavigationTarget? = null,
+    /** 电脑发来的文件的接收状态，按文件编号。 */
+    val incomingFiles: Map<String, FileReceiveState> = emptyMap(),
 ) {
     fun displayName(id: String, rawName: String): String {
         // 中转下发的是所有设备统一的名称（任一设备都能改）；本机别名只在中转改名失败时兜底。
@@ -190,6 +194,10 @@ class UBrainRepository(context: Context) {
 
     var onNewLivePush: ((MobilePushItem) -> Unit)? = null
 
+    /** 文件接收状态变化（后台服务据此更新通知）。 */
+    var onFileReceive: ((MobilePushItem, FileReceiveState) -> Unit)? = null
+    private val receivingFiles = ConcurrentHashMap.newKeySet<String>()
+
     private val t3Proxies = ConcurrentHashMap<String, LocalT3ProxyServer>()
     private val prewarmedT3 = ConcurrentHashMap.newKeySet<String>()
     private val optimisticSeq = AtomicInteger(1_000_000)
@@ -206,6 +214,7 @@ class UBrainRepository(context: Context) {
             if (state == ConnectionState.OK) {
                 scope.launch {
                     pullMissedPushes()
+                    resumePendingFiles()
                     refreshAgentOnConnect()
                     migrateLocalAliases()
                 }
@@ -321,6 +330,7 @@ class UBrainRepository(context: Context) {
             publicKeyFingerprint = identity.shortFingerprint(),
             deviceAliases = appStore.getDeviceAliases(),
             pushes = cachedPushes,
+            incomingFiles = appStore.loadReceivedFiles(),
             backgroundKeepAlive = appStore.isBackgroundKeepAliveEnabled(),
             themeMode = appStore.getThemeMode(),
             pinnedPeers = pinStore.listPins(),
@@ -328,6 +338,9 @@ class UBrainRepository(context: Context) {
             selectedDeviceId = initialSelectedDeviceId,
             todoBoards = cachedTodoBoards,
         )
+        val unfinished = appStore.unfinishedDownloads()
+        discardUnfinishedDownloads(appContext, unfinished)
+        unfinished.forEach { appStore.setDownloadUnfinished(it, false) }
         if (savedEnrollment != null) {
             startConnection(savedEnrollment.first, savedEnrollment.second)
         }
@@ -1234,7 +1247,7 @@ class UBrainRepository(context: Context) {
 
     private suspend fun pullMissedPushes(): Int {
         val since = appStore.getLastPushSeq()
-        val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 100) }.getOrNull() ?: return 0
+        val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 200) }.getOrNull() ?: return 0
         for (item in pulled.items.sortedBy { it.seq }) {
             mergePushItem(item, notify = false)
         }
@@ -1247,6 +1260,9 @@ class UBrainRepository(context: Context) {
     private fun mergePushItem(item: MobilePushItem, notify: Boolean) {
         val isNew = item.seq > appStore.getLastPushSeq()
         appStore.setLastPushSeq(item.seq)
+        val offer = parseFileOffer(item)
+        // 推送会广播给所有设备，发给别的手机的文件不在这里显示。
+        if (offer != null && offer.to != _uiState.value.deviceId) return
         _uiState.update { state ->
             if (state.pushes.any { it.seq == item.seq }) return@update state
             val next = (listOf(item) + state.pushes).sortedByDescending { it.seq }.take(300)
@@ -1256,8 +1272,70 @@ class UBrainRepository(context: Context) {
                 unreadPushCount = if (notify) state.unreadPushCount + 1 else state.unreadPushCount,
             )
         }
+        if (offer != null) {
+            // 离线期间错过的也要接收，所以不看 notify。
+            if (!isNew || System.currentTimeMillis() - item.ts > FILE_OFFER_TTL_MS) return
+            if (offer.size <= FILE_AUTO_RECEIVE_MAX_BYTES) receiveIncomingFile(item)
+            else setFileState(item, offer.id, FileReceiveState(FileReceiveStatus.WAITING, size = offer.size))
+            return
+        }
         if (notify && isNew) {
             onNewLivePush?.invoke(item)
+        }
+    }
+
+    private fun setFileState(item: MobilePushItem, id: String, next: FileReceiveState) {
+        _uiState.update { it.copy(incomingFiles = it.incomingFiles + (id to next)) }
+        if (next.settled) appStore.saveReceivedFile(id, next)
+        onFileReceive?.invoke(item, next)
+    }
+
+    private fun resumePendingFiles() {
+        val state = _uiState.value
+        pendingFileOffers(state.pushes, state.deviceId, state.incomingFiles, System.currentTimeMillis()).forEach(::receiveIncomingFile)
+    }
+
+    /** 接收电脑发来的文件；正在接收时重复调用不起作用。 */
+    fun receiveIncomingFile(item: MobilePushItem) {
+        val offer = parseFileOffer(item)?.takeIf { it.to == _uiState.value.deviceId } ?: return
+        if (!receivingFiles.add(offer.id)) return
+        scope.launch {
+            try {
+                setFileState(item, offer.id, FileReceiveState(FileReceiveStatus.RECEIVING, size = offer.size))
+                receiveFile(
+                    id = offer.id,
+                    fetch = { path ->
+                        check(relayClient.awaitConnected(15_000L)) { "连不上中转，请检查手机网络" }
+                        tunnelClient.session(item.deviceId).fetch(path, "GET", emptyList(), null, TUNNEL_TARGET_DEVICE)
+                    },
+                    openSink = { name -> openDownloadSink(appContext, name, appStore::setDownloadUnfinished) },
+                    onProgress = { name, received, size ->
+                        setFileState(item, offer.id, FileReceiveState(FileReceiveStatus.RECEIVING, received, size, name))
+                    },
+                    onSaved = { saved ->
+                        setFileState(
+                            item,
+                            offer.id,
+                            FileReceiveState(
+                                FileReceiveStatus.DONE, saved.size, saved.size, saved.name,
+                                uri = saved.uri?.toString(), mimeType = mimeTypeOf(saved.name), settled = true,
+                            ),
+                        )
+                    },
+                )
+            } catch (t: Throwable) {
+                currentCoroutineContext().ensureActive()
+                setFileState(
+                    item,
+                    offer.id,
+                    FileReceiveState(
+                        FileReceiveStatus.FAILED, size = offer.size, error = t.message?.takeIf { it.isNotBlank() } ?: "接收失败",
+                        settled = t is FileRefusedException,
+                    ),
+                )
+            } finally {
+                receivingFiles.remove(offer.id)
+            }
         }
     }
 

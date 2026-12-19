@@ -193,6 +193,11 @@ class MainActivity : ComponentActivity() {
         if (data != null && data.scheme == "ubrain" && data.host == "enroll") {
             pairingUriState = data.toString()
         }
+        intent.getStringExtra(RelayForegroundService.EXTRA_FILE_ID)?.let { id ->
+            intent.removeExtra(RelayForegroundService.EXTRA_FILE_ID)
+            // 只认编号，位置从本应用的记录里取：其他应用也能启动这个页面，不能让它们指定要打开的地址。
+            ai.youbrain.mobile.ui.openReceivedFile(this, repo.uiState.value.incomingFiles[id])
+        }
         when (intent.getStringExtra(RelayForegroundService.EXTRA_TAB)) {
             "t3" -> repo.navigateTo(
                 tab = AppTab.T3,

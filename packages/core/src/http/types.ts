@@ -1274,6 +1274,20 @@ export type DeckDeviceBrowserBody = z.infer<typeof DeckDeviceBrowserBodySchema>;
 
 export type DeckDeviceBrowserResponse = { browser: string; port: number; restartRequired: boolean };
 
+/** 把本机的一个文件发到手机。 */
+export const DeckPhoneFileBodySchema = z.object({ path: z.string().min(1).max(4096) }).strict();
+
+export type DeckPhoneFileBody = z.infer<typeof DeckPhoneFileBodySchema>;
+
+export type DeckPhoneFileResponse = {
+  id: string;
+  deviceId: string;
+  name: string;
+  size: number;
+  state: "waiting" | "receiving" | "received";
+  sent: number;
+};
+
 export const DeckBridgeSendBodySchema = z.object({
   app: z.string().min(1).max(60),
   prompt: z.string().min(1).max(20_000),

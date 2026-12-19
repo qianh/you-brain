@@ -43,6 +43,7 @@ import {
 import { registerMcpAuthCommand } from "./mcp-auth-command.js";
 import { registerProtocolCommand } from "./protocol-command.js";
 import { registerRefCommand } from "./ref-command.js";
+import { registerSendCommand } from "./send-command.js";
 import {
   applyIntegrations,
   evaluatePortrait,
@@ -538,6 +539,7 @@ brainhub
 registerServiceCommand(program);
 registerProtocolCommand(program);
 registerRefCommand(program);
+registerSendCommand(program);
 registerMcpAuthCommand(program);
 
 function parseCapabilities(text: string | undefined): DeviceCapability[] | undefined {

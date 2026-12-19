@@ -466,6 +466,23 @@ describe("目标端执行器", () => {
     await expect(h.executor.deviceInfo(sender, "services")).rejects.toThrow("不接受");
   });
 
+  test("发到手机的文件：隧道建好后再收回授权，立即取不到", async () => {
+    const h = track(await make());
+    const served: string[] = [];
+    const executor = new DispatchExecutor({
+      dataDir: h.dir, deviceId: DEVICE_ID, t3: h.t3, emitEvent: () => undefined,
+      phoneFilePort: async (from, path) => { served.push(`${from} ${path}`); return new Response("ok"); },
+    });
+    const sender = { deviceId: SENDER_ID, name: "手机", publicKey: h.keys.publicKey };
+    await expect(executor.deviceFile(sender, "/files/a")).rejects.toThrow("已关闭远程查看");
+    await executor.updatePolicy({ viewT3: true });
+    expect(await (await executor.deviceFile(sender, "/files/a")).text()).toBe("ok");
+    await expect(executor.deviceFile({ ...sender, publicKey: h.other.publicKey }, "/files/a")).rejects.toThrow("不接受");
+    await executor.updatePolicy({ viewT3: false });
+    await expect(executor.deviceFile(sender, "/files/a")).rejects.toThrow("已关闭远程查看");
+    expect(served).toHaveLength(1);
+  });
+
   test("hello 只返回白名单里且 T3 存在的项目，T3 出错时 ready 为 false", async () => {
     const h = track(await make());
     expect(await h.executor.hello()).toEqual({

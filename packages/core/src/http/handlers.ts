@@ -105,6 +105,7 @@ import {
   UiPrefsPatchBodySchema,
   DeckTty7RenameBodySchema,
   DeckDeviceBrowserBodySchema,
+  DeckPhoneFileBodySchema,
   DeckTty7ViewingBodySchema,
   DeckNoticeDismissBodySchema,
   DeckTelegramActionBodySchema,
@@ -756,6 +757,34 @@ export async function handleApi(
       } catch (error) {
         return apiError(409, "UNAVAILABLE", error instanceof Error ? error.message : "无法获取设备信息");
       }
+    });
+  }
+  const phoneFiles = /^\/api\/deck\/devices\/([^/]+)\/files$/u.exec(path);
+  if (phoneFiles) {
+    return method(request, "POST", async () => {
+      const body = DeckPhoneFileBodySchema.parse(await readJson(request));
+      let deviceId: string;
+      try {
+        deviceId = decodeURIComponent(phoneFiles[1]!);
+      } catch {
+        return apiError(400, "INVALID_INPUT", "设备 id 编码无效");
+      }
+      const port = deck(context);
+      if (!port.sendPhoneFile) notSupported();
+      try {
+        return json(await port.sendPhoneFile(deviceId, body.path));
+      } catch (error) {
+        return apiError(409, "UNAVAILABLE", error instanceof Error ? error.message : "发送文件失败");
+      }
+    });
+  }
+  const phoneFile = /^\/api\/deck\/phone-files\/([a-f0-9]{32})$/u.exec(path);
+  if (phoneFile) {
+    return method(request, "GET", async () => {
+      const port = deck(context);
+      if (!port.phoneFile) notSupported();
+      const view = await port.phoneFile(phoneFile[1]!);
+      return view ? json(view) : apiError(404, "NOT_FOUND", "没有这次发送，或已过期");
     });
   }
   if (path === "/api/deck/browser") {

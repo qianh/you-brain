@@ -262,6 +262,7 @@ pub struct Deck {
     devices: Vec<endpoints::Device>,
     /// 见过的设备，掉出列表时还能显示名字。
     known_devices: HashMap<String, endpoints::Device>,
+    sent_files: HashMap<String, overview::Sent>,
     devices_loaded: bool,
     /// 全局当前设备；None 为本机。
     active_device: Option<String>,
@@ -364,6 +365,7 @@ impl Deck {
             endpoints: Vec::new(),
             devices: Vec::new(),
             known_devices: HashMap::new(),
+            sent_files: HashMap::new(),
             devices_loaded: false,
             active_device: None,
             t3_active: endpoints::LOCAL_ID.to_string(),

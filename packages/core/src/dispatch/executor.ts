@@ -207,6 +207,8 @@ export interface DispatchExecutorOptions {
   outboxPort?: DispatchOutboxPort;
   devicesPort?: () => Promise<DispatchExecutorDeviceSnapshot[]>;
   replyPort?: (replyToken: string, text: string) => Promise<{ ok: true; targetName: string } | { ok: false; error: string }>;
+  /** 手机来取发给它的文件；按发件记录只认收件的那台。 */
+  phoneFilePort?: (deviceId: string, path: string) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
   /** 云盘里登记的入网设备（不含本机）；策略开了 trustEnrolled 时都算允许的发起设备。 */
@@ -264,6 +266,7 @@ export class DispatchExecutor {
   readonly #outbox: DispatchOutboxPort | undefined;
   readonly #devicesPort: DispatchExecutorOptions["devicesPort"];
   readonly #reply: DispatchExecutorOptions["replyPort"];
+  readonly #phoneFile: DispatchExecutorOptions["phoneFilePort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
   readonly #members: DispatchExecutorOptions["members"];
@@ -292,6 +295,7 @@ export class DispatchExecutor {
     this.#outbox = options.outboxPort;
     this.#devicesPort = options.devicesPort;
     this.#reply = options.replyPort;
+    this.#phoneFile = options.phoneFilePort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
     this.#members = options.members;
@@ -451,6 +455,26 @@ export class DispatchExecutor {
     const result = await readDeviceInfo(resource);
     await check();
     return result;
+  }
+
+  async deviceFile(sender: DispatchSender, path: string): Promise<Response> {
+    if (!this.#phoneFile) throw new Error("本机不支持发送文件");
+    // 隧道可能是授权收回前建的，每次都按当前策略重查。
+    const policy = await this.#policy.read();
+    if (!policy.viewT3 && !policy.browse && !this.#canPreview(policy)) throw new Error("电脑已关闭远程查看，不能再取文件");
+    const current = await this.#sender(policy, sender.deviceId);
+    if (!current || current.publicKey !== sender.publicKey) throw new Error(REJECTED);
+    return this.#phoneFile(sender.deviceId, path);
+  }
+
+  /** 这台设备能不能连回本机取文件（隧道授权的前两项）；不能时返回怎么处理。 */
+  async pullBlocked(deviceId: string): Promise<string | null> {
+    const policy = await this.#policy.read();
+    if (!policy.viewT3 && !policy.browse && !this.#canPreview(policy)) {
+      return "手机连不回本机：请在 设置 → 跨设备派活 里开启「允许远程查看我的 T3」";
+    }
+    if (!(await this.#sender(policy, deviceId))) return "本机还没信任这台手机：请先在 设置 → 跨设备派活 里信任它";
+    return null;
   }
 
   async hello(): Promise<HelloDispatch> {

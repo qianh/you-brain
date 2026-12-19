@@ -357,6 +357,7 @@ export class DispatchHub {
             authorize: (frame) => this.#executor!.authorizeView(frame),
             permits: () => this.#executor!.tunnelPermits(),
             deviceInfo: (sender, resource) => this.#executor!.deviceInfo(sender, resource),
+            deviceFile: (sender, path) => this.#executor!.deviceFile(sender, path),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,
@@ -387,6 +388,13 @@ export class DispatchHub {
   /** 停掉局域网直连监听（daemon 退出、测试收尾）。 */
   stopLan(): void {
     this.#lanListener?.stop();
+  }
+
+  /** 那台设备能不能连回本机取文件；能时返回 null，不能时返回怎么处理。 */
+  async pullBlocked(deviceId: string): Promise<string | null> {
+    if (!this.#executor || !this.#tunnelHost) return "本机没有启用设备隧道，不能发送文件";
+    if (!this.#devices.some((device) => device.id === deviceId && device.enrolled)) return "找不到这台手机，请确认它已入网";
+    return this.#executor.pullBlocked(deviceId);
   }
 
   /** 到另一台设备的 T3 隧道（握手后复用）；本机没有启用 T3 隧道时抛错。 */
