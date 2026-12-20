@@ -124,6 +124,16 @@ import type {
   ReferenceKind,
   ReferenceMaterializeBody,
   ReferenceMaterializeResponse,
+  ProxyConnectionView,
+  ProxyDelayResult,
+  ProxyGroupDelayResult,
+  ProxyImportLegacyResult,
+  ProxyMode,
+  ProxyOverviewResponse,
+  ProxyRuleKind,
+  ProxyRuleOutbound,
+  ProxyStatusResponse,
+  ProxySyncResult,
 } from "@you-brain/core/http/types.js";
 import type { Roles, SharedConfig } from "@you-brain/protocol";
 
@@ -295,6 +305,25 @@ export interface BrowserDaemon
   taskImage(taskId: string, imageId: string, deviceId?: string | null): Promise<Blob>;
   taskAction(body: TaskActionInput, deviceId?: string | null): Promise<TaskBoard>;
   taskReview(id: string, deviceId?: string | null): Promise<TaskReview>;
+  proxyStatus(): Promise<ProxyStatusResponse>;
+  proxyOverview(): Promise<ProxyOverviewResponse>;
+  proxySetMode(mode: ProxyMode, options?: { stopExternalSfm?: boolean }): Promise<ProxyStatusResponse>;
+  proxyReload(): Promise<ProxyStatusResponse>;
+  proxyImportLegacy(): Promise<ProxyImportLegacyResult>;
+  proxyInstallHelper(): Promise<ProxyStatusResponse>;
+  proxyAddSubscription(body: { url: string; name?: string }): Promise<ProxyOverviewResponse>;
+  proxyRemoveSubscription(id: string): Promise<ProxyOverviewResponse>;
+  proxySyncSubscriptions(): Promise<ProxySyncResult>;
+  proxyAddManualLinks(links: string): Promise<{ added: number; skippedUnsupported: number; overview: ProxyOverviewResponse }>;
+  proxyRemoveManualNode(tag: string): Promise<ProxyOverviewResponse>;
+  proxyAddRule(body: { kind: ProxyRuleKind; value: string; outbound: ProxyRuleOutbound; note?: string }): Promise<ProxyOverviewResponse>;
+  proxyRemoveRule(id: string): Promise<ProxyOverviewResponse>;
+  proxySelectNode(group: string, name: string): Promise<ProxyOverviewResponse>;
+  proxyTestDelay(name: string): Promise<ProxyDelayResult>;
+  proxyTestGroupDelay(group: string): Promise<ProxyGroupDelayResult>;
+  proxyConnections(): Promise<{ connections: ProxyConnectionView[] }>;
+  proxyCloseConnection(id: string): Promise<{ ok: true }>;
+  proxyCloseAllConnections(): Promise<{ ok: true }>;
 }
 
 export function readDaemonToken(): string {
@@ -656,6 +685,38 @@ export function createBrowserDaemon(options?: {
     },
     materializeReference: (body: ReferenceMaterializeBody) =>
       request<ReferenceMaterializeResponse>("POST", "/api/references/materialize", body),
+    proxyStatus: () => request<ProxyStatusResponse>("GET", "/api/proxy/status"),
+    proxyOverview: () => request<ProxyOverviewResponse>("GET", "/api/proxy/overview"),
+    proxySetMode: (mode: ProxyMode, options?: { stopExternalSfm?: boolean }) =>
+      request<ProxyStatusResponse>("POST", "/api/proxy/mode", { mode, ...options }),
+    proxyReload: () => request<ProxyStatusResponse>("POST", "/api/proxy/reload", {}),
+    proxyImportLegacy: () => request<ProxyImportLegacyResult>("POST", "/api/proxy/import-legacy", {}),
+    proxyInstallHelper: () => request<ProxyStatusResponse>("POST", "/api/proxy/helper/install", {}),
+    proxyAddSubscription: (body: { url: string; name?: string }) =>
+      request<ProxyOverviewResponse>("POST", "/api/proxy/subscriptions", body),
+    proxyRemoveSubscription: (id: string) =>
+      request<ProxyOverviewResponse>("DELETE", `/api/proxy/subscriptions/${encodeURIComponent(id)}`),
+    proxySyncSubscriptions: () => request<ProxySyncResult>("POST", "/api/proxy/subscriptions/sync", {}),
+    proxyAddManualLinks: (links: string) =>
+      request<{ added: number; skippedUnsupported: number; overview: ProxyOverviewResponse }>(
+        "POST",
+        "/api/proxy/nodes/manual",
+        { links },
+      ),
+    proxyRemoveManualNode: (tag: string) =>
+      request<ProxyOverviewResponse>("DELETE", `/api/proxy/nodes/manual/${encodeURIComponent(tag)}`),
+    proxyAddRule: (body: { kind: ProxyRuleKind; value: string; outbound: ProxyRuleOutbound; note?: string }) =>
+      request<ProxyOverviewResponse>("POST", "/api/proxy/rules", body),
+    proxyRemoveRule: (id: string) =>
+      request<ProxyOverviewResponse>("DELETE", `/api/proxy/rules/${encodeURIComponent(id)}`),
+    proxySelectNode: (group: string, name: string) =>
+      request<ProxyOverviewResponse>("POST", "/api/proxy/select", { group, name }),
+    proxyTestDelay: (name: string) => request<ProxyDelayResult>("POST", "/api/proxy/delay", { name }),
+    proxyTestGroupDelay: (group: string) => request<ProxyGroupDelayResult>("POST", "/api/proxy/delay", { group }),
+    proxyConnections: () => request<{ connections: ProxyConnectionView[] }>("GET", "/api/proxy/connections"),
+    proxyCloseConnection: (id: string) =>
+      request<{ ok: true }>("DELETE", `/api/proxy/connections/${encodeURIComponent(id)}`),
+    proxyCloseAllConnections: () => request<{ ok: true }>("DELETE", "/api/proxy/connections"),
   };
 }
 

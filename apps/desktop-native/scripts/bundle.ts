@@ -118,8 +118,14 @@ await mkdir(resources, { recursive: true });
 await writeFile(join(contents, "Info.plist"), infoPlist(version));
 await cp(join(targetDir, "release", "u-brain-native"), join(macos, executable));
 await cp(join(built, "you-brain"), join(macos, "you-brain"));
+if (await exists(join(built, "sing-box"))) {
+  await cp(join(built, "sing-box"), join(macos, "sing-box"));
+}
 for (const name of ["web", "vendor", "dsh"]) {
   await cp(join(built, name), join(resources, name), { recursive: true, verbatimSymlinks: true });
+}
+if (await exists(join(built, "proxy"))) {
+  await cp(join(built, "proxy"), join(resources, "proxy"), { recursive: true, verbatimSymlinks: true });
 }
 await cp(icon, join(resources, "icon.icns"));
 

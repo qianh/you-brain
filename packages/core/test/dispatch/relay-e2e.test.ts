@@ -378,10 +378,11 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     await until(() => quick.hub.devices().find((d) => d.id === "device-bbb-0002")?.dispatch?.viewT3 === true, "C 看到 B 开放了 T3");
     const get = (session: Awaited<ReturnType<DispatchHub["t3Tunnel"]>>, path: string) => session.fetch(path, { method: "GET", headers: [] });
 
-    // 闪断后同一条连接连回来：断开期间发的请求连回来后送达，会话不重建
+    // 闪断后同一条连接连回来：断开期间通过 t3Tunnel() 仍可复用旧会话且请求连回来后送达，会话不重建
     const session = await a.hub.t3Tunnel("device-bbb-0002");
     expect(await (await get(session, "/before")).text()).toBe("B 的 T3：/before");
     a.hub.attach(null);
+    expect(await a.hub.t3Tunnel("device-bbb-0002")).toBe(session);
     const during = get(session, "/during");
     await Bun.sleep(50);
     a.hub.attach(a.client);
@@ -396,7 +397,7 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     expect(fresh).not.toBe(session);
     expect(await (await get(fresh, "/fresh")).text()).toBe("B 的 T3：/fresh");
 
-    // 断开太久：攒着的请求到时失败，保留期过了会话关闭，连回来重新握手
+    // 断开太久：攒着的请求到时失败，保留期过了会话关闭；随后正在重连中转（setConnecting(true)）时发起新隧道请求会等待连上并握手成功
     const short = await quick.hub.t3Tunnel("device-bbb-0002");
     expect(await (await get(short, "/c")).text()).toBe("B 的 T3：/c");
     quick.hub.attach(null);
@@ -404,8 +405,12 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     await expect(get(short, "/held")).rejects.toThrow();
     expect(Date.now() - heldStarted).toBeLessThan(2_000);
     await Bun.sleep(400);
+    expect(short.closed).toBe(true);
+    quick.hub.setConnecting(true);
+    const waiting = quick.hub.t3Tunnel("device-bbb-0002");
+    await Bun.sleep(40);
     quick.hub.attach(quick.client);
-    const reopened = await quick.hub.t3Tunnel("device-bbb-0002");
+    const reopened = await waiting;
     expect(reopened).not.toBe(short);
     expect(await (await get(reopened, "/again")).text()).toBe("B 的 T3：/again");
   }, 30_000);
@@ -453,10 +458,15 @@ describe("真实中转 + 真实设备端：派活全链路", () => {
     const big = new Uint8Array(await (await get(session, "/big")).arrayBuffer());
     expect(Buffer.from(big).equals(Buffer.from(BIG_BODY))).toBe(true);
 
-    // 断开 A 和中转：直连上的会话照常可用，说明帧确实没走中转
+    // 断开 A 和中转：直连上的会话照常可用，即使每次重新调用 t3Tunnel() 也能复用直连会话
     a.client.stop();
+    expect(await a.hub.t3Tunnel("device-bbb-0002")).toBe(session);
     expect(await (await get(session, "/no-relay")).text()).toBe("B 的 T3：/no-relay");
     expect(await (await get(session, "/no-relay-2")).text()).toBe("B 的 T3：/no-relay-2");
+
+    // 对端优雅停止（shutdown）：立刻通知发起端关闭旧会话，不残留僵死连接
+    b.hub.shutdown();
+    await until(() => session.closed, "对端优雅停止后 A 立即关闭旧会话");
 
     // 不开监听的 C：握手应答不给地址，一直走中转
     a.client.start();

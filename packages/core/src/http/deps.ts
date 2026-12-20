@@ -135,6 +135,16 @@ import type {
   TopicReorganizeApplyBody,
   TopicReorganizeResult,
   TopicReorganizeStatus,
+  ProxyConnectionView,
+  ProxyDelayResult,
+  ProxyGroupDelayResult,
+  ProxyImportLegacyResult,
+  ProxyMode,
+  ProxyOverviewResponse,
+  ProxyRuleKind,
+  ProxyRuleOutbound,
+  ProxyStatusResponse,
+  ProxySyncResult,
 } from "./types.js";
 
 /** Read and write ports for the local API. The daemon supplies the implementations. */
@@ -249,6 +259,8 @@ export interface HttpDeps {
   deck?: DeckHttpPort;
   /** 跨设备派活（dispatch）。真实 daemon 在 dataDir 就绪后装配。 */
   dispatch?: DispatchHttpPort;
+  /** 内置代理引擎（sing-box / TUN / 订阅 / 分流规则）。 */
+  proxy?: ProxyHttpPort;
   /** 界面偏好（只认键和值）。页面来自随机端口，偏好存在 daemon 这边才能跨重启保留。 */
   uiPrefs: {
     read(): Promise<UiPrefs>;
@@ -327,4 +339,27 @@ export interface DispatchHttpPort {
   renameDevice?(body: DispatchRenameDeviceBody): Promise<DispatchDevicesResponse>;
   turn?(): Promise<DispatchTurnResponse>;
   subscribeRdEvents?(listener: (event: DispatchRdStreamEvent) => void): () => void;
+}
+
+/** 内置代理（sing-box）的 HTTP 端口。 */
+export interface ProxyHttpPort {
+  status(): Promise<ProxyStatusResponse>;
+  overview(): Promise<ProxyOverviewResponse>;
+  setMode(mode: ProxyMode, options?: { stopExternalSfm?: boolean }): Promise<ProxyStatusResponse>;
+  reload(): Promise<ProxyStatusResponse>;
+  importLegacy(): Promise<ProxyImportLegacyResult>;
+  installHelper(): Promise<ProxyStatusResponse>;
+  addSubscription(input: { url: string; name?: string | undefined }): Promise<ProxyOverviewResponse>;
+  removeSubscription(id: string): Promise<ProxyOverviewResponse>;
+  syncSubscriptions(): Promise<ProxySyncResult>;
+  addManualLinks(linksText: string): Promise<{ added: number; skippedUnsupported: number; overview: ProxyOverviewResponse }>;
+  removeManualNode(tag: string): Promise<ProxyOverviewResponse>;
+  addRule(input: { kind: ProxyRuleKind; value: string; outbound: ProxyRuleOutbound; note?: string | undefined }): Promise<ProxyOverviewResponse>;
+  removeRule(id: string): Promise<ProxyOverviewResponse>;
+  selectNode(group: string, name: string): Promise<ProxyOverviewResponse>;
+  testDelay(name: string): Promise<ProxyDelayResult>;
+  testGroupDelay(group: string): Promise<ProxyGroupDelayResult>;
+  connections(): Promise<ProxyConnectionView[]>;
+  closeConnection(id: string): Promise<void>;
+  closeAllConnections(): Promise<void>;
 }

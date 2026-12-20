@@ -159,6 +159,7 @@ pub enum Shortcut {
 #[derive(Default)]
 struct Fetched {
     status: Option<Value>,
+    proxy: Option<Value>,
     quota: Option<Value>,
     prefs: Option<Value>,
     config: Option<Value>,
@@ -180,6 +181,8 @@ pub struct Shell {
     language: Language,
     /// 最后一次读到的 `/api/status`；读到过以后就不再算"未连接"（同网页）。
     status: Option<Value>,
+    /// 最后一次读到的 `/api/proxy/status`（顶栏网络与代理快捷状态胶囊）。
+    proxy: Option<Value>,
     quota: Option<Value>,
     quota_pref: Option<String>,
     quota_cards: Vec<quota::Card>,
@@ -316,6 +319,7 @@ impl Shell {
             system_dark: is_dark(window.appearance()),
             language: Language::Zh,
             status: None,
+            proxy: None,
             quota: None,
             quota_pref: None,
             quota_cards: Vec::new(),
@@ -1291,7 +1295,11 @@ impl Shell {
         let Some(endpoint) = self.endpoint.clone() else { return Task::ready(()) };
         let read = cx.background_executor().spawn(async move {
             let client = LoopbackClient::new(endpoint.port, &endpoint.token);
-            let mut fetched = Fetched { status: client.get_json("/api/status").ok(), ..Fetched::default() };
+            let mut fetched = Fetched {
+                status: client.get_json("/api/status").ok(),
+                proxy: client.get_json("/api/proxy/status").ok(),
+                ..Fetched::default()
+            };
             if full {
                 fetched.quota = client.get_json("/api/quota").ok();
                 fetched.prefs = client.get_json("/api/ui-prefs").ok();
@@ -1308,6 +1316,9 @@ impl Shell {
     fn apply(&mut self, fetched: Fetched, cx: &mut Context<Self>) {
         if fetched.status.is_some() {
             self.status = fetched.status;
+        }
+        if fetched.proxy.is_some() {
+            self.proxy = fetched.proxy;
         }
         if fetched.quota.is_some() {
             self.quota = fetched.quota;
@@ -1640,6 +1651,31 @@ impl Render for Shell {
             None => (None, None),
         };
         let waiting = self.deck.as_ref().map(|deck| deck.read(cx).waiting()).unwrap_or(0);
+        let proxy_badge = self.proxy.as_ref().map(|p| {
+            let running = p.get("running").and_then(Value::as_bool).unwrap_or(false);
+            let engine = p.get("engine").and_then(Value::as_str).unwrap_or("none");
+            let mode = p.get("mode").and_then(Value::as_str).unwrap_or("off");
+            let node = p.get("activeNode").and_then(Value::as_str).unwrap_or("");
+            let external = engine == "external";
+            let zh = self.language == Language::Zh;
+            let label = if !running {
+                if zh { "代理关闭" } else { "Proxy off" }.to_string()
+            } else if external {
+                "SFM".to_string()
+            } else if mode == "tun" {
+                "TUN".to_string()
+            } else {
+                if zh { "代理" } else { "Proxy" }.to_string()
+            };
+            let tooltip = if !running {
+                if zh { "网络代理已关闭 · 点击打开网络设置" } else { "Proxy off · Open network settings" }.to_string()
+            } else if !node.is_empty() {
+                if zh { format!("网络代理运行中（{label} · {node}）· 点击管理") } else { format!("Proxy active ({label} · {node}) · Manage") }
+            } else {
+                if zh { format!("网络代理运行中（{label}）· 点击管理") } else { format!("Proxy active ({label}) · Manage") }
+            };
+            topbar::ProxyBadge { running, external, label, tooltip }
+        });
         let view = topbar::View {
             palette,
             expanded: topbar::expanded(f32::from(window.viewport_size().width), self.rail_expanded),
@@ -1650,6 +1686,7 @@ impl Render for Shell {
             language: self.language,
             quota: quota::worst_tone(&self.quota_cards),
             capsule: capsule_kind,
+            proxy: proxy_badge,
             refreshing: self.refreshing,
             waiting,
             deck: deck_shown.is_some(),

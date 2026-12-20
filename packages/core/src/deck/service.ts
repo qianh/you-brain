@@ -1,7 +1,8 @@
 import type { LlmProvider } from "@you-brain/protocol";
 
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import type { SearchProvider } from "../auth/search-secrets.js";
 import type { SecretStore } from "../auth/secret-store.js";
@@ -18,7 +19,7 @@ import {
   type SessionNoticeList,
 } from "./session-notices.js";
 import type { DeviceIdentity } from "../dispatch/identity.js";
-import type { TunnelSession } from "../dispatch/tunnel.js";
+import type { TunnelSession, TunnelSocket } from "../dispatch/tunnel.js";
 import { DeviceBrowsers, type DeviceBrowserOpenResult } from "./device-browser.js";
 import { requestDeviceInfo, type DeviceResource } from "./device-overview.js";
 import { PhoneFiles } from "./phone-files.js";
@@ -55,6 +56,8 @@ export interface DeckServiceOptions {
   t3PairCredential?: (upstream: string) => Promise<string | null>;
   /** 到另一台设备的 T3 隧道（指挥台设备栏）；不给则不支持。 */
   t3Tunnel?: (deviceId: string) => Promise<TunnelSession>;
+  /** 当前已知的设备 ID 列表（用于恢复历史设备浏览器目录的代理监听）。 */
+  knownDeviceIds?: () => string[];
   /** 手机能不能连回本机取文件；能时返回 null。不给则不支持发文件到手机。 */
   phonePullBlocked?: (deviceId: string) => Promise<string | null>;
   /** 设置里的各供应商 Key 经这里交给 dsh 做环境层凭据（daemon 传钥匙串读取）。 */
@@ -118,6 +121,39 @@ const MAX_T3_PROXIES = 8;
 const MAX_T3_DEVICE_PROXIES = 6;
 /** 走隧道的上游只是个虚拟源，本身不会被连接。 */
 const T3_TUNNEL_UPSTREAM = "http://t3.tunnel/";
+const T3_SOCKET_OPEN_TIMEOUT_MS = 20_000;
+const T3_DEVICE_PROXIES_FILE = "t3-device-proxies.json";
+
+async function openTunnelSocketOnce(session: TunnelSession, path: string, headers: Array<[string, string]>): Promise<TunnelSocket> {
+  if (session.closed) throw new Error("隧道已关闭");
+  const sentAt = Date.now();
+  const socket = session.socket(path, headers);
+  return new Promise<TunnelSocket>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.close();
+      session.closeIfSilentSince(sentAt);
+      reject(new Error("对端 T3 WebSocket 连接超时"));
+    }, T3_SOCKET_OPEN_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    socket.addEventListener("open", (() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(socket);
+    }) as (event: never) => void);
+    const fail = (event: { message?: string; reason?: string }): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(event.message ?? (event.reason !== "" ? event.reason : undefined) ?? "对端 T3 连接中断"));
+    };
+    socket.addEventListener("error", fail as (event: never) => void);
+    socket.addEventListener("close", fail as (event: never) => void);
+  });
+}
 
 function t3ProxyKey(upstream: string): string {
   try {
@@ -205,7 +241,10 @@ export class DeckService {
             dismiss: (input) => {
               this.notices.dismiss(input);
             },
-            ...(options.onTelegram ? { onChange: options.onTelegram } : {}),
+            onChange: () => {
+              void this.restoreDeviceBrowsers().catch(() => undefined);
+              options.onTelegram?.();
+            },
             ...(options.telegramFetch ? { fetch: options.telegramFetch } : {}),
           });
     this.phoneFiles = new PhoneFiles({
@@ -312,11 +351,17 @@ export class DeckService {
     const tunnel = this.#options.t3Tunnel;
     if (this.#stopped || !tunnel) throw new Error("本机不支持查看其他设备的 T3");
     await tunnel(deviceId);
+    const proxy = this.#ensureT3DeviceProxy(deviceId, tunnel);
+    proxy.warm?.();
+    void this.#saveT3DeviceProxyIds().catch(() => undefined);
+    return proxy.url;
+  }
+
+  #ensureT3DeviceProxy(deviceId: string, tunnel: (id: string) => Promise<TunnelSession>): T3Proxy {
     const existing = this.#t3DeviceProxies.get(deviceId);
     if (existing) {
       existing.lastUsed = ++this.#t3UseSeq;
-      existing.proxy.warm?.();
-      return existing.proxy.url;
+      return existing.proxy;
     }
     const hash = createHash("sha256").update(deviceId).digest();
     const stablePort = 20_000 + (hash.readUInt16BE(0) % 20_000);
@@ -325,18 +370,31 @@ export class DeckService {
       cookiePrefix: `ubd${hash.toString("hex").slice(0, 8)}_`,
       port: stablePort,
       assetCache: this.#t3AssetCache,
-      pairCredential: async () => (await session()).pair(),
+      pairCredential: async () => {
+        const current = await session();
+        const credential = await current.pair();
+        if (credential !== null || !current.closed) return credential;
+        return (await session()).pair();
+      },
       transport: {
         fetch: async (path, init) => {
           const current = await session();
           try {
             return await current.fetch(path, init);
           } catch (error) {
-            if (!current.closed || (init.method !== "GET" && init.method !== "HEAD")) throw error;
+            if (!current.closed || (init.method !== "GET" && init.method !== "HEAD" && !current.resetByPeer)) throw error;
             return (await session()).fetch(path, init);
           }
         },
-        openSocket: async (path, headers) => (await session()).socket(path, headers),
+        openSocket: async (path, headers) => {
+          const current = await session();
+          try {
+            return await openTunnelSocketOnce(current, path, headers);
+          } catch (error) {
+            if (!current.closed) throw error;
+            return openTunnelSocketOnce(await session(), path, headers);
+          }
+        },
       },
     });
     if (this.#t3DeviceProxies.size >= MAX_T3_DEVICE_PROXIES) {
@@ -354,8 +412,54 @@ export class DeckService {
       }
     }
     this.#t3DeviceProxies.set(deviceId, { proxy, lastUsed: ++this.#t3UseSeq });
-    proxy.warm?.();
-    return proxy.url;
+    return proxy;
+  }
+
+  #t3DeviceProxiesFile(): string {
+    return join(this.#options.dataDir, "deck", T3_DEVICE_PROXIES_FILE);
+  }
+
+  async #saveT3DeviceProxyIds(): Promise<void> {
+    const file = this.#t3DeviceProxiesFile();
+    const ids = [...this.#t3DeviceProxies.entries()]
+      .sort((a, b) => b[1].lastUsed - a[1].lastUsed)
+      .slice(0, MAX_T3_DEVICE_PROXIES)
+      .map(([id]) => id);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, `${JSON.stringify(ids)}\n`, "utf8");
+  }
+
+  /** 本机 daemon 重启后恢复之前开过的远端 T3 本地转发监听（不主动握手，页面刷新时直接按需连隧道）。 */
+  async restoreT3DeviceProxies(): Promise<number> {
+    const tunnel = this.#options.t3Tunnel;
+    if (this.#stopped || !tunnel) return 0;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(this.#t3DeviceProxiesFile(), "utf8"));
+    } catch {
+      return 0;
+    }
+    if (!Array.isArray(parsed)) return 0;
+    let restored = 0;
+    for (const item of parsed.slice(0, MAX_T3_DEVICE_PROXIES)) {
+      if (this.#stopped) break;
+      if (typeof item !== "string" || item === "" || this.#t3DeviceProxies.has(item)) continue;
+      try {
+        this.#ensureT3DeviceProxy(item, tunnel);
+        restored += 1;
+      } catch {
+        // 单个端口恢复失败不影响其他设备。
+      }
+    }
+    return restored;
+  }
+
+  /** 恢复历史上打开过的设备浏览器本地 SOCKS5 代理监听（幂等，不主动建立隧道、不拉起 Chrome）。 */
+  async restoreDeviceBrowsers(knownDeviceIds?: Iterable<string>): Promise<number> {
+    const tunnel = this.#options.t3Tunnel;
+    if (this.#stopped || !tunnel) return 0;
+    this.#deviceBrowsers ??= new DeviceBrowsers({ dataDir: this.#options.dataDir, tunnel });
+    return this.#deviceBrowsers.restore(knownDeviceIds ?? this.#options.knownDeviceIds?.() ?? []);
   }
 
   /** 只保留 keep 里的上游转发，其余全部停掉。 */
@@ -380,8 +484,15 @@ export class DeckService {
   }
 
   async deviceInfo(deviceId: string, resource: DeviceResource): Promise<Response> {
-    if (this.#stopped || !this.#options.t3Tunnel) throw new Error("本机未加入设备网络");
-    return requestDeviceInfo(await this.#options.t3Tunnel(deviceId), resource);
+    const tunnel = this.#options.t3Tunnel;
+    if (this.#stopped || !tunnel) throw new Error("本机未加入设备网络");
+    const current = await tunnel(deviceId);
+    try {
+      return await requestDeviceInfo(current, resource);
+    } catch (error) {
+      if (!current.closed) throw error;
+      return requestDeviceInfo(await tunnel(deviceId), resource);
+    }
   }
 
   stop(): void {
@@ -421,6 +532,8 @@ export class DeckService {
     this.activity.start();
     this.grokBot.start();
     void this.telegram?.start().catch(() => undefined);
+    void this.restoreDeviceBrowsers().catch(() => undefined);
+    void this.restoreT3DeviceProxies().catch(() => undefined);
   }
 
   #deviceTunnel(deviceId: string): () => Promise<TunnelSession> {

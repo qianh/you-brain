@@ -139,6 +139,12 @@ import {
   type TopicsQuery,
   type UploadActionInput,
   type UserEvent,
+  ProxyDelayBodySchema,
+  ProxyManualLinksBodySchema,
+  ProxyModeBodySchema,
+  ProxyRuleAddBodySchema,
+  ProxySelectNodeBodySchema,
+  ProxySubscriptionAddBodySchema,
 } from "./types.js";
 
 const T3_PREF_KEYS = ["you-brain.deck.t3-url", "you-brain.deck.t3-endpoints"];
@@ -254,6 +260,114 @@ export async function handleApi(
   context: ApiContext,
 ): Promise<Response> {
   const path = url.pathname;
+  if (path.startsWith("/api/proxy")) {
+    const proxy = context.deps.proxy;
+    if (!proxy) notSupported();
+    if (path === "/api/proxy/status") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return json(await proxy.status());
+    }
+    if (path === "/api/proxy/overview") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return json(await proxy.overview());
+    }
+    if (path === "/api/proxy/mode") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxyModeBodySchema.parse(await readJson(request));
+      const res = await proxy.setMode(body.mode, {
+        ...(body.stopExternalSfm !== undefined ? { stopExternalSfm: body.stopExternalSfm } : {}),
+      });
+      context.hub.publish("status", new Date().toISOString());
+      return json(res);
+    }
+    if (path === "/api/proxy/reload") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const res = await proxy.reload();
+      context.hub.publish("status", new Date().toISOString());
+      return json(res);
+    }
+    if (path === "/api/proxy/import-legacy") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const res = await proxy.importLegacy();
+      context.hub.publish("status", new Date().toISOString());
+      return json(res);
+    }
+    if (path === "/api/proxy/helper/install") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const res = await proxy.installHelper();
+      context.hub.publish("status", new Date().toISOString());
+      return json(res);
+    }
+    if (path === "/api/proxy/subscriptions") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxySubscriptionAddBodySchema.parse(await readJson(request));
+      return json(await proxy.addSubscription(body));
+    }
+    if (path === "/api/proxy/subscriptions/sync") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const res = await proxy.syncSubscriptions();
+      context.hub.publish("status", new Date().toISOString());
+      return json(res);
+    }
+    if (path.startsWith("/api/proxy/subscriptions/")) {
+      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+      const id = decodeURIComponent(path.slice("/api/proxy/subscriptions/".length));
+      if (!id) throw new HttpError(400, "INVALID_INPUT", "缺少订阅 ID");
+      return json(await proxy.removeSubscription(id));
+    }
+    if (path === "/api/proxy/nodes/manual") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxyManualLinksBodySchema.parse(await readJson(request));
+      return json(await proxy.addManualLinks(body.links));
+    }
+    if (path.startsWith("/api/proxy/nodes/manual/")) {
+      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+      const tag = decodeURIComponent(path.slice("/api/proxy/nodes/manual/".length));
+      if (!tag) throw new HttpError(400, "INVALID_INPUT", "缺少节点名称");
+      return json(await proxy.removeManualNode(tag));
+    }
+    if (path === "/api/proxy/rules") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxyRuleAddBodySchema.parse(await readJson(request));
+      return json(await proxy.addRule(body));
+    }
+    if (path.startsWith("/api/proxy/rules/")) {
+      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+      const id = decodeURIComponent(path.slice("/api/proxy/rules/".length));
+      if (!id) throw new HttpError(400, "INVALID_INPUT", "缺少规则 ID");
+      return json(await proxy.removeRule(id));
+    }
+    if (path === "/api/proxy/select") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxySelectNodeBodySchema.parse(await readJson(request));
+      return json(await proxy.selectNode(body.group, body.name));
+    }
+    if (path === "/api/proxy/delay") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const body = ProxyDelayBodySchema.parse(await readJson(request));
+      if (body.group) return json(await proxy.testGroupDelay(body.group));
+      if (body.name) return json(await proxy.testDelay(body.name));
+      throw new HttpError(400, "INVALID_INPUT", "请提供 name 或 group");
+    }
+    if (path === "/api/proxy/connections") {
+      if (request.method === "GET") {
+        return json({ connections: await proxy.connections() });
+      }
+      if (request.method === "DELETE") {
+        await proxy.closeAllConnections();
+        return json({ ok: true });
+      }
+      return methodNotAllowed("GET, DELETE");
+    }
+    if (path.startsWith("/api/proxy/connections/")) {
+      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+      const id = decodeURIComponent(path.slice("/api/proxy/connections/".length));
+      if (!id) throw new HttpError(400, "INVALID_INPUT", "缺少连接 ID");
+      await proxy.closeConnection(id);
+      return json({ ok: true });
+    }
+    return apiError(404, "NOT_FOUND", `未知代理接口：${path}`);
+  }
   if (path === "/api/tasks/meeting-import/dingtalk") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     const port = context.deps.meetingImport;

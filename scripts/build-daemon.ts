@@ -143,6 +143,44 @@ if (await isDir(webDist)) {
 // DSH 运行时（Node 24 + 裁剪后的 sidecar）：指挥台的界面和订阅登录都靠它，随 App 交付。
 await run([bun, join(root, "scripts", "build-dsh.ts")], root);
 
+// 内置 sing-box 内核与 macOS TUN 特权守护：安装 U-Brain 即可独立替代 SFM。
+let bundledSingBox: string | null = null;
+if (process.platform === "darwin") {
+  const candidates = [
+    process.env.YOU_BRAIN_SING_BOX,
+    "/opt/homebrew/bin/sing-box",
+    "/usr/local/bin/sing-box",
+  ].filter((p): p is string => Boolean(p));
+  for (const candidate of candidates) {
+    try {
+      if ((await stat(candidate)).isFile()) {
+        const dest = join(outDir, "sing-box");
+        await copyFile(candidate, dest);
+        await chmod(dest, 0o755);
+        bundledSingBox = dest;
+        console.log(`bundled sing-box -> ${dest}`);
+        break;
+      }
+    } catch {
+      // continue
+    }
+  }
+  const helperSwift = join(root, "scripts", "macos-proxy-helper.swift");
+  const helperScript = join(root, "scripts", "install-proxy-helper.sh");
+  const proxyOut = join(outDir, "proxy");
+  await mkdir(proxyOut, { recursive: true });
+  await copyFile(helperScript, join(proxyOut, "install-proxy-helper.sh"));
+  await chmod(join(proxyOut, "install-proxy-helper.sh"), 0o755);
+  await copyFile(helperSwift, join(proxyOut, "macos-proxy-helper.swift"));
+  try {
+    const helperBin = join(proxyOut, "you-brain-proxy-helper");
+    await run(["swiftc", "-O", helperSwift, "-o", helperBin], root);
+    await chmod(helperBin, 0o755);
+  } catch (err) {
+    console.warn(`跳过预编译 you-brain-proxy-helper（安装时按需编译）：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 const binaries = join(root, "apps/desktop/src-tauri/binaries");
 await mkdir(binaries, { recursive: true });
 const sidecar = join(binaries, `you-brain-${triple}`);
@@ -156,6 +194,7 @@ console.log(
     vendor: join(outDir, "vendor", "node_modules"),
     web: join(outDir, "web"),
     sidecar,
+    singBox: bundledSingBox,
   }),
 );
 

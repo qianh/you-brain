@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Server } from "bun";
 
-import { generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
+import { TUNNEL_RESET_FRAME, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
 import {
   createTty7TunnelHostHandler,
@@ -170,7 +170,10 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
       ...(options.legacyHost ? {} : { tty7: createTty7TunnelHostHandler(() => port) }),
       send: async (_to, sid, data) => {
         hostFrames.count += 1;
-        queueMicrotask(() => client.onFrame(B, sid, data));
+        queueMicrotask(() => {
+          const known = client.onFrame(B, sid, data);
+          if (!known && data !== TUNNEL_RESET_FRAME) host.onFrame(A, sid, TUNNEL_RESET_FRAME);
+        });
       },
     });
     client = new TunnelClient({
@@ -180,7 +183,10 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
         return host.open(frame);
       },
       send: async (_to, sid, data) => {
-        queueMicrotask(() => host.onFrame(A, sid, data));
+        queueMicrotask(() => {
+          const known = host.onFrame(A, sid, data);
+          if (!known && data !== TUNNEL_RESET_FRAME) client.onFrame(B, sid, TUNNEL_RESET_FRAME);
+        });
       },
       peerKey: () => bKey.publicKey,
       pins: new PeerPins(dir),
@@ -370,5 +376,45 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
     });
     await until(() => closed);
     expect(events).toEqual(["error:pane 不存在"]);
+  });
+
+  it("对端重启后，远程终端 GET / POST（reset 确认未处理）与实时终端连接均自动重新握手并成功", async () => {
+    const { host, client } = await setup();
+    const getSession = () => client.session(B);
+
+    const first = await remoteTty7Json<DeckTty7SessionsResponse>(getSession, "GET", "/api/deck/tty7/sessions");
+    expect(first.sessions).toHaveLength(1);
+
+    // 模拟对端重启：旧会话被清空，GET 自动重连
+    host.closeAll();
+    const afterGet = await remoteTty7Json<DeckTty7SessionsResponse>(getSession, "GET", "/api/deck/tty7/sessions");
+    expect(afterGet.sessions).toHaveLength(1);
+
+    // 再次模拟对端重启：POST 收到 reset（确认对端未处理）也自动重连
+    host.closeAll();
+    const renamed = await remoteTty7Json<{ ok: true }>(getSession, "POST", "/api/deck/tty7/rename", { pane: 3, name: "新名字" });
+    expect(renamed.ok).toBe(true);
+
+    // 再次模拟对端重启：实时终端在建连阶段自动重连并正常收发
+    host.closeAll();
+    const received: Buffer[] = [];
+    let live = false;
+    const errors: string[] = [];
+    const conn = openRemoteTty7Terminal(getSession, 3, SIZE, {
+      ready() {},
+      live() { live = true; },
+      output(bytes) { received.push(Buffer.from(bytes)); },
+      size() {},
+      warning() {},
+      lease() {},
+      exit() {},
+      error(msg) { errors.push(msg); },
+      close() {},
+    });
+    await until(() => live);
+    expect(errors).toEqual([]);
+    conn.input(Buffer.from("hi"));
+    await until(() => Buffer.concat(received).toString("utf8").includes("hi"));
+    conn.close();
   });
 });

@@ -616,8 +616,11 @@ export class TunnelHost {
     return true;
   }
 
-  closeAll(): void {
-    for (const session of [...this.#sessions.values()]) this.#close(session);
+  closeAll(notify = false): void {
+    for (const session of [...this.#sessions.values()]) {
+      if (notify) void session.channel.post({ k: "bye" }).catch(() => undefined);
+      this.#close(session);
+    }
   }
 
   /** 本机策略变了：被收回能力的会话发 bye 后关掉（对端下次请求重新握手，按新策略判断）；放开的直接生效。 */
@@ -1238,6 +1241,8 @@ export class TunnelSocket {
   readonly #id: string;
   readonly #wsGzip: boolean;
   readonly #inbound = new WsReassembler();
+  readonly #bufferedMessages: Array<{ data: string | ArrayBufferLike }> = [];
+  #messageListenerAttached = false;
 
   constructor(id: string, outbound: (message: TunnelMessage) => Promise<void>, wsGzip = false) {
     this.#id = id;
@@ -1249,6 +1254,11 @@ export class TunnelSocket {
     const list = this.#listeners.get(type) ?? [];
     list.push(listener);
     this.#listeners.set(type, list);
+    if (type === "message" && !this.#messageListenerAttached) {
+      this.#messageListenerAttached = true;
+      const queued = this.#bufferedMessages.splice(0);
+      for (const event of queued) this.#emit("message", event);
+    }
   }
 
   send(data: string | ArrayBuffer | Uint8Array): void {
@@ -1299,7 +1309,8 @@ export class TunnelSocket {
         decoded.kind === "text"
           ? decoded.text
           : decoded.bytes.buffer.slice(decoded.bytes.byteOffset, decoded.bytes.byteOffset + decoded.bytes.byteLength);
-      this.#emit("message", { data });
+      if (!this.#messageListenerAttached) this.#bufferedMessages.push({ data });
+      else this.#emit("message", { data });
     } catch (error) {
       this._failed(error instanceof Error ? error.message : "WebSocket 消息解压失败");
     }
@@ -1337,6 +1348,8 @@ export class TunnelSession {
   readonly deviceId: string;
   readonly wsGzip: boolean;
   closed = false;
+  /** 本条会话是因为收到对端 reset（对端不认这条会话，请求未被对端处理）而关闭的。 */
+  resetByPeer = false;
   /** 正在走的局域网直连对端地址；走中转时为 null。 */
   direct: string | null = null;
   readonly #channel: TunnelChannel;
@@ -1361,11 +1374,13 @@ export class TunnelSession {
   }
 
   /**
-   * 请求超时后调用：发出请求以来对端一帧都没回，说明对端多半已经不认这条会话（重启过、会话被回收，旧版本不会回 reset），
-   * 关掉它让下次请求重新握手；否则对端只是慢，保留会话。
+   * 请求或建连超时后调用：发出以来对端一帧都没回，说明对端多半已经不认这条会话（重启过、会话被回收，旧版本不会回 reset），
+   * 关掉它让下次请求重新握手；否则对端只是慢，保留会话。返回是否关闭了会话。
    */
-  #closeIfSilentSince(sentAt: number): void {
-    if (this.#channel.lastReceived < sentAt) this.close(false);
+  closeIfSilentSince(sentAt: number): boolean {
+    if (this.closed || this.#channel.lastReceived >= sentAt) return false;
+    this.close(false);
+    return true;
   }
 
   get channel(): TunnelChannel {
@@ -1392,7 +1407,7 @@ export class TunnelSession {
       const sentAt = Date.now();
       const timer = setTimeout(() => {
         fail(timeoutMsg);
-        this.#closeIfSilentSince(sentAt);
+        this.closeIfSilentSince(sentAt);
       }, this.#headTimeoutMs);
       const fail = (message: string): void => {
         clearTimeout(timer);
@@ -1502,7 +1517,7 @@ export class TunnelSession {
       const timer = setTimeout(() => {
         this.#streams.delete(id);
         resolve(null);
-        this.#closeIfSilentSince(sentAt);
+        this.closeIfSilentSince(sentAt);
       }, 15_000);
       this.#streams.set(id, {
         onError: () => {
@@ -1599,10 +1614,16 @@ export class TunnelClient {
     this.#options = options;
   }
 
+  /** 返回当前仍然可用的复用会话（没有或已关闭返回 null）。 */
+  active(deviceId: string): TunnelSession | null {
+    const existing = this.#sessions.get(deviceId);
+    return existing && !existing.closed ? existing : null;
+  }
+
   /** 到某台设备的隧道；已有可用的就复用，没有就握手新建。 */
   session(deviceId: string): Promise<TunnelSession> {
-    const existing = this.#sessions.get(deviceId);
-    if (existing && !existing.closed) return Promise.resolve(existing);
+    const existing = this.active(deviceId);
+    if (existing) return Promise.resolve(existing);
     const pending = this.#opening.get(deviceId);
     if (pending) return pending;
     const opening = this.#open(deviceId).finally(() => this.#opening.delete(deviceId));
@@ -1616,14 +1637,15 @@ export class TunnelClient {
     if (!session) return false;
     if (data === TUNNEL_RESET_FRAME) {
       if (session.direct !== null) this.#deferLan(from);
+      session.resetByPeer = true;
       session.close(false);
     }
     else session.channel.receive(data);
     return true;
   }
 
-  closeAll(): void {
-    for (const session of [...this.#sessions.values()]) session.close(false);
+  closeAll(notify = false): void {
+    for (const session of [...this.#sessions.values()]) session.close(notify);
   }
 
   #deferLan(deviceId: string): void {

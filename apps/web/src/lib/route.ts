@@ -5,6 +5,7 @@ export const SETTINGS_SECTIONS = [
   "capture",
   "portrait",
   "integrations",
+  "network",
   "appearance",
 ] as const;
 

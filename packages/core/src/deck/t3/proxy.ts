@@ -404,7 +404,8 @@ export function startT3Proxy(upstreamUrl: string, options: T3ProxyOptions = {}):
             for (const message of socket.data.pending) remote.send(message);
             socket.data.pending = [];
           };
-          remote.addEventListener("open", open);
+          if (remote.readyState === 1) open();
+          else remote.addEventListener("open", open);
           remote.addEventListener("message", ((event: { data: string | ArrayBuffer }) => {
             socket.send(event.data);
           }) as (event: never) => void);
@@ -413,6 +414,7 @@ export function startT3Proxy(upstreamUrl: string, options: T3ProxyOptions = {}):
             socket.close(event.code === 1005 || event.code === 1006 ? 1011 : event.code, event.reason);
           }) as (event: never) => void);
           remote.addEventListener("error", (() => socket.close(1011, "T3 连接中断")) as (event: never) => void);
+          if (remote.readyState >= 2) socket.close(1011, "T3 连接已关闭");
         };
         if (transport) {
           transport

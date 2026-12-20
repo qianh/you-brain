@@ -1700,3 +1700,76 @@ export type DispatchTurnResponse = import("../dispatch/hub.js").DispatchTurnResp
 export type DispatchRdStreamEvent = import("../dispatch/hub.js").DispatchRdStreamEvent;
 
 export type { QuotaAccount, QuotaTokens, QuotaTokenUsage, QuotaView, QuotaWindow } from "../quota/types.js";
+
+export type {
+  ProxyConnectionView,
+  ProxyDelayResult,
+  ProxyEngineSource,
+  ProxyGroupDelayResult,
+  ProxyGroupView,
+  ProxyImportLegacyResult,
+  ProxyMode,
+  ProxyNodeSummary,
+  ProxyOverviewResponse,
+  ProxyRuleItem,
+  ProxyRuleKind,
+  ProxyRuleOutbound,
+  ProxyStatusResponse,
+  ProxySubscriptionView,
+  ProxySyncResult,
+} from "../proxy/types.js";
+
+export const ProxyModeBodySchema = z
+  .object({
+    mode: z.enum(["off", "system", "tun"]),
+    stopExternalSfm: z.boolean().optional(),
+  })
+  .strict();
+
+export type ProxyModeBody = z.infer<typeof ProxyModeBodySchema>;
+
+export const ProxySubscriptionAddBodySchema = z
+  .object({
+    url: z.string().trim().min(1).max(4096),
+    name: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+export type ProxySubscriptionAddBody = z.infer<typeof ProxySubscriptionAddBodySchema>;
+
+export const ProxyManualLinksBodySchema = z
+  .object({
+    links: z.string().trim().min(1).max(200_000),
+  })
+  .strict();
+
+export type ProxyManualLinksBody = z.infer<typeof ProxyManualLinksBodySchema>;
+
+export const ProxyRuleAddBodySchema = z
+  .object({
+    kind: z.enum(["ip_cidr", "domain", "domain_suffix", "domain_keyword"]),
+    value: z.string().trim().min(1).max(512),
+    outbound: z.enum(["direct", "proxy", "reject"]),
+    note: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export type ProxyRuleAddBody = z.infer<typeof ProxyRuleAddBodySchema>;
+
+export const ProxySelectNodeBodySchema = z
+  .object({
+    group: z.string().trim().min(1).max(120),
+    name: z.string().trim().min(1).max(240),
+  })
+  .strict();
+
+export type ProxySelectNodeBody = z.infer<typeof ProxySelectNodeBodySchema>;
+
+export const ProxyDelayBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(240).optional(),
+    group: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+
+export type ProxyDelayBody = z.infer<typeof ProxyDelayBodySchema>;

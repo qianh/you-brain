@@ -27,6 +27,7 @@ import { LEASE_ELSEWHERE, validTerminalSize, type TerminalConnection, type Termi
 const PASTE_IMAGE_LIMIT = 10 * 1024 * 1024;
 const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
 const LEGACY_PEER_ERROR = "对端设备版本较旧，升级对端 U-Brain 后即可查看其终端会话";
+const TERMINAL_OPEN_TIMEOUT_MS = 20_000;
 
 /** 目标端提供给隧道的最小 tty7 能力集合（与 DeckService 对齐）。 */
 export interface Tty7HostPort {
@@ -147,19 +148,27 @@ export async function remoteTty7Json<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  const session = await getSession();
   const headers: Array<[string, string]> = [];
   let encodedBody: Uint8Array | undefined;
   if (body !== undefined) {
     headers.push(["content-type", "application/json"]);
     encodedBody = new TextEncoder().encode(JSON.stringify(body));
   }
-  const response = await session.fetch(path, {
+  const init = {
     method,
     headers,
     ...(encodedBody ? { body: encodedBody } : {}),
-    target: "tty7",
-  });
+    target: "tty7" as const,
+  };
+  const session = await getSession();
+  let response: Response;
+  try {
+    response = await session.fetch(path, init);
+  } catch (error) {
+    // 对端重启或旧会话刚断：GET 一律可重试；POST 仅在对端明确回 reset（请求未被处理）时重试。
+    if (!session.closed || (method !== "GET" && !session.resetByPeer)) throw error;
+    response = await (await getSession()).fetch(path, init);
+  }
   return parseRemoteTty7Response<T>(response);
 }
 
@@ -169,13 +178,20 @@ export async function remoteTty7PasteImage(
   data: Uint8Array,
   contentType: string,
 ): Promise<DeckTty7PasteImageResponse> {
-  const session = await getSession();
-  const response = await session.fetch("/api/deck/tty7/paste-image", {
+  const init = {
     method: "POST",
-    headers: [["content-type", contentType]],
+    headers: [["content-type", contentType]] as Array<[string, string]>,
     body: data,
-    target: "tty7",
-  });
+    target: "tty7" as const,
+  };
+  const session = await getSession();
+  let response: Response;
+  try {
+    response = await session.fetch("/api/deck/tty7/paste-image", init);
+  } catch (error) {
+    if (!session.closed || !session.resetByPeer) throw error;
+    response = await (await getSession()).fetch("/api/deck/tty7/paste-image", init);
+  }
   return parseRemoteTty7Response<DeckTty7PasteImageResponse>(response);
 }
 
@@ -231,9 +247,18 @@ export function openRemoteTty7Terminal(
   let pendingPause: boolean | null = null;
   const queuedInput: Uint8Array[] = [];
 
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearOpenTimer = (): void => {
+    if (openTimer !== null) {
+      clearTimeout(openTimer);
+      openTimer = null;
+    }
+  };
+
   const finish = (): void => {
     if (closed) return;
     closed = true;
+    clearOpenTimer();
     queuedInput.length = 0;
     const current = socket;
     socket = null;
@@ -261,70 +286,108 @@ export function openRemoteTty7Terminal(
     target.send(JSON.stringify(value));
   };
 
-  void getSession().then(
-    (session) => {
-      if (closed) return;
-      const ws = session.socket(TTY7_TERMINAL_PATH, [], "tty7");
-      socket = ws;
-      ws.addEventListener("open", (() => {
-        if (closed) {
-          ws.close();
-          return;
-        }
-        opened = true;
-        sendControl(ws, { type: "connect", pane, size: lastSize ?? size, maxReplayBytes: REMOTE_MAX_REPLAY_BYTES, reflow: options?.reflow === true });
-        lastSize = null;
-        if (pendingPause !== null) {
-          sendControl(ws, { type: pendingPause ? "pause" : "resume" });
-          pendingPause = null;
-        }
-        while (queuedInput.length > 0) {
-          sendInputChunks(ws, queuedInput.shift()!);
-        }
-      }) as never);
-      ws.addEventListener("message", ((event: { data: string | ArrayBuffer }) => {
+  const connect = (attempt: number): void => {
+    void getSession().then(
+      (session) => {
         if (closed) return;
-        if (event.data instanceof ArrayBuffer) {
-          events.output(new Uint8Array(event.data));
-          return;
-        }
-        let message: {
-          type?: unknown;
-          size?: unknown;
-          by?: unknown;
-          message?: unknown;
-          code?: unknown;
-        };
-        try {
-          message = JSON.parse(event.data) as typeof message;
-        } catch {
-          fail("对端终端返回的数据格式无效");
-          return;
-        }
-        if (message.type === "ready") events.ready();
-        else if (message.type === "live") events.live();
-        else if (message.type === "replaySize" && validTerminalSize(message.size)) events.replaySize?.(message.size);
-        else if (message.type === "replayEnd") events.replayEnd?.();
-        else if (message.type === "focusable") events.focusable?.();
-        else if (message.type === "size" && validTerminalSize(message.size)) events.size(message.size);
-        // 对端 daemon 没更新时仍会转来 null，在这里一起换掉。
-        else if (message.type === "lease" && (message.by === null || typeof message.by === "string")) events.lease(message.by ?? LEASE_ELSEWHERE);
-        else if (message.type === "warning" && typeof message.message === "string") events.warning(message.message);
-        else if (message.type === "exit") events.exit(typeof message.code === "number" ? message.code : null);
-        else if (message.type === "error" && typeof message.message === "string") events.error(message.message);
-      }) as never);
-      ws.addEventListener("error", ((event: { message?: unknown }) => {
-        const detail = typeof event?.message === "string" && event.message !== "" ? event.message : "对端终端连接中断";
-        fail(detail);
-      }) as never);
-      ws.addEventListener("close", (() => {
-        finish();
-      }) as never);
-    },
-    (error: unknown) => {
-      fail(error instanceof Error ? error.message : "无法建立到对端设备的隧道");
-    },
-  );
+        const sentAt = Date.now();
+        const ws = session.socket(TTY7_TERMINAL_PATH, [], "tty7");
+        socket = ws;
+        let retrying = false;
+        clearOpenTimer();
+        openTimer = setTimeout(() => {
+          openTimer = null;
+          if (closed || opened || socket !== ws) return;
+          session.closeIfSilentSince(sentAt);
+          if (attempt === 0 && session.closed) {
+            retrying = true;
+            socket = null;
+            ws.close();
+            connect(1);
+            return;
+          }
+          fail("对端终端连接超时");
+        }, TERMINAL_OPEN_TIMEOUT_MS);
+        (openTimer as { unref?: () => void }).unref?.();
+        ws.addEventListener("open", (() => {
+          if (socket !== ws) return;
+          clearOpenTimer();
+          if (closed) {
+            ws.close();
+            return;
+          }
+          opened = true;
+          sendControl(ws, { type: "connect", pane, size: lastSize ?? size, maxReplayBytes: REMOTE_MAX_REPLAY_BYTES, reflow: options?.reflow === true });
+          lastSize = null;
+          if (pendingPause !== null) {
+            sendControl(ws, { type: pendingPause ? "pause" : "resume" });
+            pendingPause = null;
+          }
+          while (queuedInput.length > 0) {
+            sendInputChunks(ws, queuedInput.shift()!);
+          }
+        }) as never);
+        ws.addEventListener("message", ((event: { data: string | ArrayBuffer }) => {
+          if (closed || socket !== ws) return;
+          if (event.data instanceof ArrayBuffer) {
+            events.output(new Uint8Array(event.data));
+            return;
+          }
+          let message: {
+            type?: unknown;
+            size?: unknown;
+            by?: unknown;
+            message?: unknown;
+            code?: unknown;
+          };
+          try {
+            message = JSON.parse(event.data) as typeof message;
+          } catch {
+            fail("对端终端返回的数据格式无效");
+            return;
+          }
+          if (message.type === "ready") events.ready();
+          else if (message.type === "live") events.live();
+          else if (message.type === "replaySize" && validTerminalSize(message.size)) events.replaySize?.(message.size);
+          else if (message.type === "replayEnd") events.replayEnd?.();
+          else if (message.type === "focusable") events.focusable?.();
+          else if (message.type === "size" && validTerminalSize(message.size)) events.size(message.size);
+          // 对端 daemon 没更新时仍会转来 null，在这里一起换掉。
+          else if (message.type === "lease" && (message.by === null || typeof message.by === "string")) events.lease(message.by ?? LEASE_ELSEWHERE);
+          else if (message.type === "warning" && typeof message.message === "string") events.warning(message.message);
+          else if (message.type === "exit") events.exit(typeof message.code === "number" ? message.code : null);
+          else if (message.type === "error" && typeof message.message === "string") events.error(message.message);
+        }) as never);
+        ws.addEventListener("error", ((event: { message?: unknown }) => {
+          if (socket !== ws || retrying) return;
+          clearOpenTimer();
+          if (!opened && attempt === 0 && session.closed) {
+            retrying = true;
+            socket = null;
+            connect(1);
+            return;
+          }
+          const detail = typeof event?.message === "string" && event.message !== "" ? event.message : "对端终端连接中断";
+          fail(detail);
+        }) as never);
+        ws.addEventListener("close", (() => {
+          if (socket !== ws || retrying) return;
+          clearOpenTimer();
+          if (!opened && attempt === 0 && session.closed) {
+            retrying = true;
+            socket = null;
+            connect(1);
+            return;
+          }
+          finish();
+        }) as never);
+      },
+      (error: unknown) => {
+        fail(error instanceof Error ? error.message : "无法建立到对端设备的隧道");
+      },
+    );
+  };
+  connect(0);
 
   return {
     input(bytes) {

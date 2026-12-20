@@ -15,6 +15,7 @@ import { AccountSection } from "./settings/account.js";
 import { AppearanceSection } from "./settings/appearance.js";
 import { CaptureSection } from "./settings/capture.js";
 import { IntegrationsSection } from "./settings/integrations.js";
+import { NetworkSection } from "./settings/network.js";
 import { settingsNavItem } from "./settings/meta.js";
 import { ModelSection } from "./settings/model.js";
 import { SettingsNav } from "./settings/nav.js";
@@ -197,6 +198,9 @@ function SectionBody({
   }
   if (section === "integrations") {
     return <IntegrationsSection draft={draft} onDraft={draftApi.editDraft} />;
+  }
+  if (section === "network") {
+    return <NetworkSection />;
   }
   return <AppearanceSection onAppearance={draftApi.persistAppearance} />;
 }

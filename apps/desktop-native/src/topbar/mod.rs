@@ -47,6 +47,14 @@ pub fn expanded(width: f32, preference: Option<bool>) -> bool {
     width >= MIN_EXPANDED && preference.unwrap_or(width >= 1100.0)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyBadge {
+    pub running: bool,
+    pub external: bool,
+    pub label: String,
+    pub tooltip: String,
+}
+
 /// 这一帧外框要显示的东西，由 `Shell` 组装。
 pub struct View<'a> {
     pub palette: Palette,
@@ -59,6 +67,7 @@ pub struct View<'a> {
     /// 用量图标的颜色（最紧张的窗口）；没有要显示的模型时不画图标。
     pub quota: Option<quota::Tone>,
     pub capsule: capsule::Kind,
+    pub proxy: Option<ProxyBadge>,
     pub refreshing: bool,
     /// 指挥台里等你回复的终端会话数，导航栏「指挥台」上的角标。
     pub waiting: usize,
@@ -160,7 +169,49 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
         .child(measure(div().flex_none(), Float::Search, &view.measured, search(view, cx)))
         .when(view.deck, |bar| bar.child(div().flex_1().min_w_0()))
         .children(right)
+        .when_some(view.proxy.as_ref(), |bar, badge| bar.child(control(proxy_button(badge, view, cx), cx)))
         .when(!view.deck, |bar| bar.child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx))))
+}
+
+/// 顶栏网络与代理快捷状态胶囊：绿色=U-Brain 代理运行中、琥珀=外部 SFM 运行中、灰=已关闭；点击直达设置页网络分区。
+fn proxy_button(badge: &ProxyBadge, view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let palette = view.palette;
+    let current = view.path.contains("section=network");
+    let dot = if badge.running && !badge.external {
+        palette.success
+    } else if badge.running && badge.external {
+        palette.warn
+    } else {
+        palette.text_3
+    };
+    let tint = if current { palette.accent } else { palette.text_2 };
+    let tip = badge.tooltip.clone();
+    let label = badge.label.clone();
+    let show_label = view.width >= 960.0;
+    div()
+        .id("topbar-proxy")
+        .group("topbar-proxy")
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(30.0))
+        .px(px(if show_label { 9.0 } else { 7.0 }))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(color(if current { with_alpha(palette.accent, 0x52) } else { palette.border }))
+        .bg(color(if current { palette.accent_soft } else { palette.bg }))
+        .text_color(color(tint))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |el| el.bg(color(palette.hover)).text_color(color(palette.text)))
+        .child(div().size(px(7.0)).rounded_full().flex_none().bg(color(dot)))
+        .child(icon("globe", 14.0, tint))
+        .when(show_label, |el| el.child(label))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(cx.listener(|shell, _, window, cx| shell.navigate("/settings?section=network", window, cx)))
 }
 
 /// 左侧导航栏。
@@ -261,7 +312,7 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
         chrome: palette.rail, hover, pressed, success: if light { palette.success_text } else { 0x5ce3aaff },
         warn: if light { palette.warn_text } else { 0xffc278ff }, danger: if light { palette.danger_text } else { 0xff8e8eff }, ..palette
     };
-    let actions = View { palette: rail_palette, measured: view.measured.clone(), ..*view };
+    let actions = View { palette: rail_palette, measured: view.measured.clone(), proxy: view.proxy.clone(), ..*view };
     let view = &actions;
     if let Some(tone) = view.quota {
         column = column.child(measure(div().flex_none(), Float::Quota, &view.measured, quota_button(tone, view, cx)));

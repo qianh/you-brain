@@ -89,6 +89,7 @@ export interface TelegramDispatchLink {
 
 export interface TelegramDispatchPort {
   attach(link: TelegramDispatchLink | null): void;
+  setConnecting?(connecting: boolean): void;
   onFrame(frame: DispatchRelayFrame): void;
   setState(state: TelegramRelayState): void;
   /** 向已派出的会话追加一条消息（手机上直接回复派活推送时用）。 */
@@ -381,6 +382,7 @@ export class TelegramBridge {
     this.#relay?.stop();
     this.#relay = null;
     this.#hasRelayToken = false;
+    this.#options.dispatch?.setConnecting?.(false);
     this.#options.dispatch?.attach(null);
     this.#connection = "off";
   }
@@ -671,6 +673,7 @@ export class TelegramBridge {
     this.#relay?.stop();
     this.#relay = null;
     this.#hasRelayToken = false;
+    this.#options.dispatch?.setConnecting?.(false);
     this.#options.dispatch?.attach(null);
     this.#relayState = null;
     this.#relayPair = null;
@@ -697,6 +700,7 @@ export class TelegramBridge {
     this.#relayAuth = auth;
     this.#connection = "connecting";
     this.#error = null;
+    this.#options.dispatch?.setConnecting?.(true);
     const client = new TelegramRelayClient({
       url: relay.url,
       ...(auth.token ? { token: auth.token } : {}),
@@ -729,6 +733,7 @@ export class TelegramBridge {
         if (this.#relay !== client) return;
         this.#connection = connection;
         this.#error = error;
+        this.#options.dispatch?.setConnecting?.(connection === "connecting");
         if (connection === "ok") this.#options.dispatch?.attach(client);
         else this.#options.dispatch?.attach(null);
         this.#changed();

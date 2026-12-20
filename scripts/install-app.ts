@@ -83,6 +83,14 @@ await rm(staging, { recursive: true, force: true });
 
 await cp(join(built, "you-brain"), join(binaries, "you-brain"));
 await run(["chmod", "755", join(binaries, "you-brain")]);
+if (await exists(join(built, "sing-box"))) {
+  await cp(join(built, "sing-box"), join(binaries, "sing-box"));
+  await run(["chmod", "755", join(binaries, "sing-box")]);
+}
+if (await exists(join(built, "proxy"))) {
+  await rm(join(resources, "proxy"), { recursive: true, force: true });
+  await cp(join(built, "proxy"), join(resources, "proxy"), { recursive: true, dereference: true });
+}
 
 const appPlist = join(app, "Contents", "Info.plist");
 await run([

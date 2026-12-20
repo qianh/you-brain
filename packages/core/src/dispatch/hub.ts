@@ -305,6 +305,8 @@ export class DispatchHub {
   readonly #tunResets = new Map<string, number>();
 
   #link: DispatchLink | null = null;
+  #connecting = false;
+  readonly #linkWaiters = new Set<{ resolve: (link: DispatchLink | null) => void; timer: ReturnType<typeof setTimeout> }>();
   readonly #graceMs: number;
   readonly #holdMs: number;
   /** 断开后还在保留隧道时，记着断开前的连接；连回来的不是它（换了中转）就照常全关。 */
@@ -390,6 +392,26 @@ export class DispatchHub {
     this.#lanListener?.stop();
   }
 
+  /** daemon 优雅停止：趁中转还连着通知对端关掉隧道，立刻清理直连监听与等待者，避免对端残留僵死会话。 */
+  shutdown(): void {
+    this.#connecting = false;
+    this.#endGrace();
+    this.#failAllWaiters(DISCONNECTED_ERROR);
+    this.#failHeld();
+    this.#closeTunnels(true);
+    this.#link = null;
+    this.#settleLinkWaiters(null);
+    this.#lanListener?.stop();
+  }
+
+  /** 告知中转连接是否正在建立/重连中，避免重启首秒或闪断恢复时隧道请求直接报错。 */
+  setConnecting(connecting: boolean): void {
+    this.#connecting = connecting;
+    if (!connecting && this.#link === null && this.#graceTimer === null) {
+      this.#settleLinkWaiters(null);
+    }
+  }
+
   /** 那台设备能不能连回本机取文件；能时返回 null，不能时返回怎么处理。 */
   async pullBlocked(deviceId: string): Promise<string | null> {
     if (!this.#executor || !this.#tunnelHost) return "本机没有启用设备隧道，不能发送文件";
@@ -400,7 +422,18 @@ export class DispatchHub {
   /** 到另一台设备的 T3 隧道（握手后复用）；本机没有启用 T3 隧道时抛错。 */
   async t3Tunnel(deviceId: string): Promise<TunnelSession> {
     if (!this.#tunnelClient) throw new Error("本机没有启用 T3 隧道");
-    if (!this.#link) throw new Error(NOT_CONNECTED_ERROR);
+    const existing = this.#tunnelClient.active(deviceId);
+    if (existing && (this.#link !== null || existing.direct !== null || this.#graceTimer !== null)) {
+      return existing;
+    }
+    if (!this.#link) {
+      const link = await this.#waitForLink();
+      if (!link) {
+        const active = this.#tunnelClient.active(deviceId);
+        if (active && active.direct !== null) return active;
+        throw new Error(NOT_CONNECTED_ERROR);
+      }
+    }
     return this.#tunnelClient.session(deviceId);
   }
 
@@ -468,9 +501,11 @@ export class DispatchHub {
       this.#link = null;
       this.#failAllWaiters(DISCONNECTED_ERROR);
       if (previous !== null) this.#startGrace(previous);
+      if (!this.#connecting && this.#graceTimer === null) this.#settleLinkWaiters(null);
       return;
     }
     const kept = previous ?? this.#graceLink;
+    this.#connecting = false;
     this.#endGrace();
     if (kept !== null && kept !== link) {
       this.#failAllWaiters(DISCONNECTED_ERROR);
@@ -478,8 +513,33 @@ export class DispatchHub {
       this.#closeTunnels();
     }
     this.#link = link;
+    this.#settleLinkWaiters(link);
     this.#flushHeld(link);
     void this.refreshHello();
+  }
+
+  #waitForLink(): Promise<DispatchLink | null> {
+    if (this.#link !== null) return Promise.resolve(this.#link);
+    if (!this.#connecting && this.#graceTimer === null) return Promise.resolve(null);
+    return new Promise<DispatchLink | null>((resolve) => {
+      const waiter = {
+        resolve,
+        timer: setTimeout(() => {
+          this.#linkWaiters.delete(waiter);
+          resolve(this.#link);
+        }, this.#holdMs),
+      };
+      (waiter.timer as { unref?: () => void }).unref?.();
+      this.#linkWaiters.add(waiter);
+    });
+  }
+
+  #settleLinkWaiters(link: DispatchLink | null): void {
+    for (const waiter of this.#linkWaiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(link);
+    }
+    this.#linkWaiters.clear();
   }
 
   #startGrace(previous: DispatchLink): void {
@@ -494,6 +554,7 @@ export class DispatchHub {
       this.#graceLink = null;
       this.#failHeld();
       this.#closeTunnels();
+      if (!this.#connecting && this.#link === null) this.#settleLinkWaiters(null);
     }, this.#graceMs);
     (this.#graceTimer as { unref?: () => void }).unref?.();
   }
@@ -643,9 +704,9 @@ export class DispatchHub {
     void this.#sendTun(from, sid, TUNNEL_RESET_FRAME).catch(() => undefined);
   }
 
-  #closeTunnels(): void {
-    this.#tunnelHost?.closeAll();
-    this.#tunnelClient?.closeAll();
+  #closeTunnels(notify = false): void {
+    this.#tunnelHost?.closeAll(notify);
+    this.#tunnelClient?.closeAll(notify);
     this.#executor?.closeRemoteDesktop(DISCONNECTED_ERROR);
   }
 

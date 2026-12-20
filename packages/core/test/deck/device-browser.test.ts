@@ -3,11 +3,13 @@ import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
+import type { Server } from "bun";
 
 import { TUNNEL_RESET_FRAME, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
 import { DeviceBrowsers, parseSocksRequest, startPage, startSocksProxy, stablePort } from "../../src/deck/device-browser.js";
 import { requestDeviceInfo } from "../../src/deck/device-overview.js";
+import { DeckService } from "../../src/deck/service.js";
 import { PeerPins, TunnelClient, TunnelHost, formatNetTarget, parseNetTarget, type TunnelHostOptions, type TunnelPermits } from "../../src/dispatch/tunnel.js";
 
 const A = "device-a";
@@ -248,6 +250,237 @@ describe("设备浏览器：拉起 Chrome", () => {
     const { client, dir } = await pair();
     const browsers = new DeviceBrowsers({ dataDir: dir, tunnel: (id) => client.session(id), findBrowser: () => null, launch: () => undefined });
     await expect(browsers.open(B, "Mac B")).rejects.toThrow("没有找到 Chrome");
+  });
+
+  it("本机重启后无需重开浏览器：restore 自动恢复原 SOCKS5 监听（含历史目录按 peers.json 迁移）", async () => {
+    const echoPort = await echoServer();
+    const { client, dir } = await pair();
+    const launches: Array<{ binary: string; args: string[] }> = [];
+    const first = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (deviceId) => client.session(deviceId),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (binary, args) => launches.push({ binary, args }),
+    });
+    const opened = await first.open(B, "Mac B");
+    const profile = launches[0]!.args.find((arg) => arg.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    expect((await readFile(join(profile, "u-brain-device-id"), "utf8")).trim()).toBe(B);
+
+    // 1. 模拟本机 daemon 重启：停止旧代理，新建实例仅调用 restore()，不调 open()
+    await first.stop();
+    const restarted = new DeviceBrowsers({ dataDir: dir, tunnel: (deviceId) => client.session(deviceId) });
+    cleanups.push(() => restarted.stop());
+    expect(await restarted.restore()).toBe(1);
+    // 幂等：再调一次不重复起代理
+    expect(await restarted.restore()).toBe(0);
+
+    const conn1 = await socksConnect(opened.port, "localhost", echoPort);
+    cleanups.push(() => conn1.socket.destroy());
+    expect(conn1.code).toBe(0);
+    expect((await readExactly(conn1.socket, 2)).toString()).toBe("B:");
+
+    // 2. 模拟旧版历史目录（没有 u-brain-device-id，仅留 u-brain-proxy-port 与 dispatch/peers.json）
+    await restarted.stop();
+    await rm(join(profile, "u-brain-device-id"));
+    const legacyRestored = new DeviceBrowsers({ dataDir: dir, tunnel: (deviceId) => client.session(deviceId) });
+    cleanups.push(() => legacyRestored.stop());
+    expect(await legacyRestored.restore()).toBe(1);
+    expect((await readFile(join(profile, "u-brain-device-id"), "utf8")).trim()).toBe(B);
+
+    const conn2 = await socksConnect(opened.port, "localhost", echoPort);
+    cleanups.push(() => conn2.socket.destroy());
+    expect(conn2.code).toBe(0);
+    expect((await readExactly(conn2.socket, 2)).toString()).toBe("B:");
+  });
+
+  it("对端重启（收到 reset）后，同一设备浏览器代理端口自动重新握手并无缝恢复", async () => {
+    const echoPort = await echoServer();
+    const { host, client, dir } = await pair();
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (deviceId) => client.session(deviceId),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: () => undefined,
+    });
+    cleanups.push(() => browsers.stop());
+    const opened = await browsers.open(B, "Mac B");
+
+    const before = await socksConnect(opened.port, "localhost", echoPort);
+    cleanups.push(() => before.socket.destroy());
+    expect(before.code).toBe(0);
+    expect((await readExactly(before.socket, 2)).toString()).toBe("B:");
+
+    // 模拟对端重启：清空对端会话表，旧会话收到 reset 后自动重连，单次请求直接成功
+    host.closeAll();
+    const after = await socksConnect(opened.port, "localhost", echoPort);
+    cleanups.push(() => after.socket.destroy());
+    expect(after.code).toBe(0);
+    expect((await readExactly(after.socket, 2)).toString()).toBe("B:");
+    after.socket.write("ok");
+    expect((await readExactly(after.socket, 2)).toString()).toBe("ok");
+  });
+
+  it("对端静默无响应（不回 reset）超时后自动关掉僵死会话并切新会话恢复", async () => {
+    const echoPort = await echoServer();
+    const dir = await mkdtemp(join(tmpdir(), "ub-browser-silent-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const bKey = generateKeyPair();
+    let silent = false;
+    let host!: TunnelHost;
+    let client!: TunnelClient;
+    host = new TunnelHost({
+      deviceId: B,
+      authorize: async () => ({ ok: true, sender: { deviceId: A, name: "A", publicKey: "unused" } }),
+      permits: async () => ({ view: false, browse: true }),
+      signTranscript: async (transcript) => signTunnelTranscript(bKey.privateKey, transcript),
+      localUrl: async () => "http://127.0.0.1:9/",
+      pairCredential: async () => null,
+      send: async (_to, sid, data) => {
+        if (silent) return;
+        queueMicrotask(() => client.onFrame(B, sid, data));
+      },
+    });
+    client = new TunnelClient({
+      deviceId: A,
+      lan: false,
+      dispatch: async (to, kind, args) => host.open({ t: "cmd", cmdId: "c", from: A, to, cmd: { kind, args }, ts: 0, nonce: "n", sig: "s" } as CmdFrame),
+      send: async (_to, sid, data) => {
+        if (silent) return;
+        queueMicrotask(() => host.onFrame(A, sid, data));
+      },
+      peerKey: () => bKey.publicKey,
+      pins: new PeerPins(dir),
+    });
+    cleanups.push(() => {
+      client.closeAll();
+      host.closeAll();
+    });
+    let calls = 0;
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      openTimeoutMs: 80,
+      tunnel: async (deviceId) => {
+        calls += 1;
+        if (calls >= 3) silent = false;
+        return client.session(deviceId);
+      },
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: () => undefined,
+    });
+    cleanups.push(() => browsers.stop());
+    const opened = await browsers.open(B, "Mac B");
+    // 模拟旧会话静默死链，超 80ms 后关掉旧会话并在重试握手时恢复网络
+    silent = true;
+    const conn = await socksConnect(opened.port, "localhost", echoPort);
+    cleanups.push(() => conn.socket.destroy());
+    expect(conn.code).toBe(0);
+    expect((await readExactly(conn.socket, 2)).toString()).toBe("B:");
+  });
+});
+
+describe("远程 T3 与设备总览：本机与对端重启恢复", () => {
+  it("本机重启后 restoreT3DeviceProxies 恢复远端 T3 本地端口；对端重启后 HTTP / WS / 配对 / 设备总览自动重连", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ub-deck-remote-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const t3: Server<undefined> = Bun.serve<undefined, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        const url = new URL(request.url);
+        if (url.pathname === "/ws") return server.upgrade(request) ? undefined : new Response("bad", { status: 400 });
+        if (url.pathname === "/api/auth/session") return Response.json({ authenticated: true });
+        return new Response(`ok:${url.pathname}`);
+      },
+      websocket: {
+        message(socket, message) {
+          socket.send(`ws:${String(message)}`);
+        },
+      },
+    });
+    cleanups.push(() => t3.stop(true));
+
+    const bKey = generateKeyPair();
+    let host!: TunnelHost;
+    let client!: TunnelClient;
+    host = new TunnelHost({
+      deviceId: B,
+      authorize: async () => ({ ok: true, sender: { deviceId: A, name: "A", publicKey: "unused" } }),
+      permits: async () => ({ view: true, browse: true }),
+      deviceInfo: async (_sender, resource) => Response.json([{ resource }]),
+      signTranscript: async (transcript) => signTunnelTranscript(bKey.privateKey, transcript),
+      localUrl: async () => `http://127.0.0.1:${t3.port}/`,
+      pairCredential: async () => "fresh-cred",
+      send: async (_to, sid, data) => {
+        queueMicrotask(() => {
+          const known = client.onFrame(B, sid, data);
+          if (!known && data !== TUNNEL_RESET_FRAME) host.onFrame(A, sid, TUNNEL_RESET_FRAME);
+        });
+      },
+    });
+    client = new TunnelClient({
+      deviceId: A,
+      lan: false,
+      dispatch: async (to, kind, args) => host.open({ t: "cmd", cmdId: "c", from: A, to, cmd: { kind, args }, ts: 0, nonce: "n", sig: "s" } as CmdFrame),
+      send: async (_to, sid, data) => {
+        queueMicrotask(() => {
+          const known = host.onFrame(A, sid, data);
+          if (!known && data !== TUNNEL_RESET_FRAME) client.onFrame(B, sid, TUNNEL_RESET_FRAME);
+        });
+      },
+      peerKey: () => bKey.publicKey,
+      pins: new PeerPins(dir),
+    });
+    cleanups.push(() => {
+      client.closeAll();
+      host.closeAll();
+    });
+
+    const makeDeck = () =>
+      new DeckService({
+        dataDir: dir,
+        homeDir: dir,
+        warmDsh: false,
+        t3Tunnel: (deviceId) => client.session(deviceId),
+      });
+
+    const first = makeDeck();
+    const frameUrl = await first.t3DeviceFrame(B);
+    expect(await (await fetch(`${frameUrl}hello`)).text()).toBe("ok:/hello");
+    // 等待记录文件落盘
+    await Bun.sleep(20);
+    first.stop();
+
+    // 1. 模拟本机重启：未再调 t3DeviceFrame，restoreT3DeviceProxies 后原 frameUrl 立即可用
+    const restarted = makeDeck();
+    cleanups.push(() => restarted.stop());
+    expect(await restarted.restoreT3DeviceProxies()).toBe(1);
+    expect(await (await fetch(`${frameUrl}after-local-restart`)).text()).toBe("ok:/after-local-restart");
+
+    // 2. 模拟对端重启：旧会话被清空，HTTP、WebSocket、deviceInfo 均一次自动重连成功
+    host.closeAll();
+    expect(await (await fetch(`${frameUrl}after-peer-restart`)).text()).toBe("ok:/after-peer-restart");
+
+    host.closeAll();
+    const info = await restarted.deviceInfo(B, "services");
+    expect(await info.json()).toEqual([{ resource: "services" }]);
+
+    host.closeAll();
+    const wsUrl = frameUrl.replace(/^http/u, "ws") + "ws";
+    const reply = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => reject(new Error("ws timeout")), 3_000);
+      ws.addEventListener("open", () => ws.send("ping"));
+      ws.addEventListener("message", (event) => {
+        clearTimeout(timer);
+        ws.close();
+        resolve(String(event.data));
+      });
+      ws.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("ws error"));
+      });
+    });
+    expect(reply).toBe("ws:ping");
   });
 });
 

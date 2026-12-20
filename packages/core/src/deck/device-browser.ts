@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,8 @@ const UP_HIGH_WATER = 1024 * 1024;
 const UP_LOW_WATER = 256 * 1024;
 const OPEN_TIMEOUT_MS = 20_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+const PORT_FILE = "u-brain-proxy-port";
+const DEVICE_ID_FILE = "u-brain-device-id";
 
 /** 每台设备一种主题色（ARGB），按设备 id 哈希挑，便于一眼区分窗口。 */
 const THEME_COLORS = [0xff2e7d32, 0xff1565c0, 0xff6a1b9a, 0xffc62828, 0xffef6c00, 0xff00838f, 0xff4e342e, 0xffad1457];
@@ -44,6 +46,8 @@ export interface DeviceBrowserOptions {
   /** 到某台设备的隧道（握手后复用，断了下次自动重连）。 */
   tunnel(deviceId: string): Promise<TunnelSession>;
   platform?: NodeJS.Platform;
+  /** 单条 net 连接打开超时（默认 20 秒，测试可调小）。 */
+  openTimeoutMs?: number;
   /** 测试注入：找浏览器、拉起进程。 */
   findBrowser?(): BrowserBinary | null;
   launch?(binary: string, args: string[]): void;
@@ -75,12 +79,14 @@ export class DeviceBrowsers {
     if (!binary) throw new Error("本机没有找到 Chrome（也支持 Chromium、Edge、Brave），请先安装");
     // 先握手：对端不在线、没开放、身份不对都在这里给出原因，不用等到页面里才报错。
     await this.#options.tunnel(deviceId);
-    const proxy = await this.#proxy(deviceId);
     const profile = join(this.#options.dataDir, "deck", "browser", profileKey(deviceId));
     const running = chromeRunning(profile);
-    const portFile = join(profile, "u-brain-proxy-port");
-    const previousPort = Number((await readFile(portFile, "utf8").catch(() => "")).trim());
-    const restartRequired = running && Number.isInteger(previousPort) && previousPort > 0 && previousPort !== proxy.port;
+    const portFile = join(profile, PORT_FILE);
+    const previousPort = parsePort(await readFile(portFile, "utf8").catch(() => ""));
+    const proxy = await this.#proxy(deviceId, running && previousPort !== null ? previousPort : undefined);
+    const restartRequired = running && previousPort !== null && previousPort !== proxy.port;
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, DEVICE_ID_FILE), `${deviceId}\n`);
     if (!running) {
       await seedProfile(profile, deviceName, themeColor(deviceId));
       await writeFile(portFile, `${proxy.port}\n`);
@@ -101,6 +107,51 @@ export class DeviceBrowsers {
     return { browser: binary.name, port: proxy.port, restartRequired };
   }
 
+  /**
+   * 恢复历史上打开过的设备浏览器对应的本地 SOCKS5 代理监听（不主动建立隧道、不拉起 Chrome）。
+   * 本机 daemon 重启后，已开着的设备浏览器窗口绑定的回环代理端口立即恢复可用，避免 ERR_PROXY_CONNECTION_FAILED。
+   */
+  async restore(knownDeviceIds: Iterable<string> = []): Promise<number> {
+    if (this.#stopped) return 0;
+    const root = join(this.#options.dataDir, "deck", "browser");
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    if (entries.length === 0) return 0;
+    const knownByProfile = new Map<string, string>();
+    for (const id of await readPinnedDeviceIds(this.#options.dataDir)) {
+      knownByProfile.set(profileKey(id), id);
+    }
+    for (const id of knownDeviceIds) {
+      if (id !== "") knownByProfile.set(profileKey(id), id);
+    }
+    let restored = 0;
+    for (const entry of entries) {
+      if (this.#stopped) break;
+      if (!entry.isDirectory()) continue;
+      const profile = join(root, entry.name);
+      const idFile = join(profile, DEVICE_ID_FILE);
+      let deviceId = (await readFile(idFile, "utf8").catch(() => "")).trim();
+      if (deviceId === "") {
+        const matched = knownByProfile.get(entry.name);
+        if (!matched) continue;
+        deviceId = matched;
+        await writeFile(idFile, `${deviceId}\n`).catch(() => undefined);
+      }
+      if (this.#proxies.has(deviceId)) continue;
+      const portFile = join(profile, PORT_FILE);
+      const previousPort = parsePort(await readFile(portFile, "utf8").catch(() => ""));
+      try {
+        const proxy = await this.#proxy(deviceId, previousPort ?? undefined);
+        if (!chromeRunning(profile) && proxy.port !== previousPort) {
+          await writeFile(portFile, `${proxy.port}\n`).catch(() => undefined);
+        }
+        restored += 1;
+      } catch {
+        // 单个目录恢复失败不影响其他设备。
+      }
+    }
+    return restored;
+  }
+
   async stop(): Promise<void> {
     this.#stopped = true;
     const proxies = [...this.#proxies.values()];
@@ -108,19 +159,23 @@ export class DeviceBrowsers {
     await Promise.all(proxies.map(async (pending) => (await pending.catch(() => null))?.stop()));
   }
 
-  #proxy(deviceId: string): Promise<DeviceProxy> {
+  #proxy(deviceId: string, preferredPort?: number): Promise<DeviceProxy> {
     const existing = this.#proxies.get(deviceId);
     if (existing) return existing;
+    const stable = stablePort(deviceId);
+    const port = preferredPort ?? stable;
+    const fallbackPorts = preferredPort !== undefined && preferredPort !== stable ? [stable] : undefined;
     const created = startSocksProxy({
-      port: stablePort(deviceId),
-      connect: async (host, port) => {
+      port,
+      ...(fallbackPorts ? { fallbackPorts } : {}),
+      connect: async (host, targetPort) => {
         const session = await this.#options.tunnel(deviceId);
         try {
-          return await openNet(session, host, port);
+          return await openNet(session, host, targetPort, this.#options.openTimeoutMs);
         } catch (error) {
-          // 会话刚好断了（对端重启、隧道回收）：重新握手再试一次。
+          // 会话刚好断了（对端重启、收到 reset、静默超时被关闭）：重新握手再试一次。
           if (!session.closed) throw error;
-          return openNet(await this.#options.tunnel(deviceId), host, port);
+          return openNet(await this.#options.tunnel(deviceId), host, targetPort, this.#options.openTimeoutMs);
         }
       },
     });
@@ -130,7 +185,24 @@ export class DeviceBrowsers {
   }
 }
 
-function openNet(session: TunnelSession, host: string, port: number): Promise<TunnelSocket> {
+function parsePort(raw: string): number | null {
+  const value = Number(raw.trim());
+  return Number.isInteger(value) && value > 0 && value <= 65_535 ? value : null;
+}
+
+async function readPinnedDeviceIds(dataDir: string): Promise<string[]> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(dataDir, "dispatch", "peers.json"), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+    return Object.keys(parsed).filter((key) => key !== "");
+  } catch {
+    return [];
+  }
+}
+
+function openNet(session: TunnelSession, host: string, port: number, timeoutMs = OPEN_TIMEOUT_MS): Promise<TunnelSocket> {
+  if (session.closed) return Promise.reject(new Error("隧道已关闭"));
+  const sentAt = Date.now();
   const socket = session.net(host, port);
   return new Promise<TunnelSocket>((resolve, reject) => {
     let settled = false;
@@ -138,8 +210,9 @@ function openNet(session: TunnelSession, host: string, port: number): Promise<Tu
       if (settled) return;
       settled = true;
       socket.close();
+      session.closeIfSilentSince(sentAt);
       reject(new Error("对端连接超时"));
-    }, OPEN_TIMEOUT_MS);
+    }, timeoutMs);
     socket.addEventListener("open", () => {
       if (settled) return;
       settled = true;
@@ -160,8 +233,9 @@ function openNet(session: TunnelSession, host: string, port: number): Promise<Tu
 // ───────────────────────────── SOCKS5 ─────────────────────────────
 
 export interface SocksProxyOptions {
-  /** 首选端口；被占用时退回系统分配。 */
+  /** 首选端口；被占用时按 fallbackPorts 顺次尝试，最后退回系统分配。 */
   port: number;
+  fallbackPorts?: number[];
   connect(host: string, port: number): Promise<TunnelSocket>;
 }
 
@@ -173,7 +247,18 @@ export async function startSocksProxy(options: SocksProxyOptions): Promise<Devic
     client.once("close", () => clients.delete(client));
     handleSocksClient(client, options.connect);
   });
-  const port = await listen(server, options.port).catch(() => listen(server, 0));
+  const candidates = [...new Set([options.port, ...(options.fallbackPorts ?? []), 0])];
+  let port: number | null = null;
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      port = await listen(server, candidate);
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (port === null) throw lastError instanceof Error ? lastError : new Error("无法监听本地代理端口");
   return {
     port,
     stop: () =>
@@ -334,6 +419,11 @@ function bridge(client: Socket, remote: TunnelSocket, early: Buffer): void {
     closed = true;
     client.end();
   }) as (event: never) => void);
+  if (remote.readyState >= 2) {
+    closed = true;
+    client.end();
+    return;
+  }
   client.on("data", up);
   client.once("end", finish);
   client.once("close", finish);

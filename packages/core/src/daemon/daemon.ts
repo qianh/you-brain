@@ -122,6 +122,7 @@ import {
 } from "../llm/index.js";
 import { cliUnresponsiveWarning } from "../llm/setup-status.js";
 import { OutputService } from "../output/service.js";
+import { ProxyService } from "../proxy/index.js";
 import {
   ConsolidationRejected,
   createDrivePortrait,
@@ -1000,6 +1001,7 @@ export class YouBrainDaemon {
   #relayAutoJoin: RelayAutoJoin | null = null;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
+  #proxy: ProxyService | null = null;
   /** T3 会话监视：Telegram 已绑定时把「做完一轮 / 等你处理」推到手机。 */
   #t3Watch: T3ThreadWatcher | null = null;
   /** 跨设备派活（稳定设备 ID、令牌、Ed25519 身份、执行器与中枢）。 */
@@ -1286,6 +1288,10 @@ export class YouBrainDaemon {
       this.#mountOutput();
     });
     this.#rememberDevice();
+    this.#proxy = new ProxyService({
+      dataDir: this.#paths.dataDir,
+      legacyDir: join(this.#homeDir, ".config", "sing-box"),
+    });
     await log.time("initDispatch", () => this.#initDispatch());
     const http = await log.time("http", () =>
       startDaemonHttp({
@@ -1534,7 +1540,7 @@ export class YouBrainDaemon {
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
     this.#dispatchExecutor = null;
-    this.#dispatchHub?.attach(null);
+    this.#dispatchHub?.shutdown();
     this.#dispatchHub = null;
     this.#dispatchPort = null;
     this.#dispatchEvents = null;
@@ -1554,8 +1560,10 @@ export class YouBrainDaemon {
     this.#deck?.stop();
     await this.#tasks?.stop();
     await this.#taskAutomation?.close();
+    await this.#proxy?.close();
     this.#tasks = null;
     this.#taskAutomation = null;
+    this.#proxy = null;
     await Promise.race([
       this.#online.catch(() => undefined),
       delay(BACKGROUND_STOP_MS),
@@ -4392,6 +4400,7 @@ export class YouBrainDaemon {
       ...(this.#deck === null ? {} : { deck: this.#deckPort() as DeckHttpPort }),
       ...(this.#dispatchHub === null ? {} : { dispatch: this.#dispatchHttpPort() }),
       ...(this.#tasks === null ? {} : { tasks: this.#tasks, meetingImport: this.#tasks }),
+      ...(this.#proxy === null ? {} : { proxy: this.#proxy }),
       uiPrefs: this.#uiPrefsStore(),
       status: () => {
         // 聚合一次要跑全量会话/采集/Drive 检查(秒级);短缓存让启动和
@@ -4918,6 +4927,7 @@ export class YouBrainDaemon {
       ...(this.#dispatchRelayToken ? { telegramRelayToken: this.#dispatchRelayToken } : {}),
       ...(this.#dispatchHub ? { dispatch: this.#dispatchHub } : {}),
       ...(this.#dispatchHub ? { t3Tunnel: (deviceId: string) => this.#dispatchHub!.t3Tunnel(deviceId) } : {}),
+      ...(this.#dispatchHub ? { knownDeviceIds: () => this.#dispatchHub!.devices().map((device) => device.id) } : {}),
       ...(this.#dispatchHub ? { phonePullBlocked: (deviceId: string) => this.#dispatchHub!.pullBlocked(deviceId) } : {}),
       ...(this.#dispatchIdentity ? { dispatchIdentity: this.#dispatchIdentity } : {}),
       ...(this.#dispatchDeviceId ? { deviceId: this.#dispatchDeviceId } : {}),
