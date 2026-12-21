@@ -75,13 +75,18 @@ export interface OpenFolder {
   /** 解码后的内容；`text` 类型已转成 UTF-8。超过 `maxBytes` 就截断。 */
   read(uid: number, part: string, maxBytes: number): Promise<{ bytes: Buffer; truncated: boolean } | null>;
   stream(uid: number, part: string): Promise<Readable | null>;
-  store(uids: readonly number[], flag: "seen" | "flagged", on: boolean): Promise<void>;
+  store(uids: readonly number[], flag: "seen" | "flagged" | "answered", on: boolean): Promise<void>;
+  /** 列表里没有的头信息，写信时才用。邮件不在了返回 null。 */
+  extras(uid: number): Promise<{ references: string[]; bcc: MailAddress[] } | null>;
+  remove(uids: readonly number[]): Promise<void>;
 }
 
 export interface ImapSession {
   readonly usable: boolean;
   folders(): Promise<RemoteFolder[]>;
   withFolder<T>(path: string, run: (folder: OpenFolder) => Promise<T>): Promise<T>;
+  /** 把一封完整的邮件存进文件夹。 */
+  append(path: string, raw: Buffer, flags: readonly string[]): Promise<void>;
   close(): void;
 }
 
@@ -99,7 +104,7 @@ const ROLES: Record<string, MailFolderRole> = {
   "\\Flagged": "flagged",
 };
 
-const FLAG_NAMES = { seen: "\\Seen", flagged: "\\Flagged" } as const;
+const FLAG_NAMES = { seen: "\\Seen", flagged: "\\Flagged", answered: "\\Answered" } as const;
 const ENVELOPE_QUERY = { uid: true, envelope: true, flags: true, internalDate: true, bodyStructure: true } as const;
 
 export const connectImap: ImapConnector = async (target, onArrive) => {
@@ -161,6 +166,10 @@ class FlowSession implements ImapSession {
     } finally {
       lock.release();
     }
+  }
+
+  async append(path: string, raw: Buffer, flags: readonly string[]): Promise<void> {
+    if (!(await this.#client.append(path, raw, [...flags]))) throw new Error("服务器没有收下这封邮件");
   }
 
   close(): void {
@@ -264,7 +273,26 @@ class FlowFolder implements OpenFolder {
     return found.content ?? null;
   }
 
-  async store(uids: readonly number[], flag: "seen" | "flagged", on: boolean): Promise<void> {
+  async extras(uid: number): Promise<{ references: string[]; bcc: MailAddress[] } | null> {
+    const message = await this.#client.fetchOne(String(uid), { uid: true, envelope: true, headers: ["references"] }, { uid: true });
+    if (!message) return null;
+    return { references: message.headers?.toString("utf8").match(/<[^<>\s]+>/gu) ?? [], bcc: addresses(message.envelope?.bcc) };
+  }
+
+  async remove(uids: readonly number[]): Promise<void> {
+    if (uids.length === 0) return;
+    // 服务器不支持按编号清除时，清除会带走文件夹里所有标了删除的邮件；有别人标的就只标记，不清除。
+    if (!this.#client.capabilities.has("UIDPLUS")) {
+      const marked = await this.#search({ deleted: true });
+      if (marked.some((uid) => !uids.includes(uid))) {
+        if (!(await this.#client.messageFlagsAdd(uids.join(","), ["\\Deleted"], { uid: true }))) throw new Error("服务器没有接受这次删除");
+        return;
+      }
+    }
+    if (!(await this.#client.messageDelete(uids.join(","), { uid: true }))) throw new Error("服务器没有接受这次删除");
+  }
+
+  async store(uids: readonly number[], flag: "seen" | "flagged" | "answered", on: boolean): Promise<void> {
     if (uids.length === 0) return;
     const range = uids.join(",");
     const ok = on

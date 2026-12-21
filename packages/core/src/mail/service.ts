@@ -10,18 +10,26 @@ import { YOU_BRAIN_KEYCHAIN_SERVICE } from "../auth/platform-secrets.js";
 import { createNamedSecretStore, type SecretBackend } from "../auth/secret-store-factory.js";
 import type { SecretStore } from "../auth/secret-store.js";
 import { systemProxy } from "../auth/system-proxy.js";
-import { MailError, toMailError } from "./errors.js";
+import { buildMessage, quoteHtml, type OutgoingFile } from "./compose.js";
+import { MailError, toMailError, toSendError } from "./errors.js";
 import { cleanMailHtml, htmlToText, snippetOf } from "./html.js";
 import { connectImap, type ImapConnector, type ImapSession, type OpenFolder, type RemoteEnvelope, type RemotePart } from "./imap.js";
-import { detectMailProvider, mailHost, mailProvider } from "./providers.js";
+import { defaultSmtpHost, detectMailProvider, emailDomain, mailHost, mailProvider, SMTP_PORT } from "./providers.js";
+import { connectSmtp, type SmtpConnector, type SmtpSession } from "./smtp.js";
 import { MailStore, type MailAccountRow, type MailBodyRow, type MailFolderRow, type MailMessageRow } from "./store.js";
+import { MAIL_SEND_MAX_BYTES } from "./types.js";
 import type {
   MailAccountInput,
   MailAccountPatch,
   MailAccountState,
   MailAccountView,
+  MailAddress,
   MailAttachmentView,
+  MailComposeInput,
   MailDetail,
+  MailDraftSaved,
+  MailDraftView,
+  MailFileRef,
   MailFlagInput,
   MailFolderTarget,
   MailListQuery,
@@ -31,7 +39,9 @@ import type {
   MailOverview,
   MailSaveResult,
   MailSearchView,
+  MailSendResult,
   MailSummary,
+  MailUpload,
 } from "./types.js";
 
 /** 第一次打开文件夹取多少封，往前翻一次取多少封。 */
@@ -51,6 +61,11 @@ const OPERATION_MS = 45_000;
 const DOWNLOAD_MS = 15 * 60_000;
 /** 一条标记命令带多少个 UID；太长有的服务器会拒绝。 */
 const FLAG_BATCH = 500;
+/** 发完先等服务器自己把信存进「已发送」，都没等到才补存，免得出现两份。 */
+/** 记住最近发完的这么多封，重复提交时直接返回结果。 */
+const SENT_KEPT = 50;
+const SENT_WAITS_MS = [2_000, 6_000];
+const CONTACTS_LIMIT = 8;
 const RETRY_MIN_MS = 60_000;
 const RETRY_MAX_MS = 15 * 60_000;
 const NOTICES_KEPT = 50;
@@ -64,6 +79,8 @@ export interface MailServiceOptions {
   /** 邮箱列表、邮件或状态有变化。 */
   onChange?: () => void;
   connect?: ImapConnector;
+  connectSmtp?: SmtpConnector;
+  sentWaitsMs?: readonly number[];
   secrets?: (accountId: string) => SecretStore;
   proxy?: () => Promise<string | undefined>;
   downloadsDir?: string;
@@ -95,8 +112,12 @@ export class MailService {
   readonly #runtimes = new Map<string, Runtime>();
   readonly #bodies = new Map<number, Promise<MailBodyRow>>();
   readonly #background = new Set<Promise<void>>();
-  /** 正在下载附件的连接，停止服务时一并断开。 */
-  readonly #downloads = new Set<ImapSession>();
+  /** 单独开的连接（传大附件、发信），停止服务时一并断开。 */
+  readonly #extra = new Set<{ close(): void }>();
+  /** 正在发和刚发完的信，键是 sendId：重复提交不会发两次。 */
+  readonly #sends = new Map<string, Promise<MailSendResult>>();
+  /** 已经发完的 `sendId`，先发的在前。 */
+  readonly #sent: string[] = [];
   readonly #epoch = randomUUID();
   #notices: MailNotice[] = [];
   #noticeSeq = 0;
@@ -171,6 +192,7 @@ export class MailService {
     const { lastSyncAt, ...account } = row;
     return {
       ...account,
+      ...smtpOf(row),
       lastSyncAt,
       state: runtime.syncing.size > 0 ? "syncing" : runtime.state === "new" && lastSyncAt !== null ? "ok" : runtime.state,
       error: runtime.error,
@@ -194,6 +216,9 @@ export class MailService {
       host,
       port: input.port ?? mailProvider(provider).port,
       user: input.user?.trim() || email,
+      smtpHost: input.smtpHost?.trim().toLowerCase() || null,
+      smtpPort: input.smtpPort ?? null,
+      senderName: input.senderName?.trim() ?? "",
     };
     const password = normalizePassword(input.password);
     // 先确认能登录、能列出文件夹，再保存。
@@ -232,6 +257,10 @@ export class MailService {
       host: (patch.host?.trim() || old.host).toLowerCase(),
       port: patch.port ?? old.port,
       user: patch.user?.trim() || old.user,
+      // 清空就是改回按收信服务器推算。
+      smtpHost: patch.smtpHost === undefined ? old.smtpHost : patch.smtpHost.trim().toLowerCase() || null,
+      smtpPort: patch.smtpPort === undefined ? old.smtpPort : patch.smtpPort,
+      senderName: patch.senderName?.trim() ?? old.senderName,
     };
     const password = patch.password?.trim() ? normalizePassword(patch.password) : null;
     const moved = next.host !== old.host || next.user !== old.user;
@@ -506,10 +535,12 @@ export class MailService {
       unseen.length > NOTICES_PER_BATCH
         ? [{ title: `${row.label} 收到 ${unseen.length} 封新邮件`, body: unseen.slice(-3).map((item) => senderName(item)).join("、") }]
         : unseen.map((item) => ({ title: `${senderName(item)} 发来邮件`, body: item.subject.trim() || "（无主题）" }));
-    for (const text of texts) {
-      this.#noticeSeq += 1;
-      this.#notices.push({ seq: this.#noticeSeq, kind: "mail", accountId: row.id, status: "open", ...text, at: new Date(this.#now()).toISOString() });
-    }
+    for (const text of texts) this.#notify(row.id, text.title, text.body);
+  }
+
+  #notify(accountId: string, title: string, body: string): void {
+    this.#noticeSeq += 1;
+    this.#notices.push({ seq: this.#noticeSeq, kind: "mail", accountId, status: "open", title, body, at: new Date(this.#now()).toISOString() });
     this.#notices = this.#notices.slice(-NOTICES_KEPT);
   }
 
@@ -601,27 +632,36 @@ export class MailService {
     const attachment = attachments.find((item) => item.part === part);
     if (!attachment) throw new MailError("NOT_FOUND", "附件不存在");
     const account = this.#account(row.accountId);
+    return this.#alone(account, (session) =>
+      session.withFolder(row.folder, async (folder) => {
+        this.#sameFolder(row, folder);
+        const content = await folder.stream(row.uid, part);
+        if (!content) throw new MailError("NOT_FOUND", "这封邮件已不在服务器上");
+        return await saveDownload(this.#options.downloadsDir ?? join(homedir(), "Downloads"), attachment.filename, content, this.#options.platform);
+      }),
+    );
+  }
+
+  /** 单独开一个连接做大块传输，不占用收信的连接；不自动重试。 */
+  async #alone<T>(account: MailAccountRow, run: (session: ImapSession) => Promise<T>): Promise<T> {
     const session = await this.#login(account, await this.#password(account));
-    this.#downloads.add(session);
+    this.#extra.add(session);
     try {
-      return await deadline(
-        session.withFolder(row.folder, async (folder) => {
-          if (folder.uidValidity !== this.#store.folder(account.id, row.folder)?.uidValidity) {
-            throw new MailError("NOT_FOUND", "文件夹已在服务器上重建，请刷新后重试");
-          }
-          const content = await folder.stream(row.uid, part);
-          if (!content) throw new MailError("NOT_FOUND", "这封邮件已不在服务器上");
-          return await saveDownload(this.#options.downloadsDir ?? join(homedir(), "Downloads"), attachment.filename, content, this.#options.platform);
-        }),
-        DOWNLOAD_MS,
-        () => session.close(),
-      );
+      return await deadline(run(session), DOWNLOAD_MS, () => session.close());
     } catch (error) {
       throw toMailError(error, account.provider, account.host);
     } finally {
-      this.#downloads.delete(session);
+      this.#extra.delete(session);
       session.close();
     }
+  }
+
+  #sameFolder(row: MailMessageRow, folder: OpenFolder): void {
+    if (folder.uidValidity !== this.#store.folder(row.accountId, row.folder)?.uidValidity) {
+      throw new MailError("NOT_FOUND", "文件夹已在服务器上重建，请刷新后重试");
+    }
+    // 排队等文件夹时可能已经重建并重新收过，编号会对上另一封信。
+    this.#message(row.id);
   }
 
   /** 先改本地让界面立刻反应，服务器没接受就改回来。 */
@@ -750,6 +790,283 @@ export class MailService {
     );
   }
 
+  // --- 写信 ---
+
+  /** 同一个 `sendId` 只发一次：按钮连点、请求重试都拿到同一个结果。失败了才允许再发。 */
+  send(input: MailComposeInput, uploads: readonly MailUpload[] = []): Promise<MailSendResult> {
+    const known = this.#sends.get(input.sendId);
+    if (known) return known;
+    const job = this.#send(input, uploads);
+    this.#sends.set(input.sendId, job);
+    job.then(
+      () => {
+        this.#sent.push(input.sendId);
+        // 只忘掉早就发完的，还在发的不能忘。
+        if (this.#sent.length > SENT_KEPT) this.#sends.delete(this.#sent.shift()!);
+      },
+      () => this.#sends.delete(input.sendId),
+    );
+    return job;
+  }
+
+  async #send(input: MailComposeInput, uploads: readonly MailUpload[]): Promise<MailSendResult> {
+    const account = this.#account(input.accountId);
+    const to = [...new Map([...input.to, ...input.cc, ...input.bcc].map((item) => [item.address.toLowerCase(), item.address])).values()];
+    if (to.length === 0) throw new MailError("INVALID_INPUT", "请填写收件人");
+    // 编号由 sendId 定：没把握有没有发出去时重发，对方的邮箱还能认出是同一封。
+    const messageId = `<${input.sendId}@${emailDomain(account.email)}>`;
+    const draft = await this.#outgoing(account, input, uploads, messageId);
+    const raw = await buildMessage(draft, { keepBcc: false });
+    const copy = input.bcc.length > 0 ? await buildMessage(draft, { keepBcc: true }) : raw;
+    const { smtpHost } = smtpOf(account);
+    const smtp = await this.#smtp(account);
+    let result: MailSendResult;
+    try {
+      result = await smtp.send({ from: account.email, to }, raw);
+    } catch (error) {
+      throw toSendError(error, account.provider, smtpHost, smtp.handed);
+    } finally {
+      this.#extra.delete(smtp);
+      smtp.close();
+    }
+    // 信已经发出去了，下面这些都不能再让它显示成失败。
+    this.#later(this.#afterSend(account, input, messageId, copy));
+    return result;
+  }
+
+  async #smtp(account: MailAccountRow): Promise<SmtpSession> {
+    const { smtpHost: host, smtpPort: port } = smtpOf(account);
+    const target = { host, port, user: account.user, password: await this.#password(account) };
+    const connect = async (proxy?: string): Promise<SmtpSession> => {
+      const session = await (this.#options.connectSmtp ?? connectSmtp)({ ...target, ...(proxy ? { proxy } : {}) });
+      if (!this.#closed) {
+        this.#extra.add(session);
+        return session;
+      }
+      session.close();
+      throw new MailError("MAIL_UNREACHABLE", "邮箱服务已停止，邮件没有发出");
+    };
+    const proxy = mailProvider(account.provider).abroad ? await (this.#options.proxy ?? defaultProxy)() : undefined;
+    if (proxy) {
+      try {
+        return await connect(proxy);
+      } catch (error) {
+        const known = toSendError(error, account.provider, host, false);
+        if (known.code === "MAIL_AUTH") throw known;
+      }
+    }
+    try {
+      return await connect();
+    } catch (error) {
+      throw toSendError(error, account.provider, host, false);
+    }
+  }
+
+  async #outgoing(account: MailAccountRow, input: MailComposeInput, uploads: readonly MailUpload[], messageId: string) {
+    const files: OutgoingFile[] = uploads.map((item) => ({
+      filename: safeFilename(item.filename) || "附件",
+      contentType: item.contentType || "application/octet-stream",
+      content: Buffer.from(item.bytes),
+    }));
+    files.unshift(...(await this.#keptFiles(input.keep)));
+    const source = input.source && this.#store.message(input.source.id);
+    let quote = "";
+    if (input.quote && input.source) {
+      if (!source) throw new MailError("NOT_FOUND", "原邮件已经不在了。去掉「附上原邮件」后可以继续发送。");
+      quote = quoteHtml(source, await this.#body(source), input.source.kind);
+    }
+    const size = files.reduce((sum, item) => sum + item.content.length, htmlBytes(input.html) + htmlBytes(quote));
+    if (size > MAIL_SEND_MAX_BYTES) throw tooLarge();
+    return {
+      from: { name: account.senderName, address: account.email },
+      to: input.to,
+      cc: input.cc,
+      bcc: input.bcc,
+      subject: input.subject,
+      html: input.html,
+      quote,
+      messageId,
+      files,
+      date: new Date(this.#now()),
+      ...(source && source.rfcId !== "" && input.source?.kind === "reply"
+        ? { inReplyTo: { messageId: source.rfcId, references: await this.#references(source) } }
+        : {}),
+    };
+  }
+
+  /** 只影响对方那边怎么归到同一个会话，取不到就算了。 */
+  async #references(row: MailMessageRow): Promise<string[]> {
+    try {
+      return (await this.#extras(row))?.references ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  #extras(row: MailMessageRow): Promise<{ references: string[]; bcc: MailAddress[] } | null> {
+    return this.#use(this.#account(row.accountId), (session) =>
+      session.withFolder(row.folder, (folder) => {
+        this.#sameFolder(row, folder);
+        return folder.extras(row.uid);
+      }),
+    );
+  }
+
+  /** 把转发的原附件、草稿里的附件取回来。 */
+  async #keptFiles(refs: readonly MailFileRef[]): Promise<OutgoingFile[]> {
+    const files: OutgoingFile[] = [];
+    let left = MAIL_SEND_MAX_BYTES;
+    for (const id of new Set(refs.map((item) => item.id))) {
+      const row = this.#message(id);
+      const { attachments } = await this.#body(row);
+      const wanted = refs.filter((item) => item.id === id).map((item) => {
+        const found = attachments.find((attachment) => attachment.part === item.part);
+        if (!found) throw new MailError("NOT_FOUND", "有一个附件已经不在原邮件里了，请移除后重试");
+        return found;
+      });
+      await this.#alone(this.#account(row.accountId), (session) =>
+        session.withFolder(row.folder, async (folder) => {
+          this.#sameFolder(row, folder);
+          for (const item of wanted) {
+            const read = await folder.read(row.uid, item.part, left);
+            if (!read) throw new MailError("NOT_FOUND", `附件「${item.filename}」已不在服务器上，请移除后重试`);
+            if (read.truncated) throw tooLarge();
+            left -= read.bytes.length;
+            files.push({ filename: item.filename, contentType: item.contentType, content: read.bytes });
+          }
+        }),
+      );
+    }
+    return files;
+  }
+
+  async #afterSend(account: MailAccountRow, input: MailComposeInput, messageId: string, raw: Buffer): Promise<void> {
+    if (input.draftId !== null) await this.#removeDraft(input.draftId).catch(() => undefined);
+    if (input.source?.kind === "reply") await this.#markAnswered(input.source.id).catch(() => undefined);
+    this.#changed();
+    try {
+      await this.#keepSentCopy(account, messageId, raw);
+    } catch (error) {
+      if (this.#closed) return;
+      this.#notify(account.id, "邮件已发出，但没能存进「已发送」", `${input.subject || "（无主题）"}：${toMailError(error, account.provider, account.host).message}`);
+    }
+    this.#changed();
+  }
+
+  async #markAnswered(id: number): Promise<void> {
+    const row = this.#message(id);
+    await this.#use(this.#account(row.accountId), (session) =>
+      session.withFolder(row.folder, async (folder) => {
+        this.#sameFolder(row, folder);
+        await folder.store([row.uid], "answered", true);
+        this.#store.setFlag([id], "answered", true);
+      }),
+    );
+  }
+
+  async #keepSentCopy(account: MailAccountRow, messageId: string, raw: Buffer): Promise<void> {
+    const sent = this.#folderOf(account.id, "sent");
+    if (!sent) throw new MailError("NOT_FOUND", "这个邮箱没有「已发送」文件夹");
+    for (const wait of this.#options.sentWaitsMs ?? SENT_WAITS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (this.#closed) return;
+      const stored = await this.#use(account, (session) =>
+        session.withFolder(sent.path, async (folder) => {
+          const uids = await folder.uids();
+          return (await folder.since(uids[uids.length - 20] ?? 0)).some((item) => item.messageId === messageId);
+        }),
+      );
+      if (stored) return this.#syncFolder(account, sent.path, false);
+    }
+    await this.#alone(account, (session) => session.append(sent.path, raw, ["\\Seen"]));
+    await this.#syncFolder(account, sent.path, false);
+  }
+
+  #folderOf(accountId: string, role: MailFolderRow["role"]): MailFolderRow | undefined {
+    return this.#store.folders(accountId).find((item) => item.role === role && item.selectable);
+  }
+
+  /** 存进服务器上的草稿箱，别的设备也能接着写；旧的那份存好后才删。 */
+  async saveDraft(input: MailComposeInput, uploads: readonly MailUpload[] = []): Promise<MailDraftSaved> {
+    const account = this.#account(input.accountId);
+    const drafts = this.#folderOf(account.id, "drafts");
+    if (!drafts) throw new MailError("NOT_FOUND", "这个邮箱没有草稿箱");
+    const messageId = `<draft.${randomUUID()}@${emailDomain(account.email)}>`;
+    const raw = await buildMessage(await this.#outgoing(account, input, uploads, messageId), { keepBcc: true });
+    await this.#alone(account, (session) => session.append(drafts.path, raw, ["\\Draft", "\\Seen"]));
+    if (input.draftId !== null) await this.#removeDraft(input.draftId).catch(() => undefined);
+    // 可能赶上一次更早开始的同步，那次看不到新草稿，再来一次。
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await this.#syncFolder(account, drafts.path, false).catch(() => undefined);
+      const saved = this.#store.messageByRfcId(account.id, drafts.path, messageId);
+      if (saved) {
+        this.#store.saveDraftMeta(account.id, messageId, { html: input.html, source: input.source, quote: input.quote, uid: saved.uid });
+        return { draftId: saved.id };
+      }
+    }
+    return { draftId: null };
+  }
+
+  #draftRow(id: number): MailMessageRow {
+    const row = this.#message(id);
+    if (this.#store.folder(row.accountId, row.folder)?.role !== "drafts") throw new MailError("INVALID_INPUT", "这封邮件不是草稿");
+    return row;
+  }
+
+  /** 只删草稿箱里的。 */
+  async #removeDraft(id: number): Promise<void> {
+    const row = this.#draftRow(id);
+    const account = this.#account(row.accountId);
+    await this.#use(account, (session) =>
+      session.withFolder(row.folder, async (folder) => {
+        this.#sameFolder(row, folder);
+        await folder.remove([row.uid]);
+      }),
+    );
+    this.#store.removeDraftMeta(row.accountId, row.rfcId);
+    await this.#syncFolder(account, row.folder, false);
+  }
+
+  /** 打开草稿继续写。 */
+  async draft(id: number): Promise<MailDraftView> {
+    const row = this.#draftRow(id);
+    const body = await this.#body(row);
+    const extras = await this.#extras(row);
+    // 本机还有缓存，但服务器上已经没了；继续写会丢掉密送人，也可能不是最新的内容。
+    if (!extras) throw new MailError("NOT_FOUND", "这份草稿已经不在服务器上了，请刷新草稿箱");
+    const stored = this.#store.draftMeta(row.accountId, row.rfcId);
+    const meta = stored?.uid === row.uid ? stored : null;
+    // 原邮件不在了就没法重新拼引用，改用草稿里存好的整篇内容。
+    const own = meta && (meta.source === null || !meta.quote || this.#store.message(meta.source.id) !== null) ? meta : null;
+    // 只读到前一部分就接着写，存回去会把后面的内容弄丢。
+    if (!own && body.truncated) throw new MailError("INVALID_INPUT", "这份草稿太长，这里只能读到一部分。请用原来的邮件客户端继续写");
+    return {
+      draftId: id,
+      accountId: row.accountId,
+      to: row.to.filter((item) => item.address !== ""),
+      cc: row.cc.filter((item) => item.address !== ""),
+      bcc: extras.bcc.filter((item) => item.address !== ""),
+      subject: row.subject,
+      html: own?.html ?? body.html ?? textToHtml(body.text),
+      source: own?.source ?? null,
+      quote: own?.quote ?? false,
+      attachments: body.attachments.map((item) => ({ ...item, id })),
+    };
+  }
+
+  contacts(query: string): MailAddress[] {
+    return this.#accounts().length === 0 ? [] : this.#store.contacts(query, CONTACTS_LIMIT);
+  }
+
+  /** 网页写到一半的内容；格式由网页自己定。 */
+  unsent(): string | null {
+    return this.#accounts().length === 0 ? null : this.#store.unsent();
+  }
+
+  setUnsent(data: string | null): void {
+    if (this.#accounts().length > 0) this.#store.setUnsent(data);
+  }
+
   // --- 收尾 ---
 
   #later(job: Promise<void>): void {
@@ -767,7 +1084,7 @@ export class MailService {
     const store = this.#opened;
     this.#closed = true;
     for (const runtime of this.#runtimes.values()) runtime.session?.close();
-    for (const session of this.#downloads) session.close();
+    for (const session of this.#extra) session.close();
     // 断开后剩下的任务会很快失败；最多等 2 秒，不拖住退出。
     await Promise.race([this.settled(), new Promise((resolve) => setTimeout(resolve, 2_000))]);
     this.#opened = null;
@@ -780,6 +1097,26 @@ function normalizePassword(password: string): string {
   const trimmed = password.trim();
   if (trimmed === "") throw new MailError("INVALID_INPUT", "请填写授权码或密码");
   return /^[a-z]{4}(?:\s[a-z]{4}){3}$/u.test(trimmed) ? trimmed.replace(/\s/gu, "") : trimmed;
+}
+
+function smtpOf(row: MailAccountRow): { smtpHost: string; smtpPort: number } {
+  return { smtpHost: row.smtpHost ?? defaultSmtpHost(row.host), smtpPort: row.smtpPort ?? SMTP_PORT };
+}
+
+function tooLarge(): MailError {
+  return new MailError("INVALID_INPUT", `邮件太大：正文和附件加起来不能超过 ${MAIL_SEND_MAX_BYTES / 1024 / 1024} MB`);
+}
+
+/** 正文占多大；图片是 base64，按原大小算。 */
+function htmlBytes(html: string): number {
+  let encoded = 0;
+  for (const match of html.matchAll(/;base64,([\w+/=]*)/gu)) encoded += match[1]!.length;
+  return Buffer.byteLength(html) - Math.floor(encoded / 4);
+}
+
+function textToHtml(text: string): string {
+  const escaped = text.replace(/[&<>]/gu, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char]!);
+  return escaped.split("\n").map((line) => `<div>${line === "" ? "<br>" : line}</div>`).join("");
 }
 
 function deadline<T>(job: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {

@@ -8,14 +8,18 @@ import type { HttpDeps } from "../../src/http/deps.js";
 import { startDaemonHttp, type DaemonHttpServer } from "../../src/http/server.js";
 import { MailService } from "../../src/mail/service.js";
 import { FakeServer } from "../mail/fake-imap.js";
+import { FakeSmtp } from "../mail/fake-smtp.js";
 
 const dir = mkdtempSync(join(tmpdir(), "yb-mail-http-"));
 const imap = new FakeServer();
+const smtp = new FakeSmtp();
 const chain = new MemoryKeychain();
 const mail = new MailService({
   dataDir: dir,
   platform: "linux",
   connect: imap.connect,
+  connectSmtp: smtp.connect,
+  sentWaitsMs: [0],
   secrets: (id) => chain.store("mail", id),
   downloadsDir: join(dir, "Downloads"),
 });
@@ -23,6 +27,8 @@ let server: DaemonHttpServer;
 
 beforeAll(async () => {
   imap.fill(3);
+  imap.boxes.set("Sent", []);
+  imap.boxes.set("Drafts", []);
   imap.inbox.push({ uid: 4, subject: "报价", text: "您好", attachment: { filename: "报价.pdf", body: "DATA" } });
   server = await startDaemonHttp({ dataDir: dir, deps: { mail } as unknown as HttpDeps });
 });
@@ -84,4 +90,26 @@ test("rejects bad input, unknown messages and missing tokens", async () => {
   expect((await call("POST", "/api/actions/mail-save-attachment", { id: 1, part: "../1" })).status).toBe(400);
   expect((await call("GET", "/api/mail/accounts")).status).toBe(405);
   expect((await call("GET", "/api/mail", undefined, "nope")).status).toBe(401);
+});
+
+test("writing mail works over HTTP", async () => {
+  const accountId = (await call("GET", "/api/mail")).body.accounts[0]?.id ?? (await call("POST", "/api/mail/accounts", { email: "me@163.com", password: "right-code" })).body.id;
+  const post = async (path: string, fields: Record<string, unknown>, file?: File) => {
+    const form = new FormData();
+    form.set("mail", JSON.stringify({ sendId: crypto.randomUUID(), accountId, to: [{ name: "", address: "li@example.com" }], cc: [], bcc: [], subject: "报价", html: "<p>您好</p>", source: null, quote: false, draftId: null, keep: [], ...fields }));
+    if (file) form.append("files", file);
+    const response = await fetch(server.baseUrl + path, { method: "POST", headers: { authorization: `Bearer ${server.token}` }, body: form });
+    return { status: response.status, body: (await response.json()) as any };
+  };
+  expect(await post("/api/actions/mail-send", {}, new File(["DATA"], "报价.pdf", { type: "application/pdf" }))).toEqual({ status: 200, body: { rejected: [] } });
+  expect(smtp.sent[0]!.raw).toContain(Buffer.from("DATA").toString("base64"));
+  expect(await post("/api/actions/mail-send", { to: [{ name: "", address: "not-an-address" }] })).toMatchObject({ status: 400, body: { error: { code: "INVALID_INPUT" } } });
+  const saved = await post("/api/actions/mail-draft", { to: [] });
+  expect(saved.status).toBe(200);
+  expect((await call("GET", `/api/mail/draft?id=${saved.body.draftId}`)).body).toMatchObject({ html: "<p>您好</p>" });
+  expect((await call("GET", "/api/mail/contacts?q=zhang")).body.contacts).toHaveLength(1);
+  await call("PUT", "/api/mail/unsent", { draft: "写到一半" });
+  expect((await call("GET", "/api/mail/unsent")).body).toEqual({ draft: "写到一半" });
+  expect((await fetch(`${server.baseUrl}/api/actions/mail-send`, { method: "POST" })).status).toBe(401);
+  await mail.settled();
 });

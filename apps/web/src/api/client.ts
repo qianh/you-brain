@@ -2,7 +2,10 @@ import type {
   MailAccountInput,
   MailAccountPatch,
   MailAccountView,
+  MailAddress,
   MailDetail,
+  MailDraftSaved,
+  MailDraftView,
   MailFlagInput,
   MailFolderTarget,
   MailListQuery,
@@ -10,6 +13,7 @@ import type {
   MailOverview,
   MailSaveResult,
   MailSearchView,
+  MailSendResult,
 } from "@you-brain/core/mail/types.js";
 import type { DaemonClient } from "@you-brain/core/http/client.js";
 import type { DingTalkMinutesPage, MeetingImportAction, MeetingImportResult, MeetingImportView, TaskActionInput, TaskBoard, TaskCreateInput, TaskReview, TaskUpdateInput } from "@you-brain/core/tasks/types.js";
@@ -284,7 +288,7 @@ export interface BrowserDaemon
   /** 告诉 daemon 正在整屏看哪个会话（null 表示没在看），这个会话的完成提醒会被跳过。 */
   deckTty7Viewing(pane: number | null, deviceId?: string | null): Promise<{ ok: true }>;
   deckNotices(): Promise<DeckNoticesResponse>;
-  /** 邮箱助手（只收信）。 */
+  /** 邮箱助手。 */
   mailOverview(): Promise<MailOverview>;
   mailAddAccount(body: MailAccountInput): Promise<MailAccountView>;
   mailUpdateAccount(body: MailAccountPatch): Promise<MailAccountView>;
@@ -300,6 +304,15 @@ export interface BrowserDaemon
   /** 文件夹里的未读全部标成已读，返回标了多少封；不带参数时是所有收件箱。 */
   mailReadAll(target: MailFolderTarget): Promise<{ count: number }>;
   mailSaveAttachment(body: { id: number; part: string }): Promise<MailSaveResult>;
+  /** 表单由 `composeForm` 生成：`mail` 是 JSON，`files` 是新选的附件。 */
+  mailSend(form: FormData): Promise<MailSendResult>;
+  mailSaveDraft(form: FormData): Promise<MailDraftSaved>;
+  mailDraft(id: number): Promise<MailDraftView>;
+  /** 往来过的地址，写收件人时提示。 */
+  mailContacts(query: string): Promise<MailAddress[]>;
+  /** 写到一半的内容，关掉或重启后找回。 */
+  mailUnsent(): Promise<string | null>;
+  mailSetUnsent(draft: string | null): Promise<void>;
   deckTelegram(): Promise<DeckTelegramStatusResponse>;
   deckTelegramAction(body: DeckTelegramActionBody): Promise<DeckTelegramStatusResponse>;
   deckTelegramEnrollInvite?(): Promise<DeckTelegramEnrollInviteResponse>;
@@ -593,6 +606,14 @@ export function createBrowserDaemon(options?: {
     },
     mailReadAll: (target) => request<{ count: number }>("POST", "/api/actions/mail-read-all", target),
     mailSaveAttachment: (body) => request<MailSaveResult>("POST", "/api/actions/mail-save-attachment", body),
+    mailSend: (form) => request<MailSendResult>("POST", "/api/actions/mail-send", form),
+    mailSaveDraft: (form) => request<MailDraftSaved>("POST", "/api/actions/mail-draft", form),
+    mailDraft: (id) => request<MailDraftView>("GET", `/api/mail/draft?id=${id}`),
+    mailContacts: async (query) => (await request<{ contacts: MailAddress[] }>("GET", `/api/mail/contacts${mailQuery({ q: query })}`)).contacts,
+    mailUnsent: async () => (await request<{ draft: string | null }>("GET", "/api/mail/unsent")).draft,
+    mailSetUnsent: async (draft) => {
+      await request("PUT", "/api/mail/unsent", { draft });
+    },
     deckTelegram: () => request<DeckTelegramStatusResponse>("GET", "/api/deck/telegram"),
     deckTelegramAction: (body) => request<DeckTelegramStatusResponse>("POST", "/api/deck/telegram", body),
     deckTelegramEnrollInvite: () => request<DeckTelegramEnrollInviteResponse>("POST", "/api/deck/telegram/enroll-invite"),

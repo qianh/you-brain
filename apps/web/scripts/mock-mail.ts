@@ -1,4 +1,4 @@
-import type { MailAccountView, MailDetail, MailFolderView, MailSummary } from "@you-brain/core/mail/types.js";
+import type { MailAccountView, MailComposeInput, MailDetail, MailFolderView, MailSummary } from "@you-brain/core/mail/types.js";
 
 /** 仅供界面验收的合成邮件；不连接任何邮箱。 */
 
@@ -7,7 +7,7 @@ const ago = (hours: number): string => new Date(Date.now() - hours * HOUR).toISO
 
 const folder = (path: string, role: MailFolderView["role"], unread = 0): MailFolderView => ({ path, name: path, depth: 0, role, selectable: true, total: 20, unread });
 const account = (id: string, email: string, label: string, provider: MailAccountView["provider"], unread: number): MailAccountView => ({
-  id, email, label, provider, host: "imap.example.com", port: 993, user: email, state: "ok", error: null, lastSyncAt: ago(0), unread,
+  id, email, label, provider, host: "imap.example.com", port: 993, user: email, smtpHost: "smtp.example.com", smtpPort: 465, senderName: "", state: "ok", error: null, lastSyncAt: ago(0), unread,
   folders: [folder("INBOX", "inbox", unread), folder("Sent", "sent"), folder("Drafts", "drafts"), folder("Junk", "junk"), folder("Trash", "trash"), folder("项目往来", null, 2)],
 });
 
@@ -41,6 +41,23 @@ const messages: MailDetail[] = Array.from({ length: 80 }, (_, index) => ({
   attachments: index % 3 === 0 ? [{ part: "2", filename: "第四季度报价单.pdf", contentType: "application/pdf", size: 284_000 }] : [],
 }));
 
+let unsent: string | null = null;
+/** 把写的信放进「已发送」或草稿箱，不会真的发出。 */
+async function store(request: Request, folderPath: string): Promise<{ id: number; input: MailComposeInput }> {
+  const form = await request.formData();
+  const input = JSON.parse(String(form.get("mail"))) as MailComposeInput;
+  const files = form.getAll("files").filter((item): item is File => item instanceof File);
+  const old = messages.findIndex((item) => item.id === input.draftId && item.folder === "Drafts");
+  if (old >= 0) messages.splice(old, 1);
+  const id = Math.max(...messages.map((item) => item.id)) + 1;
+  messages.unshift({
+    id, accountId: input.accountId, folder: folderPath, subject: input.subject, from: { name: "演示", address: "demo@company.example" }, to: input.to, cc: input.cc, replyTo: [],
+    date: new Date().toISOString(), snippet: "", seen: true, flagged: false, answered: false, hasAttachments: files.length > 0, html: input.html, text: "", remoteImages: false, truncated: false,
+    attachments: files.map((item, index) => ({ part: String(index + 2), filename: item.name, contentType: item.type, size: item.size })),
+  });
+  return { id, input };
+}
+
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 const summary = ({ html: _html, text: _text, cc: _cc, replyTo: _reply, attachments: _files, remoteImages: _images, truncated: _cut, ...rest }: MailDetail): MailSummary => rest;
 
@@ -69,6 +86,29 @@ export async function mockMail(request: Request, url: URL, empty: boolean): Prom
   if (path === "/api/mail/search") {
     const needle = url.searchParams.get("q") ?? "";
     return json({ messages: shown.filter((item) => `${item.subject}${item.text}`.includes(needle)).map(summary), failed: [] });
+  }
+  if (path === "/api/actions/mail-send") {
+    const { input } = await store(request, "Sent");
+    if (input.to.some((item) => item.address.startsWith("fail@"))) return json({ error: { code: "MAIL_REJECTED", message: "服务器拒绝了这封邮件：550 mailbox unavailable" } }, 422);
+    return json({ rejected: [] });
+  }
+  if (path === "/api/actions/mail-draft") return json({ draftId: (await store(request, "Drafts")).id });
+  if (path === "/api/mail/draft") {
+    const found = messages.find((item) => item.id === Number(url.searchParams.get("id")));
+    if (!found) return json({ error: { code: "NOT_FOUND", message: "邮件不存在，可能已被删除或移走" } }, 404);
+    return json({ draftId: found.id, accountId: found.accountId, to: found.to, cc: found.cc, bcc: [], subject: found.subject, html: found.html ?? "", source: null, quote: false, attachments: found.attachments.map((item) => ({ ...item, id: found.id })) });
+  }
+  if (path === "/api/mail/contacts") {
+    const needle = (url.searchParams.get("q") ?? "").toLowerCase();
+    const known = new Map(messages.flatMap((item) => (item.from ? [[item.from.address, item.from] as const] : [])));
+    return json({ contacts: [...known.values()].filter((item) => `${item.name}${item.address}`.toLowerCase().includes(needle)) });
+  }
+  if (path === "/api/mail/unsent") {
+    if (request.method === "PUT") {
+      unsent = ((await request.json()) as { draft: string | null }).draft;
+      return json({ ok: true });
+    }
+    return json({ draft: unsent });
   }
   if (path === "/api/mail/notices") return json({ epoch: "mock", latest: 0, notices: [] });
   if (path === "/api/actions/mail-flag") {

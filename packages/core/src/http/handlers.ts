@@ -32,11 +32,15 @@ import {
   MailAccountRemoveSchema,
   MailAccountUpdateSchema,
   MailAttachmentSaveSchema,
+  MailComposeSchema,
+  MailContactsQuerySchema,
   MailFlagSchema,
   MailListQuerySchema,
   MailSearchQuerySchema,
   MailTargetSchema,
+  MailUnsentSchema,
 } from "../mail/schema.js";
+import { MAIL_SEND_MAX_BYTES, type MailComposeInput, type MailUpload } from "../mail/types.js";
 import { TaskError } from "../tasks/service.js";
 import { DingTalkMinutesError, dingTalkMinutesQuery } from "../tasks/dingtalk-minutes.js";
 import { MeetingImportActionSchema } from "../tasks/meeting-import.js";
@@ -601,6 +605,23 @@ export async function handleApi(
   if (path === "/api/mail/message") return method(request, "GET", () => mailMessage(url, context));
   if (path === "/api/mail/search") return method(request, "GET", () => mailSearch(url, context));
   if (path === "/api/mail/notices") return method(request, "GET", () => json(mail(context).notices()));
+  if (path === "/api/mail/draft") return method(request, "GET", async () => json(await mail(context).draft(mailId(url))));
+  if (path === "/api/mail/contacts") {
+    return method(request, "GET", () => json({ contacts: mail(context).contacts(mailInput(MailContactsQuerySchema, Object.fromEntries(url.searchParams)).q) }));
+  }
+  if (path === "/api/mail/unsent") return mailUnsent(request, context);
+  if (path === "/api/actions/mail-send") {
+    return method(request, "POST", async () => {
+      const form = await readMailForm(request);
+      return json(await mail(context).send(form.input, form.uploads));
+    });
+  }
+  if (path === "/api/actions/mail-draft") {
+    return method(request, "POST", async () => {
+      const form = await readMailForm(request);
+      return json(await mail(context).saveDraft(form.input, form.uploads));
+    });
+  }
   if (path === "/api/actions/mail-sync") {
     return method(request, "POST", async () => json(await mail(context).sync(mailInput(MailTargetSchema, await readJson(request)))));
   }
@@ -1923,10 +1944,44 @@ async function mailAccounts(request: Request, context: ApiContext): Promise<Resp
   return methodNotAllowed("POST, PUT, DELETE");
 }
 
-async function mailMessage(url: URL, context: ApiContext): Promise<Response> {
+function mailId(url: URL): number {
   const id = Number(url.searchParams.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "INVALID_INPUT", "缺少 id");
-  return json(await mail(context).message(id));
+  return id;
+}
+
+async function mailMessage(url: URL, context: ApiContext): Promise<Response> {
+  return json(await mail(context).message(mailId(url)));
+}
+
+async function mailUnsent(request: Request, context: ApiContext): Promise<Response> {
+  if (request.method === "GET") return json({ draft: mail(context).unsent() });
+  if (request.method !== "PUT") return methodNotAllowed("GET, PUT");
+  mail(context).setUnsent(mailInput(MailUnsentSchema, await readJson(request)).draft);
+  return json({ ok: true });
+}
+
+/** 表单里 `mail` 是 JSON，`files` 是新选的附件。 */
+async function readMailForm(request: Request): Promise<{ input: MailComposeInput; uploads: MailUpload[] }> {
+  // 正文里的图片是 base64，比原大小多三分之一。
+  const maxBytes = Math.ceil((MAIL_SEND_MAX_BYTES * 4) / 3) + 1024 * 1024;
+  if (Number(request.headers.get("content-length")) > maxBytes) throw new HttpError(413, "INVALID_INPUT", "邮件太大，请减少附件");
+  let form: Awaited<ReturnType<Request["formData"]>>;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new HttpError(400, "INVALID_INPUT", "邮件表单不合法");
+  }
+  const text = form.get("mail");
+  const files = form.getAll("files");
+  if (typeof text !== "string" || files.length > 100 || !files.every((item) => item instanceof File)) {
+    throw new HttpError(400, "INVALID_INPUT", "邮件表单不合法");
+  }
+  const input = mailInput(MailComposeSchema, parseJsonBody(text));
+  const uploads = await Promise.all(
+    (files as File[]).map(async (file) => ({ filename: file.name, contentType: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })),
+  );
+  return { input, uploads };
 }
 
 async function mailSearch(url: URL, context: ApiContext): Promise<Response> {

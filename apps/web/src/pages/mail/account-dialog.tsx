@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { detectMailProvider, MAIL_PROVIDERS, mailHost, mailProvider } from "@you-brain/core/mail/providers.js";
+import { defaultSmtpHost, detectMailProvider, MAIL_PROVIDERS, mailHost, mailProvider, SMTP_PORT } from "@you-brain/core/mail/providers.js";
 import type { MailAccountView, MailProviderId } from "@you-brain/core/mail/types.js";
 
 import { Banner } from "../../components/banner.js";
@@ -31,6 +31,9 @@ export function MailAccountDialog({
   const [host, setHost] = useState(account?.host ?? "");
   const [port, setPort] = useState(account ? String(account.port) : "");
   const [user, setUser] = useState(account && account.user !== account.email ? account.user : "");
+  const [senderName, setSenderName] = useState(account?.senderName ?? "");
+  const [smtpHost, setSmtpHost] = useState(account && account.smtpHost !== defaultSmtpHost(account.host) ? account.smtpHost : "");
+  const [smtpPort, setSmtpPort] = useState(account && account.smtpPort !== SMTP_PORT ? String(account.smtpPort) : "");
   const [server, setServer] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,14 +42,16 @@ export function MailAccountDialog({
   // 常见邮箱按域名自动认出；企业邮箱用自己的域名，要用户选。
   const provider = picked ?? detectMailProvider(email);
   const showServer = server || provider === "custom";
-  const portNumber = port.trim() === "" ? undefined : Number(port);
-  const portValid = portNumber === undefined || (Number.isInteger(portNumber) && portNumber > 0 && portNumber <= 65_535);
+  const portNumber = parsePort(port);
+  const smtpPortNumber = parsePort(smtpPort);
+  const imapHost = host.trim() || (provider && mailHost(provider, email)) || "";
   const ready =
     email.includes("@") &&
     provider !== null &&
     (account !== null || password.trim() !== "") &&
     (provider !== "custom" || host.trim() !== "") &&
-    portValid;
+    portNumber !== null &&
+    smtpPortNumber !== null;
 
   const submit = async (): Promise<void> => {
     if (!ready || busy || provider === null) return;
@@ -55,7 +60,8 @@ export function MailAccountDialog({
     try {
       const common = {
         ...(host.trim() !== "" ? { host: host.trim() } : {}),
-        ...(portNumber !== undefined ? { port: portNumber } : {}),
+        ...(portNumber ? { port: portNumber } : {}),
+        senderName: senderName.trim(),
       };
       const saved = account
         ? await client.mailUpdateAccount({
@@ -63,6 +69,9 @@ export function MailAccountDialog({
             label: label.trim() || account.email,
             user: user.trim() || account.email,
             ...(password.trim() !== "" ? { password } : {}),
+            // 留空就是用默认值，之前手动填过的也要清掉。
+            smtpHost: smtpHost.trim(),
+            smtpPort: smtpPortNumber ?? null,
             ...common,
           })
         : await client.mailAddAccount({
@@ -71,6 +80,8 @@ export function MailAccountDialog({
             provider,
             ...(label.trim() !== "" ? { label: label.trim() } : {}),
             ...(user.trim() !== "" ? { user: user.trim() } : {}),
+            ...(smtpHost.trim() !== "" ? { smtpHost: smtpHost.trim() } : {}),
+            ...(smtpPortNumber ? { smtpPort: smtpPortNumber } : {}),
             ...common,
           });
       onSaved(saved);
@@ -176,6 +187,9 @@ export function MailAccountDialog({
         <Field label={t("mailFieldLabel")}>
           <Input label={t("mailFieldLabel")} placeholder={email} maxLength={60} value={label} onChange={(event) => setLabel(event.target.value)} />
         </Field>
+        <Field label={t("mailFieldSender")}>
+          <Input label={t("mailFieldSender")} placeholder={t("mailFieldSenderPlaceholder")} maxLength={60} value={senderName} onChange={(event) => setSenderName(event.target.value)} />
+        </Field>
         {showServer ? (
           <>
             <div className="mail-form-server">
@@ -196,6 +210,20 @@ export function MailAccountDialog({
                   value={port}
                   onChange={(event) => setPort(event.target.value)}
                 />
+              </Field>
+            </div>
+            <div className="mail-form-server">
+              <Field label={t("mailFieldSmtpHost")}>
+                <Input
+                  label={t("mailFieldSmtpHost")}
+                  spellCheck={false}
+                  placeholder={imapHost ? defaultSmtpHost(imapHost) : "smtp.example.com"}
+                  value={smtpHost}
+                  onChange={(event) => setSmtpHost(event.target.value)}
+                />
+              </Field>
+              <Field label={t("mailFieldPort")}>
+                <Input label={t("mailFieldPort")} inputMode="numeric" placeholder={String(SMTP_PORT)} value={smtpPort} onChange={(event) => setSmtpPort(event.target.value)} />
               </Field>
             </div>
             <Field label={t("mailFieldUser")}>
@@ -219,6 +247,13 @@ export function MailAccountDialog({
       </form>
     </Dialog>
   );
+}
+
+/** 没填是 `undefined`（用默认值），填错是 `null`。 */
+function parsePort(text: string): number | null | undefined {
+  if (text.trim() === "") return undefined;
+  const port = Number(text);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {

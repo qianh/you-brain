@@ -83,6 +83,16 @@ export function emailDomain(email: string): string {
   return email.slice(email.lastIndexOf("@") + 1).trim().toLowerCase();
 }
 
+/**
+ * 发信服务器：各家都是把收信地址开头的 `imap.` 换成 `smtp.`（网易企业邮箱海外是 `imaphz.`）。
+ * 只换子域名，不能把 `imap-x.com` 猜成 `smtp-x.com`：那是别人的域名，授权码会发过去。
+ */
+export function defaultSmtpHost(imapHost: string): string {
+  return imapHost.replace(/^imap(?=(?:hz)?\.[^.]+\.)/u, "smtp");
+}
+
+export const SMTP_PORT = 465;
+
 /** 按域名认出服务商；认不出（多半是企业邮箱）返回 null，让用户自己选。 */
 export function detectMailProvider(email: string): MailProviderId | null {
   if (!email.includes("@")) return null;

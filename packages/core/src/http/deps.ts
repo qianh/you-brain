@@ -163,6 +163,12 @@ export type MailHttpPort = Pick<
   | "markAllRead"
   | "saveAttachment"
   | "notices"
+  | "send"
+  | "saveDraft"
+  | "draft"
+  | "contacts"
+  | "unsent"
+  | "setUnsent"
 >;
 
 /** Read and write ports for the local API. The daemon supplies the implementations. */

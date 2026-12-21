@@ -26,8 +26,11 @@ import { prefs } from "../lib/prefs.js";
 import { usePageActive } from "../page-active.js";
 import { useRoute } from "../router.js";
 import { MailAccountDialog } from "./mail/account-dialog.js";
+import { blankCompose, draftCompose, hasOthers, replyCompose, unpackUnsent, type Compose, type ReplyKind, type Unfinished } from "./mail/compose-logic.js";
+import { MailComposer } from "./mail/composer.js";
 import { addressName, keepOpened, mailHref, parseCollapsed, parseMailPlace, troubledAccount } from "./mail/logic.js";
 import { MailReader } from "./mail/reader.js";
+import { takeParked } from "./mail/unsent.js";
 
 type Filter = "all" | "unread" | "flagged";
 
@@ -75,6 +78,17 @@ export function MailPage() {
   const [collapsed, setCollapsed] = useState(() => parseCollapsed(prefs.getItem(COLLAPSED_KEY)));
   const [confirmReadAll, setConfirmReadAll] = useState(false);
   const [readingAll, setReadingAll] = useState(false);
+
+  /** 正在写的信，一次一封；`key` 变了就是另一封，写信窗口重新挂载。 */
+  const [writing, setWriting] = useState<{ key: number; compose: Compose; resumed: Unfinished | null; note: string | null } | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const writingRef = useRef(writing);
+  writingRef.current = writing;
+  const [minimized, setMinimized] = useState(false);
+  const writingDirty = useRef(false);
+  const writingKey = useRef(0);
+  const unsentChecked = useRef(false);
 
   const accounts = overview?.accounts ?? [];
   const account = accounts.find((item) => item.id === place.accountId) ?? null;
@@ -168,6 +182,66 @@ export function MailPage() {
     setMoreError(null);
     if (rows.current) rows.current.scrollTop = 0;
   }, [listKey]);
+
+  const write = useCallback((compose: Compose, resumed: Unfinished | null = null, note: string | null = null) => {
+    writingKey.current += 1;
+    writingDirty.current = resumed !== null;
+    setMinimized(false);
+    setWriting({ key: writingKey.current, compose, resumed, note });
+  }, []);
+
+  // 上次没写完就退出了，打开页面时找回来。
+  useEffect(() => {
+    if (!active || !overview || overview.accounts.length === 0 || unsentChecked.current) return;
+    unsentChecked.current = true;
+    const resume = (found: Unfinished, parked: boolean): void => {
+      // 原来的邮箱移除了，只能换一个发，要让用户知道。
+      const sender = overview.accounts.find((item) => item.id === found.compose.accountId);
+      const used = sender ?? overview.accounts[0]!;
+      const notes = [
+        found.sending ? t("mailRestoredSending") : "",
+        sender ? "" : t("mailRestoredSender", { email: used.email }),
+        found.lost > 0 ? t("mailRestoredLost", { count: found.lost }) : "",
+      ].filter((line) => line !== "");
+      write({ ...found.compose, accountId: used.id }, found, notes.length > 0 ? notes.join(" ") : parked ? null : t("mailRestored"));
+    };
+    const parked = takeParked();
+    if (parked) {
+      resume(parked, true);
+      return;
+    }
+    client.mailUnsent().then(
+      (text) => {
+        const found = unpackUnsent(text);
+        if (found && !writingDirty.current) resume(found, false);
+      },
+      () => {
+        unsentChecked.current = false;
+      },
+    );
+  }, [active, client, overview, t, write]);
+
+  /** 有一封写到一半时不覆盖它，把它展开并提示。 */
+  const startWriting = (compose: Compose): void => {
+    if (writingRef.current && writingDirty.current) {
+      setMinimized(false);
+      push({ message: t("mailBusyWriting"), tone: "warn" });
+      return;
+    }
+    write(compose);
+  };
+
+  const reply = (kind: ReplyKind): void => {
+    if (detail) startWriting(replyCompose(detail, kind, accounts, { reply: t("mailReplyPrefix"), forward: t("mailForwardPrefix") }));
+  };
+
+  const editDraft = async (id: number): Promise<void> => {
+    try {
+      startWriting(draftCompose(await client.mailDraft(id)));
+    } catch (caught) {
+      push({ message: t("mailDraftOpenFailed", { error: errorMessage(caught) }), tone: "danger" });
+    }
+  };
 
   // 收件箱由 daemon 定时收取；其他文件夹在打开时收一次。失败会显示在邮箱状态里。
   useEffect(() => {
@@ -387,6 +461,14 @@ export function MailPage() {
   return (
     <div className="mail" data-reading={place.id !== null || undefined}>
       <nav className="mail-sidebar" aria-label={t("mailFolders")}>
+        <Button
+          variant="primary"
+          className="mail-write"
+          icon={<Icon name="pencil" size={14} />}
+          onClick={() => startWriting(blankCompose(place.accountId ?? accounts[0]!.id))}
+        >
+          {t("mailWrite")}
+        </Button>
         <div className="mail-sidebar-scroll">
           {accounts.length > 1 ? (
             <FolderButton
@@ -534,7 +616,18 @@ export function MailPage() {
         ) : detailError ? (
           <EmptyState icon="alert-circle" title={detailError} action={<Button onClick={() => setOpenAttempt((value) => value + 1)}>{t("mailRetry")}</Button>} />
         ) : detail && detail.id === place.id ? (
-          <MailReader key={detail.id} detail={detail} onFlag={(patch) => void flag(detail.id, patch)} />
+          <MailReader
+            key={detail.id}
+            detail={detail}
+            others={hasOthers(detail, accounts)}
+            onFlag={(patch) => void flag(detail.id, patch)}
+            onReply={reply}
+            onEditDraft={
+              accounts.find((item) => item.id === detail.accountId)?.folders.find((item) => item.path === detail.folder)?.role === "drafts"
+                ? () => void editDraft(detail.id)
+                : null
+            }
+          />
         ) : (
           <p className="mail-reader-loading">{t("mailLoading")}</p>
         )}
@@ -549,6 +642,26 @@ export function MailPage() {
         cancelLabel={t("mailCancel")}
         loading={readingAll}
       />
+      {writing ? (
+        <MailComposer
+          key={writing.key}
+          initial={writing.compose}
+          resumed={writing.resumed}
+          note={writing.note}
+          accounts={accounts}
+          minimized={minimized}
+          onMinimize={setMinimized}
+          onDirty={() => { if (writingKey.current === writing.key) writingDirty.current = true; }}
+          onClose={(stored) => {
+            // 等发送结果时可能已经换成另一封，不能关错。
+            if (writingKey.current !== writing.key) return;
+            writingDirty.current = false;
+            setWriting(null);
+            // 草稿已经发出或另存了新的一份，正开着的旧草稿不在了。
+            if (stored && activeRef.current && place.id !== null && place.id === writing.compose.draftId) open(null);
+          }}
+        />
+      ) : null}
       {dialogs}
     </div>
   );

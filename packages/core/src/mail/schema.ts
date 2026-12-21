@@ -18,6 +18,9 @@ export const MailAccountAddSchema = z
     host: host.optional(),
     port: port.optional(),
     user: user.optional(),
+    smtpHost: host.optional(),
+    smtpPort: port.optional(),
+    senderName: label.optional(),
   })
   .strict();
 
@@ -29,6 +32,9 @@ export const MailAccountUpdateSchema = z
     host: host.optional(),
     port: port.optional(),
     user: user.optional(),
+    smtpHost: z.union([z.literal(""), host]).optional(),
+    smtpPort: port.nullable().optional(),
+    senderName: label.optional(),
   })
   .strict();
 
@@ -65,3 +71,33 @@ export const MailSearchQuerySchema = z
     remote: z.enum(["1"]).optional(),
   })
   .strict();
+
+const messageId = z.number().int().positive();
+const partId = z.string().regex(/^\d+(?:\.\d+)*$/u);
+const address = z
+  .object({
+    name: z.string().trim().max(200),
+    address: z.string().trim().max(320).regex(/^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/u, "收件人地址不正确"),
+  })
+  .strict();
+const addresses = z.array(address).max(200, "收件人太多");
+
+export const MailComposeSchema = z
+  .object({
+    sendId: z.string().uuid(),
+    accountId,
+    to: addresses,
+    cc: addresses,
+    bcc: addresses,
+    subject: z.string().max(998, "主题太长").transform((value) => value.replace(/[\r\n]+/gu, " ").trim()),
+    html: z.string(),
+    source: z.object({ id: messageId, kind: z.enum(["reply", "forward"]) }).strict().nullable(),
+    quote: z.boolean(),
+    draftId: messageId.nullable(),
+    keep: z.array(z.object({ id: messageId, part: partId }).strict()).max(100),
+  })
+  .strict();
+
+export const MailContactsQuerySchema = z.object({ q: z.string().trim().min(1).max(100) }).strict();
+/** 网页自己的格式，daemon 只负责保管。 */
+export const MailUnsentSchema = z.object({ draft: z.string().max(5_000_000).nullable() }).strict();

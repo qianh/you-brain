@@ -11,15 +11,24 @@ import { useDaemon } from "../../daemon-context.js";
 import { formatDateTime } from "../../lib/format.js";
 import { openLocalPath } from "../../lib/local-path.js";
 import { browserWindowBridge } from "../../lib/window.js";
+import type { ReplyKind } from "./compose-logic.js";
 import { addressLine, addressName, fileSize, mailDocument } from "./logic.js";
 
 /** 一封信。换一封时由外层按 id 重新挂载，「显示图片」只对当前这封有效。 */
 export function MailReader({
   detail,
+  others,
   onFlag,
+  onReply,
+  onEditDraft,
 }: {
   detail: MailDetail;
+  /** 除了发件人还有别的收件人，才需要「回复全部」。 */
+  others: boolean;
   onFlag: (patch: { seen?: boolean; flagged?: boolean }) => void;
+  onReply: (kind: ReplyKind) => void;
+  /** 草稿箱里的邮件才有：接着写，不能回复。 */
+  onEditDraft: (() => void) | null;
 }) {
   const { t, language, timeZone } = useDaemon();
   const [images, setImages] = useState(false);
@@ -31,6 +40,15 @@ export function MailReader({
         <div className="mail-message-title">
           <h2>{detail.subject || t("mailNoSubject")}</h2>
           <span className="mail-message-actions">
+            {onEditDraft ? (
+              <Button size="sm" icon={<Icon name="pencil" size={14} />} onClick={onEditDraft}>{t("mailEditDraft")}</Button>
+            ) : (
+              <>
+                <IconButton label={t("mailReply")} onClick={() => onReply("reply")}><Icon name="reply" /></IconButton>
+                {others ? <IconButton label={t("mailReplyAll")} onClick={() => onReply("replyAll")}><Icon name="reply-all" /></IconButton> : null}
+                <IconButton label={t("mailForward")} onClick={() => onReply("forward")}><Icon name="forward" /></IconButton>
+              </>
+            )}
             <IconButton
               className={detail.flagged ? "mail-star is-on" : "mail-star"}
               label={t(detail.flagged ? "mailUnstar" : "mailStar")}

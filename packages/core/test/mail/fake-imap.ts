@@ -9,6 +9,11 @@ export interface FakeMail {
   html?: string;
   seen?: boolean;
   flagged?: boolean;
+  answered?: boolean;
+  bcc?: string[];
+  references?: string[];
+  /** 由 `append` 存进来的原文。 */
+  raw?: string;
   messageId?: string;
   attachment?: { filename: string; body: string };
   images?: Array<{ cid: string; type: string; body: string }>;
@@ -27,6 +32,8 @@ export class FakeServer {
   beforeFlags: () => Promise<void> = async () => undefined;
   logins: ImapTarget[] = [];
   bodyReads = 0;
+  /** 让存邮件失败。 */
+  beforeAppend: () => Promise<void> = async () => undefined;
   readonly boxes = new Map<string, FakeMail[]>([["INBOX", []]]);
   readonly #sessions = new Set<{ usable: boolean }>();
   #arrive: (() => void) | null = null;
@@ -74,7 +81,7 @@ export class FakeServer {
           path,
           name: path,
           depth: 0,
-          role: path === "INBOX" ? "inbox" : null,
+          role: path === "INBOX" ? "inbox" : path === "Sent" ? "sent" : path === "Drafts" ? "drafts" : null,
           selectable: true,
           total: mails.length,
           unread: mails.filter((mail) => !mail.seen).length,
@@ -91,6 +98,21 @@ export class FakeServer {
         const result = await turn;
         check();
         return result;
+      },
+      append: async (path, raw, flags) => {
+        check();
+        await this.beforeAppend();
+        const box = this.boxes.get(path);
+        if (!box) throw new Error("no such folder");
+        const text = raw.toString("utf8");
+        box.push({
+          uid: Math.max(0, ...box.map((mail) => mail.uid)) + 1,
+          subject: "存进来的",
+          text: "正文",
+          seen: flags.includes("\\Seen"),
+          messageId: /^Message-ID: (\S+)/imu.exec(text)?.[1] ?? "",
+          raw: text,
+        });
       },
       close: () => {
         state.usable = false;
@@ -117,7 +139,7 @@ export class FakeServer {
         return new Map(
           box()
             .filter((mail) => mail.uid >= from)
-            .map((mail) => [mail.uid, { seen: mail.seen === true, flagged: mail.flagged === true, answered: false }]),
+            .map((mail) => [mail.uid, { seen: mail.seen === true, flagged: mail.flagged === true, answered: mail.answered === true }]),
         );
       },
       unseen: async () => box().filter((mail) => !mail.seen).map((mail) => mail.uid),
@@ -146,6 +168,13 @@ export class FakeServer {
         const body = mail && part(mail, id);
         return body === undefined ? null : Readable.from([Buffer.from(body)]);
       },
+      extras: async (uid) => {
+        const mail = find(uid);
+        return mail ? { references: mail.references ?? [], bcc: (mail.bcc ?? []).map((address) => ({ name: "", address })) } : null;
+      },
+      remove: async (uids) => {
+        this.boxes.set(path, box().filter((mail) => !uids.includes(mail.uid)));
+      },
       store: async (uids, flag, on) => {
         await this.beforeStore();
         for (const mail of box()) if (uids.includes(mail.uid)) mail[flag] = on;
@@ -167,6 +196,6 @@ function envelope(mail: FakeMail): RemoteEnvelope {
     hasAttachments: mail.attachment !== undefined,
     seen: mail.seen === true,
     flagged: mail.flagged === true,
-    answered: false,
+    answered: mail.answered === true,
   };
 }

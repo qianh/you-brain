@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 
 import { snippetOf } from "./html.js";
 import type { RemoteEnvelope, RemoteFlags, RemoteFolder } from "./imap.js";
-import type { MailAddress, MailAttachmentView, MailFolderRole, MailProviderId, MailSummary } from "./types.js";
+import type { MailAddress, MailAttachmentView, MailDraftSource, MailFolderRole, MailProviderId, MailSummary } from "./types.js";
 
 export interface MailAccountRow {
   id: string;
@@ -14,7 +14,20 @@ export interface MailAccountRow {
   host: string;
   port: number;
   user: string;
+  /** 为空就按收信服务器推出来。 */
+  smtpHost: string | null;
+  smtpPort: number | null;
+  senderName: string;
   lastSyncAt: string | null;
+}
+
+/** 草稿里分不出哪些是用户写的、哪些是引用的原邮件，存草稿时另记一份，继续写时还原。 */
+export interface MailDraftMeta {
+  html: string;
+  source: MailDraftSource | null;
+  quote: boolean;
+  /** 存的是服务器上的哪一份。别的客户端改过再存，编号会变，这份记录就不能再用。 */
+  uid: number;
 }
 
 export interface MailFolderRow extends RemoteFolder {
@@ -97,7 +110,22 @@ CREATE TABLE IF NOT EXISTS bodies (
   attachments TEXT NOT NULL,
   read_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS drafts (
+  account_id TEXT NOT NULL,
+  rfc_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (account_id, rfc_id)
+);
+-- 正在写、还没发也没存草稿的那一封，网页意外关掉时找回来。
+CREATE TABLE IF NOT EXISTS unsent (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  data TEXT NOT NULL
+);
 `;
+
+/** 第一版之后加的列；老库打开时补上。 */
+const ACCOUNT_COLUMNS = { smtp_host: "TEXT", smtp_port: "INTEGER", sender_name: "TEXT NOT NULL DEFAULT ''" } as const;
+const DRAFTS_KEPT = 200;
 
 /** 正文缓存上限，超出时先丢最久没看的；邮件本身都在服务器上。 */
 const MAX_BODIES = 1_000;
@@ -114,6 +142,10 @@ export class MailStore {
     this.#db = new Database(path);
     this.#db.exec("PRAGMA journal_mode = WAL;");
     this.#db.exec(SCHEMA);
+    const columns = new Set(this.#db.query<{ name: string }, []>("PRAGMA table_info(accounts)").all().map((item) => item.name));
+    for (const [name, type] of Object.entries(ACCOUNT_COLUMNS)) {
+      if (!columns.has(name)) this.#db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${type}`);
+    }
   }
 
   close(): void {
@@ -125,7 +157,8 @@ export class MailStore {
   accounts(): MailAccountRow[] {
     return this.#db
       .query<MailAccountRow, []>(
-        "SELECT id, email, label, provider, host, port, user, last_sync_at AS lastSyncAt FROM accounts ORDER BY created_ms, id",
+        `SELECT id, email, label, provider, host, port, user, smtp_host AS smtpHost, smtp_port AS smtpPort,
+           sender_name AS senderName, last_sync_at AS lastSyncAt FROM accounts ORDER BY created_ms, id`,
       )
       .all();
   }
@@ -137,10 +170,12 @@ export class MailStore {
   saveAccount(row: Omit<MailAccountRow, "lastSyncAt">, nowMs: number): void {
     this.#db
       .query(
-        `INSERT INTO accounts (id, email, label, provider, host, port, user, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET label = excluded.label, host = excluded.host, port = excluded.port, user = excluded.user`,
+        `INSERT INTO accounts (id, email, label, provider, host, port, user, smtp_host, smtp_port, sender_name, created_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET label = excluded.label, host = excluded.host, port = excluded.port, user = excluded.user,
+           smtp_host = excluded.smtp_host, smtp_port = excluded.smtp_port, sender_name = excluded.sender_name`,
       )
-      .run(row.id, row.email, row.label, row.provider, row.host, row.port, row.user, nowMs);
+      .run(row.id, row.email, row.label, row.provider, row.host, row.port, row.user, row.smtpHost, row.smtpPort, row.senderName, nowMs);
   }
 
   markSynced(id: string, at: string): void {
@@ -152,6 +187,7 @@ export class MailStore {
       this.#db.query("DELETE FROM bodies WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?)").run(id);
       this.#db.query("DELETE FROM messages WHERE account_id = ?").run(id);
       this.#db.query("DELETE FROM folders WHERE account_id = ?").run(id);
+      this.#db.query("DELETE FROM drafts WHERE account_id = ?").run(id);
       this.#db.query("DELETE FROM accounts WHERE id = ?").run(id);
     })();
   }
@@ -344,7 +380,7 @@ export class MailStore {
   }
 
   /** 改本地标记，并同步文件夹的未读数。 */
-  setFlag(ids: readonly number[], flag: "seen" | "flagged", on: boolean): void {
+  setFlag(ids: readonly number[], flag: "seen" | "flagged" | "answered", on: boolean): void {
     this.#db.transaction(() => {
       for (const id of ids) {
         const row = this.message(id);
@@ -397,6 +433,70 @@ export class MailStore {
         .query("DELETE FROM bodies WHERE message_id IN (SELECT message_id FROM bodies ORDER BY read_ms DESC, message_id DESC LIMIT -1 OFFSET ?)")
         .run(MAX_BODIES);
     })();
+  }
+
+  // --- 写信 ---
+
+  messageByRfcId(accountId: string, folder: string, rfcId: string): MailMessageRow | null {
+    const row = this.#db
+      .query<Record<string, unknown>, [string, string, string]>(
+        "SELECT * FROM messages WHERE account_id = ? AND folder = ? AND rfc_id = ? ORDER BY uid DESC LIMIT 1",
+      )
+      .get(accountId, folder, rfcId);
+    return row ? messageOf(row) : null;
+  }
+
+  draftMeta(accountId: string, rfcId: string): MailDraftMeta | null {
+    const row = this.#db.query<{ data: string }, [string, string]>("SELECT data FROM drafts WHERE account_id = ? AND rfc_id = ?").get(accountId, rfcId);
+    return row ? (JSON.parse(row.data) as MailDraftMeta) : null;
+  }
+
+  saveDraftMeta(accountId: string, rfcId: string, meta: MailDraftMeta): void {
+    this.#db.transaction(() => {
+      if (!this.account(accountId)) return;
+      this.#db.query("INSERT OR REPLACE INTO drafts (account_id, rfc_id, data) VALUES (?, ?, ?)").run(accountId, rfcId, JSON.stringify(meta));
+      // 草稿可能在别处被删掉，这里只留最近的。
+      this.#db.query("DELETE FROM drafts WHERE rowid NOT IN (SELECT rowid FROM drafts ORDER BY rowid DESC LIMIT ?)").run(DRAFTS_KEPT);
+    })();
+  }
+
+  removeDraftMeta(accountId: string, rfcId: string): void {
+    this.#db.query("DELETE FROM drafts WHERE account_id = ? AND rfc_id = ?").run(accountId, rfcId);
+  }
+
+  unsent(): string | null {
+    return this.#db.query<{ data: string }, []>("SELECT data FROM unsent WHERE id = 1").get()?.data ?? null;
+  }
+
+  setUnsent(data: string | null): void {
+    if (data === null) this.#db.query("DELETE FROM unsent").run();
+    else this.#db.query("INSERT OR REPLACE INTO unsent (id, data) VALUES (1, ?)").run(data);
+  }
+
+  /** 往来过的地址，最近的在前。 */
+  contacts(query: string, limit: number): MailAddress[] {
+    const like = `%${query.replace(/[\\%_]/gu, (char) => `\\${char}`)}%`;
+    const rows = this.#db
+      .query<{ sender: string | null; recipients: string; cc: string }, [string, string, string]>(
+        `SELECT sender, recipients, cc FROM messages
+         WHERE sender LIKE ? ESCAPE '\\' OR recipients LIKE ? ESCAPE '\\' OR cc LIKE ? ESCAPE '\\'
+         ORDER BY date_ms DESC LIMIT 500`,
+      )
+      .all(like, like, like);
+    const needle = query.toLowerCase();
+    const found = new Map<string, MailAddress>();
+    for (const row of rows) {
+      const all = [...(row.sender === null ? [] : [JSON.parse(row.sender) as MailAddress]), ...(JSON.parse(row.recipients) as MailAddress[]), ...(JSON.parse(row.cc) as MailAddress[])];
+      for (const item of all) {
+        const key = item.address.toLowerCase();
+        if (!key.includes("@") || !(key.includes(needle) || item.name.toLowerCase().includes(needle))) continue;
+        const known = found.get(key);
+        // 同一地址有的信里带名字、有的不带，留带名字的。
+        if (!known) found.set(key, item);
+        else if (known.name === "" && item.name !== "") known.name = item.name;
+      }
+    }
+    return [...found.values()].slice(0, limit);
   }
 
   /** 最近 `recent` 封里从没取过正文的，新的在前。 */
