@@ -321,8 +321,14 @@ export function canMergeTask(task: DevelopmentTask): boolean {
   return task.status === "queued" && !task.run;
 }
 
+/** 合并中正在改 Git，不能删；其余状态只删记录和附件，不停 T3、不动分支和工作树。 */
 export function canDeleteTask(task: DevelopmentTask): boolean {
-  return canMergeTask(task) || (task.status === "done" && !task.pendingCleanupProjectIds?.length);
+  return task.status !== "merging";
+}
+
+/** 删除后会留下任务分支和工作树（还在处理，或已完成但没清理完）。 */
+export function deleteLeavesWorkspace(task: DevelopmentTask): boolean {
+  return task.run?.branch != null && (task.status !== "done" || !!task.pendingCleanupProjectIds?.length);
 }
 
 export type TaskGuard = (task: DevelopmentTask) => void;

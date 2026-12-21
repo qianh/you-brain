@@ -166,8 +166,14 @@ impl Task {
         ))
     }
 
+    /// 网页 `canDeleteTask`：合并中不能删，其余只删记录和附件。
     pub fn can_delete(&self, remote: bool) -> bool {
-        (!remote || self.related_project_ids.is_empty()) && (self.can_merge() || (self.status == Status::Done && !self.pending_cleanup))
+        (!remote || self.related_project_ids.is_empty()) && self.status != Status::Merging
+    }
+
+    /// 网页 `deleteLeavesWorkspace`：删了会留下任务分支和工作树。
+    pub fn delete_leaves_workspace(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.branch.is_some()) && (self.status != Status::Done || self.pending_cleanup)
     }
 
     pub fn version(&self) -> TaskVersion {

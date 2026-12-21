@@ -808,7 +808,7 @@ export class TaskService implements TaskHttpPort, MeetingImportHttpPort {
         if (body.action === "delete" || body.action === "merge") {
           if (task.updatedAt !== body.updatedAt) throw new TaskError(409, "TODO 已变化，请刷新后重新确认。");
           if (body.action === "delete") {
-            if (!canDeleteTask(task)) throw new TaskError(409, "只能删除待处理或已完成清理的 TODO。");
+            if (!canDeleteTask(task)) throw new TaskError(409, "TODO 正在合并中，请等待处理结束后再删除。");
             state.tasks = state.tasks.filter((item) => item !== task);
             await this.#save();
             this.#resumeCheckedAt.delete(task.id);

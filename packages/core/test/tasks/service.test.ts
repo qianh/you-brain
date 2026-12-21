@@ -7,6 +7,7 @@ import { PROJECT_PARALLEL_LIMIT, TaskService } from "../../src/tasks/service.js"
 import { TaskStore } from "../../src/tasks/store.js";
 import type { DevelopmentTask, TaskAutomationPort, TaskGitPort, TaskRequirementKind } from "../../src/tasks/types.js";
 import type { TaskRequirementClassifier } from "../../src/tasks/classify.js";
+import { deleteLeavesWorkspace } from "../../src/tasks/types.js";
 
 const SHA = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -177,10 +178,31 @@ describe("TODO deletion and consolidation", () => {
     const active = (await f.service.action({ action: "start", id: edited.id })).tasks[1]!;
     await expect(f.service.action(mergeAction(first, active))).rejects.toThrow("待处理");
     await expect(f.service.action(mergeAction(active, first))).rejects.toThrow("待处理");
-    await expect(f.service.action({ action: "delete", id: active.id, updatedAt: active.updatedAt })).rejects.toMatchObject({ status: 409 });
     const completed = (await f.service.action({ action: "complete", id: edited.id })).tasks[1]!;
-    await expect(f.service.action({ action: "delete", id: completed.id, updatedAt: completed.updatedAt })).rejects.toMatchObject({ status: 409 });
     expect((await f.options.store.read()).tasks).toEqual([first, completed]);
+  }));
+
+  test("deletes running and pending-cleanup tasks without stopping T3 or touching the worktree", () => fixture(async (f) => {
+    const running = (await f.service.create({ title: "Running", projectId: "one" }, [new File(["A"], "a.txt")])).tasks[0]!;
+    const finishing = (await f.service.create({ title: "Finishing", projectId: "one" })).tasks[1]!;
+    const started = (await f.service.action({ action: "start", id: running.id })).tasks[0]!;
+    expect(["preparing", "planning", "running"]).toContain(started.status);
+    expect(deleteLeavesWorkspace(started)).toBe(true);
+    await f.service.action({ action: "start", id: finishing.id });
+    const pending = (await f.service.action({ action: "complete", id: finishing.id })).tasks[1]!;
+    expect(pending.pendingCleanupProjectIds).toEqual(["one"]);
+    expect((await f.service.action({ action: "delete", id: started.id, updatedAt: started.updatedAt })).tasks.map((task) => task.id)).toEqual([finishing.id]);
+    expect((await f.service.action({ action: "delete", id: pending.id, updatedAt: pending.updatedAt })).tasks).toEqual([]);
+    await f.service.tick();
+    expect((await f.options.store.read()).tasks).toEqual([]);
+    const restarted = new TaskService(f.options);
+    try {
+      await restarted.tick();
+      expect((await restarted.board()).tasks).toEqual([]);
+    } finally { await restarted.stop(); }
+    await expect(readFile(join(f.dir, "tasks", "images", started.images![0]!.id))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.starts).toHaveLength(2);
+    expect(f.cleanups).toEqual([]);
   }));
 
   test("failed writes leave both tasks and attachments intact", () => fixture(async (f) => {
@@ -861,6 +883,8 @@ describe("T3 TODO parallel queue", () => {
     expect((await f.board()).tasks[0]?.status).toBe("merging");
     expect((await f.board()).tasks[0]?.run).toMatchObject({ reviewSha: source === "approved" ? SHA : null, merged: true });
     await expect(f.service.action({ action: "complete", id: task.id })).rejects.toThrow("合并中");
+    const merging = (await f.board()).tasks[0]!;
+    await expect(f.service.action({ action: "delete", id: merging.id, updatedAt: merging.updatedAt })).rejects.toThrow("合并中");
     f.options.automation.inspect = async () => { throw new Error("T3 thread unavailable"); };
     await f.service.tick();
     expect((await f.options.store.read()).tasks).toMatchObject([{ id: task.id, status: "done", run: { merged: true } }]);

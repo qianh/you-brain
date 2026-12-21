@@ -620,10 +620,16 @@ impl Todos {
                 disabled(merge)
             });
         }
-        if !main_only && task.can_delete(remote) {
+        if task.can_delete(remote) {
             let version = task.version();
-            let delete = button_with_icon(SharedString::from(format!("todos-delete-{}", task.id)), "trash", self.text("tasksDelete"), Variant::Ghost, true, p)
-                .hover(move |button| button.bg(color(p.danger_soft)).text_color(color(p.danger_text)));
+            let id = SharedString::from(format!("todos-delete-{}", task.id));
+            // 收起的卡片只放一个垃圾桶图标，不用先展开。
+            let delete = if main_only {
+                ui::tool_button(id, "trash", p, p.danger_text, p.danger_soft)
+            } else {
+                button_with_icon(id, "trash", self.text("tasksDelete"), Variant::Ghost, true, p)
+                    .hover(move |button| button.bg(color(p.danger_soft)).text_color(color(p.danger_text)))
+            };
             actions = actions.child(if can_write {
                 delete.on_click(cx.listener(move |this, _, _, cx| {
                     this.confirm = Some(Confirm::Delete(version.clone()));
@@ -994,7 +1000,11 @@ impl Todos {
             Confirm::Delete(version) => {
                 let task = board.and_then(|board| board.tasks.iter().find(|task| version.matches(task) && task.can_delete(self.device.is_some())));
                 let title = task.map_or_else(|| self.text("tasksDelete"), |task| format!("{} · {}", self.text("tasksDelete"), task.title));
-                let hint = self.text(if task.is_some() { "tasksDeleteHint" } else { "tasksChanged" });
+                let hint = self.text(match task {
+                    Some(task) if task.delete_leaves_workspace() => "tasksDeleteActiveHint",
+                    Some(_) => "tasksDeleteHint",
+                    None => "tasksChanged",
+                });
                 (title, hint, self.text("tasksDelete"), task.map(|_| Action::Delete(version.clone())), Some(self.text("tasksDeleted")))
             }
             Confirm::Merge { target, source } => {

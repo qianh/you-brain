@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { canDeleteTask, canMergeTask, dingTalkMinutesUrl, TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT, taskProjectIds, type DevelopmentTask, type TaskActionInput, type TaskBoard, type TaskCreateInput, type TaskDiff, type TaskImage, type TaskPriority, type TaskProject, type TaskReview, type TaskRepositoryPhase } from "@you-brain/core/tasks/types.js";
+import { canDeleteTask, canMergeTask, deleteLeavesWorkspace, dingTalkMinutesUrl, TASK_IMAGE_MAX_BYTES, TASK_IMAGE_MAX_COUNT, taskProjectIds, type DevelopmentTask, type TaskActionInput, type TaskBoard, type TaskCreateInput, type TaskDiff, type TaskImage, type TaskPriority, type TaskProject, type TaskReview, type TaskRepositoryPhase } from "@you-brain/core/tasks/types.js";
 
 import { useActiveDevice } from "../active-device-context.js";
 import { Banner } from "../components/banner.js";
@@ -502,7 +502,7 @@ export function TasksPage() {
       void mutate(() => client.taskAction({ action: "merge", id: merging.id, updatedAt: merging.updatedAt, sourceId: source.id, sourceUpdatedAt: source.updatedAt }, activeDeviceId),
         t("tasksMerged")).then((ok) => { if (ok) setMerging(null); });
     }} />}
-    {deleting && <ConfirmDialog open tone="danger" title={`${t("tasksDelete")} · ${deleting.title}`} description={t("tasksDeleteHint")} confirmLabel={t("tasksDelete")} cancelLabel={t("cancel")} loading={busy} onClose={() => { if (!busy) setDeleting(null); }} onConfirm={() => {
+    {deleting && <ConfirmDialog open tone="danger" title={`${t("tasksDelete")} · ${deleting.title}`} description={t(deleteLeavesWorkspace(deleting) ? "tasksDeleteActiveHint" : "tasksDeleteHint")} confirmLabel={t("tasksDelete")} cancelLabel={t("cancel")} loading={busy} onClose={() => { if (!busy) setDeleting(null); }} onConfirm={() => {
       if (canWrite) void mutate(() => client.taskAction({ action: "delete", id: deleting.id, updatedAt: deleting.updatedAt }, activeDeviceId), t("tasksDeleted")).then((ok) => { if (ok) setDeleting(null); });
     }} />}
     <ConfirmDialog open={completing !== null} title={completing ? `${t("tasksComplete")} · ${completing.title}` : t("tasksComplete")} description={t("tasksCompleteHint")} confirmLabel={t("tasksComplete")} cancelLabel={t("cancel")} loading={busy} onClose={() => { if (!busy) setCompleting(null); }} onConfirm={() => {

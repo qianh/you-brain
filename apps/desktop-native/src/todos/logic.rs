@@ -477,11 +477,22 @@ mod tests {
         assert_eq!(ids(&merge_candidates(&tasks, &tasks[0], false)), ["related", "other"]);
         assert!(merge_candidates(&tasks, &tasks[0], true).is_empty());
         assert!(tasks[0].can_delete(true));
-        assert!(!tasks[2].can_delete(false));
+        assert!(tasks[2].can_delete(false));
         assert!(!tasks[3].can_delete(true));
         assert!(tasks[4].can_delete(false));
+        assert!(!task("merging", |task| task.status = Status::Merging).can_delete(false));
         let pending = parse_task(&json!({ "id": "done", "title": "done", "priority": 2, "status": "done", "pendingCleanupProjectIds": ["one"] })).unwrap();
-        assert!(!pending.can_delete(false));
+        assert!(pending.can_delete(false));
+        assert!(!pending.delete_leaves_workspace());
+        let run = json!({ "branch": "task/r", "worktreePath": "/w/r", "threadId": "t" });
+        let running = parse_task(&json!({ "id": "r", "title": "r", "priority": 2, "status": "running", "run": run })).unwrap();
+        assert!(running.delete_leaves_workspace());
+        let cleaning = parse_task(&json!({ "id": "c", "title": "c", "priority": 2, "status": "done", "run": run, "pendingCleanupProjectIds": ["one"] })).unwrap();
+        assert!(cleaning.delete_leaves_workspace());
+        let cleaned = parse_task(&json!({ "id": "d", "title": "d", "priority": 2, "status": "done", "run": run })).unwrap();
+        assert!(!cleaned.delete_leaves_workspace() && !tasks[0].delete_leaves_workspace());
+        let unassigned = parse_task(&json!({ "id": "u", "title": "u", "priority": 2, "status": "running", "run": { "branch": null, "threadId": "t" } })).unwrap();
+        assert!(unassigned.can_delete(false) && !unassigned.delete_leaves_workspace());
     }
 
     #[test]
