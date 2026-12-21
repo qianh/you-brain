@@ -319,6 +319,7 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         ("/deck", "指挥台", "Command Deck", "command"),
         ("/todos", "TODO", "TODO", "check-circle"),
         ("/knowledge", "知识库", "Knowledge", "book-open"),
+        ("/mail", "邮箱", "Mail", "mail"),
         ("/today", "今日", "Today", "calendar"),
         ("/topics", "话题册", "Topics", "book"),
         ("/settings?section=portrait", "数字分身", "Portrait", "user"),
@@ -593,7 +594,7 @@ mod tests {
         assert_eq!(list[0].run, Run::Go("/topics/history?id=b".into()));
         assert_eq!(list[0].hint.as_deref(), Some("概要"));
         assert_eq!(list[1].hint, None);
-        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 10);
+        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 11);
         assert!(list.iter().all(|item| item.group != "操作"));
     }
 

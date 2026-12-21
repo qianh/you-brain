@@ -38,6 +38,8 @@ export const INTERVALS = {
    * busy machine never let it exit. Keyword search covers fresh chunks in between.
    */
   vectorMs: 10 * 60_000,
+  /** 邮箱收件箱的轮询间隔；支持推送的服务器会更早通知。 */
+  mailMs: 60_000,
   /** 知识库已经跟上时的轮询间隔。首次导入不走这个间隔,见 notionBackfillMs。 */
   notionMs: 5 * 60_000,
   /** 还有正文没拉完时,下一轮隔这么久再继续,把 tick 让给上传和同步。 */

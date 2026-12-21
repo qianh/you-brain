@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { canDeleteTask, TASK_IMAGE_MAX_COUNT, type DevelopmentTask, type TaskBoard, type TaskCreateInput, type TaskActionInput, type TaskUpdateInput } from "@you-brain/core/tasks/types.js";
 import { parseTaskImage } from "../../../packages/core/src/tasks/images.js";
 import { mergeQueuedTasks } from "../../../packages/core/src/tasks/merge.js";
+import { isMailPath, mockMail } from "./mock-mail.js";
 
 const token = process.env.MOCK_TOKEN || "you-brain-mock-token";
 const port = Number(process.env.MOCK_PORT || 4731);
@@ -1150,6 +1151,7 @@ async function addCorrection(request: Request): Promise<Response> {
 
 async function handleApi(request: Request, url: URL): Promise<Response> {
   const path = url.pathname;
+  if (isMailPath(path)) return mockMail(request, url, scenario === "fresh");
   if (path === "/api/tasks") {
     if (request.method === "GET") return json(mockTaskBoard);
     if (request.method === "POST") {

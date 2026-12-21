@@ -2,6 +2,7 @@ import type { DeviceRecord, Roles, SharedConfig } from "@you-brain/protocol";
 
 import type { QuotaView } from "../quota/types.js";
 import type { EventSink } from "./types.js";
+import type { MailService } from "../mail/service.js";
 import type { MeetingImportHttpPort, TaskHttpPort } from "../tasks/types.js";
 import type { UiPrefs, UiPrefsPatch } from "../ui-prefs/store.js";
 import type { TerminalConnection, TerminalSize, TerminalOpenOptions, Tty7TerminalEvents } from "../deck/tty7-terminal.js";
@@ -147,6 +148,23 @@ import type {
   ProxySyncResult,
 } from "./types.js";
 
+export type MailHttpPort = Pick<
+  MailService,
+  | "overview"
+  | "addAccount"
+  | "updateAccount"
+  | "removeAccount"
+  | "sync"
+  | "older"
+  | "messages"
+  | "message"
+  | "search"
+  | "setFlags"
+  | "markAllRead"
+  | "saveAttachment"
+  | "notices"
+>;
+
 /** Read and write ports for the local API. The daemon supplies the implementations. */
 export interface HttpDeps {
   tasks?: TaskHttpPort;
@@ -255,6 +273,8 @@ export interface HttpDeps {
   notionCreatePage?(body: NotionCreatePageBody): Promise<NotionCreatePageResult>;
   notionArchivePage?(body: NotionArchivePageBody): Promise<NotionArchivePageResult>;
   notionMovePage?(body: NotionMovePageBody): Promise<NotionArchivePageResult>;
+  /** 邮箱助手（只读收信）。The daemon always supplies it. */
+  mail?: MailHttpPort;
   /** 指挥台（deck）。The daemon always supplies it. */
   deck?: DeckHttpPort;
   /** 跨设备派活（dispatch）。真实 daemon 在 dataDir 就绪后装配。 */

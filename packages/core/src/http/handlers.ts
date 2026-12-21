@@ -10,7 +10,7 @@ import {
 } from "@you-brain/protocol";
 import { z } from "zod";
 
-import type { DeckHttpPort, DispatchHttpPort, HttpDeps } from "./deps.js";
+import type { DeckHttpPort, DispatchHttpPort, HttpDeps, MailHttpPort } from "./deps.js";
 import {
   defaultDispatchPolicy,
   type DispatchExecutor,
@@ -26,6 +26,17 @@ import { YouBrainError } from "../domain/errors.js";
 import { UiPrefsLimitError, type UiPrefsPatch } from "../ui-prefs/store.js";
 import { MuseError } from "../deck/muse/sdk/errors.js";
 import { TelegramApiError } from "../deck/telegram/api.js";
+import { MailError } from "../mail/errors.js";
+import {
+  MailAccountAddSchema,
+  MailAccountRemoveSchema,
+  MailAccountUpdateSchema,
+  MailAttachmentSaveSchema,
+  MailFlagSchema,
+  MailListQuerySchema,
+  MailSearchQuerySchema,
+  MailTargetSchema,
+} from "../mail/schema.js";
 import { TaskError } from "../tasks/service.js";
 import { DingTalkMinutesError, dingTalkMinutesQuery } from "../tasks/dingtalk-minutes.js";
 import { MeetingImportActionSchema } from "../tasks/meeting-import.js";
@@ -214,6 +225,7 @@ export class HttpError extends Error {
 
 export function errorResponse(error: unknown): Response {
   if (error instanceof DingTalkMinutesError) return apiError(error.status, error.code, error.message);
+  if (error instanceof MailError) return apiError(error.status, error.code, error.message);
   if (error instanceof TaskError) return apiError(error.status, "TASK_REJECTED", error.message);
   if (error instanceof MuseError) return apiError(400, "MUSE_ERROR", error.message);
   if (error instanceof TelegramApiError) return apiError(502, "TELEGRAM_ERROR", error.message);
@@ -580,6 +592,39 @@ export async function handleApi(
     if (request.method === "GET") return readOAuthClient(context);
     if (request.method === "PUT") return writeOAuthClient(request, context);
     return methodNotAllowed("GET, PUT");
+  }
+  if (path === "/api/mail") return method(request, "GET", () => json(mail(context).overview()));
+  if (path === "/api/mail/accounts") return mailAccounts(request, context);
+  if (path === "/api/mail/messages") {
+    return method(request, "GET", () => json(mail(context).messages(mailInput(MailListQuerySchema, Object.fromEntries(url.searchParams)))));
+  }
+  if (path === "/api/mail/message") return method(request, "GET", () => mailMessage(url, context));
+  if (path === "/api/mail/search") return method(request, "GET", () => mailSearch(url, context));
+  if (path === "/api/mail/notices") return method(request, "GET", () => json(mail(context).notices()));
+  if (path === "/api/actions/mail-sync") {
+    return method(request, "POST", async () => json(await mail(context).sync(mailInput(MailTargetSchema, await readJson(request)))));
+  }
+  if (path === "/api/actions/mail-older") {
+    return method(request, "POST", async () => {
+      await mail(context).older(mailInput(MailTargetSchema, await readJson(request)));
+      return json({ ok: true });
+    });
+  }
+  if (path === "/api/actions/mail-flag") {
+    return method(request, "POST", async () => {
+      await mail(context).setFlags(mailInput(MailFlagSchema, await readJson(request)));
+      return json({ ok: true });
+    });
+  }
+  if (path === "/api/actions/mail-read-all") {
+    return method(request, "POST", async () =>
+      json({ count: await mail(context).markAllRead(mailInput(MailTargetSchema, await readJson(request))) }));
+  }
+  if (path === "/api/actions/mail-save-attachment") {
+    return method(request, "POST", async () => {
+      const body = mailInput(MailAttachmentSaveSchema, await readJson(request));
+      return json(await mail(context).saveAttachment(body.id, body.part));
+    });
   }
   if (path === "/api/notion") return method(request, "GET", () => notionStatus(context));
   if (path === "/api/secrets/notion") {
@@ -1848,6 +1893,51 @@ async function googleSwitch(context: ApiContext): Promise<Response> {
   if (!context.deps.googleSwitch) notSupported();
   const result: GoogleLogoutResult = await context.deps.googleSwitch();
   return json(result);
+}
+
+// --- 邮箱助手 -----------------------------------------------------------
+
+function mail(context: ApiContext): MailHttpPort {
+  if (!context.deps.mail) notSupported();
+  return context.deps.mail;
+}
+
+/** 只回第一条说明；整个 ZodError 会把提交的内容结构也带出去。 */
+function mailInput<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) throw new HttpError(400, "INVALID_INPUT", parsed.error.issues[0]?.message ?? "请求不合法");
+  return parsed.data;
+}
+
+async function mailAccounts(request: Request, context: ApiContext): Promise<Response> {
+  if (request.method === "POST") {
+    return json(await mail(context).addAccount(mailInput(MailAccountAddSchema, await readJson(request))));
+  }
+  if (request.method === "PUT") {
+    return json(await mail(context).updateAccount(mailInput(MailAccountUpdateSchema, await readJson(request))));
+  }
+  if (request.method === "DELETE") {
+    await mail(context).removeAccount(mailInput(MailAccountRemoveSchema, await readJson(request)).id);
+    return json({ ok: true });
+  }
+  return methodNotAllowed("POST, PUT, DELETE");
+}
+
+async function mailMessage(url: URL, context: ApiContext): Promise<Response> {
+  const id = Number(url.searchParams.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "INVALID_INPUT", "缺少 id");
+  return json(await mail(context).message(id));
+}
+
+async function mailSearch(url: URL, context: ApiContext): Promise<Response> {
+  const query = mailInput(MailSearchQuerySchema, Object.fromEntries(url.searchParams));
+  return json(
+    await mail(context).search(query.q, {
+      accountId: query.accountId,
+      folder: query.folder,
+      remote: query.remote === "1",
+    }),
+  );
 }
 
 // --- 知识库（Notion，只读） ---------------------------------------------

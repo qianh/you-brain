@@ -1,3 +1,16 @@
+import type {
+  MailAccountInput,
+  MailAccountPatch,
+  MailAccountView,
+  MailDetail,
+  MailFlagInput,
+  MailFolderTarget,
+  MailListQuery,
+  MailListView,
+  MailOverview,
+  MailSaveResult,
+  MailSearchView,
+} from "@you-brain/core/mail/types.js";
 import type { DaemonClient } from "@you-brain/core/http/client.js";
 import type { DingTalkMinutesPage, MeetingImportAction, MeetingImportResult, MeetingImportView, TaskActionInput, TaskBoard, TaskCreateInput, TaskReview, TaskUpdateInput } from "@you-brain/core/tasks/types.js";
 import type {
@@ -271,6 +284,22 @@ export interface BrowserDaemon
   /** 告诉 daemon 正在整屏看哪个会话（null 表示没在看），这个会话的完成提醒会被跳过。 */
   deckTty7Viewing(pane: number | null, deviceId?: string | null): Promise<{ ok: true }>;
   deckNotices(): Promise<DeckNoticesResponse>;
+  /** 邮箱助手（只收信）。 */
+  mailOverview(): Promise<MailOverview>;
+  mailAddAccount(body: MailAccountInput): Promise<MailAccountView>;
+  mailUpdateAccount(body: MailAccountPatch): Promise<MailAccountView>;
+  mailRemoveAccount(id: string): Promise<void>;
+  mailMessages(query: MailListQuery): Promise<MailListView>;
+  mailMessage(id: number): Promise<MailDetail>;
+  mailSearch(query: string, options?: MailFolderTarget & { remote?: boolean }): Promise<MailSearchView>;
+  /** 马上去服务器收一次；不带参数时收所有邮箱。 */
+  mailSync(target: MailFolderTarget): Promise<MailOverview>;
+  /** 从服务器再取一页更早的邮件到本地。 */
+  mailOlder(target: MailFolderTarget): Promise<void>;
+  mailFlag(body: MailFlagInput): Promise<void>;
+  /** 文件夹里的未读全部标成已读，返回标了多少封；不带参数时是所有收件箱。 */
+  mailReadAll(target: MailFolderTarget): Promise<{ count: number }>;
+  mailSaveAttachment(body: { id: number; part: string }): Promise<MailSaveResult>;
   deckTelegram(): Promise<DeckTelegramStatusResponse>;
   deckTelegramAction(body: DeckTelegramActionBody): Promise<DeckTelegramStatusResponse>;
   deckTelegramEnrollInvite?(): Promise<DeckTelegramEnrollInviteResponse>;
@@ -542,6 +571,28 @@ export function createBrowserDaemon(options?: {
     deckTty7Viewing: (pane: number | null, deviceId) =>
       request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/viewing", deviceId), { pane }),
     deckNotices: () => request<DeckNoticesResponse>("GET", "/api/deck/notices"),
+    mailOverview: () => request<MailOverview>("GET", "/api/mail"),
+    mailAddAccount: (body) => request<MailAccountView>("POST", "/api/mail/accounts", body),
+    mailUpdateAccount: (body) => request<MailAccountView>("PUT", "/api/mail/accounts", body),
+    mailRemoveAccount: async (id) => {
+      await request("DELETE", "/api/mail/accounts", { id });
+    },
+    mailMessages: (query) => request<MailListView>("GET", `/api/mail/messages${mailQuery({ ...query })}`),
+    mailMessage: (id) => request<MailDetail>("GET", `/api/mail/message?id=${id}`),
+    mailSearch: (query, options = {}) =>
+      request<MailSearchView>(
+        "GET",
+        `/api/mail/search${mailQuery({ q: query, accountId: options.accountId, folder: options.folder, remote: options.remote ? "1" : undefined })}`,
+      ),
+    mailSync: (target) => request<MailOverview>("POST", "/api/actions/mail-sync", target),
+    mailOlder: async (target) => {
+      await request("POST", "/api/actions/mail-older", target);
+    },
+    mailFlag: async (body) => {
+      await request("POST", "/api/actions/mail-flag", body);
+    },
+    mailReadAll: (target) => request<{ count: number }>("POST", "/api/actions/mail-read-all", target),
+    mailSaveAttachment: (body) => request<MailSaveResult>("POST", "/api/actions/mail-save-attachment", body),
     deckTelegram: () => request<DeckTelegramStatusResponse>("GET", "/api/deck/telegram"),
     deckTelegramAction: (body) => request<DeckTelegramStatusResponse>("POST", "/api/deck/telegram", body),
     deckTelegramEnrollInvite: () => request<DeckTelegramEnrollInviteResponse>("POST", "/api/deck/telegram/enroll-invite"),
@@ -780,6 +831,13 @@ function parseJson(text: string): unknown {
   } catch {
     throw new BrowserDaemonError(0, "INVALID_RESPONSE", "daemon 返回的不是 JSON");
   }
+}
+
+function mailQuery(values: Record<string, string | number | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) if (value !== undefined) params.set(key, String(value));
+  const query = params.toString();
+  return query === "" ? "" : `?${query}`;
 }
 
 function asError(value: unknown): ApiErrorBody["error"] | null {

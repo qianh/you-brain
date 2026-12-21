@@ -1220,7 +1220,7 @@ export interface NotionPageView {
 
 export const DaemonEventSchema = z.object({
   id: z.number().int().nonnegative(),
-  kind: z.enum(["ready", "topics", "today", "status", "portrait", "devices", "notion", "deck"]),
+  kind: z.enum(["ready", "topics", "today", "status", "portrait", "devices", "notion", "deck", "mail"]),
   at: z.string().min(1),
 });
 

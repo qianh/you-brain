@@ -242,6 +242,7 @@ import {
 } from "../upload/schedule.js";
 import { UploadService } from "../upload/upload-service.js";
 import type { UploadIndex } from "../upload/types.js";
+import { MailService } from "../mail/service.js";
 import { NotionService } from "../notion/service.js";
 import {
   DEFAULT_CLIENT_ICE_SERVERS,
@@ -994,6 +995,7 @@ export class YouBrainDaemon {
   #searchSemantic: boolean | null = null;
   #embedderClose: (() => Promise<void>) | null = null;
   #notion: NotionService | null = null;
+  #mail: MailService | null = null;
   #deck: DeckService | null = null;
   #cachedHttpDeps: HttpDeps | null = null;
   #remoteTasks: RemoteTaskQueue | null = null;
@@ -1111,6 +1113,7 @@ export class YouBrainDaemon {
   #lastSearch: number | null = null;
   #lastVector: number | null = null;
   #lastNotionSync: number | null = null;
+  #lastMail: number | null = null;
   #lastReminders: number | null = null;
   #lastConsolidation: number | null = null;
   #lastWebSessions: number | null = null;
@@ -1172,6 +1175,7 @@ export class YouBrainDaemon {
   #webJob: Promise<void> | null = null;
   #backfillJob: Promise<void> | null = null;
   #notionJob: Promise<void> | null = null;
+  #mailJob: Promise<void> | null = null;
   #recallJob: Promise<void> | null = null;
   #consolidationJob: { promise: Promise<void>; abort: AbortController } | null = null;
   #topicFilesJob: Promise<void> | null = null;
@@ -1514,6 +1518,7 @@ export class YouBrainDaemon {
         this.#backfillJob,
         this.#uploadJob,
         this.#notionJob,
+        this.#mailJob,
         this.#recallJob,
         this.#consolidationJob?.promise ?? null,
         this.#topicFilesJob,
@@ -1613,6 +1618,8 @@ export class YouBrainDaemon {
         this.#searchSemantic = null;
         this.#notion?.close();
         this.#notion = null;
+        await this.#mail?.close();
+        this.#mail = null;
         this.#store?.close();
         this.#store = null;
         if (this.#resetStateOnStop && this.#paths) {
@@ -1813,6 +1820,16 @@ export class YouBrainDaemon {
         })
         .finally(() => {
           this.#notionJob = null;
+        });
+    }
+    if (this.#mail && this.#mailJob === null && intervalDue(this.#lastMail, now, INTERVALS.mailMs)) {
+      this.#lastMail = this.#clock.nowMs();
+      this.#mailJob = this.#traced("mail", () => this.#mail!.poll())
+        .catch(() => {
+          // 单个邮箱的错误记在它自己的状态里。
+        })
+        .finally(() => {
+          this.#mailJob = null;
         });
     }
     if (
@@ -4038,6 +4055,14 @@ export class YouBrainDaemon {
         backend: this.#secretBackend,
       });
     }
+    if (this.#paths) {
+      this.#mail ??= new MailService({
+        dataDir: this.#paths.dataDir,
+        platform: this.#platform,
+        backend: this.#secretBackend,
+        onChange: () => this.changes.publish("mail", this.#clock.now().toISOString()),
+      });
+    }
     const readers = createStoreReaders(store, this.#zone);
     if (this.#paths && this.#deck === null) {
       this.#deck = new DeckService(this.#deckOptions());
@@ -4287,6 +4312,7 @@ export class YouBrainDaemon {
       googleSwitch: () => this.#googleSwitch(),
       readOAuthClient: () => this.#oauthClientView(),
       writeOAuthClient: (body) => this.#writeOAuthClient(body),
+      ...(this.#mail ? { mail: this.#mail } : {}),
       notionStatus: () => this.#requireNotion().status(),
       notionTest: () => this.#requireNotion().testConnection(),
       searchSettings: () => this.#searchSettings(),

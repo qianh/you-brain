@@ -1,0 +1,214 @@
+/* 邮箱：文件夹、列表、正文三栏，各自滚动。 */
+
+.mail {
+  display: grid;
+  grid-template-columns: 212px minmax(280px, 360px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: calc(100vh - var(--h-topbar));
+  overflow: hidden;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.mail-blank { display: flex; align-items: center; justify-content: center; }
+
+.mail-sidebar,
+.mail-list { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+
+/* —— 文件夹 —— */
+
+.mail-sidebar { background: color-mix(in srgb, var(--surface-2) 65%, var(--bg)); }
+.mail-sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 8px; }
+.mail-account + .mail-account,
+.mail-folder + .mail-account { margin-top: 12px; }
+
+.mail-account header { display: flex; align-items: center; gap: 4px; min-height: 28px; }
+.mail-account-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: none;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mail-account-toggle:hover { background: var(--hover); }
+.mail-account-toggle > svg { flex: none; }
+.mail-account-toggle > em { font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; }
+.mail-account-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-account-alert { display: inline-flex; color: var(--warn-text); }
+
+.mail-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ease-color);
+}
+.mail-folder > svg { flex: none; }
+.mail-folder > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-folder > em { color: var(--text-3); font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; }
+.mail-folder:hover:not(:disabled) { background: var(--hover); }
+.mail-folder:disabled { color: var(--text-3); cursor: default; }
+.mail-folder[aria-current] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.mail-folder[aria-current] > em { color: var(--accent); }
+.mail-add { flex: none; justify-content: flex-start; margin: 8px; }
+
+/* —— 列表 —— */
+
+.mail-list-head { display: flex; align-items: center; gap: 6px; padding: 12px 12px 8px; }
+.mail-list-head .search-field { flex: 1; min-width: 0; }
+.mail-filter-row { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; }
+.mail-filter { flex: 1; min-width: 0; }
+.mail-filter-row > .button { flex: none; }
+.mail-list-search { display: flex; align-items: center; min-height: 32px; padding: 0 12px 8px; color: var(--text-3); font-size: 12px; }
+.mail-list > .banner { flex: none; margin: 0 12px 8px; padding-block: 10px; }
+.mail-rows { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--border); }
+
+.mail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 14px 10px 24px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  /* 列表可能有几百行，屏幕外的不参与布局。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 80px;
+}
+.mail-row:hover { background: var(--hover); }
+.mail-row[aria-current] { background: var(--accent-soft); }
+.mail-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.mail-row-top { position: relative; display: flex; align-items: baseline; gap: 8px; }
+.mail-row-top time { flex: none; color: var(--text-3); font-size: 12px; }
+.mail-dot { position: absolute; top: 50%; left: -14px; width: 7px; height: 7px; margin-top: -3px; border-radius: 50%; background: var(--accent-solid); }
+.mail-row-from,
+.mail-row-subject > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-row-from { color: var(--text); }
+.mail-row-subject { display: flex; align-items: center; gap: 6px; }
+.mail-row-subject > span:not(:first-child) { display: inline-flex; flex: none; color: var(--text-3); }
+.mail-row.is-unread .mail-row-from,
+.mail-row.is-unread .mail-row-subject > span:first-child { color: var(--text); font-weight: 600; }
+.mail-row-snippet { overflow: hidden; min-height: 18px; color: var(--text-3); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.mail-row-snippet > em { margin-right: 6px; padding: 1px 6px; border-radius: 4px; background: var(--surface-2); font-style: normal; }
+
+.mail-star.is-on,
+.mail-row-subject > .mail-star.is-on { color: var(--warn); }
+.mail-star.is-on path { fill: currentColor; }
+
+.mail-more { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px; color: var(--text-3); font-size: 12px; }
+
+/* —— 正文 —— */
+
+.mail-reader { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.mail-reader > .empty-state { margin: auto; }
+.mail-reader-loading { margin: auto; color: var(--text-3); }
+.mail-back { display: none; align-self: flex-start; margin: 8px 8px 0; }
+
+.mail-message { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mail-message > .banner { flex: none; margin: 0 20px 12px; }
+.mail-message-head { flex: none; max-height: 45%; overflow-y: auto; padding: 18px 20px 14px; }
+.mail-message-title { display: flex; align-items: flex-start; gap: 12px; }
+.mail-message-title h2 { flex: 1; min-width: 0; margin: 0; font-size: 18px; line-height: 1.45; overflow-wrap: anywhere; user-select: text; }
+.mail-message-actions { flex: none; display: flex; gap: 2px; }
+.mail-message-from { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 10px 0 0; font-size: 13px; user-select: text; }
+.mail-message-from time { margin-left: auto; color: var(--text-3); font-size: 12px; }
+.mail-address { color: var(--text-3); overflow-wrap: anywhere; }
+.mail-message-to { margin: 4px 0 0; overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.mail-message-to > span { margin-right: 8px; color: var(--text-3); }
+
+.mail-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.mail-attachments li { max-width: 100%; }
+.mail-attachment {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mail-attachment:hover:not(:disabled) { background: var(--hover); }
+.mail-attachment-name { min-width: 0; max-width: 280px; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.mail-attachment-size { flex: none; color: var(--text-3); font-size: 12px; }
+
+/* 邮件自带的配色都按白底写，深色主题下也保持白底。 */
+.mail-body-html { flex: 1; min-height: 0; width: 100%; border: none; border-top: 1px solid var(--border); background: Canvas; color-scheme: light; }
+.mail-body-text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 16px 20px 32px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.mail-body-none { margin: auto; color: var(--text-3); }
+
+/* —— 邮箱设置弹框 —— */
+
+.mail-form { display: flex; flex-direction: column; gap: 14px; }
+.mail-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mail-field-label { color: var(--text-2); font-size: 13px; }
+.mail-field > small,
+.mail-form-note { margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.mail-form-server { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 12px; }
+.mail-form-more { align-self: flex-start; }
+.mail-dialog-remove { margin-right: auto; color: var(--danger-text); }
+
+/* 窄窗口：收窄两侧；再窄就列表和正文二选一。 */
+@media (max-width: 1080px) {
+  .mail { grid-template-columns: 176px minmax(240px, 300px) minmax(0, 1fr); }
+}
+@media (max-width: 860px) {
+  .mail { grid-template-columns: 168px minmax(0, 1fr); }
+  .mail-blank { display: flex; }
+  .mail-list { border-right: none; }
+  .mail:not([data-reading]) .mail-reader,
+  .mail[data-reading] .mail-list { display: none; }
+  .mail-back { display: inline-flex; }
+}

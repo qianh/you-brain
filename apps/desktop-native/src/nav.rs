@@ -16,12 +16,13 @@ pub const TABS: [Tab; 3] = [
     Tab { label_zh: "知识库", label_en: "Knowledge", path: "/knowledge", icon: "book-open" },
 ];
 
-/// 左侧导航栏：三个主入口加「记忆」（今日、话题册、历史）。
-pub const RAIL: [Tab; 4] = [
+/// 左侧导航栏：三个主入口，加「记忆」（今日、话题册、历史）和「邮箱」。
+pub const RAIL: [Tab; 5] = [
     TABS[0],
     TABS[1],
     TABS[2],
     Tab { label_zh: "记忆", label_en: "Memory", path: "/today", icon: "sparkles" },
+    Tab { label_zh: "邮箱", label_en: "Mail", path: "/mail", icon: "mail" },
 ];
 
 /// 打开窗口时默认的页面。
@@ -75,9 +76,13 @@ pub fn settings_active(path: &str) -> bool {
     pathname(path) == "/settings"
 }
 
-/// 导航栏哪一项高亮：主入口按路径名完全一致；今日、话题册、历史都算「记忆」。
+/// 导航栏哪一项高亮：主入口和邮箱按路径名完全一致；今日、话题册、历史都算「记忆」。
 pub fn rail_active(path: &str) -> Option<usize> {
-    active_tab(path).or_else(|| matches!(pathname(path), "/today" | "/topics" | "/topics/history").then_some(3))
+    active_tab(path).or_else(|| match pathname(path) {
+        "/today" | "/topics" | "/topics/history" => Some(3),
+        "/mail" => Some(4),
+        _ => None,
+    })
 }
 
 /// 标题栏左边的页面名。
@@ -92,6 +97,7 @@ pub fn page_title(path: &str, zh: bool) -> &'static str {
         "/status" => pick("运行状态", "Status"),
         "/search" => pick("搜索", "Search"),
         "/settings" => pick("设置", "Settings"),
+        "/mail" => pick("邮箱", "Mail"),
         bare if bare.starts_with("/knowledge") => pick("知识库", "Knowledge"),
         _ => "U-Brain",
     }
@@ -153,6 +159,8 @@ mod tests {
         assert_eq!(rail_active("/today"), Some(3));
         assert_eq!(rail_active("/topics/history"), Some(3));
         assert_eq!(rail_active("/settings?section=memory"), None);
+        assert_eq!(rail_active("/mail?account=a&id=7"), Some(4));
+        assert_eq!(page_title("/mail?id=7", true), "邮箱");
         assert_eq!(page_title("/knowledge/page-1", true), "知识库");
         assert_eq!(page_title("/status", false), "Status");
     }
@@ -168,6 +176,9 @@ mod tests {
         assert_eq!(last.target(2), "/knowledge?id=abc");
         assert_eq!(last.target(3), "/topics/history?id=topic-7");
         assert_eq!(last.target(0), "/deck");
+        assert_eq!(last.target(4), "/mail");
+        last.remember("/mail?id=7");
+        assert_eq!(last.target(4), "/mail?id=7");
     }
 
     #[test]

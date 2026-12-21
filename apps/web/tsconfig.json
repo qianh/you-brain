@@ -23,6 +23,8 @@
       "@you-brain/core/http/client.js": ["../../packages/core/src/http/client.ts"],
       "@you-brain/core/http/types.js": ["../../packages/core/src/http/types.ts"],
       "@you-brain/core/tasks/types.js": ["../../packages/core/src/tasks/types.ts"],
+      "@you-brain/core/mail/types.js": ["../../packages/core/src/mail/types.ts"],
+      "@you-brain/core/mail/providers.js": ["../../packages/core/src/mail/providers.ts"],
       "@you-brain/core/notion/markdown-text.js": ["../../packages/core/src/notion/markdown-text.ts"],
       "@you-brain/core/notion/signed-url.js": ["../../packages/core/src/notion/signed-url.ts"],
       "@you-brain/core/deck/index.js": ["../../packages/core/src/deck/index.ts"],

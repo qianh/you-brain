@@ -79,6 +79,8 @@ export interface DaemonValue extends DaemonSnapshot {
   detailRevision: number;
   /** daemon 每完成一次有变化的 Notion 同步就加一;知识库页据此重读当前页和目录。 */
   notionRevision: number;
+  /** 邮箱列表、邮件或收取状态每变一次就加一；邮箱页据此重读。 */
+  mailRevision: number;
   timeZone: string;
   t: (key: MessageKey, vars?: Record<string, string | number>) => string;
   reload: (scope?: "today" | "topics" | "status" | "all") => Promise<boolean>;
@@ -136,6 +138,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [detailRevision, setDetailRevision] = useState(0);
   const [notionRevision, setNotionRevision] = useState(0);
+  const [mailRevision, setMailRevision] = useState(0);
   const alive = useRef(true);
 
   const setLanguage = useCallback((next: Language) => {
@@ -230,6 +233,10 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
             // 知识库页自己管理刷新(见 notionRevision);这里只处理会话域的变更。
             if (event.kind === "notion") {
               setNotionRevision((value) => value + 1);
+              return;
+            }
+            if (event.kind === "mail") {
+              setMailRevision((value) => value + 1);
               return;
             }
             void reload(event.kind);
@@ -344,6 +351,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
       streamError,
       detailRevision,
       notionRevision,
+      mailRevision,
       timeZone,
       t,
       reload,
@@ -364,6 +372,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
       streamError,
       detailRevision,
       notionRevision,
+      mailRevision,
       timeZone,
       t,
       reload,

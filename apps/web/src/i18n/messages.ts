@@ -8,6 +8,7 @@ import { en as portraitEn, zh as portraitZh } from "./pages/portrait.js";
 import { en as devicesEn, zh as devicesZh } from "./pages/devices.js";
 import { en as statusEn, zh as statusZh } from "./pages/status.js";
 import { en as knowledgeEn, zh as knowledgeZh } from "./pages/knowledge.js";
+import { en as mailEn, zh as mailZh } from "./pages/mail.js";
 import { en as settingsEn, zh as settingsZh } from "./pages/settings.js";
 import { en as dshDeckEn, zh as dshDeckZh } from "./pages/dsh-deck.js";
 import { en as tasksEn, zh as tasksZh } from "./pages/tasks.js";
@@ -22,13 +23,14 @@ export const messageCatalogs = [
   { name: "devices", zh: devicesZh, en: devicesEn },
   { name: "status", zh: statusZh, en: statusEn },
   { name: "knowledge", zh: knowledgeZh, en: knowledgeEn },
+  { name: "mail", zh: mailZh, en: mailEn },
   { name: "settings", zh: settingsZh, en: settingsEn },
   { name: "dsh-deck", zh: dshDeckZh, en: dshDeckEn },
   { name: "tasks", zh: tasksZh, en: tasksEn },
 ] as const;
 
-export const zh = { ...commonZh, ...todayZh, ...panelZh, ...topicsZh, ...searchZh, ...portraitZh, ...devicesZh, ...statusZh, ...knowledgeZh, ...settingsZh, ...dshDeckZh, ...tasksZh } as const;
-export const en: { [K in keyof typeof zh]: string } = { ...commonEn, ...todayEn, ...panelEn, ...topicsEn, ...searchEn, ...portraitEn, ...devicesEn, ...statusEn, ...knowledgeEn, ...settingsEn, ...dshDeckEn, ...tasksEn };
+export const zh = { ...commonZh, ...todayZh, ...panelZh, ...topicsZh, ...searchZh, ...portraitZh, ...devicesZh, ...statusZh, ...knowledgeZh, ...mailZh, ...settingsZh, ...dshDeckZh, ...tasksZh } as const;
+export const en: { [K in keyof typeof zh]: string } = { ...commonEn, ...todayEn, ...panelEn, ...topicsEn, ...searchEn, ...portraitEn, ...devicesEn, ...statusEn, ...knowledgeEn, ...mailEn, ...settingsEn, ...dshDeckEn, ...tasksEn };
 
 export type MessageKey = keyof typeof zh;
 

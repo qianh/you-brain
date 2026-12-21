@@ -37,7 +37,8 @@ describe("route parity with the real daemon", () => {
   });
 
   test("every path the mock daemon serves exists in the daemon", () => {
-    const missing = apiPaths("apps/web/scripts/mock-daemon.ts").filter((path) => !daemonPaths.has(path));
+    const mock = [...apiPaths("apps/web/scripts/mock-daemon.ts"), ...apiPaths("apps/web/scripts/mock-mail.ts")];
+    const missing = mock.filter((path) => !daemonPaths.has(path));
     expect(missing).toEqual([]);
   });
 });

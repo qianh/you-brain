@@ -70,6 +70,11 @@ impl LoopbackClient {
         parse_deck_notices(&self.get_text("/api/deck/notices")?).map_err(|_| ClientError::BadBody)
     }
 
+    /// 新邮件提醒（`GET /api/mail/notices`），形状和会话提醒相同。
+    pub fn mail_notices(&self) -> Result<DeckNotices, ClientError> {
+        parse_deck_notices(&self.get_text("/api/mail/notices")?).map_err(|_| ClientError::BadBody)
+    }
+
     /// `POST /api/activity` with `{}`. The daemon stamps the time.
     pub fn report_activity(&self) -> Result<(), ClientError> {
         let response = self

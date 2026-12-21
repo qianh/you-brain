@@ -69,6 +69,7 @@ impl Notifier {
             attention: None,
             notified: None,
             notice_cursor: None,
+            mail_cursor: None,
             announced_failure: false,
         };
         let ping = wake.clone();
@@ -140,6 +141,8 @@ struct Watcher {
     notified: Option<Vec<String>>,
     /// 终端会话提醒取到哪了；None 是还没取过（刚启动，不补弹之前的）。
     notice_cursor: Option<NoticeCursor>,
+    /// 新邮件提醒取到哪了，规则同上。
+    mail_cursor: Option<NoticeCursor>,
     announced_failure: bool,
 }
 
@@ -231,6 +234,7 @@ impl Watcher {
             self.due_reminders(snapshot);
         }
         self.session_notices(&client);
+        self.mail_notices(&client);
         if let Ok(shared) = client.shared_shortcut() {
             let local = read_shell(&self.data_dir).shortcut;
             self.emit(Event::Shortcut(effective_shortcut(shared.as_deref(), local.as_deref())));
@@ -249,6 +253,16 @@ impl Watcher {
         self.popup(if needs_input { NotificationKind::NeedsInput } else { NotificationKind::Routine });
         for item in &selected {
             self.notify_titled(&item.title, &item.body, item.kind);
+        }
+    }
+
+    /// 新邮件只发系统通知，不拉起置顶弹框；受静默设置约束。
+    fn mail_notices(&mut self, client: &LoopbackClient) {
+        let Ok(response) = client.mail_notices() else { return };
+        let (selected, next) = notices::select_notices(self.mail_cursor.as_ref(), &response);
+        self.mail_cursor = Some(next);
+        for item in &selected {
+            self.notify_titled(&item.title, &item.body, NotificationKind::Routine);
         }
     }
 

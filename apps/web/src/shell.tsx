@@ -36,6 +36,7 @@ const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
   { key: "navTasks", href: "/todos", icon: "check-circle" },
   { key: "navKnowledge", href: "/knowledge", icon: "book-open" },
   { key: "navMemory", href: MEMORY_NAV, icon: "sparkles" },
+  { key: "navMail", href: "/mail", icon: "mail" },
 ];
 
 const QUICK_LINKS = [
@@ -98,7 +99,7 @@ export function Shell({ children }: { children: ReactNode }) {
     if (palette) warmSearch(client);
   }, [palette, client]);
   const settings = location.pathname === "/settings";
-  const knowledge = location.pathname === "/knowledge";
+  const bleed = location.pathname === "/knowledge" || location.pathname === "/mail";
   const deck = location.pathname === "/deck";
   const overlayTitlebar = !EMBEDDED && typeof window !== "undefined" && window.__TAURI__ !== undefined && /Mac/.test(navigator.platform);
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
@@ -288,7 +289,7 @@ export function Shell({ children }: { children: ReactNode }) {
           }}>
           <Icon name="panel-left" size={18} />
         </button>
-        {deck || knowledge ? <strong className="workspace-title">{t(deck ? "navDeck" : "navKnowledge")}</strong> : null}
+        {deck || bleed ? <strong className="workspace-title">{t(TABS.find((tab) => tab.href === location.pathname)?.key ?? "navDeck")}</strong> : null}
         <a
           className="brand"
           aria-label={t("brand")}
@@ -368,7 +369,7 @@ export function Shell({ children }: { children: ReactNode }) {
         className={
           deck
             ? "main main-wide main-deck"
-            : knowledge
+            : bleed
               ? "main main-wide main-bleed"
               : "main main-wide"
         }

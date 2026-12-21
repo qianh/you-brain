@@ -22,6 +22,7 @@ const loadDeck = () => import("./pages/dsh-deck.js");
 const loadToday = () => import("./pages/today.js");
 const loadTopics = () => import("./pages/topics.js");
 const loadKnowledge = () => import("./pages/knowledge.js");
+const loadMail = () => import("./pages/mail.js");
 const loadTasks = () => import("./pages/tasks.js");
 const loadSearch = () => import("./pages/search.js");
 const loadStatus = () => import("./pages/status.js");
@@ -30,6 +31,7 @@ const DshDeckPage = lazy(() => loadChunk(loadDeck).then((m) => ({ default: m.Dsh
 const TodayPage = lazy(() => loadChunk(loadToday).then((m) => ({ default: m.TodayPage })));
 const TopicsPage = lazy(() => loadChunk(loadTopics).then((m) => ({ default: m.TopicsPage })));
 const KnowledgePage = lazy(() => loadChunk(loadKnowledge).then((m) => ({ default: m.KnowledgePage })));
+const MailPage = lazy(() => loadChunk(loadMail).then((m) => ({ default: m.MailPage })));
 const TasksPage = lazy(() => loadChunk(loadTasks).then((m) => ({ default: m.TasksPage })));
 const SearchPage = lazy(() => loadChunk(loadSearch).then((m) => ({ default: m.SearchPage })));
 const StatusPage = lazy(() => loadChunk(loadStatus).then((m) => ({ default: m.StatusPage })));
@@ -48,7 +50,7 @@ const ReminderPopupPage = lazy(() =>
 function prefetchPages(): () => void {
   const timer = window.setTimeout(() => {
     const terminal = () => import("./pages/deck-tty7-terminal.js");
-    for (const load of [loadDeck, loadToday, loadTopics, loadKnowledge, loadTasks, loadSearch, loadStatus, loadSettings, terminal]) {
+    for (const load of [loadDeck, loadToday, loadTopics, loadKnowledge, loadMail, loadTasks, loadSearch, loadStatus, loadSettings, terminal]) {
       void load().catch(() => undefined);
     }
   }, 1_500);
@@ -122,6 +124,8 @@ function Frame() {
             ? t("navMemory")
               : location.pathname === "/knowledge"
                 ? t("navKnowledge")
+              : location.pathname === "/mail"
+                ? t("navMail")
                 : location.pathname === "/search"
                   ? t("navSearch")
                   : location.pathname === "/status"
@@ -155,6 +159,7 @@ function Frame() {
   else if (location.pathname === "/topics") page = <KeepAlive active="/topics" />;
   else if (location.pathname === "/topics/history") page = <KeepAlive active="/topics/history" />;
   else if (location.pathname === "/knowledge") page = <KeepAlive active="/knowledge" />;
+  else if (location.pathname === "/mail") page = <KeepAlive active="/mail" />;
   else if (location.pathname === "/todos") page = <KeepAlive active="/todos" />;
   else if (location.pathname === "/search") page = <Suspense fallback={<PageLoading />}><SearchPage /></Suspense>;
   else if (location.pathname === "/status") page = <Suspense fallback={<PageLoading />}><StatusPage /></Suspense>;
@@ -212,6 +217,8 @@ function renderKeepPage(pathname: string): ReactNode {
       return <TopicsPage zone="history" />;
     case "/knowledge":
       return <KnowledgePage />;
+    case "/mail":
+      return <MailPage />;
     case "/todos":
       return <TasksPage />;
     default:

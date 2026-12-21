@@ -176,6 +176,7 @@ export function CommandPalette({
       { href: "/deck", label: t("navDeck"), icon: "command" },
       { href: "/todos", label: t("navTasks"), icon: "check-circle" },
       { href: "/knowledge", label: t("navKnowledge"), icon: "book-open" },
+      { href: "/mail", label: t("navMail"), icon: "mail" },
       { href: "/today", label: t("navToday"), icon: "calendar" },
       { href: "/topics", label: t("topicsBook"), icon: "book" },
       { href: settingsHref("portrait"), label: t("navPortrait"), icon: "user" },
