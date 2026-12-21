@@ -496,6 +496,9 @@ export function MailPage() {
                 {item.state === "auth" || item.state === "error" ? (
                   <span className="mail-account-alert" title={item.error ?? ""}><Icon name="alert" size={14} /></span>
                 ) : null}
+                <IconButton className="sm" label={t("mailWriteFrom", { name: item.label })} onClick={() => startWriting(blankCompose(item.id))}>
+                  <Icon name="pencil" size={14} />
+                </IconButton>
                 <IconButton className="sm" label={t("mailEdit", { name: item.label })} onClick={() => setDialog({ account: item })}>
                   <Icon name="settings" size={14} />
                 </IconButton>
