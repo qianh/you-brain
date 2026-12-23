@@ -25,6 +25,65 @@ function shanghaiToday(): string {
     day: "2-digit",
   }).format(new Date());
 }
+
+// acpgw 阶段设置（设置 → AI 协作）。只在内存里改；codex 的 bad/model 模拟已下线的模型名。
+type MockStage = { strategy: string; avoidAuthor?: boolean; models: { agent: string; model?: string; effort?: string }[] };
+const ACPGW_DEFAULTS: Record<"plan" | "exec" | "review", MockStage> = {
+  plan: { strategy: "fallback", avoidAuthor: false, models: [{ agent: "claude", effort: "high" }, { agent: "codex", effort: "high" }] },
+  exec: { strategy: "fallback", avoidAuthor: false, models: [{ agent: "codex", effort: "high" }, { agent: "grok", effort: "high" }] },
+  review: { strategy: "parallel", avoidAuthor: true, models: [{ agent: "claude", effort: "high" }, { agent: "grok", effort: "high" }] },
+};
+let acpgwSaved: Record<string, MockStage> = {
+  ...structuredClone(ACPGW_DEFAULTS),
+  exec: { strategy: "fallback", avoidAuthor: false, models: [{ agent: "codex", model: "bad/model", effort: "medium" }, { agent: "agy" }] },
+};
+let acpgwSaves = 0;
+const ACPGW_META: Record<string, { title: string; description: string }> = {
+  plan: { title: "规划", description: "拆解需求、比较方案、写出实施步骤" },
+  exec: { title: "执行", description: "按方案改代码、跑测试，改文件时要加 --write" },
+  review: { title: "审查", description: "独立检查改动，默认两家同时审" },
+};
+function mockAcpgwState() {
+  return {
+    file: "/Users/mock/.acpgw/config.json",
+    saves: acpgwSaves,
+    agents: [
+      { name: "claude", installed: true, readOnly: true, effort: true, bestFor: "" },
+      { name: "codex", installed: true, readOnly: true, effort: true, bestFor: "" },
+      { name: "grok", installed: true, readOnly: true, effort: true, bestFor: "" },
+      { name: "agy", installed: true, readOnly: false, effort: true, bestFor: "" },
+      { name: "pi", installed: false, readOnly: true, effort: false, bestFor: "" },
+    ],
+    stages: Object.entries(ACPGW_META).map(([name, meta]) => {
+      const value = acpgwSaved[name] ?? ACPGW_DEFAULTS[name as keyof typeof ACPGW_DEFAULTS];
+      return { name, ...meta, strategy: value.strategy, avoidAuthor: value.avoidAuthor ?? name === "review", models: value.models, customized: JSON.stringify(value) !== JSON.stringify(ACPGW_DEFAULTS[name as keyof typeof ACPGW_DEFAULTS]) };
+    }),
+    defaults: ACPGW_DEFAULTS,
+  };
+}
+function mockAcpgwStatus() {
+  return { installed: true, version: "0.3.6", minVersion: "0.3.6", updateCommand: "npm install -g acpgw", state: mockAcpgwState() };
+}
+function mockAcpgwModels(agent: string, model: string) {
+  if (model === "bad/model") return { ok: false, status: "model", detail: "Invalid params" };
+  const families: Record<string, string> = { claude: "claude", codex: "gpt", grok: "grok", agy: "gemini" };
+  const models: Record<string, { value: string; name: string }[]> = {
+    claude: [{ value: "opus", name: "Opus 5.6" }, { value: "sonnet", name: "Sonnet 5.6" }],
+    codex: [{ value: "gpt-6.3-astra", name: "6.3 Astra" }, { value: "gw/gpt-x", name: "GPT X" }, { value: "gw/glm-y", name: "GLM Y" }],
+    grok: [{ value: "grok-4.7", name: "Grok 4.7" }],
+    agy: [{ value: "gemini-4-neon", name: "Gemini Neon" }],
+  };
+  const list = models[agent] ?? [];
+  return {
+    ok: true,
+    family: families[agent],
+    model: model || list[0]?.value,
+    models: list,
+    effort: "high",
+    efforts: [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+  };
+}
+
 const dist = join(fileURLToPath(new URL("..", import.meta.url)), "dist");
 
 if (!existsSync(join(dist, "index.html"))) {
@@ -1277,6 +1336,17 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
         "cache-control": "no-cache, no-transform",
       },
     });
+  }
+  if (path === "/api/acpgw" && request.method === "GET") return json(mockAcpgwStatus());
+  if (path === "/api/acpgw/models" && request.method === "GET") {
+    await new Promise((done) => setTimeout(done, 400));
+    return json(mockAcpgwModels(url.searchParams.get("agent") ?? "", url.searchParams.get("model") ?? ""));
+  }
+  if (path === "/api/acpgw/stages" && request.method === "PUT") {
+    await new Promise((done) => setTimeout(done, 300));
+    acpgwSaved = (await request.json()) as typeof acpgwSaved;
+    acpgwSaves += 1;
+    return json(mockAcpgwState());
   }
   if (path === "/api/today" && request.method === "GET") return today();
   if (path === "/api/topics" && request.method === "GET") return listTopics(url);

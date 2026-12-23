@@ -100,6 +100,7 @@ import {
   OAuthClientPutSchema,
   PortraitCorrectionBodySchema,
   PortraitProbeActionBodySchema,
+  AcpgwStagesInputSchema,
   PortraitEvalActionBodySchema,
   PortraitSaveBodySchema,
   PortraitProposalActionBodySchema,
@@ -535,6 +536,9 @@ export async function handleApi(
     if (request.method === "POST") return reviewPortraitProposal(request, context);
     return methodNotAllowed("GET, POST");
   }
+  if (path === "/api/acpgw") return method(request, "GET", () => acpgwStatus(context));
+  if (path === "/api/acpgw/models") return method(request, "GET", () => acpgwModels(url, context));
+  if (path === "/api/acpgw/stages") return method(request, "PUT", () => saveAcpgwStages(request, context));
   if (path === "/api/portrait/eval") {
     if (request.method === "GET") return portraitEval(context);
     if (request.method === "POST") return portraitEvalAction(request, context);
@@ -1526,6 +1530,31 @@ async function reviewPortraitProposal(request: Request, context: ApiContext): Pr
 async function portraitProbes(context: ApiContext): Promise<Response> {
   const probes = context.deps.portraitProbes ? await context.deps.portraitProbes() : [];
   return json({ probes });
+}
+
+function acpgwService(context: ApiContext): NonNullable<HttpDeps["acpgw"]> {
+  const service = context.deps.acpgw;
+  if (!service) throw new HttpError(503, "ACPGW_UNAVAILABLE", "这台机器没有接入 acpgw");
+  return service;
+}
+
+async function acpgwStatus(context: ApiContext): Promise<Response> {
+  return json(await acpgwService(context).status());
+}
+
+async function acpgwModels(url: URL, context: ApiContext): Promise<Response> {
+  const agent = url.searchParams.get("agent")?.trim() ?? "";
+  const model = url.searchParams.get("model") ?? "";
+  // agent 是 acpgw 配置里的名字；模型名可能带 / 和 :，但不该有空白和换行。
+  if (!/^[\w.-]{1,64}$/u.test(agent)) throw new HttpError(400, "INVALID_INPUT", "agent 无效");
+  if (model.length > 200 || /\s/u.test(model)) throw new HttpError(400, "INVALID_INPUT", "模型名无效");
+  const refresh = ["1", "true"].includes(url.searchParams.get("refresh") ?? "");
+  return json(await acpgwService(context).models(agent, model, refresh));
+}
+
+async function saveAcpgwStages(request: Request, context: ApiContext): Promise<Response> {
+  const stages = AcpgwStagesInputSchema.parse(await readJson(request));
+  return json(await acpgwService(context).save(stages));
 }
 
 async function portraitEval(context: ApiContext): Promise<Response> {

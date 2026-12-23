@@ -14,12 +14,13 @@ pub enum Section {
     Capture,
     Portrait,
     Integrations,
+    Agents,
     Network,
     Appearance,
 }
 
 /// 左侧导航的顺序（`SETTINGS_NAV`）。
-pub const SECTIONS: [Section; 8] = [Section::Memory, Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Network, Section::Appearance];
+pub const SECTIONS: [Section; 9] = [Section::Memory, Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Agents, Section::Network, Section::Appearance];
 
 impl Section {
     pub fn id(self) -> &'static str {
@@ -30,6 +31,7 @@ impl Section {
             Self::Capture => "capture",
             Self::Portrait => "portrait",
             Self::Integrations => "integrations",
+            Self::Agents => "agents",
             Self::Network => "network",
             Self::Appearance => "appearance",
         }
@@ -48,6 +50,7 @@ impl Section {
             Self::Capture => "navCapture",
             Self::Portrait => "portrait",
             Self::Integrations => "navIntegrations",
+            Self::Agents => "navAgents",
             Self::Network => "navNetwork",
             Self::Appearance => "navAppearance",
         }
@@ -61,6 +64,7 @@ impl Section {
             Self::Capture => "captureMemoryHint",
             Self::Portrait => "portraitHint",
             Self::Integrations => "integrationsHint",
+            Self::Agents => "agentsHint",
             Self::Network => "networkHint",
             Self::Appearance => "settingsNow",
         }
@@ -74,6 +78,7 @@ impl Section {
             Self::Capture => "inbox",
             Self::Portrait => "book-open",
             Self::Integrations => "plug",
+            Self::Agents => "users",
             Self::Network => "globe",
             Self::Appearance => "palette",
         }

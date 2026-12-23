@@ -65,6 +65,7 @@ import type { DriveEntry, DrivePort } from "../drive/drive-port.js";
 import { isInboxSessionFile } from "../drive/inbox-file.js";
 import { readInboxSession } from "../mcp/local.js";
 import { createDispatchHttpPort, HttpError, referencePortsFromDeps } from "../http/handlers.js";
+import { acpgwEnv, createAcpgwService, locateAcpgw, type AcpgwService } from "../acpgw/service.js";
 import {
   RemoteTaskQueue,
   RemoteWebhookDispatcher,
@@ -979,6 +980,8 @@ export class YouBrainDaemon {
   readonly #platform: "darwin" | "linux";
   readonly #env: NodeJS.ProcessEnv;
   readonly #appVersion: string;
+  /** acpgw 阶段设置；模型列表的缓存跟着它走，所以整个 daemon 只建一个。 */
+  #acpgw: AcpgwService | null = null;
   readonly #watchEnabled: boolean;
   #local!: LocalConfig;
   #paths!: YouBrainPaths;
@@ -4221,6 +4224,10 @@ export class YouBrainDaemon {
           scoredTotal: scored.length,
         };
       },
+      acpgw: (this.#acpgw ??= createAcpgwService({
+        locate: () => locateAcpgw(this.#env, this.#homeDir),
+        env: acpgwEnv(this.#env, this.#homeDir),
+      })),
       portraitEval: async () => {
         const runtime = this.#portraitRuntime();
         if (!("portrait" in runtime) || !runtime.portrait.evalReport) return null;

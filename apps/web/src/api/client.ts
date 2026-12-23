@@ -154,6 +154,10 @@ import type {
   ProxyRuleOutbound,
   ProxyStatusResponse,
   ProxySyncResult,
+  AcpgwModelsView,
+  AcpgwStagesInput,
+  AcpgwStateView,
+  AcpgwStatusResponse,
 } from "@you-brain/core/http/types.js";
 import type { Roles, SharedConfig } from "@you-brain/protocol";
 
@@ -204,6 +208,9 @@ export interface BrowserDaemon
   reviewPortraitProposal(body: PortraitProposalActionBody): Promise<PortraitProposalActionResult>;
   portraitProbes(): Promise<PortraitProbesResponse>;
   reviewPortraitProbe(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
+  acpgwStatus(): Promise<AcpgwStatusResponse>;
+  acpgwModels(input: { agent: string; model?: string; refresh?: boolean }): Promise<AcpgwModelsView>;
+  saveAcpgwStages(stages: AcpgwStagesInput): Promise<AcpgwStateView>;
   portraitEval(): Promise<PortraitEvalResponse>;
   portraitEvalAction(body: PortraitEvalActionBody): Promise<PortraitEvalActionResult>;
   savePortrait(body: PortraitSaveBody): Promise<PortraitSaveResult>;
@@ -493,6 +500,13 @@ export function createBrowserDaemon(options?: {
     portraitProbes: () => request<PortraitProbesResponse>("GET", "/api/portrait/probes"),
     reviewPortraitProbe: (body: PortraitProbeActionBody) =>
       request<PortraitProbeActionResult>("POST", "/api/portrait/probes", body),
+    acpgwStatus: () => request<AcpgwStatusResponse>("GET", "/api/acpgw"),
+    acpgwModels: ({ agent, model, refresh }) => {
+      const query = new URLSearchParams({ agent, model: model ?? "" });
+      if (refresh) query.set("refresh", "1");
+      return request<AcpgwModelsView>("GET", `/api/acpgw/models?${query}`);
+    },
+    saveAcpgwStages: (stages) => request<AcpgwStateView>("PUT", "/api/acpgw/stages", stages),
     portraitEval: () => request<PortraitEvalResponse>("GET", "/api/portrait/eval"),
     portraitEvalAction: (body: PortraitEvalActionBody) =>
       request<PortraitEvalActionResult>("POST", "/api/portrait/eval", body),

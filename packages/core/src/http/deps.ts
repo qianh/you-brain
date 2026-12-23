@@ -1,5 +1,6 @@
 import type { DeviceRecord, Roles, SharedConfig } from "@you-brain/protocol";
 
+import type { AcpgwService } from "../acpgw/service.js";
 import type { QuotaView } from "../quota/types.js";
 import type { EventSink } from "./types.js";
 import type { MailService } from "../mail/service.js";
@@ -189,6 +190,8 @@ export interface HttpDeps {
   reviewPortraitProposal?(body: PortraitProposalActionBody): Promise<PortraitProposalActionResult>;
   portraitProbes?(): Promise<PortraitProbeView[]>;
   reviewPortraitProbe?(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
+  /** acpgw 阶段设置；没有接入时 `/api/acpgw` 返回 503。 */
+  acpgw?: AcpgwService;
   /** 上一次保真评测的明细；还没有或 Drive 未就绪时为 null。 */
   portraitEval?(): Promise<PortraitEvalView | null>;
   /** 记下人格题的修正建议已采纳成哪条修正，返回更新后的明细。 */

@@ -536,6 +536,92 @@ export interface PortraitEvalActionResult {
   report: PortraitEvalView | null;
 }
 
+/** acpgw 阶段设置（`acpgw config state`）。字段和 acpgw 自己的配置页一致。 */
+export type AcpgwStrategy = "fallback" | "parallel";
+
+export interface AcpgwStageModel {
+  agent: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface AcpgwStageSetting {
+  strategy: AcpgwStrategy;
+  avoidAuthor: boolean;
+  models: AcpgwStageModel[];
+}
+
+export interface AcpgwStageView extends AcpgwStageSetting {
+  name: string;
+  title: string;
+  description: string;
+  customized: boolean;
+}
+
+export interface AcpgwAgentView {
+  name: string;
+  installed: boolean;
+  /** false 表示这家无法强制只读。 */
+  readOnly: boolean;
+  /** 能否设置推理强度。 */
+  effort: boolean;
+  bestFor: string;
+}
+
+export interface AcpgwStateView {
+  file: string;
+  agents: AcpgwAgentView[];
+  stages: AcpgwStageView[];
+  defaults: Record<string, AcpgwStageSetting>;
+}
+
+export interface AcpgwStatusResponse {
+  installed: boolean;
+  outdated?: boolean;
+  version?: string;
+  minVersion: string;
+  updateCommand: string;
+  state?: AcpgwStateView;
+}
+
+export interface AcpgwOptionView {
+  value: string;
+  name: string;
+}
+
+/** 某家 CLI 可选的模型和推理强度。status 为 model 表示这个模型名不被接受。 */
+export interface AcpgwModelsView {
+  ok: boolean;
+  status?: "login" | "error" | "model";
+  detail?: string;
+  family?: string;
+  model?: string;
+  models?: AcpgwOptionView[];
+  effort?: string;
+  efforts?: AcpgwOptionView[];
+}
+
+const AcpgwStageModelSchema = z
+  .object({
+    agent: z.string().min(1).max(200),
+    model: z.string().max(200).optional(),
+    effort: z.string().max(200).optional(),
+  })
+  .strict();
+
+export const AcpgwStagesInputSchema = z.record(
+  z.string().max(40),
+  z
+    .object({
+      strategy: z.enum(["fallback", "parallel"]),
+      avoidAuthor: z.boolean().optional(),
+      models: z.array(AcpgwStageModelSchema).min(1).max(6),
+    })
+    .strict(),
+);
+
+export type AcpgwStagesInput = z.infer<typeof AcpgwStagesInputSchema>;
+
 export interface SearchRequest {
   query: string;
   limit?: number;
