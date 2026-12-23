@@ -47,6 +47,7 @@ import { registerSendCommand } from "./send-command.js";
 import {
   applyIntegrations,
   evaluatePortrait,
+  showPortraitEvalReport,
   listIntegrations,
   publishLocalPortrait,
   rebuildPortrait,
@@ -371,6 +372,18 @@ program
   .action(async () => {
     try {
       await reviewPortraitProbes();
+    } catch (error) {
+      fail(error);
+    }
+  });
+
+program
+  .command("portrait-eval-report")
+  .description("只读查看上一次保真评测的明细：答错的题、分身的回答和修正建议；--all 同时列出题库全部正式题")
+  .option("--all", "同时列出题库全部正式题", false)
+  .action(async (opts: { all: boolean }) => {
+    try {
+      await showPortraitEvalReport({ all: opts.all });
     } catch (error) {
       fail(error);
     }

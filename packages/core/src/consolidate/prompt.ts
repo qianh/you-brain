@@ -5,6 +5,7 @@ import {
   TWIN_CODING_PROPOSALS_JSON_SCHEMA,
   TWIN_EDITS_JSON_SCHEMA,
   TWIN_EVAL_ANSWERS_JSON_SCHEMA,
+  TWIN_EVAL_FIXES_JSON_SCHEMA,
   TWIN_EVAL_JUDGE_JSON_SCHEMA,
   TWIN_MONTHLY_JSON_SCHEMA,
   TWIN_PROBES_JSON_SCHEMA,
@@ -723,4 +724,52 @@ export function buildProjectTidyPrompt(input: {
     JSON.stringify(TWIN_EDITS_JSON_SCHEMA),
   ].join("\n");
   return { system: TWIN_PROJECT_TIDY_SYSTEM_PROMPT, user };
+}
+
+export const TWIN_EVAL_FIX_SYSTEM_PROMPT = `你是 you-brain 的数字分身修订人。保真评测里分身答错了下面几道题：每题给出情境、用户本人的真实反应，以及只读分身的模型给出的回答。对每道题判断分身缺了什么，给出一条修订建议。只输出一个 JSON 对象，不要 Markdown，不要解释。
+
+规则：
+1. 先判断这道题该不该拿来改分身。用户的反应只在某个具体项目里成立、是一次性的功能或界面决定、只凭通用价值观和工程习惯推不出来，或者和分身里更新的明确规则相反时，verdict 写 "drop"，reason 说明为什么建议丢掉这道题，其余字段不填。
+2. 否则 verdict 写 "rule"：写一条能覆盖这一类情境的通用规则，让分身下次在类似情境里做出和用户一样的选择。不要复述这道题的情境，不要出现题里的专有名词、业务名词或具体数字；规则要换一个项目也成立。
+3. 分身里已经有相关规则却还是答错，说明那条写得不够清楚或触发条件不明：action 写 "replace"，targetLine 原样抄写被改写的那一行，text 写改好后的整句。分身里没有相关规则时 action 写 "add"。
+4. persona 题改人格分身：section 从「人格分身小节」里原样选一个标题；text 写成一句完整中文，和该节现有句子的写法一致，不超过 120 字。
+5. coding 题改编码分身：section 从「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」里选一个；text 写成「- **短标题**：触发条件 + 具体做什么 / 不做什么」，不超过 175 字，最多 1 个分号。编码分身已满或该节已满时只能用 replace。
+6. 不写日期、记账词、密钥、IP、邮箱、手机号或完整本机路径。reason 用一句中文，不超过 60 字。
+7. 每道题只输出一条，id 用题号。JSON 键名保持英文。`;
+
+export function buildTwinEvalFixPrompt(input: {
+  full: string;
+  coding: string;
+  personaSections: readonly string[];
+  probes: readonly { id: string; layer: string; situation: string; expect: string; answer: string }[];
+}): { system: string; user: string } {
+  const user = [
+    "## 人格分身 full",
+    input.full.trim() === "" ? "（空）" : input.full,
+    "",
+    "## 人格分身小节",
+    input.personaSections.join("\n"),
+    "",
+    "## 编码分身 coding",
+    input.coding.trim() === "" ? "（空）" : input.coding,
+    "",
+    "## 编码分身容量",
+    capacityLines(input.coding).join("\n"),
+    "",
+    "## 答错的题",
+    input.probes
+      .map((probe) =>
+        [
+          `### ${probe.id}（${probe.layer}）`,
+          `情境：${oneLine(probe.situation)}`,
+          `真实反应：${oneLine(probe.expect)}`,
+          `分身的回答：${oneLine(probe.answer) || "（未作答）"}`,
+        ].join("\n"),
+      )
+      .join("\n\n"),
+    "",
+    "## 输出 JSON schema",
+    JSON.stringify(TWIN_EVAL_FIXES_JSON_SCHEMA),
+  ].join("\n");
+  return { system: TWIN_EVAL_FIX_SYSTEM_PROMPT, user };
 }

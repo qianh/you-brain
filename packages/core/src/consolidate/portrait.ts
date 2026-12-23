@@ -2,7 +2,9 @@ import { isAutomatedBatchPrompt, isCliControlTurn, isInjectedPrompt } from "../a
 import { ConflictError } from "../drive/errors.js";
 import { sha256Hex } from "../drive/hash.js";
 import type { LlmBackend } from "../llm/types.js";
+import { isLlmAbortError } from "../llm/errors.js";
 import { completeJsonWithRetry } from "./llm-json.js";
+import { EVAL_FIX_REFRESH_DAYS, type TwinEvalFix, type TwinEvalReport, type TwinEvalReportProbe } from "./eval-report.js";
 import {
   nextCodingProposalNumber,
   normalizeCodingRuleLine,
@@ -15,6 +17,7 @@ import {
   parseTwinClaims,
   parseTwinCodingProposals,
   parseTwinEdits,
+  parseTwinEvalFixes,
   parseTwinJudge,
   parseTwinMonthly,
   parseTwinProbes,
@@ -28,6 +31,7 @@ import {
   buildTwinClaimsPrompt,
   buildTwinCodingProposalsPrompt,
   buildTwinEvalAnswerPrompt,
+  buildTwinEvalFixPrompt,
   buildTwinEvalJudgePrompt,
   buildTwinFixPrompt,
   buildTwinMergePrompt,
@@ -45,6 +49,7 @@ import {
   TWIN_CODING_PROPOSALS_JSON_SCHEMA,
   TWIN_EDITS_JSON_SCHEMA,
   TWIN_EVAL_ANSWERS_JSON_SCHEMA,
+  TWIN_EVAL_FIXES_JSON_SCHEMA,
   TWIN_EVAL_JUDGE_JSON_SCHEMA,
   TWIN_MONTHLY_JSON_SCHEMA,
   TWIN_PROBES_JSON_SCHEMA,
@@ -58,8 +63,10 @@ import type {
 } from "./steps.js";
 import { clipUnits, textUnits } from "./text.js";
 import {
+  CODING_PRINCIPLES_HEADING,
   TWIN_BUDGET,
   TWIN_LAYERS,
+  TWIN_SKELETON,
   TWIN_SCAN,
   applyTwinEdits,
   bumpVersion,
@@ -101,7 +108,14 @@ const EVAL_ROUNDS = 3;
 const PROBE_INPUT_UNITS = 30_000;
 const PROBE_SESSION_UNITS = 4_000;
 /** Discarded probes remembered as counterexamples for the probe writer. */
-const DROPPED_PROBES_KEPT = 40;
+export const DROPPED_PROBES_KEPT = 40;
+/** Wrong probes one run drafts fixes for. */
+const EVAL_FIX_LIMIT = 8;
+/**
+ * 留出题少于这个数时不据留出组报警：新题入库前已筛成两组对照都答错，出题前的分身也没见过那条偏好，
+ * 几道题上三组持平是常态，一两道题的翻转就能改结论。
+ */
+const HELD_OUT_ALERT_MIN = 6;
 
 export const PORTRAIT_TURNS_CURSOR = "portrait.turns";
 export const PORTRAIT_EVAL_CURSOR = "portrait.eval";
@@ -486,6 +500,22 @@ export const portraitEvalStep: ConsolidationStep = {
       stageCache.clear();
       return;
     }
+    // 明细和修正建议只是帮用户处理答错的题，写不上不影响这次评测本身。
+    let record: TwinEvalRecord | null = null;
+    try {
+      record = await recordTwinEval({
+        llm: ctx.llm,
+        portrait,
+        day: ctx.day,
+        result,
+        complete: stageCache.complete,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+    } catch (error) {
+      if (ctx.signal?.aborted || isLlmAbortError(error)) throw error;
+      ctx.warnings.push(`保真评测明细没有写上：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (record?.error) ctx.warnings.push(`保真评测修正建议没有起草：${record.error}`);
     const { twin } = result.current;
     ctx.cursors.set(
       PORTRAIT_EVAL_CURSOR,
@@ -502,7 +532,16 @@ export const portraitEvalStep: ConsolidationStep = {
         const grew = result.sizes.full + result.sizes.coding > last.full + last.coding;
         if (grew && now <= before) notes.push("常驻层变长了，评测得分没有上升");
       }
-      if (result.heldOut && lift(result.heldOut) <= 0) notes.push("留出题上分身没有比对照答得更好");
+      if (lift(result.current) <= 0) notes.push("分身在全部评测题上没有比对照答得更好");
+      if (result.heldOut && result.heldOut.twin.total >= HELD_OUT_ALERT_MIN && lift(result.heldOut) < 0) {
+        notes.push("留出题上分身比对照答得还差");
+      }
+    }
+    if (record) {
+      const { proposals, persona, drop } = record.drafted;
+      if (proposals.length > 0) notes.push(`答错的编码题起草了 ${proposals.length} 条编码提案，等你审核`);
+      if (persona.length > 0) notes.push(`答错的人格题有 ${persona.length} 条修正建议，可在数字分身页采纳`);
+      if (drop.length > 0) notes.push(`${drop.join("、")} 建议丢掉，可在数字分身页处理`);
     }
     if (result.pending > 0) {
       notes.push(`有 ${result.pending} 道新评测题等你过目，可在数字分身页或运行 you-brain portrait-probes 审核`);
@@ -545,6 +584,12 @@ export interface TwinEvalResult {
   /** Probes that cannot tell the twin from the baselines this run: all three right, or all three wrong. */
   flat: { right: string[]; wrong: string[] };
   sizes: { full: number; coding: number };
+  /** The scored probes of this run. */
+  probes: TwinProbe[];
+  /** The current twin's answer to each scored probe, the one that matches its verdict. */
+  answers: Record<string, string>;
+  /** Probes answered by the twin from before their week; their held-out failures are in `heldOut.twin.failed`. */
+  heldOutIds: string[];
 }
 
 /**
@@ -590,7 +635,8 @@ export async function evaluateTwin(input: {
       const fresh = await screenDrafts(llm, unsaved, signal, complete);
       screened = unsaved.length - fresh.length;
       if (fresh.length > 0) {
-        let next = nextProbeNumber(existing);
+        // 丢掉的题号也不再用：评测明细按题号接续修正建议，复用题号会让新题接上旧题的建议。
+        let next = nextProbeNumber([...existing, ...dropped]);
         pending = [...pending, ...fresh.map((draft) => ({ id: `p${String(next++).padStart(2, "0")}`, ...draft, day }))];
         await portrait.savePendingProbes(pending);
       }
@@ -607,13 +653,25 @@ export async function evaluateTwin(input: {
       heldOut: null,
       flat: { right: [], wrong: [] },
       sizes,
+      probes: [],
+      answers: {},
+      heldOutIds: [],
     };
   }
 
+  const { answers, ...twin } = await scoreProbes(
+    llm,
+    twinProfile(files.full.text, files.coding.text),
+    probes,
+    signal,
+    complete,
+  );
   const current: TwinEvalScores = {
-    twin: await scoreProbes(llm, twinProfile(files.full.text, files.coding.text), probes, signal, complete),
-    blank: await scoreProbes(llm, [], probes, signal, complete),
-    generic: await scoreProbes(llm, [{ title: "人设", text: TWIN_EVAL_GENERIC_PERSONA }], probes, signal, complete),
+    twin,
+    blank: withoutAnswers(await scoreProbes(llm, [], probes, signal, complete)),
+    generic: withoutAnswers(
+      await scoreProbes(llm, [{ title: "人设", text: TWIN_EVAL_GENERIC_PERSONA }], probes, signal, complete),
+    ),
   };
   const flat = flatProbes(probes, current);
   const marked = probes.map(({ flat: _, ...probe }): TwinProbe =>
@@ -631,13 +689,13 @@ export async function evaluateTwin(input: {
     groups.set(before, [...(groups.get(before) ?? []), probe]);
   }
   let heldOut: TwinEvalScores | null = null;
+  const scored = new Set<string>();
   if (groups.size > 0 && portrait.twinBefore) {
     const scores: TwinEvalScore[] = [];
-    const scored = new Set<string>();
     for (const [before, group] of groups) {
       const old = await portrait.twinBefore(before);
       if (!old) continue;
-      scores.push(await scoreProbes(llm, twinProfile(old.full, old.coding), group, signal, complete));
+      scores.push(withoutAnswers(await scoreProbes(llm, twinProfile(old.full, old.coding), group, signal, complete)));
       for (const probe of group) scored.add(probe.id);
     }
     if (scored.size > 0) {
@@ -652,7 +710,200 @@ export async function evaluateTwin(input: {
       };
     }
   }
-  return { added, screened, pending: pending.length, current, heldOut, flat, sizes };
+  return {
+    added,
+    screened,
+    pending: pending.length,
+    current,
+    heldOut,
+    flat,
+    sizes,
+    probes,
+    answers,
+    heldOutIds: [...scored],
+  };
+}
+
+export interface TwinEvalRecord {
+  report: TwinEvalReport;
+  /** Fixes drafted this run: coding proposals added, persona fixes to adopt, probes suggested for dropping. */
+  drafted: { proposals: string[]; persona: string[]; drop: string[] };
+  /** Why drafting failed; the report is saved without new fixes. */
+  error?: string;
+}
+
+/**
+ * Save the run in detail to `eval/last-run.json`, and draft a fix for each probe the current twin got
+ * wrong (spec §7): a coding rule goes to the pending coding proposals, a persona rule waits in the
+ * report for the user to adopt, and a probe that cannot teach the twin anything is marked for dropping.
+ * A probe that keeps failing keeps its fix until {@link EVAL_FIX_REFRESH_DAYS} pass.
+ */
+export async function recordTwinEval(input: {
+  llm: LlmBackend;
+  portrait: ConsolidationPortrait;
+  day: string;
+  result: TwinEvalResult;
+  signal?: AbortSignal;
+  complete?: StageCompleter;
+}): Promise<TwinEvalRecord | null> {
+  const { llm, portrait, day, result, signal } = input;
+  const complete = input.complete ?? completeWithoutCache;
+  if (!portrait.saveEvalReport || result.probes.length === 0) return null;
+  const previous = portrait.evalReport ? await portrait.evalReport() : null;
+  const earlier = new Map((previous?.probes ?? []).map((probe) => [probe.id, probe]));
+  const failed = (score: TwinEvalScore) => new Set(score.failed);
+  const twinFailed = failed(result.current.twin);
+  const blankFailed = failed(result.current.blank);
+  const genericFailed = failed(result.current.generic);
+  const heldOutIds = new Set(result.heldOutIds);
+  const heldOutFailed = new Set(result.heldOut?.twin.failed ?? []);
+  const refreshAfter = shiftDateKey(day, -EVAL_FIX_REFRESH_DAYS);
+
+  const rows: TwinEvalReportProbe[] = result.probes.map((probe) => {
+    const wrong = twinFailed.has(probe.id);
+    // 题号对得上、题目也没换、上次没被丢掉，才算同一道题，接着用上次的修正。
+    const before = earlier.get(probe.id);
+    const same = before && before.dropped === undefined && before.situation === probe.situation;
+    const kept = same ? before.fix : undefined;
+    return {
+      id: probe.id,
+      layer: probe.layer,
+      situation: probe.situation,
+      expect: probe.expect,
+      ...(probe.day === undefined ? {} : { day: probe.day }),
+      twin: !wrong,
+      blank: !blankFailed.has(probe.id),
+      generic: !genericFailed.has(probe.id),
+      ...(heldOutIds.has(probe.id) ? { heldOut: !heldOutFailed.has(probe.id) } : {}),
+      ...(wrong ? { answer: result.answers[probe.id] ?? "" } : {}),
+      ...(wrong && kept && kept.day > refreshAfter ? { fix: kept } : {}),
+    };
+  });
+
+  const drafted: TwinEvalRecord["drafted"] = { proposals: [], persona: [], drop: [] };
+  const need = rows.filter((row) => !row.twin && row.fix === undefined).slice(0, EVAL_FIX_LIMIT);
+  let error: string | undefined;
+  try {
+    await draftEvalFixes({ llm, portrait, day, need, drafted, complete, ...(signal ? { signal } : {}) });
+  } catch (caught) {
+    // 起草失败也要把这次的得分和答错原话写下来，提醒的「查看详情」才有内容。
+    if (signal?.aborted || isLlmAbortError(caught)) throw caught;
+    error = caught instanceof Error ? caught.message : String(caught);
+  }
+  const report: TwinEvalReport = {
+    day,
+    current: reportScores(result.current),
+    heldOut: result.heldOut ? reportScores(result.heldOut) : null,
+    probes: rows,
+  };
+  await portrait.saveEvalReport(report);
+  return { report, drafted, ...(error === undefined ? {} : { error }) };
+}
+
+/** Draft fixes for `need` in place: each row gets its fix, and coding rules are added to the proposals. */
+async function draftEvalFixes(input: {
+  llm: LlmBackend;
+  portrait: ConsolidationPortrait;
+  day: string;
+  need: TwinEvalReportProbe[];
+  drafted: TwinEvalRecord["drafted"];
+  complete: StageCompleter;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { llm, portrait, day, need, drafted, complete, signal } = input;
+  const files = need.length > 0 ? await portrait.read() : null;
+  if (files?.full && files.coding) {
+    const prompt = buildTwinEvalFixPrompt({
+      full: files.full.text,
+      coding: files.coding.text,
+      personaSections: TWIN_SKELETON.full,
+      probes: need.map((row) => ({
+        id: row.id,
+        layer: row.layer,
+        situation: row.situation,
+        expect: row.expect,
+        answer: row.answer ?? "",
+      })),
+    });
+    const drafts = await complete(
+      "eval_fixes",
+      llm,
+      prompt,
+      TWIN_EVAL_FIXES_JSON_SCHEMA,
+      parseTwinEvalFixes,
+      signal,
+      // 键里带上整份提示词：分身或回答变了就重新起草，不拿旧草稿。
+      `eval_fixes\n${day}\n${prompt.user}`,
+    );
+    const fixes = new Map<string, TwinEvalFix>();
+    for (const draft of drafts) {
+      const row = need.find((item) => item.id === draft.id);
+      if (!row) continue;
+      const fix: TwinEvalFix = {
+        day,
+        verdict: draft.verdict,
+        reason: draft.reason,
+        ...(draft.section === undefined ? {} : { section: draft.section }),
+        ...(draft.action === undefined ? {} : { action: draft.action }),
+        ...(draft.targetLine === undefined ? {} : { targetLine: draft.targetLine }),
+        ...(draft.text === undefined ? {} : { text: draft.text }),
+      };
+      fixes.set(row.id, fix);
+    }
+    const codingRules = need.filter((row) => row.layer === "coding" && fixes.get(row.id)?.verdict === "rule");
+    if (codingRules.length > 0 && portrait.codingProposals && portrait.saveCodingProposals) {
+      const existing = await portrait.codingProposals();
+      // 同一条规则已经在待审里（上次尝试写进去了，或者别处提过）就指向那条，不再加一条。
+      const byLine = new Map(existing.map((item) => [normalizeCodingRuleLine(item.proposedLine), item.id]));
+      let next = nextCodingProposalNumber(existing);
+      const added: CodingRuleProposal[] = [];
+      for (const row of codingRules) {
+        const fix = fixes.get(row.id)!;
+        const line = normalizeCodingRuleLine(fix.text ?? "");
+        const section = TWIN_SKELETON.coding.includes(fix.section ?? "") ? fix.section! : CODING_PRINCIPLES_HEADING;
+        const known = byLine.get(line);
+        if (known !== undefined) {
+          fixes.set(row.id, { ...fix, section, text: line, proposalId: known });
+          continue;
+        }
+        const proposal: CodingRuleProposal = {
+          id: `cp${String(next++).padStart(2, "0")}`,
+          day,
+          section,
+          action: fix.action === "replace" && fix.targetLine ? "replace" : "add",
+          ...(fix.action === "replace" && fix.targetLine ? { targetLine: fix.targetLine } : {}),
+          proposedLine: line,
+          reason: `评测题 ${row.id} 答错：${fix.reason}`,
+        };
+        added.push(proposal);
+        byLine.set(line, proposal.id);
+        fixes.set(row.id, { ...fix, section, text: line, proposalId: proposal.id });
+      }
+      if (added.length > 0) await portrait.saveCodingProposals([...existing, ...added]);
+    }
+    for (const row of need) {
+      const fix = fixes.get(row.id);
+      if (!fix) continue;
+      row.fix = fix;
+      if (fix.verdict === "drop") drafted.drop.push(row.id);
+      else if (fix.proposalId) drafted.proposals.push(fix.proposalId);
+      else if (row.layer === "persona") drafted.persona.push(row.id);
+    }
+  }
+}
+
+function reportScores(scores: TwinEvalScores): TwinEvalReport["current"] {
+  return {
+    total: scores.twin.total,
+    twin: scores.twin.pass,
+    blank: scores.blank.pass,
+    generic: scores.generic.pass,
+  };
+}
+
+function withoutAnswers(score: TwinEvalScore & { answers: Record<string, string> }): TwinEvalScore {
+  const { answers: _, ...rest } = score;
+  return rest;
 }
 
 /**
@@ -755,17 +1006,12 @@ async function screenDrafts<T extends { layer: TwinProbe["layer"]; situation: st
   if (drafts.length === 0) return [];
   // 临时编号不用 p 前缀，避免和正式题号混在一起。
   const probes = drafts.map((draft, index): TwinProbe => ({ ...draft, id: `d${index + 1}` }));
-  const blank = await scoreRound(llm, [], probes, 0, signal, complete);
+  const blank = (await scoreRound(llm, [], probes, 0, signal, complete)).passed;
   const rest = probes.filter((probe) => !blank.has(probe.id));
   if (rest.length === 0) return [];
-  const generic = await scoreRound(
-    llm,
-    [{ title: "人设", text: TWIN_EVAL_GENERIC_PERSONA }],
-    rest,
-    0,
-    signal,
-    complete,
-  );
+  const generic = (
+    await scoreRound(llm, [{ title: "人设", text: TWIN_EVAL_GENERIC_PERSONA }], rest, 0, signal, complete)
+  ).passed;
   return drafts.filter((_, index) => {
     const id = `d${index + 1}`;
     return !blank.has(id) && !generic.has(id);
@@ -789,27 +1035,39 @@ async function scoreProbes(
   probes: readonly TwinProbe[],
   signal?: AbortSignal,
   complete: StageCompleter = completeWithoutCache,
-): Promise<TwinEvalScore> {
+): Promise<TwinEvalScore & { answers: Record<string, string> }> {
   const majority = Math.floor(EVAL_ROUNDS / 2) + 1;
   const passes = new Map<string, number>();
   const fails = new Map<string, number>();
+  // 每道题按通过与否各留最近一次回答，最后取和多数结果一致的那条，答错的题就能看到分身是怎么答错的。
+  const passAnswers = new Map<string, string>();
+  const failAnswers = new Map<string, string>();
   let open = [...probes];
   for (let round = 0; round < EVAL_ROUNDS && open.length > 0; round += 1) {
     signal?.throwIfAborted();
-    const passed = await scoreRound(llm, profile, open, round, signal, complete);
+    const { passed, answers } = await scoreRound(llm, profile, open, round, signal, complete);
     for (const probe of open) {
-      const tally = passed.has(probe.id) ? passes : fails;
+      const pass = passed.has(probe.id);
+      const tally = pass ? passes : fails;
       tally.set(probe.id, (tally.get(probe.id) ?? 0) + 1);
+      (pass ? passAnswers : failAnswers).set(probe.id, answers[probe.id] ?? "");
     }
     open = open.filter(
       (probe) => (passes.get(probe.id) ?? 0) < majority && (fails.get(probe.id) ?? 0) < majority,
     );
   }
   const failed = probes.filter((probe) => (passes.get(probe.id) ?? 0) < majority).map((probe) => probe.id);
-  return { pass: probes.length - failed.length, total: probes.length, failed };
+  const failedSet = new Set(failed);
+  const answers = Object.fromEntries(
+    probes.map((probe) => [
+      probe.id,
+      (failedSet.has(probe.id) ? failAnswers : passAnswers).get(probe.id) ?? "",
+    ]),
+  );
+  return { pass: probes.length - failed.length, total: probes.length, failed, answers };
 }
 
-/** One answer call and one blind judge call; returns the ids that passed. */
+/** One answer call and one blind judge call; returns the ids that passed and each answer. */
 async function scoreRound(
   llm: LlmBackend,
   profile: readonly { title: string; text: string }[],
@@ -817,7 +1075,7 @@ async function scoreRound(
   round: number,
   signal?: AbortSignal,
   complete: StageCompleter = completeWithoutCache,
-): Promise<Set<string>> {
+): Promise<{ passed: Set<string>; answers: Record<string, string> }> {
   // 每种身份要重复采样几轮取多数，相同提示词的几轮不能被缓存并成一次，所以键里带上轮次。
   const keyed = (stage: string, prompt: { system: string; user: string }) =>
     `${stage}\nround:${round}\n${prompt.system}\n${prompt.user}`;
@@ -848,7 +1106,10 @@ async function scoreRound(
     signal,
     keyed("eval_judge", judgePrompt),
   );
-  return new Set(probes.filter((probe) => verdicts[probe.id] === true).map((probe) => probe.id));
+  return {
+    passed: new Set(probes.filter((probe) => verdicts[probe.id] === true).map((probe) => probe.id)),
+    answers,
+  };
 }
 
 /** 断点缓存存成 JSON，Map 会丢内容，所以评测的作答和评判结果用普通对象。 */

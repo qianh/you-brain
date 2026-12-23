@@ -99,6 +99,7 @@ import type {
   LlmTestResult,
   MorningDigestRegenerateResult,
   OAuthClientPublic,
+  PortraitEvalView,
   OAuthClientPutBody,
   SearchRequest,
   StatusResponse,
@@ -140,6 +141,14 @@ import {
   ReorganizeJob,
   reviewCodingProposals,
   reviewProbes,
+  canAdoptFix,
+  dropScoredProbe,
+  DROPPED_PROBES_KEPT,
+  formatEvalReport,
+  markFixAdopted,
+  withLiveProposals,
+  type ConsolidationPortrait,
+  type TwinEvalReport,
   saveTwinEdit,
   TWIN_LAYERS,
   TwinEditConflictError,
@@ -4212,6 +4221,34 @@ export class YouBrainDaemon {
           scoredTotal: scored.length,
         };
       },
+      portraitEval: async () => {
+        const runtime = this.#portraitRuntime();
+        if (!("portrait" in runtime) || !runtime.portrait.evalReport) return null;
+        return evalReportView(await liveEvalReport(runtime.portrait));
+      },
+      markPortraitEvalAdopted: async (id, correctionId) => {
+        const runtime = this.#portraitRuntime();
+        if (!("portrait" in runtime) || !runtime.portrait.evalReport || !runtime.portrait.saveEvalReport) {
+          throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，无法处理评测题");
+        }
+        const report = await runtime.portrait.evalReport();
+        if (!report) return null;
+        const day = localDayKey(this.#clock.now(), this.#roles.timezone);
+        const next = markFixAdopted(report, id, day, correctionId);
+        await runtime.portrait.saveEvalReport(next);
+        return evalReportView(await liveEvalReport(runtime.portrait, next));
+      },
+      dropPortraitEvalProbe: async (id) => {
+        const runtime = this.#portraitRuntime();
+        if (!("portrait" in runtime)) {
+          throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，无法处理评测题");
+        }
+        const day = localDayKey(this.#clock.now(), this.#roles.timezone);
+        const portrait = runtime.portrait;
+        const { found, report } = await dropScoredProbe({ portrait, id, day, droppedKept: DROPPED_PROBES_KEPT });
+        if (!found) throw new HttpError(404, "NOT_FOUND", `题库里没有 ${id}`);
+        return evalReportView(report ? await liveEvalReport(portrait, report) : null);
+      },
       search: (query) => this.#searchLocal(query),
       recentSessions: async (query) => {
         const roots = this.#roots();
@@ -4531,6 +4568,15 @@ export class YouBrainDaemon {
       reminderDetail: async (id) => {
         const reminder = await readers.reminder(id);
         if (!reminder) return { detail: null };
+        if (reminder.kind === "portrait_eval") {
+          // 评测提醒的详情是那次评测的明细；明细只留最近一次，旧提醒对不上日期就不给。
+          const runtime = this.#portraitRuntime();
+          if (!("portrait" in runtime) || !runtime.portrait.evalReport) return { detail: null };
+          const report = await liveEvalReport(runtime.portrait);
+          const issuedFor = id.replace(/^portrait-eval-/u, "");
+          if (!report || report.day !== issuedFor) return { detail: null };
+          return { detail: formatEvalReport(report) };
+        }
         const events = store.listEvents();
         const issued = events.findLast((event) =>
           event.type === "reminder.issued" && event.data.reminderId === id);
@@ -6303,5 +6349,33 @@ function asSearchDrive(drive: DrivePort): SearchDrive {
       const object = await drive.read(id);
       return { bytes: object.bytes };
     },
+  };
+}
+
+/** 读评测明细（或用给定的），提案号只留仍在待审的那些。 */
+async function liveEvalReport(
+  portrait: ConsolidationPortrait,
+  given?: TwinEvalReport,
+): Promise<TwinEvalReport | null> {
+  const report = given ?? (portrait.evalReport ? await portrait.evalReport() : null);
+  if (!report) return null;
+  const pending = portrait.codingProposals ? await portrait.codingProposals() : [];
+  return withLiveProposals(report, pending);
+}
+
+/** 评测明细给界面的样子：去掉内部的修正编号，标出哪些人格修正建议还能采纳。 */
+function evalReportView(report: TwinEvalReport | null): PortraitEvalView | null {
+  if (!report) return null;
+  return {
+    day: report.day,
+    current: report.current,
+    heldOut: report.heldOut,
+    probes: report.probes.map((probe) => {
+      const { fix, ...rest } = probe;
+      const view = { ...rest, canAdopt: canAdoptFix(probe) };
+      if (!fix) return view;
+      const { correctionId: _, ...shown } = fix;
+      return { ...view, fix: shown };
+    }),
   };
 }

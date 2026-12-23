@@ -218,3 +218,28 @@ export const TWIN_PROJECT_MERGE_PLAN_JSON_SCHEMA: Record<string, unknown> = {
     },
   },
 };
+
+export const TWIN_EVAL_FIXES_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["fixes"],
+  properties: {
+    fixes: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "verdict", "reason"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          verdict: { type: "string", enum: ["rule", "drop"] },
+          section: { type: "string" },
+          action: { type: "string", enum: ["add", "replace"] },
+          targetLine: { type: "string" },
+          text: { type: "string" },
+          reason: { type: "string", minLength: 1 },
+        },
+      },
+    },
+  },
+};

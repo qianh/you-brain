@@ -264,8 +264,8 @@ impl Today {
         let id = reminder.id.clone();
         let digest = reminders::is_digest(reminder);
         let detail = self.reminders.details.get(&reminder.id);
-        // 通知正文被截短了的早报：点「查看详情」现取原文；取回来没有更多内容就不再给入口。
-        let can_detail = reminder.kind == "morning_digest" && !matches!(detail, Some(Detail::Loaded { text: None, .. }));
+        // 通知正文被截短了的早报、保真评测提醒：点「查看详情」现取原文或评测明细；取回来没有内容就不再给入口。
+        let can_detail = (reminder.kind == "morning_digest" || reminder.kind == "portrait_eval") && !matches!(detail, Some(Detail::Loaded { text: None, .. }));
         let detail_open = self.reminders.detail_open.contains(&reminder.id);
 
         let mut copy = div().flex().flex_row().items_start().gap(px(6.0));

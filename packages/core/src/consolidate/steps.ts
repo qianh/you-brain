@@ -18,6 +18,7 @@ import type { TopicFilesResult } from "../topic-files/sync.js";
 import { MERGE_SUGGESTIONS_CURSOR } from "./suggestions.js";
 import type { TwinClaim } from "./normalize.js";
 import type { CodingRuleProposal } from "./coding-proposals.js";
+import type { TwinEvalReport } from "./eval-report.js";
 import { portraitEvalStep, portraitMonthlyStep, portraitStep } from "./portrait.js";
 import { sameText } from "./text.js";
 import { todoExpiryStep } from "./todo-expiry.js";
@@ -98,6 +99,9 @@ export interface ConsolidationPortrait {
   /** Probes the user discarded in review, oldest first. The probe writer sees them as what not to write. */
   droppedProbes?(): Promise<TwinProbe[]>;
   saveDroppedProbes?(probes: readonly TwinProbe[]): Promise<void>;
+  /** The latest eval run in detail: each probe's results, the twin's wrong answers and fix suggestions. */
+  evalReport?(): Promise<TwinEvalReport | null>;
+  saveEvalReport?(report: TwinEvalReport): Promise<void>;
   /**
    * full and coding as they stood right before the run of `day`. Null when a layer is missing.
    * Absent where history is unavailable; held-out scoring is then skipped.

@@ -9,24 +9,41 @@ import { Tooltip } from "../../components/tooltip.js";
 import { formatDateTime, formatRelative } from "../../lib/format.js";
 import { shouldShowToc, type TocItem } from "../../lib/markdown.js";
 import { PortraitCorrections } from "./corrections.js";
+import { PortraitEval } from "./eval.js";
 import { scrollBehavior, snapshotVersion } from "./logic.js";
 import { PortraitProbes } from "./probes.js";
 import { PortraitProposals } from "./proposals.js";
 
-/** Items waiting for the user's review on this layer: coding proposals plus unreviewed probes. */
-function usePendingReviewCount(variant: string): number {
+/** Items waiting for the user's review on this layer: coding proposals, unreviewed probes and eval fixes to decide. */
+function usePendingReviewCount(variant: string, revision: number): number {
   const { client } = useDaemon();
   const [count, setCount] = useState(0);
   useEffect(() => {
     let alive = true;
     const wantsProposals = variant === "coding";
     const wantsProbes = variant === "full" || variant === "coding";
+    const layer = variant === "coding" ? "coding" : "persona";
     void Promise.all([
       wantsProposals ? client.portraitProposals().then((body) => body.proposals.length) : Promise.resolve(0),
       wantsProbes ? client.portraitProbes().then((body) => body.probes.length) : Promise.resolve(0),
+      // 上次评测答错、还等着他决定的题：人格修正待采纳，或者建议丢掉。
+      wantsProbes
+        ? client
+            .portraitEval()
+            .then(
+              (body) =>
+                (body.report?.probes ?? []).filter(
+                  (probe) =>
+                    probe.layer === layer &&
+                    probe.dropped === undefined &&
+                    (probe.canAdopt || (!probe.twin && probe.fix?.verdict === "drop")),
+                ).length,
+            )
+            .catch(() => 0)
+        : Promise.resolve(0),
     ])
-      .then(([proposals, probes]) => {
-        if (alive) setCount(proposals + probes);
+      .then(([proposals, probes, fixes]) => {
+        if (alive) setCount(proposals + probes + fixes);
       })
       .catch(() => {
         if (alive) setCount(0);
@@ -34,7 +51,7 @@ function usePendingReviewCount(variant: string): number {
     return () => {
       alive = false;
     };
-  }, [client, variant]);
+  }, [client, variant, revision]);
   return count;
 }
 
@@ -65,7 +82,9 @@ export function PortraitSide({
 }) {
   const { t, language, timeZone } = useDaemon();
   const showToc = shouldShowToc(toc);
-  const pending = usePendingReviewCount(variant);
+  // 评测面板里采纳或丢题后加一：重算待审数，修正列表也重新读一次（采纳会多一条修正）。
+  const [revision, setRevision] = useState(0);
+  const pending = usePendingReviewCount(variant, revision);
   const [open, setOpen] = useState(false);
   // Pending review items used to hide behind a closed fold; open it once when some arrive.
   useEffect(() => {
@@ -140,7 +159,10 @@ export function PortraitSide({
             />
           ) : null}
           {variant === "full" || variant === "coding" ? <PortraitProbes /> : null}
-          <PortraitCorrections variant={variant} toc={toc} />
+          {variant === "full" || variant === "coding" ? (
+            <PortraitEval variant={variant} onChanged={() => setRevision((value) => value + 1)} />
+          ) : null}
+          <PortraitCorrections key={revision} variant={variant} toc={toc} />
           <section className="portrait-block" aria-label={t("portraitHistory")}>
             <div className="portrait-kicker-row">
               <p className="portrait-kicker">{t("portraitHistory")}</p>

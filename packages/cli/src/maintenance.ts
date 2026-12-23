@@ -19,11 +19,14 @@ import {
   checkTwin,
   createDrivePortrait,
   evaluateTwin,
+  formatEvalReport,
+  withLiveProposals,
   localDayKey,
   normalizeProjectsTwin,
   parseTurnCursor,
   readTwinSessions,
   rebuildTwin,
+  recordTwinEval,
   tidyProjects,
   reviewCodingProposals,
   reviewProbes,
@@ -152,6 +155,20 @@ function readLocalShared(dataDir: string): SharedConfig {
 
 /** Drive portrait and model for maintenance commands, without the daemon. */
 async function openDrivePortrait(timeoutSeconds: number) {
+  const opened = await openDrivePortraitOnly();
+  const llm = await createLlmBackend({
+    config: opened.shared.llm,
+    getApiKey: (provider) => getLlmApiKey(provider, { platform: opened.platform, backend: opened.secretBackend }),
+    dataDir: opened.dataDir,
+    env: process.env,
+    homeDir: homedir(),
+    timeoutMs: timeoutSeconds * 1000,
+  });
+  return { llm, portrait: opened.portrait, day: opened.day };
+}
+
+/** Drive portrait without a model, for read-only commands that must work with no model configured. */
+async function openDrivePortraitOnly() {
   const platform = supportedPlatform();
   const homeDir = homedir();
   const loaded = await loadLocalConfig({ homeDir, platform, env: process.env });
@@ -170,14 +187,6 @@ async function openDrivePortrait(timeoutSeconds: number) {
   if (!opened) {
     throw new CliError("打不开 Google Drive：未登录，或当前运行的不是内置官方 OAuth 凭据的构建");
   }
-  const llm = await createLlmBackend({
-    config: shared.llm,
-    getApiKey: (provider) => getLlmApiKey(provider, { platform, backend: secretBackend }),
-    dataDir,
-    env: process.env,
-    homeDir,
-    timeoutMs: timeoutSeconds * 1000,
-  });
   const drive = opened.drive;
   const memoryPortraitRecords = new Map<string, Parameters<PortraitStore["upsertPortrait"]>[0]>();
   const localService = new PortraitService({
@@ -218,7 +227,7 @@ async function openDrivePortrait(timeoutSeconds: number) {
       });
     },
   });
-  return { llm, portrait, day: localDayKey(new Date(), roles.timezone) };
+  return { portrait, day: localDayKey(new Date(), roles.timezone), shared, platform, secretBackend, dataDir };
 }
 
 /** Session rows and turn cursor from the daemon's database, opened read-only so a running daemon is not disturbed. */
@@ -273,6 +282,44 @@ export async function evaluatePortrait(options: { timeoutSeconds: number; newPro
   const log = twinEvalLog(day, result);
   await portrait.appendChangelog(log);
   console.log(log);
+  const record = await recordTwinEval({ llm, portrait, day, result });
+  if (record) {
+    const { proposals, persona, drop } = record.drafted;
+    console.log(`\n${formatEvalReport(record.report)}`);
+    if (proposals.length + persona.length + drop.length > 0) {
+      console.log(
+        `\n新起草：编码提案 ${proposals.length} 条，人格修正建议 ${persona.length} 条，建议丢掉的题 ${drop.length} 道。在数字分身页处理`,
+      );
+    }
+  }
+}
+
+/** Print the latest eval run in detail; before any run is recorded, list the scored probes. Read-only. */
+export async function showPortraitEvalReport(options: { all: boolean }): Promise<void> {
+  const { portrait } = await openDrivePortraitOnly();
+  const stored = portrait.evalReport ? await portrait.evalReport() : null;
+  const report = stored ? withLiveProposals(stored, portrait.codingProposals ? await portrait.codingProposals() : []) : null;
+  if (report) {
+    console.log(formatEvalReport(report));
+    if (!options.all) return;
+  } else {
+    console.log("还没有记录过评测明细（新版评测跑过一次后才有）。下面是题库里的正式题：");
+  }
+  const probes = await portrait.probes();
+  if (probes.length === 0) {
+    console.log("题库里还没有正式题");
+    return;
+  }
+  console.log(`\n题库 ${probes.length} 道：`);
+  for (const probe of probes) {
+    const row = report?.probes.find((item) => item.id === probe.id);
+    const mark = row ? (row.twin ? "答对" : "答错") : "未计分";
+    console.log(
+      `\n${probe.id}（${probe.layer === "coding" ? "编码" : "人格"}${probe.day ? `，${probe.day} 出题` : ""}，${mark}）`,
+    );
+    console.log(`  情境：${probe.situation}`);
+    console.log(`  你的反应：${probe.expect}`);
+  }
 }
 
 /** Show each probe waiting for review and move the kept ones into the scored set. */

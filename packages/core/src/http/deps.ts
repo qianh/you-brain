@@ -12,6 +12,7 @@ import type {
   PortraitProbeActionBody,
   PortraitProbeActionResult,
   PortraitProbeView,
+  PortraitEvalView,
   PortraitProposalActionBody,
   PortraitProposalActionResult,
   PortraitResponse,
@@ -188,6 +189,12 @@ export interface HttpDeps {
   reviewPortraitProposal?(body: PortraitProposalActionBody): Promise<PortraitProposalActionResult>;
   portraitProbes?(): Promise<PortraitProbeView[]>;
   reviewPortraitProbe?(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
+  /** 上一次保真评测的明细；还没有或 Drive 未就绪时为 null。 */
+  portraitEval?(): Promise<PortraitEvalView | null>;
+  /** 记下人格题的修正建议已采纳成哪条修正，返回更新后的明细。 */
+  markPortraitEvalAdopted?(id: string, correctionId: string): Promise<PortraitEvalView | null>;
+  /** 把一道正式题移出题库，返回更新后的明细；题不在题库里时抛 404。 */
+  dropPortraitEvalProbe?(id: string): Promise<PortraitEvalView | null>;
   search(query: SearchRequest): Promise<SearchResponse>;
   recentSessions?(query: SearchRequest): Promise<SearchHit[]>;
   /** Load the vector cache and the query model ahead of a likely search. Returns at once. */

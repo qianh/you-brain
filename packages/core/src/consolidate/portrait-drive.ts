@@ -9,6 +9,7 @@ import type { PortraitConfig, PortraitService } from "../portrait/service.js";
 import { resolveDrivePath } from "../portrait/path.js";
 import { parseWebSession } from "../web-sessions/parse.js";
 import type { CodingRuleProposal } from "./coding-proposals.js";
+import { parseEvalReport } from "./eval-report.js";
 import { createTurnAccumulator } from "./portrait.js";
 import { localDayKey, shiftDateKey } from "./schedule.js";
 import type {
@@ -139,6 +140,22 @@ export function createDrivePortrait(source: DrivePortraitSource): ConsolidationP
     },
     async saveDroppedProbes(probes) {
       await writeJsonl(source.drive, paths().droppedProbes, probes);
+    },
+    async evalReport() {
+      const object = await source.drive.readPath(paths().evalReport);
+      if (!object) return null;
+      try {
+        return parseEvalReport(JSON.parse(object.bytes.toString("utf8")) as unknown);
+      } catch {
+        return null;
+      }
+    },
+    async saveEvalReport(report) {
+      await source.drive.upsert({
+        path: paths().evalReport,
+        bytes: Buffer.from(`${JSON.stringify(report, null, 1)}\n`, "utf8"),
+        mimeType: "application/json",
+      });
     },
     async twinBefore(day) {
       const texts: Partial<Record<"full" | "coding", string>> = {};
@@ -414,6 +431,7 @@ interface TwinPaths {
   probes: string;
   pendingProbes: string;
   droppedProbes: string;
+  evalReport: string;
   proposals: string;
 }
 
@@ -438,6 +456,7 @@ function twinPaths(source: DrivePortraitSource): TwinPaths {
     probes: posix.join(base, "eval", "probes.jsonl"),
     pendingProbes: posix.join(base, "eval", "pending-probes.jsonl"),
     droppedProbes: posix.join(base, "eval", "dropped-probes.jsonl"),
+    evalReport: posix.join(base, "eval", "last-run.json"),
     proposals: posix.join(base, "proposals", "coding-pending.jsonl"),
   };
 }

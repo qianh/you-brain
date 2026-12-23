@@ -48,6 +48,10 @@ pub(super) struct PortraitState {
     pub probe_busy: Option<(String, &'static str)>,
     /// 点了「全部丢弃」、等第二次确认。
     pub probe_confirm_all: bool,
+    /// 上次保真评测的明细（`/api/portrait/eval` 的 report），没有时为 None。
+    pub eval: Option<Value>,
+    pub eval_error: Option<String>,
+    pub eval_busy: Option<(String, &'static str)>,
     pub corrections: Vec<Value>,
     pub corrections_error: Option<String>,
     pub form_open: bool,
@@ -137,6 +141,9 @@ impl Settings {
             probes_error: None,
             probe_busy: None,
             probe_confirm_all: false,
+            eval: None,
+            eval_error: None,
+            eval_busy: None,
             corrections: Vec::new(),
             corrections_error: None,
             form_open: false,
@@ -225,6 +232,8 @@ impl Settings {
             self.portrait.proposals.clear();
             self.portrait.probes.clear();
             self.portrait.corrections.clear();
+            self.portrait.eval = None;
+            self.portrait.eval_error = None;
         }
         let executor = cx.background_executor().clone();
         let read = |path: String| {
@@ -263,6 +272,33 @@ impl Settings {
             (ListKind::Probes, (want == "full" || want == "coding").then(|| "/api/portrait/probes".to_string())),
             (ListKind::Corrections, Some(format!("/api/portrait/corrections?variant={}", encode_query(&want)))),
         ];
+        if want == "full" || want == "coding" {
+            let task = read("/api/portrait/eval".into());
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if mine != this.portrait.sequence {
+                        return;
+                    }
+                    let load_failed = this.text("loadFailed");
+                    match result {
+                        Ok(body) => {
+                            this.portrait.eval = body.get("report").filter(|report| report.is_object()).cloned();
+                            this.portrait.eval_error = None;
+                        }
+                        Err(message) => {
+                            this.portrait.eval = None;
+                            this.portrait.eval_error = Some(if message.trim().is_empty() { load_failed } else { message });
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            self.portrait.eval = None;
+            self.portrait.eval_error = None;
+        }
         for (kind, path) in lists {
             let Some(path) = path else {
                 kind.set(&mut self.portrait, (Vec::new(), None));
@@ -419,6 +455,34 @@ impl Settings {
                     this.portrait.probes = response.get("probes").and_then(Value::as_array).cloned().unwrap_or_default();
                     let message = this.text(if keep { "probeKept" } else { "probeDropped" });
                     this.show_toast(message, false, cx);
+                }
+                Err(message) => {
+                    let message = this.failure(message);
+                    this.show_toast(message, true, cx);
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// 上次评测答错的题：adopt 把人格修正建议记成分身修正，drop 把题移出题库。
+    fn eval_action(&mut self, id: String, action: &'static str, cx: &mut Context<Self>) {
+        if self.portrait.eval_busy.is_some() {
+            return;
+        }
+        self.portrait.eval_busy = Some((id.clone(), action));
+        self.call("POST", "/api/portrait/eval", json!({ "id": id, "action": action }), Duration::from_secs(30), cx, move |this, result, cx| {
+            this.portrait.eval_busy = None;
+            match result {
+                Ok(response) => {
+                    this.portrait.eval = response.get("report").filter(|report| report.is_object()).cloned();
+                    let message = this.text(if action == "adopt" { "probeEvalAdoptedToast" } else { "probeEvalDroppedToast" });
+                    this.show_toast(message, false, cx);
+                    if action == "adopt" {
+                        // 采纳会多出一条待合入的修正，侧栏的修正列表要跟着刷新。
+                        this.load_portrait(cx);
+                    }
                 }
                 Err(message) => {
                     let message = this.failure(message);
@@ -821,6 +885,108 @@ impl Settings {
         Some(block.child(list))
     }
 
+    /// 上次保真评测里这一层答错的题（同网页 `portrait/eval.tsx`）。
+    fn eval_block(&self, variant: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let state = &self.portrait;
+        if state.eval.is_none() && state.eval_error.is_none() {
+            return None;
+        }
+        let layer = if variant == "coding" { "coding" } else { "persona" };
+        let str_of = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let num_of = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0).to_string();
+        let wrong: Vec<&Value> = state
+            .eval
+            .as_ref()
+            .and_then(|report| report.get("probes"))
+            .and_then(Value::as_array)
+            .map(|probes| {
+                probes
+                    .iter()
+                    .filter(|probe| {
+                        probe.get("layer").and_then(Value::as_str) == Some(layer)
+                            && probe.get("twin").and_then(Value::as_bool) == Some(false)
+                            && probe.get("dropped").and_then(Value::as_str).is_none()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut block = self.block_divider(false).child(div().flex().flex_row().items_center().justify_between().gap(px(8.0)).mb(px(8.0)).child(self.kicker(self.text("probeEvalTitle"))).child(self.count_chip(wrong.len(), !wrong.is_empty())));
+        if let Some(error) = &state.eval_error {
+            block = block.child(self.note(error.clone()));
+        }
+        if let Some(report) = &state.eval {
+            let day = str_of(report, "day");
+            if let Some(current) = report.get("current") {
+                let (total, twin, blank, generic) = (num_of(current, "total"), num_of(current, "twin"), num_of(current, "blank"), num_of(current, "generic"));
+                block = block.child(self.note(super::t(self.language, "probeEvalScore", &[("day", day.as_str()), ("total", total.as_str()), ("twin", twin.as_str()), ("blank", blank.as_str()), ("generic", generic.as_str())])));
+            }
+            if let Some(held) = report.get("heldOut").filter(|held| held.is_object()) {
+                let (total, twin, blank, generic) = (num_of(held, "total"), num_of(held, "twin"), num_of(held, "blank"), num_of(held, "generic"));
+                block = block.child(self.note(super::t(self.language, "probeEvalHeldOut", &[("total", total.as_str()), ("twin", twin.as_str()), ("blank", blank.as_str()), ("generic", generic.as_str())])));
+            }
+            block = block.child(div().mt(px(4.0)).child(self.note(self.text("probeEvalHint"))));
+            if wrong.is_empty() {
+                block = block.child(div().mt(px(8.0)).child(self.note(self.text("probeEvalNoneWrong"))));
+            }
+        }
+        let busy = state.eval_busy.as_ref();
+        let mut list = div().flex().flex_col().mt(px(12.0));
+        for (at, probe) in wrong.iter().enumerate() {
+            let id = str_of(probe, "id");
+            let day = probe.get("day").and_then(Value::as_str).filter(|day| !day.is_empty());
+            let title = format!("{id}{}", day.map(|day| format!(" · {day}")).unwrap_or_default());
+            let answer = str_of(probe, "answer");
+            let mut item = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .min_w_0()
+                .when(at > 0, |item| item.mt(px(12.0)).pt(px(12.0)).border_t_1().border_color(color(p.border)))
+                .child(div().text_size(px(11.0)).line_height(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(11.0)).line_height(px(17.0)).text_color(color(p.text_2)).child(str_of(probe, "situation")))
+                .child(self.note(format!("{}{}", self.text("probeExpect"), str_of(probe, "expect"))))
+                .child(self.note(format!("{}{}", self.text("probeEvalAnswer"), if answer.trim().is_empty() { "—".to_string() } else { answer })));
+            let fix = probe.get("fix").filter(|fix| fix.is_object());
+            let suggests_drop = fix.and_then(|fix| fix.get("verdict")).and_then(Value::as_str) == Some("drop");
+            if let Some(fix) = fix {
+                if suggests_drop {
+                    item = item.child(self.note(format!("{}{}", self.text("probeEvalFixDrop"), str_of(fix, "reason"))));
+                } else {
+                    let section = str_of(fix, "section");
+                    let section = section.trim_start_matches('#').trim();
+                    let place = if section.is_empty() { String::new() } else { format!("「{section}」") };
+                    item = item.child(div().text_size(px(11.0)).line_height(px(17.0)).text_color(color(p.text)).child(format!("{}{place}{}", self.text("probeEvalFix"), str_of(fix, "text"))));
+                    let target = str_of(fix, "targetLine");
+                    if !target.is_empty() {
+                        item = item.child(self.note(format!("{}{target}", self.text("proposalTarget"))));
+                    }
+                    item = item.child(self.note(format!("{}{}", self.text("probeEvalReason"), str_of(fix, "reason"))));
+                    let proposal = str_of(fix, "proposalId");
+                    if !proposal.is_empty() {
+                        item = item.child(self.note(super::t(self.language, "probeEvalProposal", &[("id", proposal.as_str())])));
+                    }
+                    let adopted = str_of(fix, "adopted");
+                    if !adopted.is_empty() {
+                        item = item.child(self.note(super::t(self.language, "probeEvalAdoptedOn", &[("day", adopted.as_str())])));
+                    }
+                }
+            }
+            let mut actions = div().flex().flex_row().flex_wrap().gap(px(8.0)).mt(px(4.0));
+            if probe.get("canAdopt").and_then(Value::as_bool) == Some(true) {
+                let adopt_id = id.clone();
+                let adopt = button(SharedString::from(format!("portrait-eval-adopt-{id}")), self.text("probeEvalAdopt"), Variant::Primary, true, p);
+                let adopt = if busy.is_some() { disabled(adopt) } else { adopt.on_click(cx.listener(move |this, _, _, cx| this.eval_action(adopt_id.clone(), "adopt", cx))) };
+                actions = actions.child(adopt);
+            }
+            let drop_id = id.clone();
+            let drop = button(SharedString::from(format!("portrait-eval-drop-{id}")), self.text("probeEvalDrop"), if suggests_drop { Variant::Primary } else { Variant::Ghost }, true, p);
+            let drop = if busy.is_some() { disabled(drop) } else { drop.on_click(cx.listener(move |this, _, _, cx| this.eval_action(drop_id.clone(), "drop", cx))) };
+            list = list.child(item.child(actions.child(drop)));
+        }
+        Some(block.child(list))
+    }
+
     fn corrections_block(&self, toc: &[TocItem], window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let state = &self.portrait;
@@ -1019,6 +1185,9 @@ impl Settings {
             if variant == "full" || variant == "coding" {
                 if let Some(probes) = self.probes_block(cx) {
                     side = side.child(probes);
+                }
+                if let Some(eval) = self.eval_block(&variant, cx) {
+                    side = side.child(eval);
                 }
             }
             side = side.child(self.corrections_block(&toc, window, cx)).child(self.history_block());

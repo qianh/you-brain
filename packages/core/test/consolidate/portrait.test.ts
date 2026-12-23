@@ -29,7 +29,13 @@ import {
   fillSnapshotPattern,
   normalizeProjectsTwin,
   pendingCorrections,
+  canAdoptFix,
+  dropScoredProbe,
   evaluateTwin,
+  fixCorrection,
+  formatEvalReport,
+  markFixAdopted,
+  withLiveProposals,
   portraitEvalStep,
   portraitMonthlyStep,
   portraitStep,
@@ -56,6 +62,7 @@ import {
   buildTwinFixPrompt,
   TWIN_EVAL_ANSWER_SYSTEM_PROMPT,
   TWIN_EVAL_BLANK_SYSTEM_PROMPT,
+  TWIN_EVAL_FIX_SYSTEM_PROMPT,
   TWIN_EVAL_GENERIC_PERSONA,
   TWIN_EVAL_JUDGE_SYSTEM_PROMPT,
   TWIN_FIX_SYSTEM_PROMPT,
@@ -189,6 +196,7 @@ interface Replies {
   answers?: unknown;
   judge?: unknown;
   monthly?: unknown;
+  fixes?: unknown;
 }
 
 /** Route each call by its system prompt. A string reply is sent as is. */
@@ -210,6 +218,7 @@ function model(replies: Replies) {
     }
     if (request.system === TWIN_EVAL_JUDGE_SYSTEM_PROMPT) return pick(replies.judge ?? { results: [] });
     if (request.system === TWIN_MONTHLY_SYSTEM_PROMPT) return pick(replies.monthly ?? { notes: [] });
+    if (request.system === TWIN_EVAL_FIX_SYSTEM_PROMPT) return pick(replies.fixes ?? { fixes: [] });
     throw new Error(`unexpected prompt ${request.system.slice(0, 20)}`);
   };
 }
@@ -1157,7 +1166,8 @@ describe("portrait eval", () => {
     expect(reminders(box.events)).toEqual([
       {
         kind: "portrait_eval",
-        text: "留出题上分身没有比对照答得更好；有 1 道新评测题等你过目，可在数字分身页或运行 you-brain portrait-probes 审核。答错的题：无",
+        // 留出只有 1 道，三组持平是常态，不据此报警。
+        text: "有 1 道新评测题等你过目，可在数字分身页或运行 you-brain portrait-probes 审核。答错的题：无",
       },
     ]);
 
@@ -1330,9 +1340,227 @@ describe("portrait eval", () => {
     expect(reminders(box.events)).toEqual([
       {
         kind: "portrait_eval",
-        text: "保真评测得分从 1/1 降到 0/1；常驻层变长了，评测得分没有上升。答错的题：p01",
+        text: "保真评测得分从 1/1 降到 0/1；常驻层变长了，评测得分没有上升；分身在全部评测题上没有比对照答得更好。答错的题：p01",
       },
     ]);
+  });
+
+  const EVAL_REPORT = "digital-twin/eval/last-run.json";
+  const PROPOSALS = "digital-twin/proposals/coding-pending.jsonl";
+  const wrongProbes = [
+    { id: "p01", layer: "coding", situation: "助手准备直接改线上配置", expect: "先给方案再动手" },
+    { id: "p02", layer: "persona", situation: "助手准备长篇汇报进度", expect: "一句话说还没好" },
+    { id: "p03", layer: "persona", situation: "助手在某个页面里加了一列", expect: "这一列放右边" },
+  ];
+  const wrongAnswers = { answers: wrongProbes.map((row) => ({ id: row.id, answer: `分身答 ${row.id}` })) };
+  const allWrong = { results: wrongProbes.map((row) => ({ id: row.id, pass: false })) };
+  const drafted = {
+    fixes: [
+      {
+        id: "p01",
+        verdict: "rule",
+        section: "## 安全与授权",
+        action: "add",
+        text: "- **改生产先报方案**：要改线上配置或数据时先给方案和回滚办法再等确认",
+        reason: "分身没写线上变更要先报方案",
+      },
+      { id: "p02", verdict: "rule", section: "## 7. 说话方式", action: "add", text: "汇报进度时没做完就一句话说没好。", reason: "汇报长度没写" },
+      { id: "p03", verdict: "drop", reason: "只是某个页面的布局决定" },
+    ],
+  };
+
+  it("records each wrong answer and drafts fixes: coding ones become proposals, persona ones wait for adoption", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const result = await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: drafted }), {
+      steps: [portraitEvalStep],
+    });
+    expect(result.ok).toBe(true);
+    const fixPrompt = box.requests.find((request) => request.system === TWIN_EVAL_FIX_SYSTEM_PROMPT)?.user ?? "";
+    expect(fixPrompt).toContain("真实反应：先给方案再动手");
+    expect(fixPrompt).toContain("分身的回答：分身答 p01");
+    expect(fixPrompt).toContain(FULL_TEXT);
+
+    expect(jsonl(await textAt(box.drive, PROPOSALS))).toEqual([
+      {
+        id: "cp01",
+        day: LOCAL_DAY,
+        section: "## 安全与授权",
+        action: "add",
+        proposedLine: "- **改生产先报方案**：要改线上配置或数据时先给方案和回滚办法再等确认",
+        reason: "评测题 p01 答错：分身没写线上变更要先报方案",
+      },
+    ]);
+    const report = JSON.parse((await textAt(box.drive, EVAL_REPORT)) ?? "{}");
+    expect(report).toMatchObject({ day: LOCAL_DAY, current: { total: 3, twin: 0, blank: 0, generic: 0 }, heldOut: null });
+    const [p01, p02, p03] = report.probes;
+    expect(p01).toMatchObject({ id: "p01", twin: false, answer: "分身答 p01", fix: { proposalId: "cp01", verdict: "rule" } });
+    expect(p02).toMatchObject({ id: "p02", answer: "分身答 p02", fix: { verdict: "rule", section: "## 7. 说话方式" } });
+    expect(p02.fix.proposalId).toBeUndefined();
+    expect(p03).toMatchObject({ id: "p03", fix: { verdict: "drop", reason: "只是某个页面的布局决定" } });
+    expect(reminders(box.events)).toEqual([
+      {
+        kind: "portrait_eval",
+        text:
+          "分身在全部评测题上没有比对照答得更好；答错的编码题起草了 1 条编码提案，等你审核；" +
+          "答错的人格题有 1 条修正建议，可在数字分身页采纳；p03 建议丢掉，可在数字分身页处理。答错的题：p01、p02、p03",
+      },
+    ]);
+    expect(formatEvalReport(report)).toContain("修正建议「7. 说话方式」，可在数字分身页采纳：汇报进度时没做完就一句话说没好。");
+  });
+
+  it("points a coding fix at the proposal a cut-short earlier attempt already saved", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const saved = {
+      id: "cp04",
+      day: LOCAL_DAY,
+      section: "## 安全与授权",
+      action: "add",
+      proposedLine: "- **改生产先报方案**：要改线上配置或数据时先给方案和回滚办法再等确认",
+      reason: "评测题 p01 答错：分身没写线上变更要先报方案",
+    };
+    await seed(box.drive, PROPOSALS, `${JSON.stringify(saved)}\n`);
+    const result = await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: drafted }), {
+      steps: [portraitEvalStep],
+    });
+    expect(result.ok).toBe(true);
+    expect(jsonl(await textAt(box.drive, PROPOSALS))).toEqual([saved]);
+    const report = JSON.parse((await textAt(box.drive, EVAL_REPORT)) ?? "{}");
+    expect(report.probes[0].fix).toMatchObject({ proposalId: "cp04", section: "## 安全与授权" });
+    // 编号只在那条提案还待审、而且是这道题提的时才显示。
+    expect(withLiveProposals(report, [saved]).probes[0]?.fix?.proposalId).toBe("cp04");
+    expect(withLiveProposals(report, []).probes[0]?.fix?.proposalId).toBeUndefined();
+    expect(withLiveProposals(report, [{ id: "cp04", reason: "评测题 p02 答错：别的" }]).probes[0]?.fix?.proposalId).toBeUndefined();
+  });
+
+  it("still saves the run in detail when drafting fixes fails", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const result = await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: "不是 JSON" }), {
+      steps: [portraitEvalStep],
+    });
+    expect(result.ok).toBe(true);
+    const report = JSON.parse((await textAt(box.drive, EVAL_REPORT)) ?? "{}");
+    expect(report.probes.map((row: { answer: string }) => row.answer)).toEqual(["分身答 p01", "分身答 p02", "分身答 p03"]);
+    expect(report.probes.every((row: { fix?: unknown }) => row.fix === undefined)).toBe(true);
+  });
+
+  it("does not hand a dropped probe's fix to a new probe that reuses nothing of it", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, `${JSON.stringify(wrongProbes[1])}\n`);
+    const earlier = {
+      day: "2026-10-16",
+      current: { total: 1, twin: 0, blank: 0, generic: 0 },
+      heldOut: null,
+      probes: [
+        { ...wrongProbes[1], situation: "早先一道已经丢掉的题", twin: false, blank: false, generic: false, fix: { day: "2026-10-16", verdict: "drop", reason: "旧" } },
+      ],
+    };
+    await seed(box.drive, EVAL_REPORT, JSON.stringify(earlier));
+    await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: drafted }), { steps: [portraitEvalStep] });
+    expect(box.requests.some((request) => request.system === TWIN_EVAL_FIX_SYSTEM_PROMPT)).toBe(true);
+    const report = JSON.parse((await textAt(box.drive, EVAL_REPORT)) ?? "{}");
+    expect(report.probes[0].fix).toMatchObject({ verdict: "rule", section: "## 7. 说话方式" });
+  });
+
+  it("keeps the fix of a probe that keeps failing instead of drafting it again", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const earlier = {
+      day: "2026-10-16",
+      current: { total: 3, twin: 0, blank: 0, generic: 0 },
+      heldOut: null,
+      probes: wrongProbes.map((row) => ({
+        ...row,
+        twin: false,
+        blank: false,
+        generic: false,
+        fix: { day: "2026-10-16", verdict: "drop", reason: `旧建议 ${row.id}` },
+      })),
+    };
+    await seed(box.drive, EVAL_REPORT, JSON.stringify(earlier));
+    const result = await run(box, model({ answers: wrongAnswers, judge: allWrong }), { steps: [portraitEvalStep] });
+    expect(result.ok).toBe(true);
+    expect(box.requests.some((request) => request.system === TWIN_EVAL_FIX_SYSTEM_PROMPT)).toBe(false);
+    const report = JSON.parse((await textAt(box.drive, EVAL_REPORT)) ?? "{}");
+    expect(report.day).toBe(LOCAL_DAY);
+    expect(report.probes.map((row: { fix: { reason: string } }) => row.fix.reason)).toEqual([
+      "旧建议 p01",
+      "旧建议 p02",
+      "旧建议 p03",
+    ]);
+    // 没有新起草的修正，只剩“和对照持平”这一条提示。
+    expect(reminders(box.events).map((row) => row.text)).toEqual([
+      "分身在全部评测题上没有比对照答得更好。答错的题：p01、p02、p03",
+    ]);
+  });
+
+  it("drops a scored probe from the eval detail and remembers it for the probe writer", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: drafted }), { steps: [portraitEvalStep] });
+    const { found, report: next } = await dropScoredProbe({ portrait: box.portrait, id: "p03", day: "2026-10-24", droppedKept: 40 });
+    expect(found).toBe(true);
+    expect(jsonl(await textAt(box.drive, PROBES)).map((row) => (row as { id: string }).id)).toEqual(["p01", "p02"]);
+    expect(jsonl(await textAt(box.drive, DROPPED_PROBES))).toEqual([{ ...wrongProbes[2], flat: LOCAL_DAY }]);
+    expect(next?.probes.find((row) => row.id === "p03")?.dropped).toBe("2026-10-24");
+    expect(formatEvalReport(next!)).not.toContain("p03（");
+    expect((await dropScoredProbe({ portrait: box.portrait, id: "p09", day: "2026-10-24", droppedKept: 40 })).found).toBe(false);
+
+    // 上次只移出了题库、没标上明细：再丢一次只补标明细，不报找不到。
+    await box.drive.upsert({ path: PROBES, bytes: Buffer.from(`${JSON.stringify(wrongProbes[0])}\n`), mimeType: "application/x-ndjson" });
+    const again = await dropScoredProbe({ portrait: box.portrait, id: "p02", day: "2026-10-25", droppedKept: 40 });
+    expect(again.found).toBe(true);
+    expect(again.report?.probes.find((row) => row.id === "p02")?.dropped).toBe("2026-10-25");
+    expect(jsonl(await textAt(box.drive, DROPPED_PROBES))).toHaveLength(1);
+  });
+
+  it("turns an adopted persona fix into a correction that names the sentence it rewrites", async () => {
+    const box = await world();
+    await seedTwin(box);
+    await seed(box.drive, PROBES, wrongProbes.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    await run(box, model({ answers: wrongAnswers, judge: allWrong, fixes: drafted }), { steps: [portraitEvalStep] });
+    const report = (await box.portrait.evalReport?.())!;
+    const p02 = report.probes.find((row) => row.id === "p02")!;
+    expect(canAdoptFix(p02)).toBe(true);
+    expect(canAdoptFix(report.probes.find((row) => row.id === "p01")!)).toBe(false);
+    expect(canAdoptFix(report.probes.find((row) => row.id === "p03")!)).toBe(false);
+    expect(fixCorrection(p02.fix!)).toEqual({ section: "7. 说话方式", text: "汇报进度时没做完就一句话说没好。" });
+    expect(fixCorrection({ ...p02.fix!, action: "replace", targetLine: "回复要长。" })).toEqual({
+      section: "7. 说话方式",
+      text: "把「回复要长。」改写为：汇报进度时没做完就一句话说没好。",
+    });
+    const adopted = markFixAdopted(report, "p02", "2026-10-24", "01ADOPT");
+    expect(canAdoptFix(adopted.probes.find((row) => row.id === "p02")!)).toBe(false);
+  });
+
+  it("alerts on held-out probes only when there are enough of them and the twin does worse than a baseline", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const dated = Array.from({ length: 6 }, (_, index) => ({
+      id: `p${String(index + 1).padStart(2, "0")}`,
+      layer: "persona",
+      situation: `情境 ${index + 1}`,
+      expect: `反应 ${index + 1}`,
+      day: LOCAL_DAY,
+    }));
+    await seed(box.drive, PROBES, dated.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    await seed(box.drive, backup("JOHN-DIGITAL-TWIN-latest", "2026-10-19"), OLD_FULL);
+    // 当前分身全对；出题前的分身全错，通用人设答对第一道：留出组比对照少 1 道。
+    const result = await run(
+      box,
+      scripted({ twin: Array(6).fill("✓"), old: [], generic: ["✓"], blank: [] }),
+      { steps: [portraitEvalStep] },
+    );
+    expect(result.ok).toBe(true);
+    expect(reminders(box.events).map((row) => row.text)).toEqual(["留出题上分身比对照答得还差。答错的题：无"]);
   });
 });
 

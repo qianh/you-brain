@@ -28,6 +28,9 @@ import type {
   PortraitProbeActionBody,
   PortraitProbeActionResult,
   PortraitProbesResponse,
+  PortraitEvalActionBody,
+  PortraitEvalActionResult,
+  PortraitEvalResponse,
   PortraitProposalActionBody,
   PortraitProposalActionResult,
   PortraitProposalsResponse,
@@ -201,6 +204,8 @@ export interface BrowserDaemon
   reviewPortraitProposal(body: PortraitProposalActionBody): Promise<PortraitProposalActionResult>;
   portraitProbes(): Promise<PortraitProbesResponse>;
   reviewPortraitProbe(body: PortraitProbeActionBody): Promise<PortraitProbeActionResult>;
+  portraitEval(): Promise<PortraitEvalResponse>;
+  portraitEvalAction(body: PortraitEvalActionBody): Promise<PortraitEvalActionResult>;
   savePortrait(body: PortraitSaveBody): Promise<PortraitSaveResult>;
   planTopicReorganization(body?: { refresh?: boolean }): Promise<TopicReorganizeStatus>;
   topicReorganizeStatus(): Promise<TopicReorganizeStatus>;
@@ -488,6 +493,9 @@ export function createBrowserDaemon(options?: {
     portraitProbes: () => request<PortraitProbesResponse>("GET", "/api/portrait/probes"),
     reviewPortraitProbe: (body: PortraitProbeActionBody) =>
       request<PortraitProbeActionResult>("POST", "/api/portrait/probes", body),
+    portraitEval: () => request<PortraitEvalResponse>("GET", "/api/portrait/eval"),
+    portraitEvalAction: (body: PortraitEvalActionBody) =>
+      request<PortraitEvalActionResult>("POST", "/api/portrait/eval", body),
     savePortrait: (body: PortraitSaveBody) => request<PortraitSaveResult>("PUT", "/api/portrait", body),
     search: (query) => request<SearchResponse>("GET", `/api/search${searchString(query)}`),
     devices: () => request<DevicesResponse>("GET", "/api/devices"),

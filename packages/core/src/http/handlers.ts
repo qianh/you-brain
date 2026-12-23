@@ -23,6 +23,7 @@ import {
   consolidationRejectMessage,
 } from "../consolidate/execute.js";
 import { YouBrainError } from "../domain/errors.js";
+import { fixCorrection } from "../consolidate/eval-report.js";
 import { UiPrefsLimitError, type UiPrefsPatch } from "../ui-prefs/store.js";
 import { MuseError } from "../deck/muse/sdk/errors.js";
 import { TelegramApiError } from "../deck/telegram/api.js";
@@ -99,6 +100,7 @@ import {
   OAuthClientPutSchema,
   PortraitCorrectionBodySchema,
   PortraitProbeActionBodySchema,
+  PortraitEvalActionBodySchema,
   PortraitSaveBodySchema,
   PortraitProposalActionBodySchema,
   ReminderActionBodySchema,
@@ -531,6 +533,11 @@ export async function handleApi(
   if (path === "/api/portrait/proposals") {
     if (request.method === "GET") return portraitProposals(context);
     if (request.method === "POST") return reviewPortraitProposal(request, context);
+    return methodNotAllowed("GET, POST");
+  }
+  if (path === "/api/portrait/eval") {
+    if (request.method === "GET") return portraitEval(context);
+    if (request.method === "POST") return portraitEvalAction(request, context);
     return methodNotAllowed("GET, POST");
   }
   if (path === "/api/portrait/probes") {
@@ -1519,6 +1526,46 @@ async function reviewPortraitProposal(request: Request, context: ApiContext): Pr
 async function portraitProbes(context: ApiContext): Promise<Response> {
   const probes = context.deps.portraitProbes ? await context.deps.portraitProbes() : [];
   return json({ probes });
+}
+
+async function portraitEval(context: ApiContext): Promise<Response> {
+  const report = context.deps.portraitEval ? await context.deps.portraitEval() : null;
+  return json({ report });
+}
+
+async function portraitEvalAction(request: Request, context: ApiContext): Promise<Response> {
+  const body = PortraitEvalActionBodySchema.parse(await readJson(request));
+  const { portraitEval, markPortraitEvalAdopted, dropPortraitEvalProbe } = context.deps;
+  if (!portraitEval || !markPortraitEvalAdopted || !dropPortraitEvalProbe) {
+    throw new HttpError(503, "SOURCE_UNAVAILABLE", "Drive 未就绪，无法处理评测题");
+  }
+  if (body.action === "drop") {
+    const report = await dropPortraitEvalProbe(body.id);
+    publish(context.hub, ["portrait"]);
+    return json({ ok: true, report });
+  }
+  const current = await portraitEval();
+  const probe = current?.probes.find((item) => item.id === body.id);
+  if (!probe) throw new HttpError(404, "NOT_FOUND", `上次评测里没有 ${body.id}`);
+  if (!probe.canAdopt || !probe.fix) {
+    throw new HttpError(409, "CONFLICT", `${body.id} 没有可采纳的人格修正建议`);
+  }
+  // 采纳就是替用户记一条分身修正，和手写的修正走同一条路：下次每日提炼合入人格分身。
+  // 上次写了修正、却没来得及在明细上标记（或两端同时点了采纳）时，沿用已有的那条，不再记第二条。
+  const correction = fixCorrection(probe.fix);
+  const existing = (await context.deps.portraitCorrections("full")).find(
+    (item) => item.section === correction.section && item.text === correction.text,
+  );
+  const correctionId = existing?.correctionId ?? context.createId();
+  if (!existing) {
+    const events: UserEvent[] = [
+      { type: "portrait.correction", data: { correctionId, variant: "full", ...correction } },
+    ];
+    await emitAll(context.deps.events, events);
+  }
+  const report = await markPortraitEvalAdopted(body.id, correctionId);
+  publish(context.hub, ["portrait"]);
+  return json({ ok: true, report });
 }
 
 async function reviewPortraitProbe(request: Request, context: ApiContext): Promise<Response> {

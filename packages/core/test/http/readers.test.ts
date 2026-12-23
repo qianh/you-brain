@@ -361,6 +361,91 @@ describe("portrait files", () => {
     expect((await put({}, { variant: "full", content: "x", base: "y" })).status).toBe(503);
   });
 
+  it("adopts a persona eval fix as a portrait correction and drops scored probes through /api/portrait/eval", async () => {
+    const { handleApi, errorResponse } = await import("../../src/http/handlers.js");
+    const { ChangeHub } = await import("../../src/http/hub.js");
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const marked: unknown[] = [];
+    const dropped: string[] = [];
+    const probe = (id: string, layer: "persona" | "coding", extra: object) => ({
+      id,
+      layer,
+      situation: `情境 ${id}`,
+      expect: `反应 ${id}`,
+      twin: false,
+      blank: false,
+      generic: false,
+      ...extra,
+    });
+    const report = {
+      day: "2026-12-23",
+      current: { total: 2, twin: 0, blank: 0, generic: 0 },
+      heldOut: null,
+      probes: [
+        probe("p08", "persona", {
+          canAdopt: true,
+          fix: { day: "2026-12-23", verdict: "rule", reason: "缺这条", section: "## 4. 行为签名", action: "replace", targetLine: "旧句。", text: "新句。" },
+        }),
+        probe("p15", "coding", { canAdopt: false, fix: { day: "2026-12-23", verdict: "rule", reason: "r", proposalId: "cp03", text: "- **x**：y" } }),
+      ],
+    };
+    const ctx = {
+      hub: new ChangeHub(),
+      createId: () => "corr-1",
+      deps: {
+        events: { emit: async (type: string, data: unknown) => void emitted.push({ type, data }) },
+        portraitCorrections: async () =>
+          emitted.map((event) => ({ ...(event.data as object), createdAt: "2026-12-23T00:00:00Z", status: "pending" })),
+        portraitEval: async () => report,
+        markPortraitEvalAdopted: async (id: string, correctionId: string) => {
+          marked.push({ id, correctionId });
+          return report;
+        },
+        dropPortraitEvalProbe: async (id: string) => {
+          dropped.push(id);
+          return report;
+        },
+      } as never,
+    };
+    const call = (method: string, body?: unknown) =>
+      handleApi(
+        new Request("http://127.0.0.1/api/portrait/eval", {
+          method,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        new URL("http://127.0.0.1/api/portrait/eval"),
+        ctx,
+      ).catch(errorResponse);
+
+    expect(await (await call("GET")).json()).toEqual({ report });
+
+    const adopt = await call("POST", { id: "p08", action: "adopt" });
+    expect(adopt.status).toBe(200);
+    expect(emitted).toEqual([
+      {
+        type: "portrait.correction",
+        data: { correctionId: "corr-1", variant: "full", section: "4. 行为签名", text: "把「旧句。」改写为：新句。" },
+      },
+    ]);
+    expect(marked).toEqual([{ id: "p08", correctionId: "corr-1" }]);
+
+    // 上次修正已经记下、明细却没标上时再点采纳：沿用那条修正，不记第二条。
+    expect((await call("POST", { id: "p08", action: "adopt" })).status).toBe(200);
+    expect(emitted).toHaveLength(1);
+    expect(marked).toEqual([
+      { id: "p08", correctionId: "corr-1" },
+      { id: "p08", correctionId: "corr-1" },
+    ]);
+
+    expect((await call("POST", { id: "p15", action: "adopt" })).status).toBe(409);
+    expect((await call("POST", { id: "p99", action: "adopt" })).status).toBe(404);
+    expect(emitted).toHaveLength(1);
+
+    expect((await call("POST", { id: "p15", action: "drop" })).status).toBe(200);
+    expect(dropped).toEqual(["p15"]);
+    expect((await call("POST", { id: "p15", action: "keep" })).status).toBe(400);
+  });
+
   it("drops several pending probes in one POST /api/portrait/probes and rejects id with ids", async () => {
     const { handleApi, errorResponse } = await import("../../src/http/handlers.js");
     const { ChangeHub } = await import("../../src/http/hub.js");

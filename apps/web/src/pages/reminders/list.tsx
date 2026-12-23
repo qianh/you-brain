@@ -340,7 +340,9 @@ function PlainReminderCard({
   const [detail, setDetail] = useState<string | null | undefined>(undefined);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
-  const canDetail = loadDetail !== undefined && reminder.kind === "morning_digest" && detail !== null;
+  // 早报有被截短的原文，评测提醒有那次评测的明细（答错的题、分身的回答和修正建议）。
+  const canDetail =
+    loadDetail !== undefined && (reminder.kind === "morning_digest" || reminder.kind === "portrait_eval") && detail !== null;
   const toggleDetail = (): void => {
     if (detailOpen) {
       setDetailOpen(false);

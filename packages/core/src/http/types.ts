@@ -472,6 +472,70 @@ export interface PortraitProbeActionResult {
   scoredTotal: number;
 }
 
+export interface PortraitEvalScoresView {
+  total: number;
+  twin: number;
+  blank: number;
+  generic: number;
+}
+
+/** 针对一道答错的题起草的修正；编码题已转成提案时带 proposalId，人格题采纳后带 adopted。 */
+export interface PortraitEvalFixView {
+  day: string;
+  verdict: "rule" | "drop";
+  reason: string;
+  section?: string;
+  action?: "add" | "replace";
+  targetLine?: string;
+  text?: string;
+  proposalId?: string;
+  adopted?: string;
+}
+
+export interface PortraitEvalProbeView {
+  id: string;
+  layer: "persona" | "coding";
+  situation: string;
+  expect: string;
+  day?: string;
+  twin: boolean;
+  blank: boolean;
+  generic: boolean;
+  heldOut?: boolean;
+  answer?: string;
+  fix?: PortraitEvalFixView;
+  dropped?: string;
+  /** 人格题的修正建议还能采纳。 */
+  canAdopt: boolean;
+}
+
+/** 上一次保真评测的明细。 */
+export interface PortraitEvalView {
+  day: string;
+  current: PortraitEvalScoresView;
+  heldOut: PortraitEvalScoresView | null;
+  probes: PortraitEvalProbeView[];
+}
+
+export interface PortraitEvalResponse {
+  report: PortraitEvalView | null;
+}
+
+/** adopt：把人格题的修正建议记成一条分身修正；drop：把这道题移出题库。 */
+export const PortraitEvalActionBodySchema = z
+  .object({
+    id: z.string().min(1),
+    action: z.enum(["adopt", "drop"]),
+  })
+  .strict();
+
+export type PortraitEvalActionBody = z.infer<typeof PortraitEvalActionBodySchema>;
+
+export interface PortraitEvalActionResult {
+  ok: true;
+  report: PortraitEvalView | null;
+}
+
 export interface SearchRequest {
   query: string;
   limit?: number;

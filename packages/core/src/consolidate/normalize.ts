@@ -92,6 +92,19 @@ const ProbesSchema = z.object({
   ),
 });
 
+const EvalFixesSchema = z.object({
+  fixes: z.array(
+    z.object({
+      id: z.string(),
+      verdict: z.enum(["rule", "drop"]),
+      section: z.string().optional(),
+      action: z.enum(["add", "replace"]).optional(),
+      targetLine: z.string().optional(),
+      text: z.string().optional(),
+      reason: z.string(),
+    }),
+  ),
+});
 const AnswersSchema = z.object({
   answers: z.array(z.object({ id: z.string(), answer: z.string() })),
 });
@@ -232,6 +245,45 @@ export function parseTwinProbes(input: unknown): TwinProbeDraft[] {
     .filter((probe) => probe.situation !== "" && probe.expect !== "");
 }
 
+export interface TwinEvalFixDraft {
+  id: string;
+  verdict: "rule" | "drop";
+  section?: string;
+  action?: "add" | "replace";
+  targetLine?: string;
+  text?: string;
+  reason: string;
+}
+
+/** A rule without text, or with no reason, is dropped; the same probe keeps its first fix. */
+export function parseTwinEvalFixes(input: unknown): TwinEvalFixDraft[] {
+  const seen = new Set<string>();
+  const out: TwinEvalFixDraft[] = [];
+  for (const item of EvalFixesSchema.parse(input).fixes) {
+    const id = item.id.trim();
+    const reason = collapseText(item.reason);
+    const text = collapseText(item.text ?? "");
+    const section = collapseText(item.section ?? "");
+    const targetLine = collapseText(item.targetLine ?? "");
+    if (id === "" || reason === "" || seen.has(id)) continue;
+    if (item.verdict === "rule" && (text === "" || section === "")) continue;
+    seen.add(id);
+    out.push({
+      id,
+      verdict: item.verdict,
+      reason,
+      ...(item.verdict === "rule"
+        ? {
+            section,
+            text,
+            action: item.action === "replace" && targetLine !== "" ? "replace" : "add",
+            ...(item.action === "replace" && targetLine !== "" ? { targetLine } : {}),
+          }
+        : {}),
+    });
+  }
+  return out;
+}
 export function parseTwinAnswers(input: unknown): Map<string, string> {
   const answers = new Map<string, string>();
   for (const item of AnswersSchema.parse(input).answers) answers.set(item.id.trim(), item.answer);
