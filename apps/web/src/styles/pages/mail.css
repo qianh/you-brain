@@ -198,6 +198,8 @@
 .mail-field-label { color: var(--text-2); font-size: 13px; }
 .mail-field > small,
 .mail-form-note { margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.mail-field-link { color: var(--accent); text-decoration: none; }
+.mail-field-link:hover { text-decoration: underline; }
 .mail-form-server { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 12px; }
 .mail-form-more { align-self: flex-start; }
 .mail-dialog-remove { margin-right: auto; color: var(--danger-text); }

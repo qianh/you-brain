@@ -75,12 +75,6 @@
   color: var(--text-2);
   font-size: var(--fs-base);
 }
-.panel-page .panel-notification-controls {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--sp-2);
-}
 .panel-page .panel-footer {
   padding: var(--sp-2) var(--sp-3) var(--sp-3);
   border-top: 1px solid var(--border);
@@ -88,7 +82,7 @@
 .panel-page .panel-actions { justify-content: flex-end; flex: none; }
 @media (max-width: 410px) {
   .panel-page .panel-footer, .panel-page .panel-notification-setting { flex-wrap: wrap; gap: var(--sp-1); }
-  .panel-page .panel-actions, .panel-page .panel-notification-controls { margin-left: auto; }
+  .panel-page .panel-actions { margin-left: auto; }
   .panel-page .panel-tools { gap: var(--sp-1); }
   .panel-page .capsule { max-width: 110px; }
 }

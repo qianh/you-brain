@@ -11,6 +11,8 @@ export interface MailProvider {
   abroad?: boolean;
   /** 登录失败时告诉用户去哪拿授权码。 */
   passwordHint: string;
+  /** 生成授权码的页面；提示里出现这个地址（不带 https://）时，添加邮箱页把它显示成链接。 */
+  passwordUrl?: string;
 }
 
 const NETEASE_HOSTS: Record<string, string> = {
@@ -37,6 +39,7 @@ export const MAIL_PROVIDERS: readonly MailProvider[] = [
     domains: ["gmail.com", "googlemail.com"],
     abroad: true,
     passwordHint: "Gmail 要用应用专用密码：Google 账号先开启两步验证，再到 myaccount.google.com/apppasswords 生成",
+    passwordUrl: "https://myaccount.google.com/apppasswords",
   },
   {
     id: "qq",

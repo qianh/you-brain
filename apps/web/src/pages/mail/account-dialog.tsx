@@ -174,7 +174,7 @@ export function MailAccountDialog({
         )}
         <Field
           label={t(account ? "mailFieldPasswordKeep" : "mailFieldPassword")}
-          hint={provider ? t(`mailHint_${provider}` as MessageKey) : t("mailPasswordStored")}
+          hint={provider ? linkedHint(t(`mailHint_${provider}` as MessageKey), mailProvider(provider).passwordUrl) : t("mailPasswordStored")}
         >
           <Input
             label={t("mailFieldPassword")}
@@ -256,7 +256,21 @@ function parsePort(text: string): number | null | undefined {
   return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** 把提示里的授权码页面地址换成可点的链接；桌面壳会用系统浏览器打开。 */
+export function linkedHint(text: string, url: string | undefined): React.ReactNode {
+  const shown = url?.replace(/^https?:\/\//, "");
+  const at = shown ? text.indexOf(shown) : -1;
+  if (!url || !shown || at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <a className="mail-field-link" href={url} target="_blank" rel="noreferrer noopener">{shown}</a>
+      {text.slice(at + shown.length)}
+    </>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="mail-field">
       <span className="mail-field-label">{label}</span>
