@@ -192,7 +192,18 @@ class UBrainRepository(context: Context) {
     private val _rdEvents = MutableSharedFlow<RdPeerEvent>(extraBufferCapacity = 64)
     val rdEvents: SharedFlow<RdPeerEvent> = _rdEvents.asSharedFlow()
 
+    /** 后台服务注册的弹通知回调。注册前要弹的先攒着（冷启动时补拉可能比服务先完成），注册时补上。 */
     var onNewLivePush: ((MobilePushItem) -> Unit)? = null
+        set(value) {
+            field = value
+            if (value != null) flushHeldAlerts(value)
+        }
+
+    /** 合并推送时用：判断“没见过”和放进列表要一起完成，免得两路同时收到同一条都弹通知。 */
+    private val pushLock = Any()
+    /** 补拉一次只跑一轮，首次同步也就不会被另一轮插进来当成新推送。 */
+    private val pullMutex = Mutex()
+    private val heldAlerts = ArrayDeque<MobilePushItem>()
 
     /** 文件接收状态变化（后台服务据此更新通知）。 */
     var onFileReceive: ((MobilePushItem, FileReceiveState) -> Unit)? = null
@@ -272,7 +283,9 @@ class UBrainRepository(context: Context) {
             }
         },
         onPush = { item ->
-            mergePushItem(item, notify = true)
+            // 只有紧接着游标的才推进游标；中间有缺口（重连时错过的）要留给补拉补齐。
+            if (item.seq == appStore.getLastPushSeq() + 1) appStore.setLastPushSeq(item.seq)
+            mergePushItem(item, unread = true, alert = true)
         },
         onEvent = { event ->
             handleDispatchEvent(event)
@@ -1245,43 +1258,69 @@ class UBrainRepository(context: Context) {
         }
     }
 
-    private suspend fun pullMissedPushes(): Int {
+    private suspend fun pullMissedPushes(): Int = pullMutex.withLock {
         val since = appStore.getLastPushSeq()
-        val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 200) }.getOrNull() ?: return 0
+        val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 200) }.getOrNull() ?: return@withLock 0
+        // 手机离线时错过的推送：最近的补弹通知，和实时收到的一样提醒。
+        val plan = planMissedPushes(pulled.items, since, System.currentTimeMillis())
         for (item in pulled.items.sortedBy { it.seq }) {
-            mergePushItem(item, notify = false)
+            mergePushItem(item, unread = item.seq in plan.unread, alert = item.seq in plan.alert)
         }
+        // 整批处理完才推进游标：首次同步中途被杀，下次仍按首次同步处理，不会把历史当新推送弹出来。
         if (pulled.latestSeq > since) {
             appStore.setLastPushSeq(pulled.latestSeq)
         }
-        return pulled.items.size
+        pulled.items.size
     }
 
-    private fun mergePushItem(item: MobilePushItem, notify: Boolean) {
-        val isNew = item.seq > appStore.getLastPushSeq()
-        appStore.setLastPushSeq(item.seq)
+    private fun mergePushItem(item: MobilePushItem, unread: Boolean, alert: Boolean) {
         val offer = parseFileOffer(item)
         // 推送会广播给所有设备，发给别的手机的文件不在这里显示。
         if (offer != null && offer.to != _uiState.value.deviceId) return
-        _uiState.update { state ->
-            if (state.pushes.any { it.seq == item.seq }) return@update state
-            val next = (listOf(item) + state.pushes).sortedByDescending { it.seq }.take(300)
-            appStore.saveCachedPushes(next)
-            state.copy(
-                pushes = next,
-                unreadPushCount = if (notify) state.unreadPushCount + 1 else state.unreadPushCount,
-            )
+        // 已在列表里就是见过的（实时收到过或上一轮补拉过），不再记未读、不再弹。
+        val isNew = synchronized(pushLock) {
+            var added = false
+            _uiState.update { state ->
+                added = false
+                if (state.pushes.any { it.seq == item.seq }) return@update state
+                added = true
+                val next = (listOf(item) + state.pushes).sortedByDescending { it.seq }.take(300)
+                state.copy(
+                    pushes = next,
+                    unreadPushCount = if (unread) state.unreadPushCount + 1 else state.unreadPushCount,
+                )
+            }
+            if (added) appStore.saveCachedPushes(_uiState.value.pushes)
+            added
         }
+        if (!isNew) return
         if (offer != null) {
-            // 离线期间错过的也要接收，所以不看 notify。
-            if (!isNew || System.currentTimeMillis() - item.ts > FILE_OFFER_TTL_MS) return
+            // 离线期间错过的也要接收，所以不看 alert。
+            if (System.currentTimeMillis() - item.ts > FILE_OFFER_TTL_MS) return
             if (offer.size <= FILE_AUTO_RECEIVE_MAX_BYTES) receiveIncomingFile(item)
             else setFileState(item, offer.id, FileReceiveState(FileReceiveStatus.WAITING, size = offer.size))
             return
         }
-        if (notify && isNew) {
-            onNewLivePush?.invoke(item)
+        if (alert) deliverAlert(item)
+    }
+
+    private fun deliverAlert(item: MobilePushItem) {
+        val callback = synchronized(heldAlerts) {
+            onNewLivePush ?: run {
+                heldAlerts.addLast(item)
+                while (heldAlerts.size > MISSED_PUSH_ALERT_MAX) heldAlerts.removeFirst()
+                null
+            }
         }
+        callback?.invoke(item)
+    }
+
+    private fun flushHeldAlerts(callback: (MobilePushItem) -> Unit) {
+        val held = synchronized(heldAlerts) {
+            heldAlerts.toList().also { heldAlerts.clear() }
+        }
+        val now = System.currentTimeMillis()
+        held.filter { now - it.ts <= MISSED_PUSH_ALERT_WINDOW_MS }.forEach(callback)
     }
 
     private fun setFileState(item: MobilePushItem, id: String, next: FileReceiveState) {
