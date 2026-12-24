@@ -5,8 +5,20 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
+import { writeFileAtomic } from "../domain/atomic.js";
 import type { TunnelSession, TunnelSocket } from "../dispatch/tunnel.js";
+import {
+  importBookmarks,
+  mainBrowserDataDir,
+  parseServices,
+  readMainBookmarks,
+  startPageHtml,
+  type DeviceServiceLink,
+  type ServicesResult,
+} from "./device-browser-links.js";
+import { requestDeviceInfo } from "./device-overview.js";
 
 /**
  * 设备浏览器：在本机拉起一个独立的 Chrome（每台设备一个配置目录），代理指向本机回环上的 SOCKS5 端口，
@@ -28,6 +40,9 @@ const OPEN_TIMEOUT_MS = 20_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const PORT_FILE = "u-brain-proxy-port";
 const DEVICE_ID_FILE = "u-brain-device-id";
+const START_PAGE_FILE = "u-brain-start.html";
+/** 开始页读对端服务列表最多等这么久，超时就在页面上注明，不耽误打开窗口。 */
+const SERVICES_TIMEOUT_MS = 5_000;
 
 /** 每台设备一种主题色（ARGB），按设备 id 哈希挑，便于一眼区分窗口。 */
 const THEME_COLORS = [0xff2e7d32, 0xff1565c0, 0xff6a1b9a, 0xffc62828, 0xffef6c00, 0xff00838f, 0xff4e342e, 0xffad1457];
@@ -51,6 +66,10 @@ export interface DeviceBrowserOptions {
   /** 测试注入：找浏览器、拉起进程。 */
   findBrowser?(): BrowserBinary | null;
   launch?(binary: string, args: string[]): void;
+  /** 读书签的主浏览器数据目录；不传按拉起的浏览器推断，传 null 不读（测试用）。 */
+  bookmarkSource?: string | null;
+  /** 测试注入：读对端正在运行的本地服务。 */
+  services?(session: TunnelSession): Promise<DeviceServiceLink[]>;
 }
 
 export interface BrowserBinary {
@@ -66,6 +85,8 @@ interface DeviceProxy {
 export class DeviceBrowsers {
   readonly #options: DeviceBrowserOptions;
   readonly #proxies = new Map<string, Promise<DeviceProxy>>();
+  /** 同一台设备的 open 排队执行：检查“浏览器开没开”和写配置之间不能被另一次 open 插进来。 */
+  readonly #opening = new Map<string, Promise<unknown>>();
   #stopped = false;
 
   constructor(options: DeviceBrowserOptions) {
@@ -74,24 +95,51 @@ export class DeviceBrowsers {
 
   /** 打开（或聚焦）这台设备的浏览器；url 为空时打开说明页。对端没开放、不在线时在握手处抛带原因的错误。 */
   async open(deviceId: string, deviceName: string, url?: string): Promise<DeviceBrowserOpenResult> {
+    const previous = this.#opening.get(deviceId) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(() => this.#open(deviceId, deviceName, url));
+    this.#opening.set(deviceId, current);
+    try {
+      return await current;
+    } finally {
+      if (this.#opening.get(deviceId) === current) this.#opening.delete(deviceId);
+    }
+  }
+
+  async #open(deviceId: string, deviceName: string, url?: string): Promise<DeviceBrowserOpenResult> {
     if (this.#stopped) throw new Error("设备浏览器已停止");
     const binary = (this.#options.findBrowser ?? (() => findChromium(this.#options.platform ?? process.platform)))();
     if (!binary) throw new Error("本机没有找到 Chrome（也支持 Chromium、Edge、Brave），请先安装");
     // 先握手：对端不在线、没开放、身份不对都在这里给出原因，不用等到页面里才报错。
-    await this.#options.tunnel(deviceId);
+    const session = await this.#options.tunnel(deviceId);
     const profile = join(this.#options.dataDir, "deck", "browser", profileKey(deviceId));
     const running = chromeRunning(profile);
     const portFile = join(profile, PORT_FILE);
     const previousPort = parsePort(await readFile(portFile, "utf8").catch(() => ""));
     const proxy = await this.#proxy(deviceId, running && previousPort !== null ? previousPort : undefined);
     const restartRequired = running && previousPort !== null && previousPort !== proxy.port;
-    await mkdir(profile, { recursive: true });
+    await mkdir(profile, { recursive: true, mode: 0o700 });
     await writeFile(join(profile, DEVICE_ID_FILE), `${deviceId}\n`);
+    const startFile = join(profile, START_PAGE_FILE);
+    const source = this.#options.bookmarkSource === undefined ? mainBrowserDataDir(binary.name, this.#options.platform ?? process.platform) : this.#options.bookmarkSource;
     if (!running) {
-      await seedProfile(profile, deviceName, themeColor(deviceId));
+      // 书签只在首次启动时导入；浏览器开着时不能写，否则退出时会被它自己的内存状态覆盖。
+      const imported = await importBookmarks(profile, source ? await readMainBookmarks(source).catch(() => null) : null, {
+        name: "设备首页",
+        url: pathToFileURL(startFile).href,
+      }).catch(() => false);
+      await seedProfile(profile, deviceName, themeColor(deviceId), { showBookmarkBar: imported });
       await writeFile(portFile, `${proxy.port}\n`);
     }
-    const target = normalizeUrl(url) ?? startPage(deviceName, themeColor(deviceId));
+    let target = normalizeUrl(url);
+    // 不带地址时刷新开始页；带地址但开始页还没生成过时也生成一份，书签栏的「设备首页」才不会是空链接。
+    if (target === null || !existsSync(startFile)) {
+      const [services, bookmarks] = await Promise.all([
+        this.#services(deviceId, session),
+        source ? readMainBookmarks(source).catch(() => null) : Promise.resolve(null),
+      ]);
+      await writeFileAtomic(startFile, startPageHtml({ deviceName, color: themeColor(deviceId), services, bookmarks }));
+      target ??= pathToFileURL(startFile).href;
+    }
     const args = [
       `--user-data-dir=${profile}`,
       `--proxy-server=socks5://127.0.0.1:${proxy.port}`,
@@ -150,6 +198,33 @@ export class DeviceBrowsers {
       }
     }
     return restored;
+  }
+
+  /** 对端正在运行的本地服务；会话刚断时重新握手再试一次；失败或超时返回原因，不抛错。 */
+  async #services(deviceId: string, session: TunnelSession): Promise<ServicesResult> {
+    const read = this.#options.services ?? (async (current: TunnelSession) => parseServices(await (await requestDeviceInfo(current, "services")).json()));
+    const attempt = async (): Promise<DeviceServiceLink[]> => {
+      try {
+        return await read(session);
+      } catch (error) {
+        if (!session.closed) throw error;
+        return read(await this.#options.tunnel(deviceId));
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const items = await Promise.race([
+        attempt(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("对端响应超时")), SERVICES_TIMEOUT_MS);
+        }),
+      ]);
+      return { items };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async stop(): Promise<void> {
@@ -478,8 +553,8 @@ function child(record: Record<string, unknown>, key: string): Record<string, unk
   return created;
 }
 
-/** 只在浏览器没开着时改：配置名用设备名、主题色按设备区分；其余偏好保留。 */
-export async function seedProfile(profile: string, deviceName: string, color: number): Promise<void> {
+/** 只在浏览器没开着时改：配置名用设备名、主题色按设备区分；刚导入书签时打开书签栏；其余偏好保留。 */
+export async function seedProfile(profile: string, deviceName: string, color: number, options: { showBookmarkBar?: boolean } = {}): Promise<void> {
   const argb = signedArgb(color);
   await mkdir(join(profile, "Default"), { recursive: true });
   const prefsFile = join(profile, "Default", "Preferences");
@@ -488,6 +563,7 @@ export async function seedProfile(profile: string, deviceName: string, color: nu
   theme.user_color2 = argb;
   theme.color_variant2 = 1;
   child(prefs, "profile").name = deviceName;
+  if (options.showBookmarkBar) child(prefs, "bookmark_bar").show_on_all_tabs = true;
   await writeFile(prefsFile, JSON.stringify(prefs));
   const stateFile = join(profile, "Local State");
   const state = await readJson(stateFile);
@@ -508,18 +584,6 @@ function normalizeUrl(url: string | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/gu, (char) => `&#${char.charCodeAt(0)};`);
-}
-
-/** 说明页：data: 地址，不走网络。 */
-export function startPage(deviceName: string, color: number): string {
-  const hex = `#${(color & 0xffffff).toString(16).padStart(6, "0")}`;
-  const name = escapeHtml(deviceName);
-  const html = `<!doctype html><meta charset="utf-8"><title>${name} · 设备浏览器</title><style>body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;color:#222;background:#fafafa}header{background:${hex};color:#fff;padding:20px 32px;font-size:20px;font-weight:600}main{padding:24px 32px;max-width:720px}code{background:#eee;padding:1px 5px;border-radius:4px}</style><header>${name} 的浏览器</header><main><p>这个窗口里的所有请求都经由 <b>${name}</b> 发出：<code>localhost</code>、<code>127.0.0.1</code>、局域网地址和它能访问的内网，结果都和在 ${name} 上打开一样。</p><p>在地址栏输入地址即可，地址不会被改写。本机自己的服务请用平时的浏览器打开。</p><p>${name} 离线或 U-Brain 没在运行时，这里的页面会直接打不开，不会退回本机网络。</p></main>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
 export function findChromium(platform: NodeJS.Platform = process.platform): BrowserBinary | null {

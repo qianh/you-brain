@@ -1,13 +1,15 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Server } from "bun";
 
 import { TUNNEL_RESET_FRAME, generateKeyPair, signTunnelTranscript, type CmdFrame } from "@you-brain/protocol";
 
-import { DeviceBrowsers, parseSocksRequest, startPage, startSocksProxy, stablePort } from "../../src/deck/device-browser.js";
+import { DeviceBrowsers, parseSocksRequest, startSocksProxy, stablePort } from "../../src/deck/device-browser.js";
+import { bookmarksFile, importBookmarks, readMainBookmarks, startPageHtml } from "../../src/deck/device-browser-links.js";
 import { requestDeviceInfo } from "../../src/deck/device-overview.js";
 import { DeckService } from "../../src/deck/service.js";
 import { PeerPins, TunnelClient, TunnelHost, formatNetTarget, parseNetTarget, type TunnelHostOptions, type TunnelPermits } from "../../src/dispatch/tunnel.js";
@@ -221,6 +223,7 @@ describe("设备浏览器：拉起 Chrome", () => {
       dataDir: dir,
       tunnel: (deviceId) => client.session(deviceId),
       findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      bookmarkSource: null,
       launch: (binary, args) => launches.push({ binary, args }),
     });
     cleanups.push(() => browsers.stop());
@@ -243,7 +246,10 @@ describe("设备浏览器：拉起 Chrome", () => {
     // 再开一次：复用同一个代理端口。
     const again = await browsers.open(B, "Mac B");
     expect(again.port).toBe(result.port);
-    expect(launches[1]!.args.at(-1)!.startsWith("data:text/html")).toBe(true);
+    const startUrl = launches[1]!.args.at(-1)!;
+    expect(startUrl).toBe(pathToFileURL(join(profile, "u-brain-start.html")).href);
+    // 对端没提供设备总览时，开始页注明原因而不是打不开。
+    expect(await readFile(join(profile, "u-brain-start.html"), "utf8")).toContain("读取失败");
   });
 
   it("本机没有 Chrome 时给出原因", async () => {
@@ -260,6 +266,7 @@ describe("设备浏览器：拉起 Chrome", () => {
       dataDir: dir,
       tunnel: (deviceId) => client.session(deviceId),
       findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      bookmarkSource: null,
       launch: (binary, args) => launches.push({ binary, args }),
     });
     const opened = await first.open(B, "Mac B");
@@ -300,6 +307,7 @@ describe("设备浏览器：拉起 Chrome", () => {
       dataDir: dir,
       tunnel: (deviceId) => client.session(deviceId),
       findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      bookmarkSource: null,
       launch: () => undefined,
     });
     cleanups.push(() => browsers.stop());
@@ -365,6 +373,7 @@ describe("设备浏览器：拉起 Chrome", () => {
         return client.session(deviceId);
       },
       findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      bookmarkSource: null,
       launch: () => undefined,
     });
     cleanups.push(() => browsers.stop());
@@ -511,7 +520,199 @@ describe("设备浏览器：解析", () => {
     expect(stablePort("x")).toBe(stablePort("x"));
     expect(stablePort("x")).toBeGreaterThanOrEqual(41_000);
     expect(stablePort("x")).toBeLessThan(49_000);
-    expect(startPage("<Mac>", 0xff2e7d32)).toStartWith("data:text/html");
-    expect(decodeURIComponent(startPage("<Mac>", 0xff2e7d32))).not.toContain("<Mac>");
+    const html = startPageHtml({ deviceName: "<Mac>", color: 0xff2e7d32, services: { items: [] }, bookmarks: null });
+    expect(html).not.toContain("<Mac>");
+    expect(html).not.toMatch(/(?:src|href)="https?:/u);
+  });
+});
+
+describe("设备浏览器：书签与开始页", () => {
+  const url = (name: string, href: string) => ({ type: "url", name, url: href });
+  const folder = (name: string, children: unknown[]) => ({ type: "folder", name, children });
+  const bookmarkJson = (bar: unknown[], other: unknown[] = []) =>
+    JSON.stringify({ checksum: "x", roots: { bookmark_bar: folder("书签栏", bar), other: folder("其他书签", other), synced: folder("移动设备书签", []) }, version: 1 });
+
+  async function mainChrome() {
+    const root = await mkdtemp(join(tmpdir(), "ub-main-chrome-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    await writeFile(join(root, "Local State"), JSON.stringify({ profile: { last_used: "Profile 1" } }));
+    await mkdir(join(root, "Default"), { recursive: true });
+    await writeFile(join(root, "Default", "Bookmarks"), bookmarkJson([url("别的配置", "https://not-me.example.com/")]));
+    await mkdir(join(root, "Profile 1"), { recursive: true });
+    await writeFile(join(root, "Profile 1", "Bookmarks"), bookmarkJson([url("本地", "http://localhost:5173/")]));
+    await writeFile(
+      join(root, "Profile 1", "AccountBookmarks"),
+      bookmarkJson(
+        [url("GitHub", "https://github.com/"), url("坏", "javascript:alert(1)"), folder("工作", [url("Jira", "https://jira.example.com/browse"), folder("空", [])])],
+        [url("文档", "https://docs.example.com/")],
+      ),
+    );
+    return root;
+  }
+
+  it("首次启动导入最近使用配置的书签（本地 + 账号），打开书签栏；开始页列出对端服务和最新书签；之后不覆盖用户的修改", async () => {
+    const source = await mainChrome();
+    const { client, dir } = await pair({ view: false, browse: true }, async () =>
+      Response.json([{ pid: 1, port: 3000, host: "127.0.0.1", command: "node", project: "<app>" }]),
+    );
+    const launches: string[][] = [];
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (id) => client.session(id),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (_binary, args) => launches.push(args),
+      bookmarkSource: source,
+    });
+    cleanups.push(() => browsers.stop());
+
+    await browsers.open(B, "Mac B");
+    const profile = launches[0]!.find((arg) => arg.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    const startFile = join(profile, "u-brain-start.html");
+    expect(launches[0]!.at(-1)).toBe(pathToFileURL(startFile).href);
+
+    const written = JSON.parse(await readFile(join(profile, "Default", "Bookmarks"), "utf8"));
+    const bar = written.roots.bookmark_bar.children;
+    expect(bar.map((node: { name: string }) => node.name)).toEqual(["设备首页", "本地", "GitHub", "工作"]);
+    expect(bar[0].url).toBe(pathToFileURL(startFile).href);
+    expect(bar[3].children.map((node: { name: string }) => node.name)).toEqual(["Jira"]);
+    expect(written.roots.other.children.map((node: { name: string }) => node.name)).toEqual(["文档"]);
+    expect(written.roots.bookmark_bar.guid).toBe("0bc5d13f-2cba-5d74-951f-3f233fe6c908");
+    expect(JSON.stringify(written)).not.toContain("javascript:");
+    expect(JSON.stringify(written)).not.toContain("not-me");
+    const ids = JSON.stringify(written).match(/"id":"\d+"/gu)!;
+    expect(ids.length).toBe(9);
+    expect(new Set(ids).size).toBe(ids.length);
+    const prefs = JSON.parse(await readFile(join(profile, "Default", "Preferences"), "utf8"));
+    expect(prefs.bookmark_bar.show_on_all_tabs).toBe(true);
+
+    const html = await readFile(startFile, "utf8");
+    expect(html).toContain('href="http://localhost:3000/"');
+    expect(html).toContain("&#60;app&#62; · node");
+    expect(html).toContain('href="https://jira.example.com/browse"');
+    expect(html).toContain("工作");
+    expect(html).toContain("其他书签");
+    expect(html).not.toContain("javascript:");
+
+    // 用户在设备浏览器里改过书签、主浏览器又加了新书签：设备书签不覆盖，开始页显示最新的。
+    const mine = bookmarkJson([url("我自己加的", "https://mine.example.com/")]);
+    await writeFile(join(profile, "Default", "Bookmarks"), mine);
+    await writeFile(join(source, "Profile 1", "Bookmarks"), bookmarkJson([url("新书签", "https://new.example.com/")]));
+    await browsers.open(B, "Mac B");
+    expect(await readFile(join(profile, "Default", "Bookmarks"), "utf8")).toBe(mine);
+    expect(await readFile(startFile, "utf8")).toContain("https://new.example.com/");
+  });
+
+  it("设备配置里原本就有书签时不导入，也不改书签栏开关", async () => {
+    const source = await mainChrome();
+    const { client, dir } = await pair();
+    const launches: string[][] = [];
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (id) => client.session(id),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (_binary, args) => launches.push(args),
+      bookmarkSource: null,
+      services: async () => [],
+    });
+    cleanups.push(() => browsers.stop());
+    // 先用旧版本的方式开过一次：没有导入标记，但用户已经存了书签。
+    await browsers.open(B, "Mac B", "localhost:1");
+    const profile = launches[0]!.find((arg) => arg.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    await rm(join(profile, "u-brain-bookmarks-imported"), { force: true });
+    const mine = bookmarkJson([], [url("老书签", "https://old.example.com/")]);
+    await writeFile(join(profile, "Default", "Bookmarks"), mine);
+    const prefsFile = join(profile, "Default", "Preferences");
+    const prefs = JSON.parse(await readFile(prefsFile, "utf8"));
+    delete prefs.bookmark_bar;
+    await writeFile(prefsFile, JSON.stringify(prefs));
+
+    const withSource = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (id) => client.session(id),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (_binary, args) => launches.push(args),
+      bookmarkSource: source,
+      services: async () => {
+        throw new Error("目标设备未开放此功能");
+      },
+    });
+    cleanups.push(() => withSource.stop());
+    await withSource.open(B, "Mac B");
+    expect(await readFile(join(profile, "Default", "Bookmarks"), "utf8")).toBe(mine);
+    expect(JSON.parse(await readFile(prefsFile, "utf8")).bookmark_bar).toBeUndefined();
+    expect(await readFile(join(profile, "u-brain-start.html"), "utf8")).toContain("读取失败：目标设备未开放此功能");
+  });
+
+  it("首次带地址打开也生成开始页（权限 0600）；主浏览器书签读不了时只写设备首页、下次补齐", async () => {
+    const source = await mainChrome();
+    await writeFile(join(source, "Profile 1", "AccountBookmarks"), "{坏的");
+    const { client, dir } = await pair();
+    const launches: string[][] = [];
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (id) => client.session(id),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (_binary, args) => launches.push(args),
+      bookmarkSource: source,
+      services: async () => [],
+    });
+    cleanups.push(() => browsers.stop());
+
+    await browsers.open(B, "Mac B", "localhost:3000");
+    expect(launches[0]!.at(-1)).toBe("http://localhost:3000/");
+    const profile = launches[0]!.find((arg) => arg.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    const startFile = join(profile, "u-brain-start.html");
+    expect((await stat(startFile)).mode & 0o777).toBe(0o600);
+    const bookmarksPath = join(profile, "Default", "Bookmarks");
+    expect((await stat(bookmarksPath)).mode & 0o777).toBe(0o600);
+    let written = JSON.parse(await readFile(bookmarksPath, "utf8"));
+    expect(written.roots.bookmark_bar.children.map((node: { name: string }) => node.name)).toEqual(["设备首页"]);
+    expect(await stat(join(profile, "u-brain-bookmarks-imported")).catch(() => null)).toBeNull();
+
+    // 主浏览器恢复正常：下次启动补齐。
+    await writeFile(join(source, "Profile 1", "AccountBookmarks"), bookmarkJson([url("GitHub", "https://github.com/")]));
+    await browsers.open(B, "Mac B");
+    written = JSON.parse(await readFile(bookmarksPath, "utf8"));
+    expect(written.roots.bookmark_bar.children.map((node: { name: string }) => node.name)).toEqual(["设备首页", "本地", "GitHub"]);
+
+  });
+
+  it("同一台设备并发打开时排队执行，书签只导入一次且文件完整", async () => {
+    const source = await mainChrome();
+    const { client, dir } = await pair();
+    const launches: string[][] = [];
+    const browsers = new DeviceBrowsers({
+      dataDir: dir,
+      tunnel: (id) => client.session(id),
+      findBrowser: () => ({ name: "Google Chrome", path: "/fake/chrome" }),
+      launch: (_binary, args) => launches.push(args),
+      bookmarkSource: source,
+      services: async () => [],
+    });
+    cleanups.push(() => browsers.stop());
+    const results = await Promise.all([browsers.open(B, "Mac B"), browsers.open(B, "Mac B"), browsers.open(B, "Mac B")]);
+    expect(new Set(results.map((result) => result.port)).size).toBe(1);
+    expect(launches).toHaveLength(3);
+    const profile = launches[0]!.find((arg) => arg.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    const written = JSON.parse(await readFile(join(profile, "Default", "Bookmarks"), "utf8"));
+    expect(written.roots.bookmark_bar.children.filter((node: { name: string }) => node.name === "设备首页")).toHaveLength(1);
+  });
+
+  it("设备书签文件损坏时不导入也不覆盖", async () => {
+    const profile = await mkdtemp(join(tmpdir(), "ub-dev-profile-"));
+    cleanups.push(() => rm(profile, { recursive: true, force: true }));
+    await mkdir(join(profile, "Default"), { recursive: true });
+    await writeFile(join(profile, "Default", "Bookmarks"), "{半截");
+    const imported = await importBookmarks(profile, { bar: [{ type: "url", name: "x", url: "https://x.example.com/" }], other: [] }, { name: "设备首页", url: "file:///x" });
+    expect(imported).toBe(false);
+    expect(await readFile(join(profile, "Default", "Bookmarks"), "utf8")).toBe("{半截");
+  });
+
+  it("读不到主浏览器时返回 null；Bookmarks 文件没有 checksum、根节点固定", async () => {
+    expect(await readMainBookmarks(join(tmpdir(), "ub-no-such-chrome"))).toBeNull();
+    const file = JSON.parse(bookmarksFile({ bar: [], other: [] }, null));
+    expect(file.checksum).toBeUndefined();
+    expect(Object.keys(file.roots)).toEqual(["bookmark_bar", "other", "synced"]);
+    expect([file.roots.bookmark_bar.id, file.roots.other.id, file.roots.synced.id]).toEqual(["1", "2", "3"]);
   });
 });
