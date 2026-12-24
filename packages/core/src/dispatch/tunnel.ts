@@ -51,6 +51,8 @@ const WS_GZIP_MIN_BYTES = 512;
 const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
 const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
 const DEVICE_INFO_CAP = "device-info-v1";
+/** 手机看邮箱走 `device` 通道的这个前缀（见 `mail/phone.ts`）。 */
+const PHONE_MAIL_PATH = "/mailbox/";
 
 const SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const IDLE_MS = 10 * 60_000;
@@ -424,6 +426,8 @@ export interface TunnelHostOptions {
   deviceFile?(sender: DispatchSender, path: string): Promise<Response>;
   /** 同账号的电脑或服务器来要邮箱授权码（`/mail/<邮箱 id>`）；给不给由实现方判断。 */
   deviceMail?(sender: DispatchSender, path: string): Promise<Response>;
+  /** 手机看邮箱（`/mailbox/...`，可带请求体）；给不给由实现方判断。 */
+  phoneMail?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
   /** 通道计时参数（测试用）。 */
@@ -704,7 +708,17 @@ export class TunnelHost {
   async #handle(session: HostSession, message: TunnelMessage): Promise<void> {
     switch (message.k) {
       case "req": {
-        if (message.target === "device") {
+        if (message.target === "device" && message.path.startsWith(PHONE_MAIL_PATH)) {
+          if (!this.#options.phoneMail || (message.method !== "GET" && message.method !== "POST")) {
+            await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
+            return;
+          }
+          // 收请求体前先按会话放行的能力挡一道（和 T3 请求同一门槛），细的授权在 phoneMail 里每次重查。
+          if (!session.permits.view) {
+            await session.channel.post({ k: "err", id: message.id, message: "本机没有开放 T3 查看" }).catch(() => undefined);
+            return;
+          }
+        } else if (message.target === "device") {
           const allowed = message.path.startsWith("/files/")
             ? this.#options.deviceFile !== undefined
             : message.path.startsWith("/mail/")
@@ -907,7 +921,10 @@ export class TunnelHost {
       const body = Buffer.concat(entry.parts);
       let response: Response;
       let localOrigin: string | null = null;
-      if (entry.target === "device" && entry.path.startsWith("/files/")) {
+      if (entry.target === "device" && entry.path.startsWith(PHONE_MAIL_PATH)) {
+        if (!this.#options.phoneMail) throw new Error("对端不支持查看邮箱");
+        response = await this.#options.phoneMail(session.sender, entry.method, entry.path, body);
+      } else if (entry.target === "device" && entry.path.startsWith("/files/")) {
         if (!this.#options.deviceFile) throw new Error("对端不支持发送文件");
         response = await this.#options.deviceFile(session.sender, entry.path);
       } else if (entry.target === "device" && entry.path.startsWith("/mail/")) {

@@ -63,6 +63,7 @@ import ai.youbrain.mobile.net.AppUiState
 import ai.youbrain.mobile.net.FileOffer
 import ai.youbrain.mobile.net.FileReceiveState
 import ai.youbrain.mobile.net.FileReceiveStatus
+import ai.youbrain.mobile.net.AppTab
 import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.net.parseFileOffer
 import ai.youbrain.mobile.ui.components.IosIcons
@@ -333,7 +334,10 @@ private fun NeedCard(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (device?.dispatch?.viewT3 == true) {
+                val mail = remember(item.link) { MailLogic.parseLink(item) }
+                if (mail != null) {
+                    SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
+                } else if (device?.dispatch?.viewT3 == true) {
                     SoftButton(label = "打开 T3 处理", onClick = { onOpenDeviceT3(item.deviceId, item.link) })
                 }
             }
@@ -733,8 +737,11 @@ private fun RecentRow(
                 PushBody(item = item, markdownMaxWidth = markdownMaxWidth)
                 val offer = remember(item.link) { parseFileOffer(item) }
                 if (offer != null) IncomingFileRow(item, offer, state.incomingFiles[offer.id], repository)
+                val mail = remember(item.link) { MailLogic.parseLink(item) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (canViewT3 && offer == null) {
+                    if (mail != null) {
+                        SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
+                    } else if (canViewT3 && offer == null) {
                         val isTty7 = item.kind == "tty7"
                         SoftButton(
                             label = if (isTty7) "打开终端" else "打开 T3",

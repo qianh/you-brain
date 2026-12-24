@@ -213,6 +213,8 @@ export interface DispatchExecutorOptions {
   phoneFilePort?: (deviceId: string, path: string) => Promise<Response>;
   /** 同账号设备来要邮箱授权码：本机有这个邮箱时给出版本和授权码。 */
   mailSecretPort?: (accountId: string) => Promise<MailSecretOffer | null>;
+  /** 手机看邮箱（`/mailbox/...`）：本机有邮箱服务时提供；授权由执行器先查。 */
+  phoneMailPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
   /** 云盘里登记的入网设备（不含本机）；策略开了 trustEnrolled 时都算允许的发起设备。 */
@@ -272,6 +274,7 @@ export class DispatchExecutor {
   readonly #reply: DispatchExecutorOptions["replyPort"];
   readonly #phoneFile: DispatchExecutorOptions["phoneFilePort"];
   readonly #mailSecret: DispatchExecutorOptions["mailSecretPort"];
+  readonly #phoneMail: DispatchExecutorOptions["phoneMailPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
   readonly #members: DispatchExecutorOptions["members"];
@@ -302,6 +305,7 @@ export class DispatchExecutor {
     this.#reply = options.replyPort;
     this.#phoneFile = options.phoneFilePort;
     this.#mailSecret = options.mailSecretPort;
+    this.#phoneMail = options.phoneMailPort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
     this.#members = options.members;
@@ -475,7 +479,7 @@ export class DispatchExecutor {
 
   /**
    * 邮箱授权码只给同一个 Google 账号下入网的电脑和服务器：每次重查云盘成员和公钥，
-   * 手动加进白名单的设备不算（它们可能属于别的账号），手机也不给（手机只收推送，用不到邮箱）。
+   * 手动加进白名单的设备不算（它们可能属于别的账号），手机也不给（手机看邮件走 `phoneMail`，授权码不出本机）。
    * 隧道本身端到端加密，中转看不到内容。
    */
   async deviceMail(sender: DispatchSender, path: string): Promise<Response> {
@@ -498,6 +502,30 @@ export class DispatchExecutor {
     if (!offer) return Response.json({ error: "本机没有这个邮箱" }, { status: 404 });
     await this.#audit.write({ ts: now, from: sender.deviceId, kind: "mail.secret", outcome: "ok" });
     return Response.json(offer, { headers: { "cache-control": "no-store" } });
+  }
+
+  /**
+   * 手机看邮箱：授权码留在本机，手机只拿到列表和正文，能标记已读和回复。
+   * 只给手机（电脑和服务器各自接入邮箱，不经这里代发）；要本机开了「允许远程查看我的 T3」并信任这台手机。
+   * 隧道可能是授权收回前建的，每次都重查。隧道端到端加密，中转看不到内容。
+   */
+  async phoneMail(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response> {
+    const now = this.#now();
+    const reject = async (reason: string, message: string, status = 403): Promise<Response> => {
+      await this.#audit.write({ ts: now, from: sender.deviceId, kind: "mail.phone", outcome: "rejected", reason });
+      return Response.json({ error: { code: "FORBIDDEN", message } }, { status });
+    };
+    if (!this.#phoneMail) return reject("本机没有邮箱服务", "这台设备没有邮箱服务", 404);
+    if (!sender.deviceId.startsWith(PHONE_ID_PREFIX)) return reject("只给手机", REJECTED);
+    const policy = await this.#policy.read();
+    if (!policy.viewT3) return reject("未开放远程查看", "这台设备没有开启「允许远程查看我的 T3」，请在它的 设置 → 跨设备派活 里打开");
+    const current = await this.#sender(policy, sender.deviceId);
+    if (!current || current.publicKey !== sender.publicKey) return reject("发送方未允许", "这台设备还没信任本手机，请在它的 设置 → 跨设备派活 里信任");
+    const response = await this.#phoneMail(method, path, body);
+    if (path.startsWith("/mailbox/reply")) {
+      await this.#audit.write({ ts: now, from: sender.deviceId, kind: "mail.reply", outcome: response.ok ? "ok" : "error" });
+    }
+    return response;
   }
 
   /** 这台设备能不能连回本机取文件（隧道授权的前两项）；不能时返回怎么处理。 */

@@ -36,6 +36,14 @@ import ai.youbrain.mobile.data.RdOpenResult
 import ai.youbrain.mobile.data.RdPeerEvent
 import ai.youbrain.mobile.data.RdStateEventPayload
 import ai.youbrain.mobile.data.RdTurnResponse
+import ai.youbrain.mobile.data.MailDetail
+import ai.youbrain.mobile.data.MailErrorResponse
+import ai.youbrain.mobile.data.MailFlagRequest
+import ai.youbrain.mobile.data.MailListView
+import ai.youbrain.mobile.data.MailOverview
+import ai.youbrain.mobile.data.MailReplyRequest
+import ai.youbrain.mobile.data.MailSearchView
+import ai.youbrain.mobile.data.MailSendResult
 import ai.youbrain.mobile.data.RelayDevice
 import ai.youbrain.mobile.data.RelayDirectory
 import ai.youbrain.mobile.data.RelayState
@@ -117,6 +125,7 @@ enum class AppTab {
     AGENT,
     T3,
     TODOS,
+    MAIL,
     PUSHES,
     SETTINGS,
 }
@@ -127,6 +136,8 @@ data class NavigationTarget(
     val threadUrl: String? = null,
     val deckMode: DeckMode? = null,
     val terminalPane: Int? = null,
+    /** 打开邮箱时直接打开这封信（编号是 [deviceId] 那台设备上的）。 */
+    val mailId: Long? = null,
     val seq: Long = 0L,
 )
 
@@ -172,6 +183,12 @@ data class AppUiState(
 
     fun hasCustomAlias(id: String): Boolean = id != deviceId && !deviceAliases[id].isNullOrBlank()
 }
+
+/** 邮箱请求没被对端处理：请求没发出去，或对端明确回了错。 */
+class MailRequestException(message: String) : Exception(message)
+
+/** 回复发出后断了线：不确定对端有没有发出，不自动重发（`CONTEXT.md`「邮箱」）。 */
+class MailUnsureException : Exception("连接中断，不确定这封信有没有发出。请先到「已发送」里确认，再决定要不要重发")
 
 /** 自动跟随推荐失败后，至少隔这么久再试（state 帧很频繁）。 */
 private const val AUTO_SWITCH_RETRY_MS = 5 * 60_000L
@@ -613,6 +630,7 @@ class UBrainRepository(context: Context) {
         threadUrl: String? = null,
         deckMode: DeckMode? = null,
         terminalPane: Int? = null,
+        mailId: Long? = null,
     ) {
         _uiState.update {
             it.copy(
@@ -623,6 +641,7 @@ class UBrainRepository(context: Context) {
                     threadUrl = threadUrl,
                     deckMode = deckMode,
                     terminalPane = terminalPane,
+                    mailId = mailId,
                     seq = System.nanoTime(),
                 ),
             )
@@ -2058,6 +2077,91 @@ class UBrainRepository(context: Context) {
             cur.copy(tty7Boards = cur.tty7Boards + (deviceId to transform(existing)))
         }
     }
+
+    // ── 邮箱：经端到端加密隧道向对端要，授权码留在对端（daemon `mail/phone.ts`）──
+
+    /**
+     * 返回对端的 JSON 文本。请求没发出去或对端明确回了错，失败是 [MailRequestException]；
+     * 发出后连接断了、等不到回音是别的异常（这时对端可能已经处理了）。说明是原话，界面再换成好懂的说法。
+     */
+    private suspend fun fetchMailJson(deviceId: String, method: String, path: String, body: String? = null): Result<String> {
+        if (!_uiState.value.enrolled) return Result.failure(MailRequestException("设备尚未入网"))
+        if (!relayClient.awaitConnected(6_000L)) return Result.failure(MailRequestException("连不上中转，请检查手机网络"))
+        val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
+        if (dev != null && !dev.online) return Result.failure(MailRequestException("该设备当前离线"))
+        val headers = if (body != null) listOf("content-type" to "application/json") else emptyList()
+        val bytes = body?.toByteArray(Charsets.UTF_8)
+        val first = try {
+            tunnelClient.session(deviceId)
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            return Result.failure(MailRequestException(t.message ?: "连不上这台设备"))
+        }
+        return try {
+            val resp = try {
+                first.fetch(path, method, headers, bytes, target = TUNNEL_TARGET_DEVICE)
+            } catch (t: Throwable) {
+                currentCoroutineContext().ensureActive()
+                // 隧道断了只重试读；回复交给用户决定（同一封重发对端也只发一次）。
+                if (first.closed && method == "GET") {
+                    tunnelClient.session(deviceId).fetch(path, method, headers, bytes, target = TUNNEL_TARGET_DEVICE)
+                } else {
+                    throw t
+                }
+            }
+            val text = String(resp.body, Charsets.UTF_8)
+            if (resp.status in 200..299) {
+                Result.success(text)
+            } else {
+                val message = runCatching { json.decodeFromString(MailErrorResponse.serializer(), text).error?.message }.getOrNull()
+                Result.failure(MailRequestException(message?.takeIf { it.isNotBlank() } ?: "邮箱操作失败（HTTP ${resp.status}）"))
+            }
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            // 对端在隧道层直接拒绝（版本旧、没开放）时请求也没被处理。
+            if (t.message?.contains("无效的设备总览请求") == true) Result.failure(MailRequestException(t.message!!)) else Result.failure(t)
+        }
+    }
+
+    private fun mailQuery(vararg pairs: Pair<String, String?>): String =
+        pairs.filter { it.second != null }
+            .joinToString("&") { (k, v) -> "$k=${java.net.URLEncoder.encode(v, "UTF-8")}" }
+
+    suspend fun loadMailOverview(deviceId: String): Result<MailOverview> =
+        fetchMailJson(deviceId, "GET", "/mailbox/overview").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
+
+    /** [accountId] 为 null 时是所有邮箱收件箱合在一起。 */
+    suspend fun loadMailMessages(deviceId: String, accountId: String?, unreadOnly: Boolean, cursor: String?): Result<MailListView> {
+        val query = mailQuery("accountId" to accountId, "filter" to if (unreadOnly) "unread" else null, "cursor" to cursor, "limit" to "40")
+        return fetchMailJson(deviceId, "GET", "/mailbox/messages?$query")
+            .mapCatching { json.decodeFromString(MailListView.serializer(), it) }
+    }
+
+    suspend fun loadMailMessage(deviceId: String, id: Long): Result<MailDetail> =
+        fetchMailJson(deviceId, "GET", "/mailbox/message?id=$id").mapCatching { json.decodeFromString(MailDetail.serializer(), it) }
+
+    /** [remote] 为 true 时让对端去邮箱服务器上搜（较慢，能搜到本地没有的）。 */
+    suspend fun searchMail(deviceId: String, query: String, accountId: String?, remote: Boolean): Result<MailSearchView> {
+        val q = mailQuery("q" to query, "accountId" to accountId, "remote" to if (remote) "1" else null)
+        return fetchMailJson(deviceId, "GET", "/mailbox/search?$q").mapCatching { json.decodeFromString(MailSearchView.serializer(), it) }
+    }
+
+    suspend fun setMailSeen(deviceId: String, ids: List<Long>, seen: Boolean): Result<Unit> =
+        fetchMailJson(deviceId, "POST", "/mailbox/flags", json.encodeToString(MailFlagRequest.serializer(), MailFlagRequest(ids, seen)))
+            .map { }
+
+    /** 让对端立刻去收一次信，返回收完后的概况。 */
+    suspend fun syncMail(deviceId: String): Result<MailOverview> =
+        fetchMailJson(deviceId, "POST", "/mailbox/sync", "{}").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
+
+    /** 同一个 [MailReplyRequest.sendId] 重发，对端只发一次。 */
+    suspend fun replyMail(deviceId: String, request: MailReplyRequest): Result<MailSendResult> =
+        fetchMailJson(deviceId, "POST", "/mailbox/reply", json.encodeToString(MailReplyRequest.serializer(), request))
+            .mapCatching { json.decodeFromString(MailSendResult.serializer(), it) }
+            .recoverCatching { error ->
+                if (error is MailRequestException) throw error
+                throw MailUnsureException()
+            }
 
     private suspend fun fetchTty7Json(
         deviceId: String,

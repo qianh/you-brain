@@ -361,6 +361,7 @@ export class DispatchHub {
             deviceInfo: (sender, resource) => this.#executor!.deviceInfo(sender, resource),
             deviceFile: (sender, path) => this.#executor!.deviceFile(sender, path),
             deviceMail: (sender, path) => this.#executor!.deviceMail(sender, path),
+            phoneMail: (sender, method, path, body) => this.#executor!.phoneMail(sender, method, path, body),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,

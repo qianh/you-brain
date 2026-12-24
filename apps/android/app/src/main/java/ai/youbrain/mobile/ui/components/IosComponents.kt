@@ -150,7 +150,7 @@ fun IosNavigationBar(
     }
 }
 
-/** 主导航四个入口：收件箱（首页）、会话、TODO、主控。设置从收件箱右上角或导航栏底部进入。 */
+/** 主导航五个入口：收件箱（首页）、会话、TODO、邮箱、主控。设置从收件箱右上角或导航栏底部进入。 */
 data class MainNavItem(
     val tab: AppTab,
     val label: String,
@@ -162,6 +162,7 @@ fun mainNavItems(inboxBadge: Int, todoBadge: Int): List<MainNavItem> = listOf(
     MainNavItem(AppTab.PUSHES, "收件箱", IosIcons.Inbox, inboxBadge),
     MainNavItem(AppTab.T3, "会话", IosIcons.TerminalWindow),
     MainNavItem(AppTab.TODOS, "TODO", IosIcons.CheckCircle, todoBadge),
+    MainNavItem(AppTab.MAIL, "邮箱", IosIcons.Envelope),
     MainNavItem(AppTab.AGENT, "主控", IosIcons.Sparkles),
 )
 

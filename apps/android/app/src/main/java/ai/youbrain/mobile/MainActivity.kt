@@ -218,6 +218,11 @@ class MainActivity : ComponentActivity() {
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
             )
+            "mail" -> repo.navigateTo(
+                tab = AppTab.MAIL,
+                deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
+                mailId = intent.getLongExtra(RelayForegroundService.EXTRA_MAIL_ID, -1L).takeIf { it > 0 },
+            )
             "pushes" -> repo.navigateTo(AppTab.PUSHES)
             "settings" -> repo.navigateTo(AppTab.SETTINGS)
         }
@@ -237,7 +242,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 主界面外壳：收件箱（首页）/ 会话 / TODO / 主控 四个标签。
+ * 主界面外壳：收件箱（首页）/ 会话 / TODO / 邮箱 / 主控 五个标签。
  * 底部标签栏；设置从收件箱右上角进入全屏页；T3、终端打开后全屏并隐藏标签栏，可随时返回列表。
  * 折叠屏展开时布局相同，不分左右两栏；只有在 T3 里手动点「并排终端」才会左右各占半屏。
  * 选中项（标签、会话段、终端）都保存在这里，展开/合上时不丢。
@@ -268,6 +273,7 @@ private fun MainTabsShell(
     var outgoingFiles by remember { mutableStateOf(emptyList<Uri>()) }
     var activeTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val mailModel = remember { ai.youbrain.mobile.ui.MailUiModel() }
 
     fun selectTab(tab: AppTab) {
         settingsOpen = false
@@ -289,6 +295,9 @@ private fun MainTabsShell(
         }
         settingsOpen = false
         currentTab = nav.tab
+        if (nav.tab == AppTab.MAIL && !nav.deviceId.isNullOrBlank() && nav.mailId != null) {
+            mailModel.pending = ai.youbrain.mobile.ui.MailLink(nav.deviceId, nav.mailId)
+        }
         if (nav.tab == AppTab.T3) {
             if (nav.deckMode == DeckMode.TERMINAL) {
                 sessionSegment = SessionSegment.TERMINAL
@@ -443,6 +452,11 @@ private fun MainTabsShell(
                     onOpenDeviceT3 = openDeviceT3,
                 )
             }
+            AppTab.MAIL -> ai.youbrain.mobile.ui.MailScreen(
+                state = state,
+                repository = repository,
+                model = mailModel,
+            )
             AppTab.AGENT -> Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 AgentScreen(
                     state = state,

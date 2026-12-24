@@ -519,6 +519,38 @@ describe("目标端执行器", () => {
     expect(asked).toEqual(["acct-0001", "acct-9999"]);
   });
 
+  test("手机看邮箱：只给信任的手机，要开远程查看，每次重查；回复写审计", async () => {
+    const h = track(await make());
+    const calls: string[] = [];
+    const phone = { deviceId: "android-1234567890abcdef", name: "手机", publicKey: h.keys.publicKey };
+    const mac = { deviceId: SENDER_ID, name: "Mac A", publicKey: h.keys.publicKey };
+    const executor = new DispatchExecutor({
+      dataDir: h.dir, deviceId: DEVICE_ID, t3: h.t3, emitEvent: () => undefined,
+      phoneMailPort: async (method, path) => {
+        calls.push(`${method} ${path}`);
+        return Response.json({ ok: true });
+      },
+    });
+    const body = new Uint8Array();
+    await executor.updatePolicy({ allowedSenders: [phone, mac] });
+    // 没开远程查看：不给。
+    expect((await executor.phoneMail(phone, "GET", "/mailbox/overview", body)).status).toBe(403);
+    await executor.updatePolicy({ viewT3: true });
+    expect((await executor.phoneMail(phone, "GET", "/mailbox/overview", body)).status).toBe(200);
+    // 电脑、公钥对不上、没信任的手机：都不给。
+    expect((await executor.phoneMail(mac, "GET", "/mailbox/overview", body)).status).toBe(403);
+    expect((await executor.phoneMail({ ...phone, publicKey: h.other.publicKey }, "GET", "/mailbox/overview", body)).status).toBe(403);
+    await executor.updatePolicy({ allowedSenders: [mac] });
+    expect((await executor.phoneMail(phone, "GET", "/mailbox/overview", body)).status).toBe(403);
+    await executor.updatePolicy({ allowedSenders: [phone] });
+    expect((await executor.phoneMail(phone, "POST", "/mailbox/reply", body)).status).toBe(200);
+    expect(calls).toEqual(["GET /mailbox/overview", "POST /mailbox/reply"]);
+    const audit = await readFile(join(h.dir, "dispatch", "audit.jsonl"), "utf8").catch(() => "");
+    expect(audit).toContain('"kind":"mail.reply"');
+    // 没有邮箱服务的设备回 404。
+    expect((await h.executor.phoneMail(phone, "GET", "/mailbox/overview", body)).status).toBe(404);
+  });
+
   test("hello 只返回白名单里且 T3 存在的项目，T3 出错时 ready 为 false", async () => {
     const h = track(await make());
     expect(await h.executor.hello()).toEqual({

@@ -256,6 +256,7 @@ import { MailService } from "../mail/service.js";
 import { PHONE_ID_PREFIX } from "../deck/phone-files.js";
 import { MailShare } from "../mail/share.js";
 import { MailTriage } from "../mail/triage.js";
+import { handlePhoneMail } from "../mail/phone.js";
 import { NotionService } from "../notion/service.js";
 import {
   DEFAULT_CLIENT_ICE_SERVERS,
@@ -4901,6 +4902,11 @@ export class YouBrainDaemon {
             return this.#deck.telegram.deliverMobileReply(replyToken, text);
           },
           mailSecretPort: async (accountId) => (this.#mailShare ? this.#mailShare.offer(accountId) : null),
+          phoneMailPort: async (method, path, body) => {
+            const mail = this.#mail;
+            if (!mail) return Response.json({ error: { code: "NOT_FOUND", message: "这台设备没有邮箱服务" } }, { status: 404 });
+            return handlePhoneMail(mail, method, path, body);
+          },
           phoneFilePort: async (from, path) => {
             if (!this.#deck) throw new Error("本机还没准备好，请稍后重试");
             return this.#deck.phoneFiles.serve(from, path);

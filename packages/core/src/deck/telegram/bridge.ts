@@ -7,6 +7,7 @@ import type { SecretStore } from "../../auth/secret-store.js";
 import type { DeviceIdentity } from "../../dispatch/identity.js";
 import { YouBrainError } from "../../domain/errors.js";
 import { readJsonFile, writeJsonFile } from "../../daemon/local-state.js";
+import { phoneMailLink } from "../../mail/phone.js";
 import { phoneFileLink } from "../phone-files.js";
 import type { SessionNotice, SessionNoticeDismissInput, SessionNoticeList } from "../session-notices.js";
 import type { Tty7SendInput, Tty7SessionsView } from "../tty7.js";
@@ -1283,13 +1284,14 @@ export class TelegramBridge {
   }
 
   /** 重要邮件推到手机。没发出去要让调用方知道，好稍后重推。 */
-  async pushMail(input: { title: string; body: string }): Promise<void> {
+  async pushMail(input: { title: string; body: string; id?: number }): Promise<void> {
     if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");
     await this.#relay.notify({
       kind: "notice",
       status: "info",
       title: input.title.slice(0, 120),
       body: input.body.trim().slice(0, BODY_MAX),
+      ...(input.id !== undefined ? { link: phoneMailLink(input.id) } : {}),
     });
   }
 

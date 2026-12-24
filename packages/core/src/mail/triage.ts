@@ -33,6 +33,8 @@ export interface MailVerdict {
 export interface MailPush {
   title: string;
   body: string;
+  /** 本机邮件编号；手机点开推送时经隧道向本机取这封信。 */
+  id: number;
 }
 
 export interface MailTriageOptions {
@@ -421,5 +423,5 @@ export function pushOf(item: ArrivedMail, detail: MailDetail, verdict: MailVerdi
     : verdict.summary
       ? `${verdict.summary}\n${item.accountLabel} · ${subject}`
       : `${subject}\n${item.accountLabel}`;
-  return { title: `${icon} ${sender}`, body };
+  return { title: `${icon} ${sender}`, body, id: item.id };
 }

@@ -438,6 +438,33 @@ object IosIcons {
         }
     }
 
+    /** 邮箱：信封。 */
+    val Envelope: ImageVector by lazy {
+        strokeIcon("Envelope", strokeWidth = 1.9f) {
+            moveTo(4f, 5.5f)
+            lineTo(20f, 5.5f)
+            lineTo(20f, 18.5f)
+            lineTo(4f, 18.5f)
+            close()
+            moveTo(4.5f, 6.5f)
+            lineTo(12f, 12.5f)
+            lineTo(19.5f, 6.5f)
+        }
+    }
+
+    /** 回复：弯箭头。 */
+    val Reply: ImageVector by lazy {
+        strokeIcon("Reply", strokeWidth = 2f) {
+            moveTo(9f, 17f)
+            lineTo(4f, 12f)
+            lineTo(9f, 7f)
+            moveTo(4f, 12f)
+            lineTo(15f, 12f)
+            arcTo(5f, 5f, 0f, false, true, 20f, 17f)
+            lineTo(20f, 19f)
+        }
+    }
+
     /** 主控：大小两颗星。 */
     val Sparkles: ImageVector by lazy {
         strokeIcon("Sparkles", strokeWidth = 1.9f) {
