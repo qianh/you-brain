@@ -361,7 +361,6 @@ fun MailScreen(
                 model = model,
                 devices = devices,
                 ready = ready,
-                onSelectDevice = { model.resetFor(it) },
                 onRefresh = { reload(sync = true) },
                 onSearch = { search(it) },
                 onLoadMore = { loadMore() },
@@ -392,7 +391,6 @@ private fun ListPage(
     model: MailUiModel,
     devices: List<ai.youbrain.mobile.data.RelayDevice>,
     ready: Boolean,
-    onSelectDevice: (String) -> Unit,
     onRefresh: () -> Unit,
     onSearch: (remote: Boolean) -> Unit,
     onLoadMore: () -> Unit,
@@ -432,16 +430,6 @@ private fun ListPage(
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (devices.size > 1) {
-                for (dev in devices) {
-                    UFilterChip(
-                        label = state.displayName(dev) + if (dev.online) "" else "（离线）",
-                        selected = dev.id == model.deviceId,
-                        onClick = { if (dev.id != model.deviceId) onSelectDevice(dev.id) },
-                    )
-                }
-                Box(modifier = Modifier.width(1.dp).height(36.dp).background(c.border))
-            }
             UFilterChip(
                 label = if (totalUnread > 0) "全部收件箱 $totalUnread" else "全部收件箱",
                 selected = model.accountId == null,
@@ -482,7 +470,7 @@ private fun ListPage(
         val list = model.searchResults ?: model.messages
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (!ready) {
-                item { EmptyNote(if (state.connectionState != ConnectionState.OK) "连不上中转，请检查手机网络" else "这台设备当前离线") }
+                item { EmptyNote(if (state.connectionState != ConnectionState.OK) "连不上中转，请检查手机网络" else "装了邮箱的电脑和服务器都不在线") }
             }
             if (error != null) {
                 item { EmptyNote(error, isError = true) }

@@ -50,9 +50,14 @@ class MailLogicTest {
         val devices = listOf(mac, vps, closed)
         assertEquals(listOf(mac, vps), MailLogic.candidates(devices))
         assertEquals("vps", MailLogic.resolveDevice(null, devices))
+        // 正在用的还在线就不换，免得列表无故重载。
         assertEquals("mac", MailLogic.resolveDevice("mac", devices))
         assertEquals("vps", MailLogic.resolveDevice("pc", devices))
-        assertEquals("mac", MailLogic.resolveDevice(null, listOf(mac, vps.copy(online = false))))
+        // 正在用的离线了自动换一台在线的；都不在线时留在原来那台。
+        assertEquals("mac", MailLogic.resolveDevice("vps", listOf(mac, vps.copy(online = false))))
+        assertEquals("vps", MailLogic.resolveDevice("mac", listOf(mac.copy(online = false), vps)))
+        assertEquals("mac", MailLogic.resolveDevice("mac", listOf(mac.copy(online = false), vps.copy(online = false))))
+        assertEquals("vps", MailLogic.resolveDevice(null, listOf(mac.copy(online = false), vps.copy(online = false))))
         assertNull(MailLogic.resolveDevice(null, listOf(closed)))
     }
 
