@@ -1282,6 +1282,17 @@ export class TelegramBridge {
     });
   }
 
+  /** 重要邮件推到手机。没发出去要让调用方知道，好稍后重推。 */
+  async pushMail(input: { title: string; body: string }): Promise<void> {
+    if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");
+    await this.#relay.notify({
+      kind: "notice",
+      status: "info",
+      title: input.title.slice(0, 120),
+      body: input.body.trim().slice(0, BODY_MAX),
+    });
+  }
+
   /** 通知手机来取一个文件。与其他推送不同，没发出去要让调用方知道。 */
   async pushFile(offer: { id: string; deviceId: string; name: string; size: number }): Promise<void> {
     if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");

@@ -16,6 +16,7 @@ import { cleanMailHtml, htmlToText, snippetOf } from "./html.js";
 import { connectImap, type ImapConnector, type ImapSession, type OpenFolder, type RemoteEnvelope, type RemotePart } from "./imap.js";
 import { defaultSmtpHost, detectMailProvider, emailDomain, mailHost, mailProvider, SMTP_PORT } from "./providers.js";
 import { connectSmtp, type SmtpConnector, type SmtpSession } from "./smtp.js";
+import type { ArrivedMail } from "./triage.js";
 import { MailStore, type MailAccountRow, type MailBodyRow, type MailFolderRow, type MailMessageRow } from "./store.js";
 import { MAIL_SEND_MAX_BYTES } from "./types.js";
 import type {
@@ -78,6 +79,8 @@ export interface MailServiceOptions {
   backend?: SecretBackend;
   /** 邮箱列表、邮件或状态有变化。 */
   onChange?: () => void;
+  /** 收件箱新到了未读邮件（不含第一次同步时拉到的旧邮件）。 */
+  onArrive?: (items: ArrivedMail[]) => void;
   connect?: ImapConnector;
   connectSmtp?: SmtpConnector;
   sentWaitsMs?: readonly number[];
@@ -488,6 +491,8 @@ export class MailService {
       const known = Math.max(this.#store.maxUid(row.id, path), local.windowMin - 1);
       fresh = await folder.since(known);
       this.#store.saveEnvelopes(row.id, path, fresh);
+      // 入库后马上交出去：后面核对标记失败时，这批邮件下次不会再算新邮件。
+      if (local.role === "inbox") this.#arrive(row, path, fresh);
       const floor = full ? local.windowMin : Math.max(local.windowMin, this.#store.recentFloor(row.id, path, RECONCILE_RECENT));
       const from = Math.max(1, floor);
       changed = this.#store.reconcile(row.id, path, from, await folder.flags(from)) || fresh.length > 0;
@@ -536,6 +541,16 @@ export class MailService {
         ? [{ title: `${row.label} 收到 ${unseen.length} 封新邮件`, body: unseen.slice(-3).map((item) => senderName(item)).join("、") }]
         : unseen.map((item) => ({ title: `${senderName(item)} 发来邮件`, body: item.subject.trim() || "（无主题）" }));
     for (const text of texts) this.#notify(row.id, text.title, text.body);
+  }
+
+  #arrive(row: MailAccountRow, path: string, fresh: readonly RemoteEnvelope[]): void {
+    const onArrive = this.#options.onArrive;
+    if (!onArrive) return;
+    const arrived = fresh.flatMap((item) => {
+      const message = item.seen ? null : this.#store.messageByUid(row.id, path, item.uid);
+      return message ? [{ id: message.id, accountLabel: row.label }] : [];
+    });
+    if (arrived.length > 0) onArrive(arrived);
   }
 
   #notify(accountId: string, title: string, body: string): void {
@@ -590,6 +605,18 @@ export class MailService {
     const body = await this.#body(this.#message(id));
     const row = this.#message(id);
     return { ...summaryOf(row), cc: row.cc, replyTo: row.replyTo, ...body };
+  }
+
+  /**
+   * 后台任务取邮件：邮箱登录失败或正在退避时不连服务器（免得反复用错的授权码登录被锁），
+   * 正文已在本地时照常返回。
+   */
+  async backgroundMessage(id: number): Promise<MailDetail> {
+    const row = this.#message(id);
+    const runtime = this.#runtime(row.accountId);
+    const blocked = runtime.state === "auth" || this.#now() < runtime.retryAt;
+    if (blocked && !this.#store.body(row.id, this.#now())) throw new MailError("MAIL_UNREACHABLE", "邮箱暂时连不上");
+    return this.message(id);
   }
 
   #body(row: MailMessageRow): Promise<MailBodyRow> {

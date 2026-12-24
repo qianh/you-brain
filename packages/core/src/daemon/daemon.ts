@@ -253,6 +253,7 @@ import {
 import { UploadService } from "../upload/upload-service.js";
 import type { UploadIndex } from "../upload/types.js";
 import { MailService } from "../mail/service.js";
+import { MailTriage } from "../mail/triage.js";
 import { NotionService } from "../notion/service.js";
 import {
   DEFAULT_CLIENT_ICE_SERVERS,
@@ -1008,6 +1009,7 @@ export class YouBrainDaemon {
   #embedderClose: (() => Promise<void>) | null = null;
   #notion: NotionService | null = null;
   #mail: MailService | null = null;
+  #mailTriage: MailTriage | null = null;
   #deck: DeckService | null = null;
   #cachedHttpDeps: HttpDeps | null = null;
   #remoteTasks: RemoteTaskQueue | null = null;
@@ -1188,6 +1190,8 @@ export class YouBrainDaemon {
   #backfillJob: Promise<void> | null = null;
   #notionJob: Promise<void> | null = null;
   #mailJob: Promise<void> | null = null;
+  /** 重要邮件判断与推送，只在服务器（VPS）上跑。 */
+  #mailTriageJob: Promise<void> | null = null;
   #recallJob: Promise<void> | null = null;
   #consolidationJob: { promise: Promise<void>; abort: AbortController } | null = null;
   #topicFilesJob: Promise<void> | null = null;
@@ -1531,6 +1535,7 @@ export class YouBrainDaemon {
         this.#uploadJob,
         this.#notionJob,
         this.#mailJob,
+        this.#mailTriageJob,
         this.#recallJob,
         this.#consolidationJob?.promise ?? null,
         this.#topicFilesJob,
@@ -1630,8 +1635,11 @@ export class YouBrainDaemon {
         this.#searchSemantic = null;
         this.#notion?.close();
         this.#notion = null;
+        // 先等手上的邮件判断完、队列写完盘，再关邮箱。
+        if (this.#mailTriage) await Promise.race([this.#mailTriage.close(), delay(BACKGROUND_STOP_MS)]);
         await this.#mail?.close();
         this.#mail = null;
+        this.#mailTriage = null;
         this.#store?.close();
         this.#store = null;
         if (this.#resetStateOnStop && this.#paths) {
@@ -1842,6 +1850,15 @@ export class YouBrainDaemon {
         })
         .finally(() => {
           this.#mailJob = null;
+        });
+    }
+    if (this.#mailTriage && this.#mailTriageJob === null && this.#mailTriage.due()) {
+      this.#mailTriageJob = this.#traced("mailTriage", () => this.#mailTriage!.run())
+        .catch(() => {
+          // 单封邮件的失败记在队列里，到点再试。
+        })
+        .finally(() => {
+          this.#mailTriageJob = null;
         });
     }
     if (
@@ -3681,6 +3698,29 @@ export class YouBrainDaemon {
     this.#zone.historyDays = this.#shared.topics.historyDays;
   }
 
+  #createMailTriage(dataDir: string): MailTriage {
+    return new MailTriage({
+      dataDir,
+      message: (id) => {
+        const mail = this.#mail;
+        if (!mail) throw new Error("邮箱服务已停止");
+        return mail.backgroundMessage(id);
+      },
+      llm: () => this.#llm,
+      portrait: async () => {
+        const record = this.#store?.getPortrait("full");
+        return record ? await readFile(record.path, "utf8") : "";
+      },
+      push: async (item) => {
+        const telegram = this.#deck?.telegram;
+        if (!telegram) throw new Error("中转还没启动");
+        await telegram.pushMail(item);
+      },
+      signal: this.#abort.signal,
+      nowMs: () => this.#clock.nowMs(),
+    });
+  }
+
   async #createLlm(): Promise<LlmBackend | null> {
     try {
       const backend = await createLlmBackend({
@@ -4068,11 +4108,15 @@ export class YouBrainDaemon {
       });
     }
     if (this.#paths) {
+      // 重要邮件只由服务器推到手机，桌面端不重复推。
+      if (this.#local.role === "server") this.#mailTriage ??= this.#createMailTriage(this.#paths.dataDir);
+      const triage = this.#mailTriage;
       this.#mail ??= new MailService({
         dataDir: this.#paths.dataDir,
         platform: this.#platform,
         backend: this.#secretBackend,
         onChange: () => this.changes.publish("mail", this.#clock.now().toISOString()),
+        ...(triage ? { onArrive: (items) => void triage.add(items).catch(() => undefined) } : {}),
       });
     }
     const readers = createStoreReaders(store, this.#zone);

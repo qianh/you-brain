@@ -312,6 +312,56 @@ describe("notices", () => {
     expect(service.notices().latest).toBe(1);
   });
 
+  test("hands later unread inbox mail to onArrive by local id", async () => {
+    const arrived: Array<{ id: number; accountLabel: string }> = [];
+    server.inbox.push({ uid: 1, subject: "添加前就在的未读" });
+    const { service } = await connected({ onArrive: (items) => arrived.push(...items) });
+    expect(arrived).toEqual([]);
+    server.inbox.push({ uid: 2, subject: "已在别处读过", seen: true }, { uid: 3, subject: "报价" });
+    await service.poll();
+    expect(arrived).toHaveLength(1);
+    expect(arrived[0]?.accountLabel).toBe("me@163.com");
+    const detail = await service.message(arrived[0]!.id);
+    expect(detail.subject).toBe("报价");
+    await service.poll();
+    expect(arrived).toHaveLength(1);
+  });
+
+  test("mail saved before a failed flag check is still handed to onArrive", async () => {
+    const arrived: Array<{ id: number; accountLabel: string }> = [];
+    const { service } = await connected({ onArrive: (items) => arrived.push(...items) });
+    server.inbox.push({ uid: 1, subject: "报价" });
+    server.beforeFlags = async () => {
+      throw new Error("连接断了");
+    };
+    await service.poll();
+    expect(arrived).toHaveLength(1);
+    server.beforeFlags = async () => undefined;
+    now += 60 * 60_000;
+    await service.poll();
+    expect(arrived).toHaveLength(1);
+  });
+
+  test("background reads do not reconnect to a mailbox that is failing", async () => {
+    const arrived: Array<{ id: number; accountLabel: string }> = [];
+    // 新邮件一入库服务器就断掉：本地没有正文，邮箱进入退避。
+    const { service } = await connected({
+      onArrive: (items) => {
+        arrived.push(...items);
+        server.down = new Error("网络断了");
+      },
+    });
+    server.inbox.push({ uid: 1, subject: "报价", text: "请确认" });
+    await service.poll();
+    await service.settled();
+    server.down = null;
+    const logins = server.logins.length;
+    await expect(service.backgroundMessage(arrived[0]!.id)).rejects.toMatchObject({ code: "MAIL_UNREACHABLE" });
+    expect(server.logins.length).toBe(logins);
+    now += 60 * 60_000;
+    expect((await service.backgroundMessage(arrived[0]!.id)).text).toBe("请确认");
+  });
+
   test("a burst is merged into one notice", async () => {
     const { service } = await connected();
     for (let uid = 1; uid <= 8; uid += 1) server.inbox.push({ uid, subject: `s${uid}` });
