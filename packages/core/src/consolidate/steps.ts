@@ -19,13 +19,13 @@ import { MERGE_SUGGESTIONS_CURSOR } from "./suggestions.js";
 import type { TwinClaim } from "./normalize.js";
 import type { CodingRuleProposal } from "./coding-proposals.js";
 import type { TwinEvalReport } from "./eval-report.js";
-import { portraitEvalStep, portraitMonthlyStep, portraitStep } from "./portrait.js";
+import { portraitEvalStep, portraitMonthlyStep, portraitRuleCheckStep, portraitStep } from "./portrait.js";
 import { sameText } from "./text.js";
 import { todoExpiryStep } from "./todo-expiry.js";
 import { todoReviewStep } from "./todo-review.js";
 import type { TwinLayer } from "./twin.js";
 
-export { portraitEvalStep, portraitMonthlyStep, portraitStep, todoExpiryStep, todoReviewStep };
+export { portraitEvalStep, portraitMonthlyStep, portraitRuleCheckStep, portraitStep, todoExpiryStep, todoReviewStep };
 
 /** One event to emit, typed so `data` matches `type`. */
 export type ConsolidationEventInput = { [T in EventType]: { type: T; data: EventOf<T>["data"] } }[EventType];
@@ -185,6 +185,7 @@ export function consolidationSteps(): ConsolidationStep[] {
     portraitStep,
     portraitEvalStep,
     portraitMonthlyStep,
+    portraitRuleCheckStep,
     topicFilesStep,
     ...registeredSteps,
   ];

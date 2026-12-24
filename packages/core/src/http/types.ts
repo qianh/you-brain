@@ -414,7 +414,8 @@ export interface CodingProposalView {
   id: string;
   day: string;
   section: string;
-  action: "add" | "replace";
+  /** `remove`: the baseline check found the assistant follows this rule without being told. */
+  action: "add" | "replace" | "remove";
   targetLine?: string;
   proposedLine: string;
   reason: string;

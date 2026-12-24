@@ -38,28 +38,7 @@ open -a /Applications/U-Brain.app
 
 ### 为什么
 
-`build:daemon` 里的 `bun install`、`npm ci` 要下载 onnxruntime-node（113 MB）等大包，从 npmjs 下载时要经过本机 Shadowrocket。2026-11-04 实测：
-
-| 下载 onnxruntime-node | 结果 |
-|---|---|
-| npmjs，走代理 `127.0.0.1:1082` | 约 120 KB/s，要 15 分钟以上 |
-| npmjs，取消代理变量（仍走 TUN） | 25 秒内 0 字节 |
-| npmjs，绑定物理网卡绕过 VPN | 5.7 MB/s，20 秒 |
-| 用 npmmirror 跑 `bun install`（无论是否走代理） | 全部依赖 23～38 秒装完 |
-
-这时 bun 只显示 `Resolving dependencies`，没有进度，看起来像卡死。元数据请求是通的，所以用 curl 测 registry 正常，不能据此排除网络问题。
-
-本地缓存齐全时不用下载，走哪条路都很快，因此这个问题时有时无。
-
-2026-11-05 又发现即使用了镜像，`bun install` 也可能卡住：缓存里的元数据过期后，经代理会一直停在 `Resolving dependencies`。
-
-| 镜像 + 已有缓存（元数据过期） | 结果 |
-|---|---|
-| 走代理 `127.0.0.1:1082` | 脚本内 5 分钟未完成（连续两次），手动 60 秒未完成 |
-| 直连（仍走 TUN） | 0.4 秒 |
-| 直连刷新元数据后再走代理 | 0.1 秒 |
-
-没有缓存时不会卡：走代理 66 秒，直连 19 秒。`npm ci` 也没有卡住，走代理 52 秒，直连 104 秒，所以只有 `bun install` 优先直连。
+从 npmjs 下载 onnxruntime-node（113 MB）等大包要经过本机 Shadowrocket，慢到 15 分钟以上，bun 只显示 `Resolving dependencies`，看起来像卡死；镜像元数据过期时，经代理的 `bun install` 也会一直卡住，所以第一次安装优先直连。元数据请求是通的，用 curl 测 registry 正常不能排除网络问题。2026-11 的实测数据见 [docs/部署.md](docs/部署.md) 5.1 节。
 
 ### 又卡住时
 

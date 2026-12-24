@@ -474,6 +474,7 @@ describe("merge suggestions", () => {
       "portrait",
       "portrait_eval",
       "portrait_monthly",
+      "portrait_rule_check",
       "topic_files",
     ]);
     expect(result.steps[0]?.ok).toBe(true);
@@ -481,7 +482,8 @@ describe("merge suggestions", () => {
     expect(result.steps[4]).toEqual({ id: "portrait", ok: true });
     expect(result.steps[5]).toEqual({ id: "portrait_eval", ok: true });
     expect(result.steps[6]).toEqual({ id: "portrait_monthly", ok: true });
-    expect(result.steps[7]).toEqual({ id: "topic_files", ok: false, error: "依赖步骤失败" });
+    expect(result.steps[7]).toEqual({ id: "portrait_rule_check", ok: true });
+    expect(result.steps[8]).toEqual({ id: "topic_files", ok: false, error: "依赖步骤失败" });
     expect(rewritten(events, "a")).toEqual([]);
     expect(JSON.parse(cursors.get(MERGE_SUGGESTIONS_CURSOR) ?? "").pairs).toEqual([
       { fromTopicId: "a", intoTopicId: "b", reason: "同一件事" },
@@ -563,6 +565,7 @@ describe("step runner", () => {
       "portrait",
       "portrait_eval",
       "portrait_monthly",
+      "portrait_rule_check",
       "topic_files",
       "extra_step",
     ]);
@@ -582,6 +585,7 @@ describe("step runner", () => {
       "portrait",
       "portrait_eval",
       "portrait_monthly",
+      "portrait_rule_check",
       "topic_files",
     ]);
   });

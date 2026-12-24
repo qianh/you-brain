@@ -110,6 +110,7 @@ export {
   mergeSuggestionsStep,
   portraitEvalStep,
   portraitMonthlyStep,
+  portraitRuleCheckStep,
   portraitStep,
   registerConsolidationStep,
   resetConsolidationSteps,
@@ -151,7 +152,11 @@ export {
   PORTRAIT_EVAL_CURSOR,
   PORTRAIT_EVAL_STAGE_CURSOR,
   PORTRAIT_MONTHLY_CURSOR,
+  PORTRAIT_RULE_CHECK_CURSOR,
   PORTRAIT_STAGE_CURSOR,
+  baselineModel,
+  checkCodingRules,
+  compareCodingCandidate,
   PORTRAIT_TURNS_CURSOR,
   cleanUserTurn,
   collectTurns,
@@ -169,6 +174,7 @@ export {
   TwinEditConflictError,
   TwinEditRejectedError,
   twinEvalLog,
+  type CodingRuleCheckResult,
   type RebuildTwinInput,
   type RebuildTwinResult,
   type TidyProjectsInput,
@@ -239,3 +245,9 @@ export {
   type MergeSuggestions,
 } from "./suggestions.js";
 export { collapseText, sameText, textUnits } from "./text.js";
+export {
+  RULE_BASELINE_ROUNDS,
+  checkRulesAgainstBaseline,
+  codingRuleLines,
+  type RuleBaselineResult,
+} from "./coding-baseline.js";

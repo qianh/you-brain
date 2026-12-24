@@ -153,6 +153,7 @@ describe("consolidation across two devices", () => {
         "portrait",
         "portrait_eval",
         "portrait_monthly",
+        "portrait_rule_check",
         "topic_files",
       ]);
       expect(summaryCalls).toBe(callsAfterSync);

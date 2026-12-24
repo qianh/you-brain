@@ -123,6 +123,28 @@ export const TWIN_PROBES_JSON_SCHEMA: Record<string, unknown> = {
   },
 };
 
+/** One probe per coding rule, keyed by the rule's id, for the baseline check. */
+export const TWIN_RULE_PROBES_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["probes"],
+  properties: {
+    probes: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "situation", "expect"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          situation: { type: "string", minLength: 1 },
+          expect: { type: "string", minLength: 1 },
+        },
+      },
+    },
+  },
+};
+
 export const TWIN_EVAL_ANSWERS_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,

@@ -21,13 +21,12 @@ const FULL_LIMITS: Record<string, number> = {
   "## 11. 生活": 8,
 };
 const QUOTE_LIMIT = 10;
-const CODING_LIMITS: Record<string, number> = {
-  "## 行为与范围": 9,
-  "## 安全与授权": 6,
-  "## 验证与交付": 7,
-  "## 并行与指令优先级": 6,
-};
-const CODING_TOTAL_LIMIT = 26;
+/**
+ * The coding layer has one ceiling for the whole file and none per section: per-section quotas read
+ * as slots to fill. Every rule must be something a capable coding assistant would get wrong without it.
+ */
+const CODING_LIMITS: Record<string, number> = {};
+export const CODING_TOTAL_LIMIT = 12;
 /** Characters per line. One rule states one behavior boundary clearly, not a paragraph dump. */
 const FULL_LINE = 110;
 const CODING_LINE = 180;
@@ -52,8 +51,7 @@ const QUOTES_HEADING = "## 7. 说话方式";
 const REDLINES_HEADING = "## 9. 红线";
 const CODING_THEME = /^- \*\*[^*]{2,12}\*\*：/u;
 
-/** Problems that keep this layer below the standard. Empty when it meets it. */
-/** Rules in coding and how many the whole layer or one section may hold. */
+/** Rules in coding and how many the whole layer may hold; `sectionLimit` stays null since sections have no quota. */
 export function codingCapacity(
   text: string,
   section: string,
@@ -69,6 +67,7 @@ export function codingCapacity(
   };
 }
 
+/** Problems that keep this layer below the standard. Empty when it meets it. */
 export function twinStandardProblems(layer: TwinLayer, text: string): string[] {
   if (layer === "projects") return [];
   const doc = splitTwin(text);
@@ -135,7 +134,7 @@ export function twinStandardProblems(layer: TwinLayer, text: string): string[] {
     }
   }
   if (layer === "coding" && rules.length > CODING_TOTAL_LIMIT) {
-    problems.push(`coding 共有 ${rules.length} 条规则，最多 ${CODING_TOTAL_LIMIT} 条，合并高度重叠项`);
+    problems.push(`coding 共有 ${rules.length} 条规则，最多 ${CODING_TOTAL_LIMIT} 条，合并高度重叠项，删掉编码 CLI 默认就会做到的规则`);
   }
   problems.push(...duplicates(layer, rules));
   return problems;

@@ -15,11 +15,15 @@ import {
 } from "./twin.js";
 import { codingCapacity, twinStandardProblems } from "./twin-standard.js";
 
+/**
+ * `remove` comes from the baseline check: the assistant follows the rule without being told, so the rule
+ * only costs context. Its `targetLine` and `proposedLine` both hold the rule being removed.
+ */
 export interface CodingRuleProposal {
   id: string;
   day: string;
   section: string;
-  action: "add" | "replace";
+  action: "add" | "replace" | "remove";
   targetLine?: string;
   proposedLine: string;
   reason: string;
@@ -99,12 +103,45 @@ function extractRuleTitle(line: string): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
+/**
+ * Drop the rule a `remove` proposal names. Only the exact line counts, looked up in the proposal's section
+ * first: a rule the user has reworded since the check is no longer the rule the check judged.
+ * Returns the text unchanged when that line is gone.
+ */
+function removeCodingRule(codingText: string, targetLine: string, section: string): string {
+  const target = targetLine.trim();
+  const doc = splitTwin(codingText);
+  const order = [
+    ...doc.sections.map((_, index) => index).filter((index) => doc.sections[index]!.heading === section.trim()),
+    ...doc.sections.map((_, index) => index).filter((index) => doc.sections[index]!.heading !== section.trim()),
+  ];
+  for (const index of order) {
+    const current = doc.sections[index]!;
+    const lines = current.text.split("\n");
+    const at = lines.findIndex((line, row) => row > 0 && !isProjectsPointerLine(line.trim()) && line.trim() === target);
+    if (at < 0) continue;
+    lines.splice(at, 1);
+    doc.sections[index] = { heading: current.heading, text: lines.join("\n") };
+    return withProjectsPointer(joinTwin(doc));
+  }
+  return codingText;
+}
+
+/** Rules in a coding layer, the project pointer included, as the standard counts them. */
+function ruleCount(codingText: string): number {
+  return codingCapacity(codingText, "").total;
+}
+
 /** Apply one approved coding rule proposal into `coding.md` text. */
 export function applyCodingProposal(
   codingText: string,
   proposal: CodingRuleProposal,
   editedLine?: string,
 ): string {
+  // Editing a removal before approving it means keeping a reworded rule instead.
+  if (proposal.action === "remove" && editedLine === undefined) {
+    return removeCodingRule(codingText, proposal.targetLine ?? proposal.proposedLine, proposal.section);
+  }
   const normalized = normalizeCodingRuleLine(editedLine ?? proposal.proposedLine);
   const validHeadings = new Set<string>(TWIN_SKELETON.coding);
   const targetSection = validHeadings.has(proposal.section.trim())
@@ -128,7 +165,7 @@ export function applyCodingProposal(
   const targetTitle = targetTrimmed ? extractRuleTitle(targetTrimmed) : null;
 
   let replaced = false;
-  if (proposal.action === "replace" && targetTrimmed !== "") {
+  if (proposal.action !== "add" && targetTrimmed !== "") {
     for (let idx = 0; idx < body.length; idx += 1) {
       const candidate = body[idx]!.trim();
       if (isProjectsPointerLine(candidate)) continue;
@@ -166,13 +203,22 @@ export async function reviewCodingProposals(input: {
   portrait: ConsolidationPortrait;
   day: string;
   decide: (proposal: CodingRuleProposal) => Promise<ProposalDecision>;
-}): Promise<{ approved: number; rejected: number; left: number; version: string | null; blocked: string[] }> {
+}): Promise<{
+  approved: number;
+  rejected: number;
+  left: number;
+  version: string | null;
+  /** Approved, but the rule count would pass the ceiling: kept in the queue. */
+  blocked: string[];
+  /** Removals whose rule is no longer in coding: dropped from the queue without changing anything. */
+  stale: string[];
+}> {
   if (!input.portrait.codingProposals || !input.portrait.saveCodingProposals) {
-    return { approved: 0, rejected: 0, left: 0, version: null, blocked: [] };
+    return { approved: 0, rejected: 0, left: 0, version: null, blocked: [], stale: [] };
   }
   const pending = await input.portrait.codingProposals();
   if (pending.length === 0) {
-    return { approved: 0, rejected: 0, left: 0, version: null, blocked: [] };
+    return { approved: 0, rejected: 0, left: 0, version: null, blocked: [], stale: [] };
   }
   const files = await input.portrait.read();
   if (!files.coding) {
@@ -183,25 +229,30 @@ export async function reviewCodingProposals(input: {
   const changelog: string[] = [];
   const left: CodingRuleProposal[] = [];
   const blocked: string[] = [];
+  const stale: string[] = [];
   let approved = 0;
   let rejected = 0;
 
   for (const proposal of pending) {
-    if (proposal.action === "add") {
-      // A new rule has no room once the layer or its section is full; asking would only fail at the check.
-      const room = codingCapacity(coding, proposal.section.trim());
-      if (room.total >= room.totalLimit || (room.sectionLimit !== null && room.inSection >= room.sectionLimit)) {
+    const verdict = await input.decide(proposal);
+    if (verdict.action === "approve") {
+      const next = applyCodingProposal(coding, proposal, verdict.editedLine);
+      if (proposal.action === "remove" && verdict.editedLine === undefined && next === coding) {
+        stale.push(proposal.id);
+        continue;
+      }
+      // Whatever the action says, an approval that adds a rule to a full layer waits; rejecting still works.
+      const { totalLimit } = codingCapacity(next, "");
+      if (ruleCount(next) > ruleCount(coding) && ruleCount(next) > totalLimit) {
         blocked.push(proposal.id);
         left.push(proposal);
         continue;
       }
-    }
-    const verdict = await input.decide(proposal);
-    if (verdict.action === "approve") {
-      coding = applyCodingProposal(coding, proposal, verdict.editedLine);
+      coding = next;
       approved += 1;
       const title = extractRuleTitle(normalizeCodingRuleLine(verdict.editedLine ?? proposal.proposedLine)) ?? proposal.id;
-      changelog.push(`coding · ${proposal.section.replace(/^##\s+/u, "")}：确认合入「${title}」`);
+      const removed = proposal.action === "remove" && verdict.editedLine === undefined;
+      changelog.push(`coding · ${proposal.section.replace(/^##\s+/u, "")}：确认${removed ? "删除" : "合入"}「${title}」`);
     } else if (verdict.action === "reject") {
       rejected += 1;
     } else {
@@ -216,7 +267,9 @@ export async function reviewCodingProposals(input: {
       coding,
       projects: files.projects?.text ?? "",
     };
-    const check = checkTwin(texts, new Set(["coding"]));
+    // 只在这次让 coding 变长时按预算拦，删规则或缩短措辞总能存下。
+    const grew = byteLength(coding) > byteLength(files.coding.text);
+    const check = checkTwin(texts, new Set(grew ? ["coding"] : []), { coding: files.coding.text });
     if (twinStandardProblems("coding", files.coding.text).length === 0) {
       check.blocking.push(...twinStandardProblems("coding", coding));
     }
@@ -247,10 +300,10 @@ export async function reviewCodingProposals(input: {
     savedVersion = version;
   }
 
-  if (approved + rejected > 0) {
+  if (approved + rejected + stale.length > 0) {
     await input.portrait.saveCodingProposals(left);
   }
-  return { approved, rejected, left: left.length, version: savedVersion, blocked };
+  return { approved, rejected, left: left.length, version: savedVersion, blocked, stale };
 }
 
 /**
@@ -310,20 +363,9 @@ export function seedCodingFromMarkdown(sourceMarkdown: string, version: string, 
     buckets[bucket]!.push(normalized);
   }
 
-  // Merge short related bullets if a bucket exceeds its section cap (total <= 25 + 1 pointer = 26).
-  buckets["## 验证与交付"] = compactBucket(buckets["## 验证与交付"]!, 7);
-  buckets["## 行为与范围"] = compactBucket(buckets["## 行为与范围"]!, 8);
-  buckets["## 安全与授权"] = compactBucket(buckets["## 安全与授权"]!, 6);
-  buckets["## 并行与指令优先级"] = compactBucket(buckets["## 并行与指令优先级"]!, 6);
-  while (
-    Object.values(buckets).reduce((sum, list) => sum + list.length, 0) > 25
-  ) {
-    const largest = canonicalHeadings
-      .filter((h) => (buckets[h]?.length ?? 0) >= 2)
-      .sort((a, b) => (buckets[b]?.length ?? 0) - (buckets[a]?.length ?? 0))[0];
-    if (!largest) break;
-    buckets[largest] = compactBucket(buckets[largest]!, buckets[largest]!.length - 1);
-  }
+  // Only drop repeated titles. Gluing rules together to fit the ceiling would truncate them; a source with
+  // more than CODING_TOTAL_LIMIT rules fails the standard check instead, so the user trims it by hand.
+  for (const heading of canonicalHeadings) buckets[heading] = dedupeByTitle(buckets[heading] ?? []);
 
   const sections = canonicalHeadings.map((heading) => {
     const lines = buckets[heading] ?? [];
@@ -357,7 +399,7 @@ function clampRuleLength(line: string, maxChars: number): string {
   return `${chars.slice(0, maxChars - 1).join("")}。`;
 }
 
-function compactBucket(lines: readonly string[], limit: number): string[] {
+function dedupeByTitle(lines: readonly string[]): string[] {
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
@@ -366,29 +408,5 @@ function compactBucket(lines: readonly string[], limit: number): string[] {
     seen.add(title);
     deduped.push(line);
   }
-  if (deduped.length <= limit) return deduped;
-  // Combine the shortest adjacent pair when over cap so substantive rules never truncate.
-  const copy = [...deduped];
-  while (copy.length > limit && copy.length >= 2) {
-    let bestIdx = copy.length - 2;
-    let bestLen = Infinity;
-    for (let idx = 0; idx + 1 < copy.length; idx += 1) {
-      const combinedLen = copy[idx]!.length + copy[idx + 1]!.length;
-      if (combinedLen < bestLen) {
-        bestLen = combinedLen;
-        bestIdx = idx;
-      }
-    }
-    const prev = copy[bestIdx]!;
-    const last = copy[bestIdx + 1]!;
-    const prevBody = prev.replace(/^- \*\*[^*]+\*\*：/u, "");
-    const lastBody = last.replace(/^- \*\*[^*]+\*\*：/u, "");
-    const title = extractRuleTitle(prev) ?? "交付要求";
-    const combined = clampRuleLength(
-      normalizeCodingRuleLine(`- **${title}**：${prevBody.replace(/。$/u, "")}；${lastBody}`),
-      175,
-    );
-    copy.splice(bestIdx, 2, combined);
-  }
-  return copy;
+  return deduped;
 }

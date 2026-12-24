@@ -92,6 +92,10 @@ const ProbesSchema = z.object({
   ),
 });
 
+const RuleProbesSchema = z.object({
+  probes: z.array(z.object({ id: z.string(), situation: z.string(), expect: z.string() })),
+});
+
 const EvalFixesSchema = z.object({
   fixes: z.array(
     z.object({
@@ -243,6 +247,27 @@ export function parseTwinProbes(input: unknown): TwinProbeDraft[] {
       expect: collapseText(probe.expect),
     }))
     .filter((probe) => probe.situation !== "" && probe.expect !== "");
+}
+
+export interface TwinRuleProbeDraft {
+  id: string;
+  situation: string;
+  expect: string;
+}
+
+/** Probes without text are dropped; the same rule keeps its first probe. */
+export function parseTwinRuleProbes(input: unknown): TwinRuleProbeDraft[] {
+  const seen = new Set<string>();
+  const out: TwinRuleProbeDraft[] = [];
+  for (const item of RuleProbesSchema.parse(input).probes) {
+    const id = item.id.trim();
+    const situation = collapseText(item.situation);
+    const expect = collapseText(item.expect);
+    if (id === "" || situation === "" || expect === "" || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, situation, expect });
+  }
+  return out;
 }
 
 export interface TwinEvalFixDraft {

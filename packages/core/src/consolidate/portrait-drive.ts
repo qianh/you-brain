@@ -549,10 +549,14 @@ function parseCodingProposal(value: unknown): CodingRuleProposal | null {
     typeof row.id !== "string" ||
     typeof row.day !== "string" ||
     typeof row.section !== "string" ||
-    (row.action !== "add" && row.action !== "replace") ||
+    (row.action !== "add" && row.action !== "replace" && row.action !== "remove") ||
     typeof row.proposedLine !== "string" ||
     typeof row.reason !== "string"
   ) {
+    return null;
+  }
+  // A removal shows proposedLine and deletes targetLine, so the two must be the same rule.
+  if (row.action === "remove" && (typeof row.targetLine !== "string" || row.targetLine.trim() !== row.proposedLine.trim())) {
     return null;
   }
   return {

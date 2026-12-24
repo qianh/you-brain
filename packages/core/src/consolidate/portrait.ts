@@ -6,6 +6,13 @@ import { isLlmAbortError } from "../llm/errors.js";
 import { completeJsonWithRetry } from "./llm-json.js";
 import { EVAL_FIX_REFRESH_DAYS, type TwinEvalFix, type TwinEvalReport, type TwinEvalReportProbe } from "./eval-report.js";
 import {
+  RULE_BASELINE_ROUNDS,
+  baselineIsolated,
+  checkRulesAgainstBaseline,
+  codingRuleLines,
+  type RuleBaselineResult,
+} from "./coding-baseline.js";
+import {
   nextCodingProposalNumber,
   normalizeCodingRuleLine,
   seedCodingFromMarkdown,
@@ -87,7 +94,7 @@ import {
   type TwinTexts,
   type VersionBump,
 } from "./twin.js";
-import { twinCrossLayerProblems, twinStandardProblems } from "./twin-standard.js";
+import { CODING_TOTAL_LIMIT, twinCrossLayerProblems, twinStandardProblems } from "./twin-standard.js";
 
 const EXTRACT_CONCURRENCY = 3;
 /** Units of user text per extraction call. */
@@ -277,6 +284,7 @@ export const portraitStep: ConsolidationStep = {
         pending: codingEarlier,
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         complete: stageCache.complete,
+        warnings: ctx.warnings,
       });
       for (const claim of codingEarlier) consumedLow.add(claim);
       if (addedProposals > 0) {
@@ -1151,7 +1159,7 @@ function probeTurns(sessions: ReadonlyArray<{ title: string; turns: readonly str
 }
 
 export const PORTRAIT_MONTHLY_CURSOR = "portrait.monthly";
-/** How far apart monthly comparisons sit, in days (spec §8). */
+/** How far apart monthly comparisons sit, in days (spec §9). */
 const MONTHLY_INTERVAL_DAYS = 30;
 
 function parseMonthlyCursor(raw: string | null): { day: string; pass: number; total: number } | null {
@@ -1168,7 +1176,7 @@ function parseMonthlyCursor(raw: string | null): { day: string; pass: number; to
 
 /**
  * Compare the full layer against the snapshot closest to a month back and note which
- * values and rules moved, plus how the eval score changed (spec §8). The summary goes
+ * values and rules moved, plus how the eval score changed (spec §9). The summary goes
  * into the changelog and out through the portrait reminder channel.
  */
 export const portraitMonthlyStep: ConsolidationStep = {
@@ -1222,6 +1230,171 @@ export const portraitMonthlyStep: ConsolidationStep = {
     );
   },
 };
+
+export const PORTRAIT_RULE_CHECK_CURSOR = "portrait.rule_check";
+/** How often existing coding rules are rechecked when the model stays the same, in days. */
+const RULE_CHECK_INTERVAL_DAYS = 30;
+
+/** The model a baseline result belongs to: a rule a new model absorbs may still be needed by an old one. */
+export function baselineModel(llm: LlmBackend): string {
+  const descriptor = (llm as Partial<LlmBackend>).descriptor;
+  return descriptor ? `${descriptor.provider}/${descriptor.model}` : llm.id;
+}
+
+function parseRuleCheckCursor(raw: string | null): { day: string; model: string } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed.day !== "string" || typeof parsed.model !== "string") return null;
+    return { day: parsed.day, model: parsed.model };
+  } catch {
+    return null;
+  }
+}
+
+export interface CodingRuleCheckResult {
+  model: string;
+  results: RuleBaselineResult[];
+  /** Ids of the removal proposals added this run. */
+  proposed: string[];
+  /** Earlier removal proposals this run found still needed, taken out of the queue. */
+  withdrawn: string[];
+  /** False for a CLI agent backend that may have read the rules: results are logged, nothing is proposed. */
+  isolated: boolean;
+}
+
+/** One id per rule and day, so a removal never takes over a number an approved or rejected `cp` proposal used. */
+function removalId(day: string, line: string): string {
+  return `rm${day.replace(/-/gu, "")}${sha256Hex(Buffer.from(line, "utf8")).slice(0, 6)}`;
+}
+
+/**
+ * Recheck every rule in `coding` against the baseline assistant. Rules it follows anyway become `remove`
+ * proposals for the user to approve, and each result goes into the changelog with the model it was
+ * checked on, so a later model change can be traced back.
+ */
+export async function checkCodingRules(input: {
+  llm: LlmBackend;
+  portrait: ConsolidationPortrait;
+  day: string;
+  signal?: AbortSignal;
+}): Promise<CodingRuleCheckResult | null> {
+  const { llm, portrait, day } = input;
+  const files = await portrait.read();
+  if (!files.coding) return null;
+  const model = baselineModel(llm);
+  const results = await checkRulesAgainstBaseline({
+    llm,
+    lines: codingRuleLines(files.coding.text),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  const isolated = baselineIsolated(llm);
+  const proposed: string[] = [];
+  const withdrawn: string[] = [];
+  if (portrait.codingProposals && portrait.saveCodingProposals) {
+    const latest = await portrait.codingProposals();
+    const needed = new Set(results.filter((result) => !result.absorbed).map((result) => result.line));
+    // 换模型后重查：新模型仍需要的规则，旧模型起草的删除提案撤掉，免得待审列表和最新结论相反。
+    const existing = latest.filter((item) => {
+      const stale = item.action === "remove" && needed.has((item.targetLine ?? "").trim());
+      if (stale) withdrawn.push(item.id);
+      return !stale;
+    });
+    const targeted = new Set(existing.flatMap((item) => (item.targetLine ? [item.targetLine.trim()] : [])));
+    const sections = splitTwin(files.coding.text).sections;
+    const added: CodingRuleProposal[] = [];
+    for (const result of isolated ? results : []) {
+      if (!result.absorbed || targeted.has(result.line)) continue;
+      const section = sections.find((item) => item.text.split("\n").some((line) => line.trim() === result.line));
+      const id = removalId(day, result.line);
+      added.push({
+        id,
+        day,
+        section: section?.heading ?? CODING_PRINCIPLES_HEADING,
+        action: "remove",
+        targetLine: result.line,
+        proposedLine: result.line,
+        reason: `不读分身的助手（${model}）连续 ${RULE_BASELINE_ROUNDS} 轮都自己做对了，这条可能已被模型吸收`,
+      });
+      proposed.push(id);
+    }
+    if (added.length > 0 || withdrawn.length > 0) await portrait.saveCodingProposals([...existing, ...added]);
+  }
+  const absorbed = results.filter((result) => result.absorbed);
+  const title = (line: string) => /^- \*\*([^*]+)\*\*/u.exec(line)?.[1] ?? clipUnits(line, 20);
+  const log = [
+    `## 编码规则基线检查 · ${day}`,
+    `- 模型 ${model}：${results.length} 条规则里，不读分身也能做对的有 ${absorbed.length} 条${proposed.length > 0 ? `，起草了 ${proposed.length} 条删除提案` : ""}${withdrawn.length > 0 ? `，撤回了 ${withdrawn.length} 条已不成立的删除提案` : ""}`,
+    ...(isolated ? [] : ["- 这是 CLI 类模型后端，可能读过用户级 AGENTS.md / CLAUDE.md，结果只作参考，没有起草删除提案"]),
+    ...(absorbed.length > 0 ? [`- 已被模型吸收：${absorbed.map((result) => `「${title(result.line)}」`).join("、")}`] : []),
+    ...(absorbed.length < results.length
+      ? [`- 仍然需要：${results.filter((result) => !result.absorbed).map((result) => `「${title(result.line)}」`).join("、")}`]
+      : []),
+  ].join("\n");
+  await portrait.appendChangelog(log);
+  return { model, results, proposed, withdrawn, isolated };
+}
+
+/**
+ * Monthly, and whenever the configured model changes, recheck whether each coding rule is still needed.
+ * Newer models absorb rules that older ones needed spelled out; a rule they follow anyway only costs context.
+ */
+export const portraitRuleCheckStep: ConsolidationStep = {
+  id: "portrait_rule_check",
+  dependsOn: ["portrait"],
+  // 只是给出删除建议，失败不影响当天的沉淀。
+  advisory: true,
+  async run(ctx) {
+    const portrait = ctx.portrait;
+    if (!portrait?.codingProposals || !portrait.saveCodingProposals) return;
+    const model = baselineModel(ctx.llm);
+    const last = parseRuleCheckCursor(ctx.cursors.get(PORTRAIT_RULE_CHECK_CURSOR));
+    if (last && last.model === model && last.day > shiftDateKey(ctx.day, -RULE_CHECK_INTERVAL_DAYS)) return;
+    const result = await checkCodingRules({
+      llm: ctx.llm,
+      portrait,
+      day: ctx.day,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
+    // 还没有编码分身时没查过任何规则，不推进游标，分身建好后的下一次沉淀就会查。
+    if (!result) return;
+    ctx.cursors.set(PORTRAIT_RULE_CHECK_CURSOR, JSON.stringify({ day: ctx.day, model }));
+    if (result.proposed.length > 0) {
+      await ctx.emit("reminder.issued", {
+        reminderId: `portrait-rule-check-${ctx.day}`,
+        kind: "portrait_coding_proposal",
+        topicId: null,
+        text: `编码分身有 ${result.proposed.length} 条规则，不读分身的助手（${model}）也能做对，已起草删除提案，可在数字分身页或运行 you-brain portrait-proposals 审核`,
+      });
+    }
+  },
+};
+
+/**
+ * Score the scored probes with the current twin and with a candidate coding layer, side by side, on the
+ * same model. Nothing is written: this is how a slimmer coding layer is tried before it replaces the live one.
+ */
+export async function compareCodingCandidate(input: {
+  llm: LlmBackend;
+  portrait: ConsolidationPortrait;
+  candidate: string;
+  signal?: AbortSignal;
+}): Promise<{ current: TwinEvalScore; candidate: TwinEvalScore; sizes: { current: number; candidate: number } } | null> {
+  const files = await input.portrait.read();
+  if (!files.full || !files.coding) return null;
+  const probes = await input.portrait.probes();
+  const current = withoutAnswers(
+    await scoreProbes(input.llm, twinProfile(files.full.text, files.coding.text), probes, input.signal),
+  );
+  const candidate = withoutAnswers(
+    await scoreProbes(input.llm, twinProfile(files.full.text, input.candidate), probes, input.signal),
+  );
+  return {
+    current,
+    candidate,
+    sizes: { current: byteSize(files.coding.text), candidate: byteSize(input.candidate) },
+  };
+}
 
 export interface RebuildTwinInput {
   llm: LlmBackend;
@@ -1595,6 +1768,8 @@ async function proposeCodingRules(
     pending: readonly StoredTwinClaim[];
     signal?: AbortSignal;
     complete?: StageCompleter;
+    /** Where a baseline check that could not finish is reported; the proposals then go to review unchecked. */
+    warnings?: string[];
   },
 ): Promise<number> {
   if (!input.portrait.codingProposals || !input.portrait.saveCodingProposals) return 0;
@@ -1652,8 +1827,49 @@ async function proposeCodingRules(
     });
   }
   if (added.length === 0) return 0;
-  await input.portrait.saveCodingProposals([...existing, ...added]);
-  return added.length;
+  const kept = await withoutAbsorbed(llm, added, input);
+  if (kept.length === 0) return 0;
+  // 基线检查要调好几次模型，期间用户可能已在别处审过提案：按最新队列追加，不拿开头读到的旧队列覆盖。
+  const latest = await input.portrait.codingProposals();
+  const latestLines = new Set(latest.map((item) => normalizeCodingRuleLine(item.proposedLine)));
+  const latestIds = new Set(latest.map((item) => item.id));
+  let renumber = nextCodingProposalNumber(latest);
+  const fresh = kept
+    .filter((item) => !latestLines.has(item.proposedLine))
+    .map((item) => (latestIds.has(item.id) ? { ...item, id: `cp${String(renumber++).padStart(2, "0")}` } : item));
+  if (fresh.length === 0) return 0;
+  await input.portrait.saveCodingProposals([...latest, ...fresh]);
+  return fresh.length;
+}
+
+/**
+ * Drop proposals whose rule the assistant follows without the twin (baseline check): they would only add
+ * context to every session. When the check cannot finish, every proposal still goes to review.
+ */
+async function withoutAbsorbed(
+  llm: LlmBackend,
+  proposals: readonly CodingRuleProposal[],
+  input: { signal?: AbortSignal; complete?: StageCompleter; warnings?: string[] },
+): Promise<CodingRuleProposal[]> {
+  if (!baselineIsolated(llm)) return [...proposals];
+  try {
+    const checked = await checkRulesAgainstBaseline({
+      llm,
+      lines: proposals.map((proposal) => proposal.proposedLine),
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.complete ? { complete: input.complete } : {}),
+    });
+    const absorbed = new Set(checked.filter((result) => result.absorbed).map((result) => result.line));
+    return proposals.filter((proposal) => !absorbed.has(proposal.proposedLine));
+  } catch (error) {
+    if (input.signal?.aborted || isLlmAbortError(error)) throw error;
+    input.warnings?.push(`编码提案的基线检查没有完成，提案未经检查直接进待审：${errorText(error)}`);
+    return [...proposals];
+  }
+}
+
+function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
 }
 
 function selectTargetProjectSections(
@@ -1782,6 +1998,14 @@ export async function saveTwinEdit(input: {
   // 只拦这次改动造成的问题：原来就超预算或原来就有的命中不算，否则用户连删减都存不下。
   if (budget !== null && size >= budget && size > byteSize(currentText)) {
     throw new TwinEditRejectedError(`${input.layer} 有 ${size} 字节，超过 ${budget} 字节上限；请先精简再保存`);
+  }
+  if (input.layer === "coding") {
+    const rules = codingRuleLines(edited).length + 1;
+    if (rules > CODING_TOTAL_LIMIT && rules > codingRuleLines(currentText).length + 1) {
+      throw new TwinEditRejectedError(
+        `编码分身有 ${rules} 条规则，最多 ${CODING_TOTAL_LIMIT} 条；请合并同类或删掉编码 CLI 默认就会做到的规则再保存`,
+      );
+    }
   }
   const hits = check.scanHits.filter((hit) => hit.startsWith(`${input.layer}：`) && !previous.scanHits.includes(hit));
   if (hits.length > 0) {

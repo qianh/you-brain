@@ -16,7 +16,9 @@ import {
   TWIN_LAYERS,
   bumpVersion,
   changedLayers,
+  checkCodingRules,
   checkTwin,
+  compareCodingCandidate,
   createDrivePortrait,
   evaluateTwin,
   formatEvalReport,
@@ -294,6 +296,46 @@ export async function evaluatePortrait(options: { timeoutSeconds: number; newPro
   }
 }
 
+/**
+ * Recheck each coding rule against an assistant that never read the twin. Rules it follows anyway become
+ * removal proposals. Run it after switching to a newer model; the daily run does it monthly and on a model change.
+ */
+export async function checkPortraitCodingRules(options: { timeoutSeconds: number }): Promise<void> {
+  const { llm, portrait, day } = await openDrivePortrait(options.timeoutSeconds);
+  console.log("开始检查：为每条编码规则出一道情境题，让不读分身的助手最多作答三轮并判分");
+  const result = await checkCodingRules({ llm, portrait, day });
+  if (!result) throw new CliError("Drive 上缺少编码分身，无法检查");
+  for (const item of result.results) {
+    console.log(`\n${item.absorbed ? "已吸收" : "仍需要"} ${item.line}`);
+    if (item.situation !== "") console.log(`  情境：${item.situation}\n  基线回答：${item.answer || "—"}`);
+  }
+  console.log(
+    `\n模型 ${result.model}：${result.results.length} 条里 ${result.results.filter((item) => item.absorbed).length} 条已被吸收；新起草删除提案 ${result.proposed.length} 条${result.proposed.length > 0 ? "，用 you-brain portrait-proposals 审核" : ""}`,
+  );
+}
+
+/** Score the scored probes with the live coding layer and a candidate file, side by side; writes nothing. */
+export async function comparePortraitCoding(options: { timeoutSeconds: number; candidatePath: string }): Promise<void> {
+  const candidate = withProjectsPointer(readFileSync(options.candidatePath, "utf8"));
+  const problems = twinStandardProblems("coding", candidate);
+  if (problems.length > 0) throw new CliError(`候选编码分身未通过质量检查：${problems.join("；")}`);
+  // 候选全文会发给模型，先按写入 Drive 的同一套规则拦敏感信息。
+  const hits = checkTwin({ full: "", coding: candidate, projects: "" }, new Set()).scanHits;
+  if (hits.length > 0) throw new CliError(`候选编码分身包含疑似敏感信息：${hits.join("、")}`);
+  const { llm, portrait } = await openDrivePortrait(options.timeoutSeconds);
+  console.log("开始对比：当前分身和候选编码分身各用题库作答三轮并判分，不写入任何记录");
+  const result = await compareCodingCandidate({ llm, portrait, candidate });
+  if (!result) throw new CliError("Drive 上缺少人格分身或编码分身，无法对比");
+  if (result.current.total === 0) {
+    console.log("题库里还没有过目过的题，无法对比");
+    return;
+  }
+  const line = (label: string, score: { pass: number; total: number; failed: string[] }, bytes: number) =>
+    `${label}：${score.pass}/${score.total}（coding ${bytes} 字节）${score.failed.length > 0 ? `，答错 ${score.failed.join("、")}` : ""}`;
+  console.log(line("当前", result.current, result.sizes.current));
+  console.log(line("候选", result.candidate, result.sizes.candidate));
+}
+
 /** Print the latest eval run in detail; before any run is recorded, list the scored probes. Read-only. */
 export async function showPortraitEvalReport(options: { all: boolean }): Promise<void> {
   const { portrait } = await openDrivePortraitOnly();
@@ -415,12 +457,21 @@ export async function reviewPortraitProposals(): Promise<void> {
       portrait,
       day,
       decide: async (proposal) => {
-        console.log(`\n${proposal.id} · ${proposal.section} · ${proposal.action === "replace" ? "替换已有规则" : "新增规则"}（${proposal.day}）`);
-        if (proposal.targetLine) console.log(`  原规则：${proposal.targetLine}`);
-        console.log(`  新规则：${proposal.proposedLine}`);
+        const kind = { add: "新增规则", replace: "替换已有规则", remove: "删除规则" }[proposal.action];
+        console.log(`\n${proposal.id} · ${proposal.section} · ${kind}（${proposal.day}）`);
+        if (proposal.action === "remove") {
+          console.log(`  要删的规则：${proposal.proposedLine}`);
+        } else {
+          if (proposal.targetLine) console.log(`  原规则：${proposal.targetLine}`);
+          console.log(`  新规则：${proposal.proposedLine}`);
+        }
         console.log(`  理  由：${proposal.reason}`);
         const answer = (
-          await rl.question("操作？[y 合入 / e 修改后合入 / n 忽略删除 / 回车跳过] ")
+          await rl.question(
+            proposal.action === "remove"
+              ? "操作？[y 删掉这条 / e 改写后保留 / n 保留原样 / 回车跳过] "
+              : "操作？[y 合入 / e 修改后合入 / n 忽略删除 / 回车跳过] ",
+          )
         )
           .trim()
           .toLowerCase();
@@ -438,8 +489,11 @@ export async function reviewPortraitProposals(): Promise<void> {
     );
     if (result.blocked.length > 0) {
       console.log(
-        `${result.blocked.join("、")} 是新增规则，但编码分身（或对应小节）已满，已跳过；请用 replace 提案合并同类规则，或先忽略低价值提案`,
+        `${result.blocked.join("、")} 合入后规则数会超过上限，已留在待审；请改成替换已有规则（e 修改后合入），或先忽略低价值提案`,
       );
+    }
+    if (result.stale.length > 0) {
+      console.log(`${result.stale.join("、")} 要删的规则已经不在编码分身里（可能已被改写），提案已移除`);
     }
   } finally {
     rl.close();
@@ -467,7 +521,7 @@ export async function seedPortraitCoding(options: { fromPath?: string }): Promis
  * standards, and secret scanners, push changed layers to Drive with backup + version bump,
  * and refresh local split project files and consented CLI coding blocks.
  */
-export async function publishLocalPortrait(options: { note?: string } = {}): Promise<void> {
+export async function publishLocalPortrait(options: { note?: string; dryRun?: boolean } = {}): Promise<void> {
   const paths = runtimePaths();
   const { portrait, day } = await openDrivePortrait(60);
   const remote = await portrait.read();
@@ -486,6 +540,10 @@ export async function publishLocalPortrait(options: { note?: string } = {}): Pro
     projects: normalizeProjectsTwin(readLocal("projects", before.projects)),
   };
   const changed = changedLayers(before, after);
+  if (changed.size === 0 && options.dryRun) {
+    console.log("预演：本地数字分身与 Drive 一致，没有要同步的层");
+    return;
+  }
   if (changed.size === 0) {
     await syncSplitProjectFilesFromLocal(paths.portraitDir);
     console.log("本地数字分身与 Drive 一致，已刷新本地 projects/ 拆分子文件。");
@@ -506,6 +564,13 @@ export async function publishLocalPortrait(options: { note?: string } = {}): Pro
   }
   const nextVersion = bumpVersion(twinVersion(before), "minor");
   const layers = TWIN_LAYERS.filter((layer) => changed.has(layer));
+  if (options.dryRun) {
+    console.log(
+      `预演：会同步为 v${nextVersion}，变更层 ${layers.join("、")}（full ${check.sizes.full} B，coding ${check.sizes.coding} B），未写入 Drive`,
+    );
+    for (const warning of check.warnings) console.log(`提示：${warning}`);
+    return;
+  }
   const summary = options.note?.trim() || `同步本地修订：${layers.join("、")}`;
   const changelog = [
     `## v${nextVersion} · ${day}`,

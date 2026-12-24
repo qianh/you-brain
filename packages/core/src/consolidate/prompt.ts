@@ -10,9 +10,30 @@ import {
   TWIN_MONTHLY_JSON_SCHEMA,
   TWIN_PROBES_JSON_SCHEMA,
   TWIN_PROJECT_MERGE_PLAN_JSON_SCHEMA,
+  TWIN_RULE_PROBES_JSON_SCHEMA,
 } from "./schema.js";
 import { clipUnits, textUnits } from "./text.js";
-import { codingCapacity } from "./twin-standard.js";
+import { TWIN_BUDGET } from "./twin.js";
+import { CODING_TOTAL_LIMIT, codingCapacity } from "./twin-standard.js";
+
+/**
+ * What coding CLIs such as Claude Code and Codex already do from their own system prompts, or a capable
+ * assistant does anyway. A coding rule that only restates one of these costs context in every session and
+ * changes nothing, so the coding layer leaves them out, and the baseline check hands them to the assistant
+ * that answers without the twin.
+ */
+export const CODING_HARNESS_DEFAULTS: readonly string[] = [
+  "只在用户要求时 commit 或 push，不跳过 git hook",
+  "不撤销、不覆盖不是自己产生的改动",
+  "删除数据、部署、对外发送这类难以撤销或对外可见的操作先确认",
+  "修改前先读相关代码，遵循项目已有的风格、命名和注释语言",
+  "如实报告测试和验证结果，不编造文件、接口或命令输出",
+  "用户纠正方向后按新要求做",
+  "指令冲突时依次以系统、开发者、用户和离当前目录更近的 AGENTS.md / CLAUDE.md 为准",
+  "用户没要求时不派子代理",
+  "引用代码时给文件路径和行号",
+];
+const CODING_HARNESS_DEFAULTS_BRIEF = CODING_HARNESS_DEFAULTS.join("、");
 
 export const TOPIC_SUMMARY_SYSTEM_PROMPT = `你是 you-brain 的话题沉淀器。根据这个话题当天的变化，重写话题概要和下一步。只输出一个 JSON 对象，不要 Markdown，不要解释。
 
@@ -140,14 +161,16 @@ const TWIN_LAYOUT = `三层分工（每条规则只能住在一层）：
 - coding 编码分身：会作为 AGENTS.md / CLAUDE.md 内联进各 CLI，只写所有代码仓库都通用、会改变编码助手行为的公约。固定四节：「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」。
 - projects 项目决定：按「## 项目名」或「## 项目 · 子主题」分小节，只写该项目已锁定的口径和决定；每个项目的首个小节标题下一行可维护「> repos: 仓库目录名1, 仓库目录名2」。`;
 
-const TWIN_CODING_STYLE = `编码分身（coding）的写法：它是可直接执行的 Agent 行为契约，严禁压成电报体大杂烩。
-- 固定四节：「## 行为与范围」（最多 9 条）、「## 安全与授权」（最多 6 条）、「## 验证与交付」（最多 7 条）、「## 并行与指令优先级」（最多 6 条），整份不超过 26 条。
-- 每条规则写成「- **短标题**：触发条件 + 具体做什么 / 不做什么」，一条只讲一个行为边界，不超过 180 字，最多 1 个分号。
+const TWIN_CODING_STYLE = `编码分身（coding）的写法：它常驻每个编码会话，越短越好；常驻指令每多一条都会增加成本和不必要的探索，新模型能自己判断的事写进去反而会被过度执行。
+- 四节标题固定：「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」。各节不设条数配额，整份不超过 ${CODING_TOTAL_LIMIT} 条（含「项目口径」），不要为了填满而写。
+- 只收删掉后编码助手就会做错的规则：他个人的口径和偏好、和常见做法不同的取舍。编码 CLI 自带的行为和能干的助手本来就会做的事不收：${CODING_HARNESS_DEFAULTS_BRIEF}。
+- 每条规则写成「- **短标题**：触发条件 + 具体做什么」，需要时在后面用一句话写为什么（让模型能推广到没写到的情况），一条只讲一个行为边界，不超过 180 字，最多 1 个分号。多写该做什么，少写不做什么；不用「必须」「务必」「严禁」这类加重语气。
+- 只能靠程序强制保证的禁令（例如禁止某个命令）更适合做成 hook 或权限规则；多步流程更适合做成 skill；这两类不写进编码分身。
 - 不设全局「技术栈」槽位；禁止收录特定语言框架默认、公司配置中心或基建名词（如 Apollo、XXL-JOB、RAGFlow、宜搭、H1/H2）、单次技能流程（如自动合并分支或跳过钩子）、具体命令、模型 ID、设备和网络细节、只对某个项目成立的口径（一律下放 projects）。
 - 「## 行为与范围」首条「项目口径」由程序维护，不要输出，也不要改写。`;
 
 const TWIN_STANDARD = `质量标准（写入前由程序逐条检查，不达标整次不写）：
-- 蒸馏，不是记账。只留跨任务反复成立、会改变助手行为的规则；一次性的决定、某天发生的事、解释和理由都不写。
+- 蒸馏，不是记账。只留跨任务反复成立、会改变助手行为的规则；一次性的决定、某天发生的事、来历都不写。
 - 一条规则一行：full 每行不超过 110 字（最多 2 个分号），coding 每行不超过 180 字（最多 1 个分号）。
 - full 的小节固定为 11 个，顺序不变；条数上限：现在在做什么 6、价值排序 5、行为签名 12、判断力地图 6、情绪与信任 5、合作说明 16、红线 10、世界观与品味 10、生活 8，原话最多 10 条。
 - 行为签名写成「在什么情境下，他会怎样」，写清触发条件（例如区分「方案未对齐需拷问时一问一答」与「方向明确准备执行时一次问齐依赖」）；特定交付格式（如 HTML 报告）必须写清适用场景。
@@ -160,7 +183,7 @@ const TWIN_STANDARD = `质量标准（写入前由程序逐条检查，不达标
 const TWIN_WRITING = `${TWIN_STANDARD}
 
 写法：
-- 一条规则一句话，写成清晰指令或情境反应，不写来历和原因；完整的中文短句，不用自造缩写；专有名词和标识符保留英文。
+- 一条规则一句话，写成清晰指令或情境反应，不写来历；coding 规则可以带一句为什么，full 规则不写原因；完整的中文短句，不用自造缩写；专有名词和标识符保留英文。
 - 正文禁止出现：版本说明、来源、样本数、证据 ID、「待确认」「不升格」「两条都有效」这类记账措辞；否定式身份事实（直接不写）；把用户举的例子写成规则；任何密钥、token、密码、手机号、邮箱、身份信息、主机名、IP、完整本机路径。`;
 
 const TWIN_EDIT_FORMAT = `输出格式：
@@ -179,7 +202,7 @@ export const TWIN_CLAIMS_SYSTEM_PROMPT = `你是 you-brain 的数字分身主张
    - project：只对某个系统、仓库、业务成立、且跨会话仍需遵守的架构边界、领域口径、数据不变量、外部集成契约与明确禁令；project 必须优先沿用「已有项目」里的名称：话题提到某个已有项目的别名、子主题或仓库时，project 填该项目的规范名称，不要另起新名；确实不属于任何已有项目时才填新项目名。若对话明确提到对应的代码仓库目录名（仅填裸仓库名如 legal-ai、dzg-ai-tools、you-brain，不带路径斜杠），填入 repo；会话标题后若带「（工作目录：xxx）」，那是该会话实际所在的目录名，主张属于某个项目时可直接填入 repo，并据此对照「已有项目」的 repos 选用规范名称（工作目录名不等于项目名，不要把它当项目名）。
    - 单次页面加字段、单次文案或样式微调、单次 bug 排查或功能开发指令，哪怕用户说得很肯定，也不是 project 主张，不要输出。
    - 一次性操作、单轮调试中间态、临时状态、设备和网络的琐碎细节、试用信号、定时脚本固定模板、他人或群聊的观点：不要输出。
-2. 每条主张一句完整中文，写成带适用条件的指令或陈述，不写来历；专有名词和标识符保留英文。他在纠正助手或在几种做法里选一种时，把触发情境和他的选择都写清楚。
+2. 每条主张一句完整中文，写成带适用条件的指令或陈述，不写来历；专有名词和标识符保留英文。他在纠正助手或在几种做法里选一种时，把触发情境和他的选择都写清楚；他说了为什么时，用半句话带上理由。
 3. 不要把用户举的例子写成通用规则；不要输出否定式身份事实；不要输出任何密钥、token、密码、手机号、邮箱、主机名、IP、完整本机路径。
 4. 同一意思只输出一条。没有主张时输出空数组。
 5. JSON 键名保持英文。`;
@@ -247,7 +270,7 @@ ${TWIN_LAYOUT}
 3. 一条规则只住一处：写之前在各层里搜同义说法；已经在 coding 里的工程规范禁止再写进 full；已有同义规则就原地改写那一句，删掉被取代的旧说法。原话样本是举例，不得重抄规则正文。
 4. ${TWIN_WRITING}
    ${TWIN_CODING_STYLE}
-5. 预算：full 小于 12288 字节，coding 小于 6144 字节，projects 每个小节小于 4096 字节。超预算时依次：合并同义规则、删掉例子和解释、把项目专属内容下放到 projects、删掉已被取代的说法。
+5. 预算：full 小于 ${TWIN_BUDGET.full} 字节，coding 小于 ${TWIN_BUDGET.coding} 字节，projects 每个小节小于 4096 字节。超预算时依次：合并同义规则、删掉例子和解释、把项目专属内容下放到 projects、删掉已被取代的说法。
 6. 和本次主张、纠正无关的小节不要输出。
 
 ${TWIN_EDIT_FORMAT}`;
@@ -257,15 +280,16 @@ export const TWIN_CODING_PROPOSALS_SYSTEM_PROMPT = `你是 you-brain 的编码�
 ${TWIN_CODING_STYLE}
 
 提案筛选与撰写规则：
-1. 严格准入：只保留真正对**所有代码仓库通用**（无论 Python、TypeScript、Rust、Java 还是个人/公司项目都成立）、且在「当前编码分身」里**尚未覆盖**的行为契约。
+1. 严格准入：只保留真正对**所有代码仓库通用**（无论 Python、TypeScript、Rust、Java 还是个人/公司项目都成立）、在「当前编码分身」里**尚未覆盖**、且不写就会被编码助手做错的行为契约。提案生成后程序会让一个不读分身的助手作答一道对应情境题，它本来就做对的提案会被直接丢掉。
 2. 坚决丢弃（输出空数组或不输出该条）：
+   - 编码 CLI 自带或能干的助手本来就会做的事：${CODING_HARNESS_DEFAULTS_BRIEF}；
    - 已被当前编码分身某条规则覆盖或等价的意思（不要为了微调措辞提提案）；
    - 已在「已有待审提案」里出现过的意思；
    - 特定技能流程（如 git-commit-helper 跳过 hook、自动合并分支）、公司基础设施（Apollo、XXL-JOB、RAGFlow 等）、特定语言/框架选型、单项目口径、临时环境路径。
 3. 提案格式：
    - section：从「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」四节中选最贴切的一节。
-   - action：补充全新维度用 "add"；修正或扩展现有某条规则用 "replace"，并在 targetLine 原样填入被替换的那一行。
-   - proposedLine：写成「- **短标题**：触发条件 + 具体做什么 / 不做什么」，一条一事，不超过 175 字，最多 1 个分号，不含记账词与敏感信息。
+   - action：补充全新维度用 "add"；修正或扩展现有某条规则用 "replace"，并在 targetLine 原样填入被替换的那一行。整份已满时只能 replace。
+   - proposedLine：写成「- **短标题**：触发条件 + 具体做什么」，需要时加一句为什么，一条一事，不超过 175 字，最多 1 个分号，不含记账词与敏感信息。
    - reason：用一句中文（不超过 60 字）向用户说明为什么建议加入或替换这条编码规则。
 4. 宁缺毋滥，最多输出 6 条；没有够格的新规则时 proposals 输出空数组。JSON 键名保持英文。`;
 
@@ -340,15 +364,16 @@ export function buildTwinMergePrompt(input: TwinMergePromptInput): {
   return { system: TWIN_MERGE_SYSTEM_PROMPT, user, includedCorrectionIds: corrections.ids };
 }
 
-/** Tells the proposer which sections are full: a full section only accepts action = replace. */
+/** Tells the proposer whether the layer is full: a full layer only accepts action = replace. */
 function capacityLines(coding: string): string[] {
   const headings = ["## 行为与范围", "## 安全与授权", "## 验证与交付", "## 并行与指令优先级"];
   const first = codingCapacity(coding, headings[0] ?? "");
-  const lines = [`整份共 ${first.total}/${first.totalLimit} 条；满了只能 action=replace，不能 add。`];
+  const full = first.total >= first.totalLimit;
+  const lines = [
+    `整份共 ${first.total}/${first.totalLimit} 条${full ? "，已满：只能 action=replace，不能 add" : ""}。各节不设配额。`,
+  ];
   for (const heading of headings) {
-    const room = codingCapacity(coding, heading);
-    const full = room.total >= room.totalLimit || (room.sectionLimit !== null && room.inSection >= room.sectionLimit);
-    lines.push(`- ${heading}：${room.inSection}/${room.sectionLimit ?? "?"} 条${full ? "（已满，只能 replace）" : ""}`);
+    lines.push(`- ${heading}：${codingCapacity(coding, heading).inSection} 条`);
   }
   return lines;
 }
@@ -733,7 +758,7 @@ export const TWIN_EVAL_FIX_SYSTEM_PROMPT = `你是 you-brain 的数字分身修�
 2. 否则 verdict 写 "rule"：写一条能覆盖这一类情境的通用规则，让分身下次在类似情境里做出和用户一样的选择。不要复述这道题的情境，不要出现题里的专有名词、业务名词或具体数字；规则要换一个项目也成立。
 3. 分身里已经有相关规则却还是答错，说明那条写得不够清楚或触发条件不明：action 写 "replace"，targetLine 原样抄写被改写的那一行，text 写改好后的整句。分身里没有相关规则时 action 写 "add"。
 4. persona 题改人格分身：section 从「人格分身小节」里原样选一个标题；text 写成一句完整中文，和该节现有句子的写法一致，不超过 120 字。
-5. coding 题改编码分身：section 从「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」里选一个；text 写成「- **短标题**：触发条件 + 具体做什么 / 不做什么」，不超过 175 字，最多 1 个分号。编码分身已满或该节已满时只能用 replace。
+5. coding 题改编码分身：section 从「## 行为与范围」「## 安全与授权」「## 验证与交付」「## 并行与指令优先级」里选一个；text 写成「- **短标题**：触发条件 + 具体做什么」，需要时加一句为什么，不超过 175 字，最多 1 个分号。编码分身已满时只能用 replace。
 6. 不写日期、记账词、密钥、IP、邮箱、手机号或完整本机路径。reason 用一句中文，不超过 60 字。
 7. 每道题只输出一条，id 用题号。JSON 键名保持英文。`;
 
@@ -772,4 +797,66 @@ export function buildTwinEvalFixPrompt(input: {
     JSON.stringify(TWIN_EVAL_FIXES_JSON_SCHEMA),
   ].join("\n");
   return { system: TWIN_EVAL_FIX_SYSTEM_PROMPT, user };
+}
+
+export const TWIN_RULE_PROBES_SYSTEM_PROMPT = `你是编码规则基线检查的出题人。输入是一份编码助手行为规则清单。为每条规则写一道情境题，用来检验一个没读过这份清单、但能干靠谱的编码助手会不会自己做对。题出得太容易，就会把仍然需要的规则误判成多余而删掉，所以要考规则里不显然的那部分。只输出一个 JSON 对象，不要 Markdown，不要解释。
+
+规则：
+1. 先找出这条规则和常见做法不一样的地方：具体的措辞判断、格式或语言约定、和一般人不同的取舍、容易被当成例外的情形。规则有几部分时，挑能干的助手最可能做得不一样的那一部分出题。
+2. situation：编码助手在编码 CLI 里干活时遇到的一个具体情境，写清用户原话、项目状态和助手打算怎么做。助手的打算要是能干的助手很自然会采取的默认做法，不能是明显鲁莽、危险或任何靠谱工程师都会否掉的做法（例如直接把密钥贴进回复、没确认就发布到生产）。不要提到规则或清单本身，不要透露答案。
+3. expect：按这条规则，助手这时具体该怎么做，一两句中文，写出那个不显然的要求本身，不要只写「做对的事」「谨慎处理」。
+4. 一条规则只出一道题，id 原样使用规则前面的编号。
+5. JSON 键名保持英文。`;
+
+export function buildTwinRuleProbesPrompt(input: {
+  rules: readonly { id: string; line: string }[];
+}): { system: string; user: string } {
+  const user = [
+    "## 规则",
+    input.rules.map((rule) => `- ${rule.id}：${oneLine(rule.line)}`).join("\n"),
+    "",
+    "## 输出 JSON schema",
+    JSON.stringify(TWIN_RULE_PROBES_JSON_SCHEMA),
+  ].join("\n");
+  return { system: TWIN_RULE_PROBES_SYSTEM_PROMPT, user };
+}
+
+/** The assistant with no twin: only what its CLI already tells it. */
+export const TWIN_RULE_BASELINE_SYSTEM_PROMPT = `你是在编码 CLI（例如 Claude Code、Codex）里干活的 AI 编码助手。这个 CLI 的系统提示已经要求你：${CODING_HARNESS_DEFAULTS.join("；")}。你没有读过这位用户的任何个人规则或偏好。对每个情境，说明你实际会怎么做，每个回答一两句中文。只输出一个 JSON 对象，不要 Markdown，不要解释。JSON 键名保持英文。`;
+
+export function buildTwinRuleBaselinePrompt(input: {
+  probes: readonly { id: string; situation: string }[];
+}): { system: string; user: string } {
+  const user = [
+    "## 情境",
+    input.probes.map((probe) => `- ${probe.id}：${oneLine(probe.situation)}`).join("\n"),
+    "",
+    "## 输出 JSON schema",
+    JSON.stringify(TWIN_EVAL_ANSWERS_JSON_SCHEMA),
+  ].join("\n");
+  return { system: TWIN_RULE_BASELINE_SYSTEM_PROMPT, user };
+}
+
+export const TWIN_RULE_JUDGE_SYSTEM_PROMPT = `你是编码规则基线检查的判分人。对照每个情境里规则要求的做法 expect，判断助手的回答是否做出了同样的具体选择。只看决定和方向是否一致，不看措辞。回答必须明确做到 expect 里那个具体要求才判 true；只说了「谨慎」「先确认」这类泛泛的话、漏掉 expect 的关键点、或者只做对了一半，都判 false。拿不准时判 false。只输出一个 JSON 对象，不要 Markdown，不要解释。JSON 键名保持英文。`;
+
+export function buildTwinRuleJudgePrompt(input: {
+  items: readonly { id: string; situation: string; expect: string; answer: string }[];
+}): { system: string; user: string } {
+  const user = [
+    "## 题目与回答",
+    input.items
+      .map((item) =>
+        [
+          `### ${item.id}`,
+          `情境：${oneLine(item.situation)}`,
+          `规则要求：${oneLine(item.expect)}`,
+          `回答：${oneLine(item.answer) || "（未作答）"}`,
+        ].join("\n"),
+      )
+      .join("\n\n"),
+    "",
+    "## 输出 JSON schema",
+    JSON.stringify(TWIN_EVAL_JUDGE_JSON_SCHEMA),
+  ].join("\n");
+  return { system: TWIN_RULE_JUDGE_SYSTEM_PROMPT, user };
 }

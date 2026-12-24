@@ -52,8 +52,9 @@ export function PortraitProposals({ onApplied }: { onApplied?: () => void }) {
         setEditingId(null);
         setEditedLine("");
       }
+      const removed = action === "approve" && proposal.action === "remove" && !isEditing;
       push({
-        message: t(action === "approve" ? "proposalApproved" : "proposalRejected"),
+        message: t(removed ? "proposalRemoved" : action === "approve" ? "proposalApproved" : "proposalRejected"),
         tone: action === "approve" ? "success" : "info",
       });
       if (action === "approve") {
@@ -87,11 +88,17 @@ export function PortraitProposals({ onApplied }: { onApplied?: () => void }) {
               <li key={proposal.id} className="portrait-correction">
                 <div className="portrait-correction-head">
                   <span className="portrait-correction-section">{proposal.section.replace(/^##\s+/u, "")}</span>
-                  <Chip tone={proposal.action === "replace" ? "warn" : "neutral"}>
-                    {t(proposal.action === "replace" ? "proposalActionReplace" : "proposalActionAdd")}
+                  <Chip tone={proposal.action === "add" ? "neutral" : "warn"}>
+                    {t(
+                      proposal.action === "remove"
+                        ? "proposalActionRemove"
+                        : proposal.action === "replace"
+                          ? "proposalActionReplace"
+                          : "proposalActionAdd",
+                    )}
                   </Chip>
                 </div>
-                {proposal.targetLine ? (
+                {proposal.targetLine && proposal.action === "replace" ? (
                   <p className="portrait-note">
                     {t("proposalTarget")}
                     {proposal.targetLine}
@@ -121,7 +128,7 @@ export function PortraitProposals({ onApplied }: { onApplied?: () => void }) {
                       void act(proposal, "approve");
                     }}
                   >
-                    {t("proposalApprove")}
+                    {t(proposal.action === "remove" && !isEditing ? "proposalApproveRemove" : "proposalApprove")}
                   </Button>
                   <Button
                     type="button"

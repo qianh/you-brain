@@ -79,6 +79,7 @@ describe("consolidation daemon", () => {
       "portrait",
       "portrait_eval",
       "portrait_monthly",
+      "portrait_rule_check",
       "topic_files",
     ]);
     expect(kinds.slice(-2)).toEqual(["topics", "status"]);
@@ -96,7 +97,7 @@ describe("consolidation daemon", () => {
     kinds.length = 0;
     const forced = await consolidate({ force: true });
     expect(forced.ok).toBe(true);
-    expect(forced.steps.map((step) => step.ok)).toEqual([true, true, true, true, true, true, true, true]);
+    expect(forced.steps.map((step) => step.ok)).toEqual([true, true, true, true, true, true, true, true, true]);
     expect(await leaseFinishedAt(drive)).not.toBe(finished);
     expect(kinds.slice(-2)).toEqual(["topics", "status"]);
     unsubscribe();
@@ -393,6 +394,7 @@ describe("consolidation daemon", () => {
       { id: "portrait", ok: true },
       { id: "portrait_eval", ok: true },
       { id: "portrait_monthly", ok: true },
+      { id: "portrait_rule_check", ok: true },
       { id: "topic_files", ok: true },
     ]);
     expect(claimInputs.join("\n")).toContain("Plan the launch checklist");

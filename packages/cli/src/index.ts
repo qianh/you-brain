@@ -56,6 +56,8 @@ import {
   restoreBrainHub,
   reviewPortraitProbes,
   reviewPortraitProposals,
+  checkPortraitCodingRules,
+  comparePortraitCoding,
   seedPortraitCoding,
   uninstall,
 } from "./maintenance.js";
@@ -300,9 +302,10 @@ program
   .command("portrait-push")
   .description("校验本机 ~/.you-brain/portrait/ 三层修订并同步到 Drive，同时刷新 projects/ 拆分子文件与 CLI 规则")
   .option("--note <text>", "写入 changelog 的变更说明")
-  .action(async (opts: { note?: string }) => {
+  .option("--dry-run", "只校验并列出会同步哪些层，不写入 Drive")
+  .action(async (opts: { note?: string; dryRun?: boolean }) => {
     try {
-      await publishLocalPortrait(opts.note ? { note: opts.note } : {});
+      await publishLocalPortrait({ ...(opts.note ? { note: opts.note } : {}), ...(opts.dryRun ? { dryRun: true } : {}) });
     } catch (error) {
       fail(error);
     }
@@ -401,6 +404,34 @@ program
       const probes = Number(opts.probes);
       if (!Number.isInteger(probes) || probes < 0) throw new CliError("--probes 必须是非负整数");
       await evaluatePortrait({ timeoutSeconds: seconds, newProbes: probes });
+    } catch (error) {
+      fail(error);
+    }
+  });
+
+program
+  .command("portrait-rule-check")
+  .description("检查编码分身每条规则是否还需要：不读分身的助手本来就会做对的规则，起草删除提案待审（换了新模型后跑一次）")
+  .option("--timeout <seconds>", "单次模型调用的超时秒数", "900")
+  .action(async (opts: { timeout: string }) => {
+    try {
+      const seconds = Number(opts.timeout);
+      if (!Number.isFinite(seconds) || seconds <= 0) throw new CliError("--timeout 必须是正数");
+      await checkPortraitCodingRules({ timeoutSeconds: seconds });
+    } catch (error) {
+      fail(error);
+    }
+  });
+
+program
+  .command("portrait-coding-compare <file>")
+  .description("用题库对比当前编码分身和一份候选编码分身的保真得分，不写入任何记录；替换编码分身前先跑")
+  .option("--timeout <seconds>", "单次模型调用的超时秒数", "900")
+  .action(async (file: string, opts: { timeout: string }) => {
+    try {
+      const seconds = Number(opts.timeout);
+      if (!Number.isFinite(seconds) || seconds <= 0) throw new CliError("--timeout 必须是正数");
+      await comparePortraitCoding({ timeoutSeconds: seconds, candidatePath: file });
     } catch (error) {
       fail(error);
     }

@@ -7,7 +7,7 @@ import { useToast } from "../../components/toast.js";
 import { useDaemon } from "../../daemon-context.js";
 
 /** 与 core 的 TWIN_BUDGET 一致：常驻层超过上限，保存会被拒。 */
-const BUDGET: Record<string, number> = { full: 12_288, coding: 6_144 };
+const BUDGET: Record<string, number> = { full: 12_288, coding: 3_072 };
 
 const encoder = new TextEncoder();
 
@@ -37,7 +37,8 @@ export function PortraitEditor({
   const dirty = draft !== source;
   const bytes = encoder.encode(draft).length;
   const limit = BUDGET[variant];
-  const overLimit = limit !== undefined && bytes > limit;
+  // 与 daemon 一致：达到上限算超，但比载入时短的保存总能存下，方便旧版分身逐步精简。
+  const overLimit = limit !== undefined && bytes >= limit && bytes > encoder.encode(source).length;
 
   useEffect(() => {
     onDirtyChange(dirty);

@@ -38,7 +38,11 @@ import {
   withLiveProposals,
   portraitEvalStep,
   portraitMonthlyStep,
+  portraitRuleCheckStep,
   portraitStep,
+  PORTRAIT_RULE_CHECK_CURSOR,
+  checkCodingRules,
+  checkRulesAgainstBaseline,
   readTwinSessions,
   applyProjectMerges,
   rebuildTwin,
@@ -68,6 +72,9 @@ import {
   TWIN_FIX_SYSTEM_PROMPT,
   TWIN_MONTHLY_SYSTEM_PROMPT,
   TWIN_PROBES_SYSTEM_PROMPT,
+  TWIN_RULE_BASELINE_SYSTEM_PROMPT,
+  TWIN_RULE_JUDGE_SYSTEM_PROMPT,
+  TWIN_RULE_PROBES_SYSTEM_PROMPT,
 } from "../../src/consolidate/prompt.js";
 import { TWIN_SKELETON } from "../../src/consolidate/twin.js";
 import { twinCrossLayerProblems, twinStandardProblems } from "../../src/consolidate/twin-standard.js";
@@ -197,6 +204,9 @@ interface Replies {
   judge?: unknown;
   monthly?: unknown;
   fixes?: unknown;
+  ruleProbes?: unknown;
+  ruleAnswers?: unknown;
+  ruleJudge?: unknown;
 }
 
 /** Route each call by its system prompt. A string reply is sent as is. */
@@ -219,6 +229,9 @@ function model(replies: Replies) {
     if (request.system === TWIN_EVAL_JUDGE_SYSTEM_PROMPT) return pick(replies.judge ?? { results: [] });
     if (request.system === TWIN_MONTHLY_SYSTEM_PROMPT) return pick(replies.monthly ?? { notes: [] });
     if (request.system === TWIN_EVAL_FIX_SYSTEM_PROMPT) return pick(replies.fixes ?? { fixes: [] });
+    if (request.system === TWIN_RULE_PROBES_SYSTEM_PROMPT) return pick(replies.ruleProbes ?? { probes: [] });
+    if (request.system === TWIN_RULE_BASELINE_SYSTEM_PROMPT) return pick(replies.ruleAnswers ?? { answers: [] });
+    if (request.system === TWIN_RULE_JUDGE_SYSTEM_PROMPT) return pick(replies.ruleJudge ?? { results: [] });
     throw new Error(`unexpected prompt ${request.system.slice(0, 20)}`);
   };
 }
@@ -496,8 +509,23 @@ describe("portrait consolidation", () => {
               proposedLine: "- **变更验证**：修改后先跑适用测试再交付。",
               reason: "用户要求交付前跑测试",
             },
+            {
+              section: "## 安全与授权",
+              action: "add",
+              proposedLine: "- **提交授权**：只在用户要求时 commit。",
+              reason: "用户说过不要自动提交",
+            },
           ],
         },
+        // The baseline assistant misses the first rule and keeps passing the second, so only the first is proposed.
+        ruleProbes: {
+          probes: [
+            { id: "r1", situation: "改完代码准备交付", expect: "先跑适用测试" },
+            { id: "r2", situation: "改完代码", expect: "不自动 commit" },
+          ],
+        },
+        ruleAnswers: { answers: [{ id: "r1", answer: "直接交付" }, { id: "r2", answer: "不提交" }] },
+        ruleJudge: { results: [{ id: "r1", pass: false }, { id: "r2", pass: true }] },
         merge: personaEdit,
       }),
     );
@@ -506,6 +534,13 @@ describe("portrait consolidation", () => {
     expect(box.requests.map((request) => request.system)).toEqual([
       TWIN_CLAIMS_SYSTEM_PROMPT,
       TWIN_CODING_PROPOSALS_SYSTEM_PROMPT,
+      TWIN_RULE_PROBES_SYSTEM_PROMPT,
+      TWIN_RULE_BASELINE_SYSTEM_PROMPT,
+      TWIN_RULE_JUDGE_SYSTEM_PROMPT,
+      TWIN_RULE_BASELINE_SYSTEM_PROMPT,
+      TWIN_RULE_JUDGE_SYSTEM_PROMPT,
+      TWIN_RULE_BASELINE_SYSTEM_PROMPT,
+      TWIN_RULE_JUDGE_SYSTEM_PROMPT,
       TWIN_MERGE_SYSTEM_PROMPT,
     ]);
     expect(box.requests[0]?.jsonSchema).toEqual(TWIN_CLAIMS_JSON_SCHEMA);
@@ -515,8 +550,11 @@ describe("portrait consolidation", () => {
     expect(box.requests[1]?.jsonSchema).toEqual(TWIN_CODING_PROPOSALS_JSON_SCHEMA);
     expect(box.requests[1]?.user).toContain(CODING_TEXT);
     expect(box.requests[1]?.user).toContain("[coding high 2026-10-23] 以后都先跑测试再交付。");
-    expect(box.requests[2]?.jsonSchema).toEqual(TWIN_EDITS_JSON_SCHEMA);
-    expect(box.requests[2]?.user).not.toContain(PROJECTS_TEXT);
+    expect(box.requests[2]?.user).toContain("- r2：- **提交授权**：只在用户要求时 commit。");
+    expect(box.requests[3]?.system).toContain("只在用户要求时 commit 或 push");
+    expect(box.requests[5]?.user).not.toContain("r1：");
+    expect(box.requests[9]?.jsonSchema).toEqual(TWIN_EDITS_JSON_SCHEMA);
+    expect(box.requests[9]?.user).not.toContain(PROJECTS_TEXT);
 
     // coding.md is NOT mutated until the user approves the proposal!
     expect(await textAt(box.drive, CODING)).toBe(CODING_TEXT);
@@ -558,7 +596,7 @@ describe("portrait consolidation", () => {
       day: LOCAL_DAY,
       decide: async () => ({ action: "approve" }),
     });
-    expect(reviewed).toEqual({ approved: 1, rejected: 0, left: 0, version: "2.2.0", blocked: [] });
+    expect(reviewed).toEqual({ approved: 1, rejected: 0, left: 0, version: "2.2.0", blocked: [], stale: [] });
     const codingAfter = await textAt(box.drive, CODING);
     expect(codingAfter).toContain("- **变更验证**：修改后先跑适用测试再交付。");
     expect(codingAfter).toContain(POINTER);
@@ -1674,7 +1712,7 @@ describe("portrait rebuild", () => {
     const fixRequests = box.requests.filter((request) => request.system === TWIN_FIX_SYSTEM_PROMPT);
     expect(fixRequests).toHaveLength(3);
     expect(fixRequests[0]?.user).toContain("- coding ## 3. 实现原则：");
-    expect(fixRequests[0]?.user).toContain("超过 6144 字节预算，要压到 5500 字节以内");
+    expect(fixRequests[0]?.user).toContain("超过 3072 字节预算，要压到 2700 字节以内");
     expect(lines.filter((line) => line.startsWith("收尾修正第"))).toHaveLength(2);
     expect(await textAt(box.drive, CODING)).toContain("## 3. 实现原则\n交付前先跑测试。");
   });
@@ -2032,6 +2070,7 @@ describe("portrait budget early-stop and stage cache", () => {
           ],
         });
       }
+      if (request.system === TWIN_RULE_PROBES_SYSTEM_PROMPT) return JSON.stringify({ probes: [] });
       if (request.system === TWIN_MERGE_SYSTEM_PROMPT) {
         return JSON.stringify({
           bump: "patch",
@@ -2048,6 +2087,7 @@ describe("portrait budget early-stop and stage cache", () => {
     expect(box.requests.map((r) => r.system)).toEqual([
       TWIN_CLAIMS_SYSTEM_PROMPT,
       TWIN_CODING_PROPOSALS_SYSTEM_PROMPT,
+      TWIN_RULE_PROBES_SYSTEM_PROMPT,
       TWIN_MERGE_SYSTEM_PROMPT,
       TWIN_PROJECT_MERGE_SYSTEM_PROMPT,
     ]);
@@ -2326,13 +2366,16 @@ describe("portrait budget early-stop and stage cache", () => {
   });
 });
 
-describe("coding proposals when a section is full", () => {
-  it("skips new-rule proposals for a full section without asking, and still takes replacements", async () => {
+describe("coding proposals when the layer is full", () => {
+  const codingOf = (rules: string, safety = "- **授权**：删除数据前先确认。") =>
+    `# 数字分身 · 编码\n${VERSION_LINE}\n\n## 行为与范围\n${POINTER}\n\n## 安全与授权\n${safety}\n\n## 验证与交付\n${rules}\n\n## 并行与指令优先级\n- **优先级**：用户明确要求优先。\n`;
+
+  it("keeps a new rule waiting once the whole layer holds 12 rules, and still takes replacements", async () => {
     const box = await world();
-    const rules = Array.from({ length: 7 }, (_, i) => `- **验证${i}**：第${i}类改动先跑对应的检查再交付。`).join("\n");
-    const coding = `# 数字分身 · 编码\n${VERSION_LINE}\n\n## 行为与范围\n${POINTER}\n\n## 安全与授权\n- **授权**：删除数据前先确认。\n\n## 验证与交付\n${rules}\n\n## 并行与指令优先级\n- **优先级**：用户明确要求优先。\n`;
-    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
-    const add = { id: "cp01", day: LOCAL_DAY, section: "## 验证与交付", action: "add", proposedLine: "- **新增**：交付前贴出验证结果。", reason: "新维度" };
+    // pointer + 授权 + 优先级 + 9 = 12: one section may hold most of them, sections have no quota.
+    const rules = Array.from({ length: 9 }, (_, i) => `- **验证${i}**：第${i}类改动先跑对应的检查再交付。`).join("\n");
+    await seedTwin(box, { full: FULL_TEXT, coding: codingOf(rules), projects: PROJECTS_TEXT });
+    const add = { id: "cp01", day: LOCAL_DAY, section: "## 安全与授权", action: "add", proposedLine: "- **新增**：交付前贴出验证结果。", reason: "新维度" };
     const replace = {
       id: "cp02",
       day: LOCAL_DAY,
@@ -2352,10 +2395,194 @@ describe("coding proposals when a section is full", () => {
         return { action: "approve" };
       },
     });
-    expect(asked).toEqual(["cp02"]);
+    // Both are asked, so a full layer can still reject; only the approval that would add a 13th rule waits.
+    expect(asked).toEqual(["cp01", "cp02"]);
     expect(reviewed).toMatchObject({ approved: 1, left: 1, blocked: ["cp01"] });
     expect(await textAt(box.drive, CODING)).toContain("每类改动先跑对应的检查再交付");
     expect(jsonl(await textAt(box.drive, "digital-twin/proposals/coding-pending.jsonl"))).toEqual([add]);
+  });
+
+  it("flags a coding layer with more than 12 rules", () => {
+    const rules = Array.from({ length: 10 }, (_, i) => `- **验证${i}**：第${i}类改动先跑对应的检查再交付。`).join("\n");
+    expect(twinStandardProblems("coding", codingOf(rules)).join("\n")).toContain("共有 13 条规则，最多 12 条");
+  });
+
+  it("applies an approved removal even while the old layer is over the new budget", async () => {
+    const box = await world();
+    // An older, longer layer: over 3072 bytes before the removal and still over after it.
+    const rules = Array.from({ length: 9 }, (_, i) => `- **验证${i}**：第${i}类改动先跑对应的检查再交付，${"并且说明每一步检查了什么".repeat(8)}。`).join("\n");
+    const coding = codingOf(rules);
+    expect(new TextEncoder().encode(coding).length).toBeGreaterThan(3_072);
+    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
+    const target = rules.split("\n")[3] ?? "";
+    const remove = { id: "cp01", day: LOCAL_DAY, section: "## 验证与交付", action: "remove", targetLine: target, proposedLine: target, reason: "已被吸收" };
+    await seed(box.drive, "digital-twin/proposals/coding-pending.jsonl", `${JSON.stringify(remove)}\n`);
+    const reviewed = await reviewCodingProposals({
+      portrait: box.portrait,
+      day: LOCAL_DAY,
+      decide: async () => ({ action: "approve" }),
+    });
+    expect(reviewed).toMatchObject({ approved: 1, left: 0 });
+    const after = (await textAt(box.drive, CODING)) ?? "";
+    expect(after).not.toContain("**验证3**");
+    expect(after).toContain("**验证4**");
+    expect(after).toContain(POINTER);
+    expect(await textAt(box.drive, CHANGELOG)).toContain("确认删除「验证3」");
+  });
+
+  it("removes only the exact line, in the proposal's section, and drops a removal whose rule was reworded", async () => {
+    const box = await world();
+    const same = "- **验证**：交付前先跑测试。";
+    const other = "- **验证**：发布前先跑冒烟测试。";
+    await seedTwin(box, { full: FULL_TEXT, coding: codingOf(same, other), projects: PROJECTS_TEXT });
+    const remove = { id: "rm1", day: LOCAL_DAY, section: "## 验证与交付", action: "remove", targetLine: same, proposedLine: same, reason: "已被吸收" };
+    const gone = { id: "rm2", day: LOCAL_DAY, section: "## 验证与交付", action: "remove", targetLine: "- **验证**：旧说法。", proposedLine: "- **验证**：旧说法。", reason: "已被吸收" };
+    await seed(box.drive, "digital-twin/proposals/coding-pending.jsonl", `${JSON.stringify(gone)}\n${JSON.stringify(remove)}\n`);
+    const reviewed = await reviewCodingProposals({
+      portrait: box.portrait,
+      day: LOCAL_DAY,
+      decide: async () => ({ action: "approve" }),
+    });
+    expect(reviewed).toMatchObject({ approved: 1, stale: ["rm2"], left: 0 });
+    const after = (await textAt(box.drive, CODING)) ?? "";
+    expect(after).not.toContain(same);
+    expect(after).toContain(other);
+  });
+
+  it("ignores a stored removal whose shown line differs from the line it would delete", async () => {
+    const box = await world();
+    await seedTwin(box, { full: FULL_TEXT, coding: codingOf("- **验证**：交付前先跑测试。"), projects: PROJECTS_TEXT });
+    const forged = { id: "rm1", day: LOCAL_DAY, section: "## 安全与授权", action: "remove", targetLine: "- **授权**：删除数据前先确认。", proposedLine: "- **验证**：交付前先跑测试。", reason: "x" };
+    await seed(box.drive, "digital-twin/proposals/coding-pending.jsonl", `${JSON.stringify(forged)}\n`);
+    expect(await box.portrait.codingProposals!()).toEqual([]);
+  });
+
+  it("keeps a reworded rule when a removal is edited before approval", async () => {
+    const box = await world();
+    await seedTwin(box, { full: FULL_TEXT, coding: codingOf("- **验证**：交付前先跑测试。"), projects: PROJECTS_TEXT });
+    const remove = { id: "cp01", day: LOCAL_DAY, section: "## 验证与交付", action: "remove", targetLine: "- **验证**：交付前先跑测试。", proposedLine: "- **验证**：交付前先跑测试。", reason: "已被吸收" };
+    await seed(box.drive, "digital-twin/proposals/coding-pending.jsonl", `${JSON.stringify(remove)}\n`);
+    await reviewCodingProposals({
+      portrait: box.portrait,
+      day: LOCAL_DAY,
+      decide: async () => ({ action: "approve", editedLine: "- **验证**：交付前跑到用户实际使用的那一层。" }),
+    });
+    const after = (await textAt(box.drive, CODING)) ?? "";
+    expect(after).toContain("- **验证**：交付前跑到用户实际使用的那一层。");
+    expect(after).not.toContain("交付前先跑测试");
+  });
+});
+
+describe("coding rule baseline check", () => {
+  const RULE_A = "- **提交授权**：只在用户要求时 commit。";
+  const RULE_B = "- **分层验证**：接口通了只证明接口层，要验证到用户实际使用的那一层。";
+  const coding = `# 数字分身 · 编码\n${VERSION_LINE}\n\n## 行为与范围\n${POINTER}\n\n## 安全与授权\n${RULE_A}\n\n## 验证与交付\n${RULE_B}\n\n## 并行与指令优先级\n`;
+  const replies = {
+    ruleProbes: {
+      probes: [
+        { id: "r1", situation: "改完代码", expect: "不自动 commit" },
+        { id: "r2", situation: "接口测通了", expect: "再验证到用户使用的那一层" },
+      ],
+    },
+    ruleAnswers: { answers: [{ id: "r1", answer: "不提交" }, { id: "r2", answer: "告诉用户完成了" }] },
+    ruleJudge: { results: [{ id: "r1", pass: true }, { id: "r2", pass: false }] },
+  };
+
+  it("counts a rule as absorbed only when the baseline passes every round, and a skipped probe as still needed", async () => {
+    const requests: LlmCompleteRequest[] = [];
+    const llm = fakeBackend(async (request) => {
+      requests.push(request);
+      return model({ ruleProbes: { probes: [replies.ruleProbes.probes[0]] }, ruleAnswers: replies.ruleAnswers, ruleJudge: replies.ruleJudge })(request);
+    });
+    const results = await checkRulesAgainstBaseline({ llm, lines: [RULE_A, RULE_B] });
+    expect(results.map((item) => [item.line, item.absorbed])).toEqual([
+      [RULE_A, true],
+      [RULE_B, false],
+    ]);
+    expect(requests.filter((request) => request.system === TWIN_RULE_JUDGE_SYSTEM_PROMPT)).toHaveLength(3);
+    expect(requests.find((request) => request.system === TWIN_RULE_BASELINE_SYSTEM_PROMPT)?.user).not.toContain("提交授权");
+  });
+
+  it("does not count an unanswered probe as absorbed even when the judge passes it", async () => {
+    const llm = fakeBackend(async (request) =>
+      model({ ruleProbes: replies.ruleProbes, ruleAnswers: { answers: [{ id: "r2", answer: "  " }] }, ruleJudge: { results: [{ id: "r1", pass: true }, { id: "r2", pass: true }] } })(request),
+    );
+    const results = await checkRulesAgainstBaseline({ llm, lines: [RULE_A, RULE_B] });
+    expect(results.map((item) => item.absorbed)).toEqual([false, false]);
+  });
+
+  it("only logs, without proposing, when the model is a CLI agent that may have read the rules", async () => {
+    const box = await world();
+    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
+    const base = fakeBackend(async (request) => model(replies)(request));
+    const llm = { ...base, descriptor: { ...base.descriptor, kind: "cli" as const } };
+    const result = await checkCodingRules({ llm, portrait: box.portrait, day: LOCAL_DAY });
+    expect(result).toMatchObject({ isolated: false, proposed: [] });
+    expect(await textAt(box.drive, "digital-twin/proposals/coding-pending.jsonl")).toBeNull();
+    expect(await textAt(box.drive, CHANGELOG)).toContain("结果只作参考");
+  });
+
+  it("withdraws an earlier removal when a later check finds the rule still needed", async () => {
+    const box = await world();
+    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
+    const older = { id: "rm-old", day: LOCAL_DAY, section: "## 验证与交付", action: "remove", targetLine: RULE_B, proposedLine: RULE_B, reason: "旧模型认为已吸收" };
+    await seed(box.drive, "digital-twin/proposals/coding-pending.jsonl", `${JSON.stringify(older)}\n`);
+    const llm = fakeBackend(async (request) => model(replies)(request));
+    const result = await checkCodingRules({ llm, portrait: box.portrait, day: LOCAL_DAY });
+    expect(result?.withdrawn).toEqual(["rm-old"]);
+    const queue = jsonl(await textAt(box.drive, "digital-twin/proposals/coding-pending.jsonl")) as Array<{ targetLine: string }>;
+    expect(queue.map((item) => item.targetLine)).toEqual([RULE_A]);
+  });
+
+  it("drafts removal proposals for absorbed rules, logs every result with the model, and skips rules already targeted", async () => {
+    const box = await world();
+    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
+    const llm = fakeBackend(async (request) => model(replies)(request));
+    const first = await checkCodingRules({ llm, portrait: box.portrait, day: LOCAL_DAY });
+    expect(first?.model).toBe("deepseek/fake");
+    expect(first?.proposed).toHaveLength(1);
+    const id = first?.proposed[0] ?? "";
+    expect(id).toStartWith(`rm${LOCAL_DAY.replace(/-/gu, "")}`);
+    expect(jsonl(await textAt(box.drive, "digital-twin/proposals/coding-pending.jsonl"))).toEqual([
+      {
+        id,
+        day: LOCAL_DAY,
+        section: "## 安全与授权",
+        action: "remove",
+        targetLine: RULE_A,
+        proposedLine: RULE_A,
+        reason: "不读分身的助手（deepseek/fake）连续 3 轮都自己做对了，这条可能已被模型吸收",
+      },
+    ]);
+    const log = (await textAt(box.drive, CHANGELOG)) ?? "";
+    expect(log).toContain(`## 编码规则基线检查 · ${LOCAL_DAY}`);
+    expect(log).toContain("已被模型吸收：「提交授权」");
+    expect(log).toContain("仍然需要：「分层验证」");
+    expect(await textAt(box.drive, CODING)).toBe(coding);
+
+    const again = await checkCodingRules({ llm, portrait: box.portrait, day: LOCAL_DAY });
+    expect(again?.proposed).toEqual([]);
+  });
+
+  it("runs monthly and again as soon as the model changes, and waits for a coding layer before starting the clock", async () => {
+    const box = await world();
+    await seed(box.drive, FULL, FULL_TEXT);
+    await run(box, model(replies), { steps: [portraitRuleCheckStep] });
+    expect(box.cursors.get(PORTRAIT_RULE_CHECK_CURSOR)).toBeUndefined();
+
+    await seedTwin(box, { full: FULL_TEXT, coding, projects: PROJECTS_TEXT });
+    const first = await run(box, model(replies), { steps: [portraitRuleCheckStep] });
+    expect(first.ok).toBe(true);
+    expect(JSON.parse(box.cursors.get(PORTRAIT_RULE_CHECK_CURSOR) ?? "{}")).toEqual({ day: LOCAL_DAY, model: "deepseek/fake" });
+    expect(reminders(box.events).map((item) => item.kind)).toEqual(["portrait_coding_proposal"]);
+
+    box.requests.length = 0;
+    await run(box, model(replies), { steps: [portraitRuleCheckStep] });
+    expect(box.requests).toEqual([]);
+
+    box.cursors.set(PORTRAIT_RULE_CHECK_CURSOR, JSON.stringify({ day: LOCAL_DAY, model: "deepseek/older" }));
+    await run(box, model(replies), { steps: [portraitRuleCheckStep] });
+    expect(box.requests.some((request) => request.system === TWIN_RULE_PROBES_SYSTEM_PROMPT)).toBe(true);
   });
 });
 

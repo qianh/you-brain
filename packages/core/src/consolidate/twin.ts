@@ -2,10 +2,13 @@
 export const TWIN_LAYERS = ["full", "coding", "projects"] as const;
 export type TwinLayer = (typeof TWIN_LAYERS)[number];
 
-/** The coding layer is injected into every CLI session as AGENTS.md / CLAUDE.md, so it stays far smaller than `full`. */
+/**
+ * The coding layer is injected into every CLI session as AGENTS.md / CLAUDE.md, so it stays far smaller than `full`:
+ * longer context files cost more per session and add exploration without making agents more accurate.
+ */
 export const TWIN_BUDGET = {
   full: 12_288,
-  coding: 6_144,
+  coding: 3_072,
   section: 4_096,
   projectGroup: 8_192,
 } as const;
@@ -433,7 +436,11 @@ export function checkTwin(
   const full = byteLength(texts.full);
   const coding = byteLength(texts.coding);
   if (full >= TWIN_BUDGET.full) blocking.push(overBudget("full", full, TWIN_BUDGET.full));
-  if (coding >= TWIN_BUDGET.coding) blocking.push(overBudget("coding", coding, TWIN_BUDGET.coding));
+  // 编码分身预算收紧过：旧版本超出新预算时，只在这次改了 coding 才拦，免得其他层也跟着写不进去。
+  const codingWasOver = before?.coding !== undefined && byteLength(before.coding) >= TWIN_BUDGET.coding;
+  if (coding >= TWIN_BUDGET.coding && (changed.has("coding") || !codingWasOver)) {
+    blocking.push(overBudget("coding", coding, TWIN_BUDGET.coding));
+  }
   for (const layer of TWIN_LAYERS) {
     const hits = [...texts[layer].matchAll(LINT)].map((match) => match[0]);
     if (hits.length > 0) blocking.push(`${layer} 出现禁用的记账措辞：${[...new Set(hits)].join("、")}`);

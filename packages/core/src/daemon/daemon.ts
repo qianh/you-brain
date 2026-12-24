@@ -4299,8 +4299,11 @@ export class YouBrainDaemon {
           throw new HttpError(
             409,
             "CODING_FULL",
-            "编码分身这一节已满，不能新增规则；请把提案改成替换已有规则（修改后合入），或先忽略它",
+            "编码分身已满，合入会让规则数超过上限；请把提案改成替换已有规则（修改后合入），或先忽略它",
           );
+        }
+        if (reviewed.stale.includes(body.id)) {
+          throw new HttpError(409, "CODING_STALE", "要删的规则已经不在编码分身里（可能已被改写），提案已移除");
         }
         const remaining = await runtime.portrait.codingProposals();
         return { ok: true, proposals: remaining, version: reviewed.version };
