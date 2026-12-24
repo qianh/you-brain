@@ -899,19 +899,23 @@ function asDaemonEvent(value: unknown): DaemonEvent | null {
   const kind = "kind" in value ? value.kind : undefined;
   const at = "at" in value ? value.at : undefined;
   if (typeof id !== "number" || !Number.isInteger(id) || id < 0) return null;
-  if (
-    kind !== "ready" &&
-    kind !== "topics" &&
-    kind !== "today" &&
-    kind !== "status" &&
-    kind !== "portrait" &&
-    kind !== "devices"
-  ) {
-    return null;
-  }
+  if (typeof kind !== "string" || !Object.hasOwn(EVENT_KINDS, kind)) return null;
   if (typeof at !== "string" || at.length === 0) return null;
-  return { id, kind, at };
+  return { id, kind: kind as DaemonEvent["kind"], at };
 }
+
+/** daemon 发的每种事件都要列上：漏了的会被丢掉，对应页面就不会实时刷新。daemon 新增种类时这里编译报错。 */
+const EVENT_KINDS: Record<DaemonEvent["kind"], true> = {
+  ready: true,
+  topics: true,
+  today: true,
+  status: true,
+  portrait: true,
+  devices: true,
+  notion: true,
+  deck: true,
+  mail: true,
+};
 
 async function readEvents(
   fetchImpl: typeof fetch,

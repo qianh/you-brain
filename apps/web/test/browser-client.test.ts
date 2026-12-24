@@ -156,6 +156,20 @@ describe("daemon requests with a crowded loopback cookie jar", () => {
     expect(events).toEqual([{ id: 1, kind: "ready", at: "2026-11-14T00:00:00Z" }]);
   });
 
+  test("SSE delivers every kind the daemon publishes and drops unknown ones", async () => {
+    const kinds = ["topics", "today", "status", "portrait", "devices", "notion", "deck", "mail", "bogus"];
+    const client = createBrowserDaemon({
+      token: "synthetic-test-token",
+      fetch: (async (_input, _init) =>
+        new Response(kinds.map((kind, index) => `data: {"id":${index + 1},"kind":"${kind}","at":"2026-12-24T00:00:00Z"}\n\n`).join(""), {
+          headers: { "content-type": "text/event-stream" },
+        })) as typeof fetch,
+    });
+    const events: Array<{ kind: string }> = [];
+    await client.events((event) => events.push(event));
+    expect(events.map((event) => event.kind)).toEqual(kinds.slice(0, -1));
+  });
+
   test("portrait project filter and coding proposal review hit authenticated routes", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = createBrowserDaemon({
