@@ -10,13 +10,15 @@
  *   - 直接运行包内 `install.sh`：整体更新 `you-brain`（二进制、web、vendor），若本机装有 `u-brain-relay` 则自动同步中转源码、注销旧 Telegram Webhook、清空 `BOT_TOKEN`、检查 coturn 并重启 `u-brain-relay` 与 `you-brain` 服务。
  */
 import { cp, readdir, rm, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runInstall } from "./build-cache.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const bun = process.execPath;
+// 用绝对路径启动时 PATH 里可能没有 bun，后面 `bun run build:daemon` 等脚本里写的 `bun ...` 会找不到。
+process.env.PATH = [dirname(bun), process.env.PATH ?? ""].filter((part) => part !== "").join(delimiter);
 const fullBundle = process.argv.includes("--full");
 
 async function exists(path: string): Promise<boolean> {

@@ -77,6 +77,7 @@ open -a /Applications/U-Brain.app
 git pull --ff-only && bun run redeploy
 ```
 
+- **非交互 shell**（跨设备派活、`ssh host '命令'`、launchd）不读 `~/.zshrc`，PATH 里常常没有 bun 和 Node 24，会报 `bun: command not found` 或“找不到 Node ≥ 24.9”。这时改用 `git pull --ff-only && sh scripts/redeploy.sh`：它先把 bun 和 Node 的常见安装位置（`~/.bun/bin`、Homebrew、`~/.local/node*/bin` 等）补进 PATH，其余和 `bun run redeploy` 相同，参数照传（如 `--full`）。
 - **macOS**：自动 `bun install`（镜像优先）→ `build:daemon` → `install:app`（若改过桌面外壳加 `-- --full` 走完整 `.app` 打包；装着原生壳就打原生壳，否则打 Tauri 壳）。
 - **Linux 服务器 / VPS**：自动 `bun install` → `build:server` → 执行产物 `install.sh`：
   1. 整体更新 `you-brain` 二进制、`web`、`vendor` 并自动重启 `you-brain` 用户服务；
