@@ -422,6 +422,8 @@ export interface TunnelHostOptions {
   deviceInfo?(sender: DispatchSender, resource: "thumbnail" | "services"): Promise<Response>;
   /** 手机来取发给它的文件（`/files/<id>`）；能不能取由实现方按发件记录判断。 */
   deviceFile?(sender: DispatchSender, path: string): Promise<Response>;
+  /** 同账号的电脑或服务器来要邮箱授权码（`/mail/<邮箱 id>`）；给不给由实现方判断。 */
+  deviceMail?(sender: DispatchSender, path: string): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
   /** 通道计时参数（测试用）。 */
@@ -705,7 +707,9 @@ export class TunnelHost {
         if (message.target === "device") {
           const allowed = message.path.startsWith("/files/")
             ? this.#options.deviceFile !== undefined
-            : this.#options.deviceInfo !== undefined && (message.path === "/services" || message.path === "/thumbnail");
+            : message.path.startsWith("/mail/")
+              ? this.#options.deviceMail !== undefined
+              : this.#options.deviceInfo !== undefined && (message.path === "/services" || message.path === "/thumbnail");
           if (!allowed || message.method !== "GET" || !message.end || message.body) {
             await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
             return;
@@ -906,6 +910,9 @@ export class TunnelHost {
       if (entry.target === "device" && entry.path.startsWith("/files/")) {
         if (!this.#options.deviceFile) throw new Error("对端不支持发送文件");
         response = await this.#options.deviceFile(session.sender, entry.path);
+      } else if (entry.target === "device" && entry.path.startsWith("/mail/")) {
+        if (!this.#options.deviceMail) throw new Error("对端不支持共享邮箱");
+        response = await this.#options.deviceMail(session.sender, entry.path);
       } else if (entry.target === "device") {
         if (!this.#options.deviceInfo) throw new Error("对端不支持设备总览");
         response = await this.#options.deviceInfo(session.sender, entry.path === "/thumbnail" ? "thumbnail" : "services");

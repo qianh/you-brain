@@ -167,6 +167,12 @@ export class MailStore {
     return this.accounts().find((item) => item.id === id) ?? null;
   }
 
+  /** 邮箱是什么时候加到本机的（毫秒）；没有返回 null。 */
+  accountCreatedMs(id: string): number | null {
+    const row = this.#db.query(`SELECT created_ms AS createdMs FROM accounts WHERE id = ?`).get(id) as { createdMs: number } | null;
+    return row?.createdMs ?? null;
+  }
+
   saveAccount(row: Omit<MailAccountRow, "lastSyncAt">, nowMs: number): void {
     this.#db
       .query(

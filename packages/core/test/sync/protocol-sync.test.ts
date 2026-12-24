@@ -146,6 +146,31 @@ describe("protocol sync", () => {
     }
   });
 
+  it("邮箱登记：基于云盘最新内容改写，返回 null 不写；坏文件、放错位置的文件跳过", async () => {
+    const drive = new MemoryDrive();
+    const a = openStore();
+    try {
+      const sync = new ProtocolSync({ drive, store: a.store, device: identity(DEVICE_A, "Mac") });
+      const file = {
+        id: "acct-0001", email: "me@163.com", label: "me", provider: "netease", host: "imap.163.com", port: 993, user: "me@163.com",
+        smtpHost: null, smtpPort: null, senderName: "", secretRev: "rev-1",
+        addedAt: "2026-12-24T00:00:00.000Z", updatedAt: "2026-12-24T00:00:00.000Z", removedAt: null,
+      };
+      await sync.updateMailAccount("acct-0001", (latest) => (latest === null ? file : null));
+      await sync.updateMailAccount("acct-0001", (latest) => (latest ? { ...latest, label: "工作" } : null));
+      await sync.updateMailAccount("acct-0002", () => null);
+      await drive.upsert({ path: "you-brain/mail/accounts/broken.json", bytes: Buffer.from("{nope"), mimeType: "application/json" });
+      await drive.upsert({
+        path: "you-brain/mail/accounts/acct-other.json",
+        bytes: Buffer.from(JSON.stringify({ ...file, id: "acct-0003" })),
+        mimeType: "application/json",
+      });
+      expect(await sync.listMailAccounts()).toEqual([{ ...file, label: "工作" }]);
+    } finally {
+      a.close();
+    }
+  });
+
   it("applies local events immediately and replicates them on pull", async () => {
     const drive = new MemoryDrive();
     const local = openStore();

@@ -483,6 +483,42 @@ describe("目标端执行器", () => {
     expect(served).toHaveLength(1);
   });
 
+  test("邮箱授权码只给云盘里同账号的电脑和服务器，每次重查成员和公钥", async () => {
+    const h = track(await make());
+    const asked: string[] = [];
+    const sender = { deviceId: SENDER_ID, name: "Mac A", publicKey: h.keys.publicKey };
+    const phone = { deviceId: "android-1234567890abcdef", name: "手机", publicKey: h.keys.publicKey };
+    let members = [sender, phone];
+    const offer = { secretRev: "rev-1", password: "code", host: "imap.163.com", port: 993, user: "me@163.com", smtpHost: null, smtpPort: null };
+    const executor = new DispatchExecutor({
+      dataDir: h.dir, deviceId: DEVICE_ID, t3: h.t3, emitEvent: () => undefined,
+      members: async () => members,
+      mailSecretPort: async (id) => {
+        asked.push(id);
+        return id === "acct-0001" ? offer : null;
+      },
+    });
+    // 没开“信任入网设备”：不给。
+    expect((await executor.deviceMail(sender, "/mail/acct-0001")).status).toBe(403);
+    await executor.updatePolicy({ trustEnrolled: true });
+    const ok = await executor.deviceMail(sender, "/mail/acct-0001");
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual(offer);
+    expect((await executor.deviceMail(sender, "/mail/acct-9999")).status).toBe(404);
+    expect((await executor.deviceMail(sender, "/mail/../x")).status).toBe(400);
+    // 公钥对不上、手机：都不给。
+    expect((await executor.deviceMail({ ...sender, publicKey: h.other.publicKey }, "/mail/acct-0001")).status).toBe(403);
+    expect((await executor.deviceMail(phone, "/mail/acct-0001")).status).toBe(403);
+    // 只在手动白名单里、不是云盘成员的设备不给。
+    members = [];
+    await executor.updatePolicy({ allowedSenders: [sender] });
+    expect((await executor.deviceMail(sender, "/mail/acct-0001")).status).toBe(403);
+    members = [sender];
+    await executor.updatePolicy({ enabled: false });
+    expect((await executor.deviceMail(sender, "/mail/acct-0001")).status).toBe(403);
+    expect(asked).toEqual(["acct-0001", "acct-9999"]);
+  });
+
   test("hello 只返回白名单里且 T3 存在的项目，T3 出错时 ready 为 false", async () => {
     const h = track(await make());
     expect(await h.executor.hello()).toEqual({

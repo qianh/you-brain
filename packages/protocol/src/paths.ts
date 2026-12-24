@@ -16,6 +16,8 @@ export const DRIVE_PATHS = {
   relayInvite: "you-brain/relay/invite.json",
   /** 已入网设备的派活身份（设备 ID、名字、公钥），一台一个文件。同账号设备据此互相信任。 */
   relayMembersDir: "you-brain/relay/members",
+  /** 同账号设备共用的邮箱配置（不含授权码），一邮箱一个文件。 */
+  mailAccountsDir: "you-brain/mail/accounts",
 } as const;
 
 function assertSegment(value: string, label: string): string {
@@ -60,6 +62,10 @@ function assertDay(day: string): void {
 
 export function relayMemberPath(deviceId: string): string {
   return `${DRIVE_PATHS.relayMembersDir}/${assertSegment(deviceId, "deviceId")}.json`;
+}
+
+export function mailAccountPath(accountId: string): string {
+  return `${DRIVE_PATHS.mailAccountsDir}/${assertSegment(accountId, "accountId")}.json`;
 }
 
 export function deviceRecordPath(deviceId: string): string {

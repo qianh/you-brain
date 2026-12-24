@@ -253,6 +253,8 @@ import {
 import { UploadService } from "../upload/upload-service.js";
 import type { UploadIndex } from "../upload/types.js";
 import { MailService } from "../mail/service.js";
+import { PHONE_ID_PREFIX } from "../deck/phone-files.js";
+import { MailShare } from "../mail/share.js";
 import { MailTriage } from "../mail/triage.js";
 import { NotionService } from "../notion/service.js";
 import {
@@ -1010,6 +1012,7 @@ export class YouBrainDaemon {
   #notion: NotionService | null = null;
   #mail: MailService | null = null;
   #mailTriage: MailTriage | null = null;
+  #mailShare: MailShare | null = null;
   #deck: DeckService | null = null;
   #cachedHttpDeps: HttpDeps | null = null;
   #remoteTasks: RemoteTaskQueue | null = null;
@@ -1192,6 +1195,9 @@ export class YouBrainDaemon {
   #mailJob: Promise<void> | null = null;
   /** 重要邮件判断与推送，只在服务器（VPS）上跑。 */
   #mailTriageJob: Promise<void> | null = null;
+  #mailShareJob: Promise<void> | null = null;
+  /** 启动后先等一会儿（中转、云盘都连上）再第一次对邮箱。 */
+  #lastMailShare: number | null = null;
   #recallJob: Promise<void> | null = null;
   #consolidationJob: { promise: Promise<void>; abort: AbortController } | null = null;
   #topicFilesJob: Promise<void> | null = null;
@@ -1536,6 +1542,7 @@ export class YouBrainDaemon {
         this.#notionJob,
         this.#mailJob,
         this.#mailTriageJob,
+        this.#mailShareJob,
         this.#recallJob,
         this.#consolidationJob?.promise ?? null,
         this.#topicFilesJob,
@@ -1637,9 +1644,12 @@ export class YouBrainDaemon {
         this.#notion = null;
         // 先等手上的邮件判断完、队列写完盘，再关邮箱。
         if (this.#mailTriage) await Promise.race([this.#mailTriage.close(), delay(BACKGROUND_STOP_MS)]);
+        // 用户刚移除的邮箱要先记到盘上，不然重启后会被别的设备“同步回来”。
+        if (this.#mailShare) await Promise.race([this.#mailShare.close(), delay(BACKGROUND_STOP_MS)]);
         await this.#mail?.close();
         this.#mail = null;
         this.#mailTriage = null;
+        this.#mailShare = null;
         this.#store?.close();
         this.#store = null;
         if (this.#resetStateOnStop && this.#paths) {
@@ -1851,6 +1861,23 @@ export class YouBrainDaemon {
         .finally(() => {
           this.#mailJob = null;
         });
+    }
+    if (this.#mailShare && this.#mailShareJob === null && this.#sync && this.#dispatchHub) {
+      this.#lastMailShare ??= this.#clock.nowMs() - INTERVALS.mailShareMs + 30_000;
+      if (intervalDue(this.#lastMailShare, now, INTERVALS.mailShareMs)) {
+        this.#lastMailShare = this.#clock.nowMs();
+        this.#mailShareJob = this.#traced("mailShare", async () => {
+          const report = await this.#mailShare!.reconcile();
+          const changed = [report.imported, report.updated, report.removed].some((list) => list.length > 0);
+          if (changed) console.log(`[mail] 跨设备共享：接入 ${report.imported.length}、更新 ${report.updated.length}、移除 ${report.removed.length}`);
+        })
+          .catch((error: unknown) => {
+            console.warn(`[mail] 跨设备共享没对上，下一轮再试：${error instanceof Error ? error.message : String(error)}`);
+          })
+          .finally(() => {
+            this.#mailShareJob = null;
+          });
+      }
     }
     if (this.#mailTriage && this.#mailTriageJob === null && this.#mailTriage.due()) {
       this.#mailTriageJob = this.#traced("mailTriage", () => this.#mailTriage!.run())
@@ -3698,6 +3725,50 @@ export class YouBrainDaemon {
     this.#zone.historyDays = this.#shared.topics.historyDays;
   }
 
+  /** 邮箱跨设备共享：配置走云盘，授权码经加密隧道向同账号的电脑或服务器要。 */
+  #createMailShare(dataDir: string): MailShare {
+    return new MailShare({
+      dataDir,
+      mail: () => this.#mail,
+      drive: () => {
+        const sync = this.#sync;
+        return sync ? { list: () => sync.listMailAccounts(), update: (id, mutate) => sync.updateMailAccount(id, mutate) } : null;
+      },
+      owner: () => this.#local.account.permissionId || this.#local.account.email || null,
+      peers: async () => {
+        const hub = this.#dispatchHub;
+        if (!hub) return [];
+        const trusted = new Set((await this.#relayMembers()).map((member) => member.deviceId));
+        return hub
+          .devices()
+          .filter((device) => device.online && device.enrolled && !device.self && !device.id.startsWith(PHONE_ID_PREFIX) && trusted.has(device.id))
+          .map((device) => device.id);
+      },
+      fetchSecret: async (peer, accountId) => {
+        const hub = this.#dispatchHub;
+        if (!hub) return null;
+        const session = await hub.t3Tunnel(peer);
+        const response = await session.fetch(`/mail/${accountId}`, { target: "device", method: "GET", headers: [] });
+        if (!response.ok) return null;
+        const body = (await response.json()) as Record<string, unknown>;
+        const text = (value: unknown): value is string => typeof value === "string";
+        const port = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
+        if (!text(body.secretRev) || !text(body.password) || !text(body.host) || !port(body.port) || !text(body.user)) return null;
+        if (!(body.smtpHost === null || text(body.smtpHost)) || !(body.smtpPort === null || port(body.smtpPort))) return null;
+        return {
+          secretRev: body.secretRev,
+          password: body.password,
+          host: body.host,
+          port: body.port,
+          user: body.user,
+          smtpHost: body.smtpHost as string | null,
+          smtpPort: body.smtpPort as number | null,
+        };
+      },
+      nowMs: () => this.#clock.nowMs(),
+    });
+  }
+
   #createMailTriage(dataDir: string): MailTriage {
     return new MailTriage({
       dataDir,
@@ -4110,13 +4181,23 @@ export class YouBrainDaemon {
     if (this.#paths) {
       // 重要邮件只由服务器推到手机，桌面端不重复推。
       if (this.#local.role === "server") this.#mailTriage ??= this.#createMailTriage(this.#paths.dataDir);
+      this.#mailShare ??= this.#createMailShare(this.#paths.dataDir);
       const triage = this.#mailTriage;
+      const share = this.#mailShare;
       this.#mail ??= new MailService({
         dataDir: this.#paths.dataDir,
         platform: this.#platform,
         backend: this.#secretBackend,
         onChange: () => this.changes.publish("mail", this.#clock.now().toISOString()),
         ...(triage ? { onArrive: (items) => void triage.add(items).catch(() => undefined) } : {}),
+        onLocalChange: (change) =>
+          void share.localChanged(change).catch((error: unknown) => {
+            console.warn(`[mail] 邮箱改动没记下来，其他设备可能不会跟着改：${error instanceof Error ? error.message : String(error)}`);
+          }),
+      });
+      // 先认下当前 Google 账号：换过账号的话，之前的邮箱在用户新加邮箱之前就划出共享。
+      void share.bind().catch((error: unknown) => {
+        console.warn(`[mail] 邮箱共享状态读不出来：${error instanceof Error ? error.message : String(error)}`);
       });
     }
     const readers = createStoreReaders(store, this.#zone);
@@ -4819,6 +4900,7 @@ export class YouBrainDaemon {
             if (!this.#deck?.telegram) return { ok: false, error: "移动端回复通道未就绪" };
             return this.#deck.telegram.deliverMobileReply(replyToken, text);
           },
+          mailSecretPort: async (accountId) => (this.#mailShare ? this.#mailShare.offer(accountId) : null),
           phoneFilePort: async (from, path) => {
             if (!this.#deck) throw new Error("本机还没准备好，请稍后重试");
             return this.#deck.phoneFiles.serve(from, path);

@@ -73,12 +73,27 @@ const NOTICES_KEPT = 50;
 /** 一次到了很多封时只合并提醒一条。 */
 const NOTICES_PER_BATCH = 3;
 
+/** 跨设备共享用的邮箱配置：和本机记录一样，只是不带同步时间。 */
+export type MailAccountConfig = Omit<MailAccountRow, "lastSyncAt">;
+
+/** 跨设备共享的配置项（不含 id 和邮箱地址，它们不会改）。 */
+export const MAIL_SHARED_FIELDS = ["label", "provider", "host", "port", "user", "smtpHost", "smtpPort", "senderName"] as const;
+export type MailSharedField = (typeof MAIL_SHARED_FIELDS)[number];
+
+export type MailLocalChange =
+  /** `fields`：这次改了哪些配置项，发布时只覆盖这些，别的沿用云盘上的。 */
+  | { kind: "saved"; id: string; passwordChanged: boolean; fields: MailSharedField[]; added?: boolean }
+  /** 带上移除前的配置：云盘暂时不可达时也能记下移除标记。 */
+  | { kind: "removed"; id: string; config: MailAccountConfig };
+
 export interface MailServiceOptions {
   dataDir: string;
   platform: NodeJS.Platform;
   backend?: SecretBackend;
   /** 邮箱列表、邮件或状态有变化。 */
   onChange?: () => void;
+  /** 用户在本机添加、修改或移除了邮箱（从别的设备同步过来的不算），跨设备共享据此发布。 */
+  onLocalChange?: (change: MailLocalChange) => void;
   /** 收件箱新到了未读邮件（不含第一次同步时拉到的旧邮件）。 */
   onArrive?: (items: ArrivedMail[]) => void;
   connect?: ImapConnector;
@@ -243,6 +258,7 @@ export class MailService {
     runtime.foldersAt = this.#now();
     this.#later(this.#syncAccount(row.id, false));
     this.#changed();
+    this.#options.onLocalChange?.({ kind: "saved", id: row.id, passwordChanged: true, fields: [...MAIL_SHARED_FIELDS], added: true });
     return this.#accountView(this.#account(row.id));
   }
 
@@ -284,11 +300,88 @@ export class MailService {
     this.#store.saveAccount(next, this.#now());
     this.#later(this.#syncAccount(old.id, false));
     this.#changed();
+    const fields = MAIL_SHARED_FIELDS.filter((field) => next[field] !== old[field]);
+    if (password !== null || fields.length > 0) this.#options.onLocalChange?.({ kind: "saved", id: old.id, passwordChanged: password !== null, fields });
     return this.#accountView(this.#account(old.id));
   }
 
-  /** 只删本机的索引和密码，服务器上的邮件不动。 */
+  /** 用户移除邮箱：删本机的索引和密码（服务器上的邮件不动），并通知其他设备一起移除。 */
   async removeAccount(id: string): Promise<void> {
+    const { lastSyncAt: _synced, ...config } = this.#account(id);
+    await this.forgetAccount(id);
+    this.#options.onLocalChange?.({ kind: "removed", id, config });
+  }
+
+  // --- 跨设备共享 ---
+
+  /** 本机的邮箱配置。 */
+  accountConfigs(): MailAccountConfig[] {
+    return this.#accounts().map(({ lastSyncAt: _synced, ...config }) => config);
+  }
+
+  /** 邮箱加到本机的时间（毫秒）。 */
+  addedAtOf(id: string): number | null {
+    return this.#store.accountCreatedMs(id);
+  }
+
+  /** 本机存的授权码；读不到返回 null。 */
+  async secretOf(id: string): Promise<string | null> {
+    this.#account(id);
+    return (await this.#secret(id).get().catch(() => null)) || null;
+  }
+
+  /**
+   * 接入别的设备上添加的邮箱。授权码在那台设备上验证过，这里不再先登录：
+   * 登不上会显示在这个邮箱的状态里，不会丢掉配置。
+   */
+  async importAccount(config: MailAccountConfig, password: string, addedAtMs?: number): Promise<void> {
+    if (this.#accounts().some((item) => item.id === config.id)) throw new MailError("INVALID_INPUT", "这个邮箱已经在本机了");
+    this.#refuseDuplicate(config.email);
+    await this.#secret(config.id).set(normalizePassword(password));
+    this.#store.saveAccount(config, Number.isFinite(addedAtMs) ? addedAtMs! : this.#now());
+    this.#resetRuntime(config.id);
+    this.#later(this.#syncAccount(config.id, false));
+    this.#changed();
+  }
+
+  /**
+   * 同一个邮箱在别的设备上登记得更早：本机这份改用那份的 id 和配置，授权码沿用本机的。
+   * 先建好新的再删旧的，中途出错两份都还在，下次再并。
+   */
+  async adoptAccount(fromId: string, config: MailAccountConfig, addedAtMs?: number): Promise<void> {
+    this.#account(fromId);
+    if (this.#accounts().some((item) => item.id === config.id)) {
+      await this.forgetAccount(fromId);
+      return;
+    }
+    const password = await this.#secret(fromId).get();
+    if (!password) throw new MailError("MAIL_AUTH", "本机这份邮箱没有授权码");
+    await this.#secret(config.id).set(password);
+    this.#store.saveAccount(config, Number.isFinite(addedAtMs) ? addedAtMs! : this.#now());
+    this.#resetRuntime(config.id);
+    await this.forgetAccount(fromId);
+    this.#later(this.#syncAccount(config.id, false));
+  }
+
+  /**
+   * 按别的设备改过的配置（和授权码）更新本机。先写授权码再存配置，最后才重新登录：
+   * 不会出现拿旧授权码去登录新服务器；写授权码失败时配置也不动。换了服务器或登录名就清掉旧索引。
+   */
+  async applyShared(config: MailAccountConfig, password: string | null): Promise<void> {
+    const old = this.#account(config.id);
+    if (password !== null) await this.#secret(config.id).set(normalizePassword(password));
+    const moved = config.host !== old.host || config.user !== old.user || config.port !== old.port;
+    this.#store.saveAccount({ ...config, email: old.email }, this.#now());
+    if (moved || password !== null) {
+      this.#resetRuntime(config.id);
+      if (moved) for (const folder of this.#store.folders(config.id)) this.#store.clearFolder(config.id, folder.path);
+      this.#later(this.#syncAccount(config.id, false));
+    }
+    this.#changed();
+  }
+
+  /** 只删本机的索引和密码，不通知其他设备（其他设备移除了、或合并重复邮箱时用）。 */
+  async forgetAccount(id: string): Promise<void> {
     this.#account(id);
     await this.#secret(id).delete();
     this.#runtimes.get(id)?.session?.close();

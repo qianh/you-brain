@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MemoryKeychain } from "../../src/auth/secret-store.js";
-import { MailService, type MailServiceOptions } from "../../src/mail/service.js";
+import { MAIL_SHARED_FIELDS, MailService, type MailServiceOptions } from "../../src/mail/service.js";
 import { FakeServer } from "./fake-imap.js";
 
 const INPUT = { email: "me@163.com", password: "right-code" };
@@ -296,6 +296,77 @@ describe("changing settings and stopping", () => {
     expect(service.notices().notices).toHaveLength(1);
     await service.removeAccount(id);
     expect(service.notices().notices).toEqual([]);
+  });
+});
+
+describe("sharing hooks", () => {
+  test("only changes the user makes here are reported, with the config needed to mark a removal", async () => {
+    const changes: unknown[] = [];
+    const { service, id } = await connected({ onLocalChange: (change) => changes.push(change) });
+    expect(changes).toEqual([{ kind: "saved", id, passwordChanged: true, fields: [...MAIL_SHARED_FIELDS], added: true }]);
+    await service.updateAccount({ id, label: "工作" });
+    expect(changes.at(-1)).toEqual({ kind: "saved", id, passwordChanged: false, fields: ["label"] });
+    // 什么都没改不算一次改动。
+    await service.updateAccount({ id, label: "工作" });
+    expect(changes).toHaveLength(2);
+    await service.removeAccount(id);
+    expect(changes.at(-1)).toMatchObject({ kind: "removed", id, config: { id, email: "me@163.com", label: "工作" } });
+    expect(service.overview().accounts).toEqual([]);
+    expect(chain.get("mail", id)).toBeNull();
+  });
+
+  test("a mailbox imported from another device keeps its id, syncs, and is not reported back", async () => {
+    const changes: unknown[] = [];
+    server.inbox.push({ uid: 1, subject: "报价" });
+    const service = create({ onLocalChange: (change) => changes.push(change) });
+    const config = {
+      id: "acct-from-mac",
+      email: "me@163.com",
+      label: "工作",
+      provider: "netease" as const,
+      host: "imap.163.com",
+      port: 993,
+      user: "me@163.com",
+      smtpHost: null,
+      smtpPort: null,
+      senderName: "",
+    };
+    await service.importAccount(config, "right-code");
+    await service.settled();
+    expect(service.overview().accounts[0]).toMatchObject({ id: "acct-from-mac", label: "工作", state: "ok" });
+    expect(subjects(service)).toEqual(["报价"]);
+    expect(await service.secretOf("acct-from-mac")).toBe("right-code");
+    await expect(service.importAccount({ ...config, id: "acct-other" }, "right-code")).rejects.toThrow("已经添加过");
+    await service.applyShared({ ...config, label: "改名" }, null);
+    expect(service.overview().accounts[0]?.label).toBe("改名");
+    await service.forgetAccount("acct-from-mac");
+    expect(service.overview().accounts).toEqual([]);
+    expect(changes).toEqual([]);
+  });
+
+  test("adopting the earlier copy of the same mailbox keeps the local auth code and the earlier added time", async () => {
+    const { service, id } = await connected();
+    const kept = { ...service.accountConfigs()[0]!, id: "acct-earlier", label: "最早那份" };
+    await service.adoptAccount(id, kept, Date.UTC(2026, 0, 1));
+    expect(service.accountConfigs().map((item) => item.id)).toEqual(["acct-earlier"]);
+    expect(await service.secretOf("acct-earlier")).toBe("right-code");
+    expect(service.addedAtOf("acct-earlier")).toBe(Date.UTC(2026, 0, 1));
+    expect(chain.get("mail", id)).toBeNull();
+    await service.settled();
+    expect(service.overview().accounts[0]).toMatchObject({ id: "acct-earlier", label: "最早那份", state: "ok" });
+  });
+
+  test("a wrong auth code from another device shows up as a login problem instead of being dropped", async () => {
+    const service = create();
+    await service.importAccount(
+      { id: "acct-from-mac", email: "me@163.com", label: "me@163.com", provider: "netease", host: "imap.163.com", port: 993, user: "me@163.com", smtpHost: null, smtpPort: null, senderName: "" },
+      "wrong",
+    );
+    await service.settled();
+    expect(service.overview().accounts[0]).toMatchObject({ id: "acct-from-mac", state: "auth" });
+    await service.applyShared(service.accountConfigs()[0]!, "right-code");
+    await service.settled();
+    expect(service.overview().accounts[0]?.state).toBe("ok");
   });
 });
 

@@ -15,6 +15,9 @@ import {
   parseRelayInvite,
   parseRelayMember,
   relayMemberPath,
+  mailAccountPath,
+  parseMailAccount,
+  type MailAccountFile,
   parseRoles,
   parseSharedConfig,
   serializeEventsJsonl,
@@ -362,6 +365,39 @@ export class ProtocolSync {
 
   async writeRelayMember(member: RelayMemberFile): Promise<void> {
     await updateJsonWithMerge<RelayMemberFile>(this.#drive, relayMemberPath(member.deviceId), () => member);
+  }
+
+  /** 云盘里登记的邮箱（含已移除的标记）；内容坏了的文件跳过，读不到（网络等）照常报错。 */
+  async listMailAccounts(): Promise<MailAccountFile[]> {
+    const entries = await this.#drive.list({ prefix: `${DRIVE_PATHS.mailAccountsDir}/` });
+    const accounts = new Map<string, MailAccountFile>();
+    for (const entry of entries) {
+      if (!entry.path.endsWith(".json")) continue;
+      let raw: unknown;
+      try {
+        raw = await readJson(this.#drive, entry.path);
+      } catch (error) {
+        if (error instanceof YouBrainError && error.code === "CONFIG_INVALID") continue;
+        throw error;
+      }
+      const account = parseMailAccount(raw);
+      if (account && mailAccountPath(account.id) === entry.path) accounts.set(account.id, account);
+    }
+    return [...accounts.values()];
+  }
+
+  /** 基于云盘上的最新内容改写一个邮箱；`mutate` 返回 null 就不写。 */
+  async updateMailAccount(id: string, mutate: (latest: MailAccountFile | null) => MailAccountFile | null): Promise<void> {
+    const skip = Symbol("skip");
+    try {
+      await updateJsonWithMerge<MailAccountFile>(this.#drive, mailAccountPath(id), (current) => {
+        const next = mutate(current === null ? null : parseMailAccount(current));
+        if (next === null) throw skip;
+        return next;
+      });
+    } catch (error) {
+      if (error !== skip) throw error;
+    }
   }
 
   async readRoles(): Promise<Roles> {

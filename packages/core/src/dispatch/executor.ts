@@ -31,6 +31,8 @@ import {
 import { TaskError } from "../tasks/service.js";
 import { isTaskImageAttachment, taskProjectIds, type TaskBoard, type TaskGuard, type TaskHttpPort, type TaskReview } from "../tasks/types.js";
 import { AgentSessionStore } from "./agent-sessions.js";
+import { PHONE_ID_PREFIX } from "../deck/phone-files.js";
+import type { MailSecretOffer } from "../mail/share.js";
 import { AuditLog } from "./audit.js";
 import type { DispatchFollowupResult, DispatchReadResult, OutboxEntry } from "./hub.js";
 import { Ledger, type CommandOutcome, type DispatchRecord } from "./ledger.js";
@@ -209,6 +211,8 @@ export interface DispatchExecutorOptions {
   replyPort?: (replyToken: string, text: string) => Promise<{ ok: true; targetName: string } | { ok: false; error: string }>;
   /** 手机来取发给它的文件；按发件记录只认收件的那台。 */
   phoneFilePort?: (deviceId: string, path: string) => Promise<Response>;
+  /** 同账号设备来要邮箱授权码：本机有这个邮箱时给出版本和授权码。 */
+  mailSecretPort?: (accountId: string) => Promise<MailSecretOffer | null>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
   /** 云盘里登记的入网设备（不含本机）；策略开了 trustEnrolled 时都算允许的发起设备。 */
@@ -267,6 +271,7 @@ export class DispatchExecutor {
   readonly #devicesPort: DispatchExecutorOptions["devicesPort"];
   readonly #reply: DispatchExecutorOptions["replyPort"];
   readonly #phoneFile: DispatchExecutorOptions["phoneFilePort"];
+  readonly #mailSecret: DispatchExecutorOptions["mailSecretPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
   readonly #members: DispatchExecutorOptions["members"];
@@ -296,6 +301,7 @@ export class DispatchExecutor {
     this.#devicesPort = options.devicesPort;
     this.#reply = options.replyPort;
     this.#phoneFile = options.phoneFilePort;
+    this.#mailSecret = options.mailSecretPort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
     this.#members = options.members;
@@ -465,6 +471,33 @@ export class DispatchExecutor {
     const current = await this.#sender(policy, sender.deviceId);
     if (!current || current.publicKey !== sender.publicKey) throw new Error(REJECTED);
     return this.#phoneFile(sender.deviceId, path);
+  }
+
+  /**
+   * 邮箱授权码只给同一个 Google 账号下入网的电脑和服务器：每次重查云盘成员和公钥，
+   * 手动加进白名单的设备不算（它们可能属于别的账号），手机也不给（手机只收推送，用不到邮箱）。
+   * 隧道本身端到端加密，中转看不到内容。
+   */
+  async deviceMail(sender: DispatchSender, path: string): Promise<Response> {
+    const now = this.#now();
+    const id = /^\/mail\/([A-Za-z0-9_-]{8,64})$/u.exec(path)?.[1];
+    if (!id) return Response.json({ error: "路径不对" }, { status: 400 });
+    const reject = async (reason: string, status = 403): Promise<Response> => {
+      await this.#audit.write({ ts: now, from: sender.deviceId, kind: "mail.secret", outcome: "rejected", reason });
+      return Response.json({ error: REJECTED }, { status });
+    };
+    if (!this.#mailSecret) return reject("本机不共享邮箱", 404);
+    if (sender.deviceId.startsWith(PHONE_ID_PREFIX)) return reject("手机不给邮箱授权码");
+    // 隧道可能是授权收回前建的，每次都重查。
+    const policy = await this.#policy.read();
+    if (!policy.enabled || !policy.trustEnrolled) return reject("未开启信任入网设备");
+    const members = this.#members ? await this.#members().catch(() => [] as DispatchSender[]) : [];
+    const member = members.find((item) => item.deviceId === sender.deviceId);
+    if (!member || member.publicKey !== sender.publicKey) return reject("不是同账号的入网设备");
+    const offer = await this.#mailSecret(id);
+    if (!offer) return Response.json({ error: "本机没有这个邮箱" }, { status: 404 });
+    await this.#audit.write({ ts: now, from: sender.deviceId, kind: "mail.secret", outcome: "ok" });
+    return Response.json(offer, { headers: { "cache-control": "no-store" } });
   }
 
   /** 这台设备能不能连回本机取文件（隧道授权的前两项）；不能时返回怎么处理。 */
