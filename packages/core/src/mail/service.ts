@@ -787,6 +787,15 @@ export class MailService {
   /** 先改本地让界面立刻反应，服务器没接受就改回来。 */
   async setFlags(input: MailFlagInput): Promise<void> {
     const rows = input.ids.map((id) => this.#message(id));
+    try {
+      await this.#setFlags(rows, input);
+    } finally {
+      // 改回的也要通知，界面才跟着改回。
+      this.#changed();
+    }
+  }
+
+  async #setFlags(rows: readonly MailMessageRow[], input: MailFlagInput): Promise<void> {
     for (const flag of ["seen", "flagged"] as const) {
       const on = input[flag];
       if (on === undefined) continue;
@@ -796,11 +805,14 @@ export class MailService {
         const key = `${row.accountId}\n${row.folder}`;
         groups.set(key, [...(groups.get(key) ?? []), row]);
       }
+      if (groups.size === 0) continue;
+      for (const group of groups.values()) this.#store.setFlag(group.map((row) => row.id), flag, on);
+      // 连接可能正被收信、取正文占着，等服务器回话再通知，左侧未读数会迟迟不变。
+      this.#changed();
       await Promise.all(
         [...groups.values()].map(async (group) => {
           const first = group[0]!;
           const ids = group.map((row) => row.id);
-          this.#store.setFlag(ids, flag, on);
           try {
             await this.#use(this.#account(first.accountId), (session) =>
               session.withFolder(first.folder, async (folder) => {
@@ -820,7 +832,6 @@ export class MailService {
         }),
       );
     }
-    this.#changed();
   }
 
   /**

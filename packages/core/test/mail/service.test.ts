@@ -506,6 +506,34 @@ describe("reading", () => {
     expect(service.overview().accounts[0]?.unread).toBe(0);
   });
 
+  test("the local change is announced without waiting for a busy connection", async () => {
+    server.inbox.push({ uid: 1, subject: "未读", text: "x" });
+    let changes = 0;
+    const { service } = await connected({ onChange: () => (changes += 1) });
+    let release = (): void => undefined;
+    server.beforeFlags = () => new Promise<void>((resolve) => (release = resolve));
+    const polling = service.poll();
+    await Bun.sleep(1);
+    changes = 0;
+    const marking = service.setFlags({ ids: [service.messages({}).messages[0]!.id], seen: true });
+    expect(service.overview().accounts[0]?.unread).toBe(0);
+    expect(changes).toBe(1);
+    release();
+    await Promise.all([polling, marking]);
+    expect(server.inbox[0]?.seen).toBe(true);
+  });
+
+  test("a rolled-back change is announced too", async () => {
+    server.inbox.push({ uid: 1, subject: "未读", text: "x" });
+    let changes = 0;
+    const { service } = await connected({ onChange: () => (changes += 1) });
+    changes = 0;
+    server.down = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    await expect(service.setFlags({ ids: [service.messages({}).messages[0]!.id], seen: true })).rejects.toMatchObject({ code: "MAIL_UNREACHABLE" });
+    expect(service.overview().accounts[0]?.unread).toBe(1);
+    expect(changes).toBe(2);
+  });
+
   test("a dropped connection is reopened transparently", async () => {
     server.inbox.push({ uid: 1, subject: "未读", text: "x" });
     const { service } = await connected();
