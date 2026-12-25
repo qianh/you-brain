@@ -21,6 +21,7 @@ export interface MuseVM {
   url: string;
   authToken: string;
   isDefault: boolean;
+  state?: string | undefined;
 }
 
 export interface AccountOptions {
@@ -69,47 +70,78 @@ export class MuseAccount {
     return { ...this.#current };
   }
 
-  async #call(path: string, token: string, body?: unknown): Promise<unknown> {
+  async #request(path: string, token: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    signal?.throwIfAborted();
     const root = new URL(this.#current.apiUrl || "https://api.muse.ai");
     if (root.protocol !== "https:" || root.username || root.password) {
       throw new MuseError("Muse API 必须使用 HTTPS");
     }
     const url = new URL(path, root);
     const proxy = this.options.fetch ? undefined : await museProxy(url);
-    const response = await (this.options.fetch ?? globalThis.fetch)(url, {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(15_000);
+    return (this.options.fetch ?? globalThis.fetch)(url, {
       ...(proxy ? { proxy } : {}),
       method: body === undefined ? "GET" : "POST",
       headers: {
         Authorization: `Bearer ${token}`,
         "X-API-Version": "1.0.0",
-        "User-Agent": "muse-client/0.4.0",
+        "User-Agent": "muse-client/0.5.0",
         "Content-Type": "application/json",
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(15_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: "error",
-    }).catch(() => {
+    }).catch((error: unknown) => {
+      if (signal?.aborted) throw signal.reason ?? new MuseError("连接已取消");
       throw new MuseNetworkError("无法连接 Muse 账号服务，请检查网络或代理");
     });
-    if (!response.ok) throw new MuseHttpError(response.status, path);
+  }
+
+  async #call(path: string, token: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    const response = await this.#request(path, token, body, signal);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new MuseHttpError(response.status, path);
+    }
     return response.json();
   }
 
-  refresh(): Promise<DeviceCredentials> {
+  /** One device-authenticated wake attempt. A refusal must not trigger credential rotation. */
+  async wakeVM(vmId: string, signal?: AbortSignal): Promise<{ ok: boolean; status: number; headers: Headers }> {
+    const timeout = AbortSignal.timeout(10_000);
+    const response = await this.#request(
+      "/vm/wake",
+      this.#current.accessToken,
+      { vm_id: requiredString(vmId, "VM ID") },
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
+    );
+    void response.body?.cancel().catch(() => {});
+    return { ok: response.ok, status: response.status, headers: response.headers };
+  }
+
+  refresh(signal?: AbortSignal): Promise<DeviceCredentials> {
+    signal?.throwIfAborted();
     if (this.#refreshing) return this.#refreshing;
-    this.#refreshing = this.#rotate().finally(() => {
+    this.#refreshing = this.#rotate(signal).finally(() => {
       this.#refreshing = undefined;
     });
     return this.#refreshing;
   }
 
-  async #rotate(): Promise<DeviceCredentials> {
+  async #rotate(signal?: AbortSignal): Promise<DeviceCredentials> {
+    signal?.throwIfAborted();
     const raw = requiredString(this.#current.refreshToken, "refresh token").split(":").at(-1)!;
     const result = object(
-      await this.#call("/device_token/refresh", `hatch_refresh:${raw}`, {
-        device_id: this.#current.deviceId,
-        ...(this.#current.sdkToken ? { sdk_token: this.#current.sdkToken } : {}),
-      }),
+      await this.#call(
+        "/device_token/refresh",
+        `hatch_refresh:${raw}`,
+        {
+          device_id: this.#current.deviceId,
+          ...(this.#current.sdkToken ? { sdk_token: this.#current.sdkToken } : {}),
+        },
+        signal,
+      ),
     );
     const data = object(result.payload ?? result);
     const next: DeviceCredentials = {
@@ -123,23 +155,24 @@ export class MuseAccount {
     return { ...next };
   }
 
-  async listVMs(): Promise<MuseVM[]> {
+  async listVMs(signal?: AbortSignal): Promise<MuseVM[]> {
+    signal?.throwIfAborted();
     if (
       this.#current.savedAt &&
       Date.now() / 1_000 - this.#current.savedAt >= 10_800 &&
       this.#current.refreshToken
     ) {
-      await this.refresh();
+      await this.refresh(signal);
     }
     let result: unknown;
     try {
-      result = await this.#call("/fetch_vms", this.#current.accessToken);
+      result = await this.#call("/fetch_vms", this.#current.accessToken, undefined, signal);
     } catch (error) {
       if (!(error instanceof MuseHttpError) || error.status !== 401 || !this.#current.refreshToken) {
         throw error;
       }
-      await this.refresh();
-      result = await this.#call("/fetch_vms", this.#current.accessToken);
+      await this.refresh(signal);
+      result = await this.#call("/fetch_vms", this.#current.accessToken, undefined, signal);
     }
     const data = object(result);
     if (!Array.isArray(data.vm_list)) throw new MuseProtocolError("Muse 响应缺少 vm_list");
@@ -151,6 +184,7 @@ export class MuseAccount {
         url: requiredString(vm.vm_ws_url ?? vm.vm_url, "VM URL"),
         authToken: requiredString(vm.vm_auth_token, "VM token"),
         isDefault: vm.default === true,
+        ...(typeof vm.vm_state === "string" && vm.vm_state ? { state: vm.vm_state } : {}),
       };
     });
   }

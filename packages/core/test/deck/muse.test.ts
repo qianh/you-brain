@@ -12,6 +12,7 @@ import {
   MuseHttpError,
   MuseNetworkError,
   MuseTurn,
+  MuseVmSuspendedError,
   NoiseInitiator,
   PacketAssembler,
   PairingSession,
@@ -76,6 +77,167 @@ describe("Muse SDK protocol primitives", () => {
     paths.length = 0;
     await expect(connect("Expected 101 status code")).rejects.toThrow("升级请求");
     expect(paths).toEqual(["/fetch_vms", "/device_token/refresh", "/fetch_vms"]);
+    paths.length = 0;
+    await expect(connect("Unexpected server response: 502")).rejects.toBeInstanceOf(MuseNetworkError);
+    expect(paths).toEqual(["/fetch_vms"]);
+  });
+
+  it("attempts /vm/wake on SUSPENDED VM without rotating tokens when wake is refused", async () => {
+    const paths: string[] = [];
+    let socketCreated = false;
+    await expect(
+      MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        fetch: (async (input: URL) => {
+          paths.push(input.pathname);
+          if (input.pathname === "/fetch_vms") {
+            return Response.json({
+              vm_list: [{ vm_id: "vm-1", vm_url: "wss://vm-1.metaaivm.com/", vm_auth_token: "t", default: true, vm_state: "SUSPENDED" }],
+            });
+          }
+          if (input.pathname === "/vm/wake") {
+            return Response.json({ title: "Authentication Error", status: 401 }, { status: 401 });
+          }
+          return Response.json({ access_token: "next", refresh_token: "next" });
+        }) as typeof fetch,
+        createSocket: () => {
+          socketCreated = true;
+          throw new Error("should not open websocket while suspended");
+        },
+      }),
+    ).rejects.toThrow(/已休眠/u);
+    expect(paths).toEqual(["/fetch_vms", "/vm/wake"]);
+    expect(socketCreated).toBe(false);
+  });
+
+  it("wakes a SUSPENDED VM when /vm/wake succeeds and connects once RUNNING", async () => {
+    const paths: string[] = [];
+    let fetchCount = 0;
+    let socketOpened = false;
+    await expect(
+      MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        sleep: async () => undefined,
+        fetch: (async (input: URL) => {
+          paths.push(input.pathname);
+          if (input.pathname === "/fetch_vms") {
+            fetchCount += 1;
+            return Response.json({
+              vm_list: [{
+                vm_id: "vm-1",
+                vm_url: "wss://vm-1.metaaivm.com/",
+                vm_auth_token: "t",
+                default: true,
+                vm_state: fetchCount >= 3 ? "RUNNING" : "SUSPENDED",
+              }],
+            });
+          }
+          if (input.pathname === "/vm/wake") {
+            return Response.json({ ok: true }, { status: 200 });
+          }
+          return Response.json({});
+        }) as typeof fetch,
+        createSocket: (url) => {
+          socketOpened = true;
+          return {
+            readyState: 0,
+            bufferedAmount: 0,
+            send() {}, close() {}, onOpen() {}, onMessage() {}, onClose() {},
+            onError(callback) {
+              queueMicrotask(() => callback({ message: `WebSocket connection to '${url}' failed: TLS handshake failed` }));
+            },
+          };
+        },
+      }),
+    ).rejects.toThrow(/TLS/u);
+    expect(paths).toEqual(["/fetch_vms", "/vm/wake", "/fetch_vms", "/fetch_vms"]);
+    expect(socketOpened).toBe(true);
+  });
+
+  it("locks the target VM during wake polling and never switches to another default VM", async () => {
+    let fetchCount = 0;
+    const connectedUrls: string[] = [];
+    await expect(
+      MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        sleep: async () => undefined,
+        fetch: (async (input: URL) => {
+          if (input.pathname === "/vm/wake") return Response.json({ ok: true }, { status: 200 });
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            return Response.json({
+              vm_list: [{ vm_id: "vm-a", vm_url: "wss://vm-a.metaaivm.com/", vm_auth_token: "ta", default: true, vm_state: "SUSPENDED" }],
+            });
+          }
+          // Default changes to vm-b (RUNNING) while vm-a is still waking.
+          return Response.json({
+            vm_list: [
+              { vm_id: "vm-b", vm_url: "wss://vm-b.metaaivm.com/", vm_auth_token: "tb", default: true, vm_state: "RUNNING" },
+              { vm_id: "vm-a", vm_url: "wss://vm-a.metaaivm.com/", vm_auth_token: "ta", default: false, vm_state: "WAKING" },
+            ],
+          });
+        }) as typeof fetch,
+        createSocket: (url) => {
+          connectedUrls.push(url);
+          throw new Error("should not connect to vm-b");
+        },
+      }),
+    ).rejects.toThrow(/正在唤醒中/u);
+    expect(connectedUrls).toEqual([]);
+  });
+
+  it("aborts wake polling immediately when signal is cancelled and handles 404/429 wake responses", async () => {
+    const controller = new AbortController();
+    let polls = 0;
+    await expect(
+      MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        signal: controller.signal,
+        sleep: async (_ms, signal) => {
+          controller.abort(new Error("cancelled"));
+          signal?.throwIfAborted();
+        },
+        fetch: (async (input: URL) => {
+          if (input.pathname === "/vm/wake") return Response.json({ ok: true }, { status: 200 });
+          polls += 1;
+          return Response.json({
+            vm_list: [{ vm_id: "vm-a", vm_url: "wss://vm-a.metaaivm.com/", vm_auth_token: "ta", default: true, vm_state: "SUSPENDED" }],
+          });
+        }) as typeof fetch,
+      }),
+    ).rejects.toThrow("cancelled");
+    expect(polls).toBe(1);
+
+    await expect(
+      MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        fetch: (async (input: URL) => {
+          if (input.pathname === "/vm/wake") return Response.json({ status: 404 }, { status: 404 });
+          return Response.json({
+            vm_list: [{ vm_id: "vm-a", vm_url: "wss://vm-a.metaaivm.com/", vm_auth_token: "ta", default: true, vm_state: "SUSPENDED" }],
+          });
+        }) as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(MuseHttpError);
+
+    let err429: unknown;
+    try {
+      await MuseClient.connect({
+        credentials: { deviceId: "device", accessToken: "test", refreshToken: "test" },
+        fetch: (async (input: URL) => {
+          if (input.pathname === "/vm/wake") {
+            return new Response(null, { status: 429, headers: { "retry-after": "25" } });
+          }
+          return Response.json({
+            vm_list: [{ vm_id: "vm-a", vm_url: "wss://vm-a.metaaivm.com/", vm_auth_token: "ta", default: true, vm_state: "SUSPENDED" }],
+          });
+        }) as typeof fetch,
+      });
+    } catch (caught) {
+      err429 = caught;
+    }
+    expect(err429).toBeInstanceOf(MuseVmSuspendedError);
+    expect((err429 as MuseVmSuspendedError).retryAfterMs).toBe(25_000);
   });
 
   it("CipherState encrypts and decrypts AES-256-GCM frames and rejects tampering", () => {
@@ -229,6 +391,50 @@ describe("MuseDeckRuntime", () => {
       }),
     );
   }
+
+  it("records wake refusal per VM, passes skipWakeForVmId silently on background retry, and resets on manual reconnect", async () => {
+    const dir = await makeTempDir();
+    await writeDummyCredentials(join(dir, "deck", "muse"));
+    const skipHistory: Array<string | undefined> = [];
+    const emittedStates: string[] = [];
+    let awake = false;
+    const secondAttempt = Promise.withResolvers<void>();
+    const runtime = new MuseDeckRuntime({
+      dataDir: dir,
+      homeDir: dir,
+      connectClient: async (opts) => {
+        skipHistory.push(opts.skipWakeForVmId);
+        if (skipHistory.length === 2) secondAttempt.resolve();
+        if (!awake) {
+          throw new MuseVmSuspendedError("Muse 虚拟机已休眠", "SUSPENDED", {
+            vmId: "vm-1",
+            wakeRefused: true,
+            retryAfterMs: 30,
+          });
+        }
+        return stubClient("vm-1");
+      },
+    });
+    const unsubscribe = runtime.subscribeStream((event) => {
+      if (event.type === "overview") emittedStates.push(event.overview.connection);
+    });
+    await secondAttempt.promise;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(skipHistory[0]).toBeUndefined();
+    expect(skipHistory[1]).toBe("vm-1");
+    // Background silent retry did not flicker back to "connecting" after entering "error".
+    const firstErrorIdx = emittedStates.indexOf("error");
+    expect(firstErrorIdx).toBeGreaterThanOrEqual(0);
+    expect(emittedStates.slice(firstErrorIdx + 1)).not.toContain("connecting");
+
+    // Manual reconnect resets wakeRefusedFor so skipWakeForVmId is cleared.
+    awake = true;
+    const res = await runtime.action({ action: "reconnect" });
+    expect(skipHistory.at(-1)).toBeUndefined();
+    expect(res.overview.connection).toBe("connected");
+    unsubscribe();
+    runtime.stop();
+  });
 
   it("retries a network failure and a dropped connection only while subscribed", async () => {
     const dir = await makeTempDir();

@@ -35,6 +35,8 @@ export async function makeDaemonDirs(prefix: string): Promise<DaemonDirs> {
       YOU_BRAIN_HOME: homeDir,
       // Tests never ask the real magpie for quota (it takes ten seconds and calls out).
       YOU_BRAIN_MAGPIE_BIN: "/nonexistent/magpie",
+      // Tests never ask the real local grok CLI for quota.
+      YOU_BRAIN_GROK_BIN: "/nonexistent/grok",
       // Tests never read the real keychain: a saved Notion token would start a real sync.
       YOU_BRAIN_SECRETS_FILE: join(root, "secrets.json"),
       // Tests never spawn a real macOS caffeinate process.

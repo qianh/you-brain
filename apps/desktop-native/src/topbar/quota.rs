@@ -31,7 +31,7 @@ const AGENTS: [(&str, &[&str], &str); 13] = [
 ];
 
 /// 用户要求永远不显示的。
-const HIDDEN: [&str; 4] = ["copilot", "qoder", "kiro", "workbuddy-ai"];
+const HIDDEN: [&str; 5] = ["copilot", "qoder", "kiro", "workbuddy", "workbuddy-ai"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -136,14 +136,9 @@ pub fn tone(used: f64) -> Tone {
     }
 }
 
-/// 能勾选的模型：本机有的，加上 magpie 有数字的；认识的按固定顺序在前，其余按 id 排。
+/// 能勾选的模型：只列当前有真实额度窗口或网关 Token 用量的模型；认识的按固定顺序在前，其余按 id 排。
 pub fn options(quota: &Value) -> Vec<(String, String)> {
     let mut ids: HashSet<String> = HashSet::new();
-    for agent in quota.get("local").and_then(Value::as_array).into_iter().flatten() {
-        if let Some(agent) = agent.as_str() {
-            ids.insert(agent.to_string());
-        }
-    }
     for account in accounts(quota) {
         if active_with_windows(account) {
             if let Some(agent) = account.get("agent").and_then(Value::as_str) {
@@ -461,16 +456,17 @@ mod tests {
     #[test]
     fn builds_cards_in_the_web_order() {
         let quota = json!({
-            "local": ["claude", "codex", "cursor"],
+            "local": ["claude", "codex", "cursor", "zcode"],
             "accounts": [
                 { "agent": "cursor", "active": true, "stale": false, "windows": [{ "name": "Total", "used": 2.2 }] },
                 { "agent": "claude", "active": true, "stale": true,
                   "windows": [{ "name": "5 hours", "used": 13 }, { "name": "7 days", "used": 96 }] },
-                { "agent": "copilot", "active": true, "stale": false, "windows": [{ "name": "Chat", "used": 0 }] }
+                { "agent": "copilot", "active": true, "stale": false, "windows": [{ "name": "Chat", "used": 0 }] },
+                { "agent": "workbuddy", "active": true, "stale": false, "windows": [{ "name": "Credits", "used": 0 }] }
             ],
             "tokens": { "codex": { "sevenDays": { "total": 339912345 } } }
         });
-        let selected = HashSet::from(["cursor", "claude", "codex", "copilot", "grok"].map(String::from));
+        let selected = HashSet::from(["cursor", "claude", "codex", "copilot", "workbuddy", "zcode", "grok"].map(String::from));
         let cards = cards(&quota, &selected);
         let labels: Vec<&str> = cards.iter().map(|card| card.label.as_str()).collect();
         assert_eq!(labels, ["Claude Code", "Codex", "Cursor"]);
@@ -478,5 +474,15 @@ mod tests {
         assert_eq!(cards[0].windows, [("5h 13%".to_string(), Tone::Ok), ("7d 96%".to_string(), Tone::Danger)]);
         assert_eq!(cards[1].windows, [("7d 339.9M".to_string(), Tone::Ok)]);
         assert_eq!(cards[2].windows, [("Total 2%".to_string(), Tone::Ok)]);
+    }
+
+    #[test]
+    fn hides_local_only_agents_without_real_quota_data() {
+        let quota = json!({
+            "local": ["claude", "zcode", "windsurf", "pi"],
+            "accounts": [{ "agent": "workbuddy", "active": true, "windows": [{ "name": "Credits", "used": 0 }] }],
+            "tokens": {}
+        });
+        assert_eq!(options(&quota), Vec::<(String, String)>::new());
     }
 }

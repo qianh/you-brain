@@ -183,6 +183,7 @@ import {
   readAntigravityQuota,
   readClaudeAccessToken,
   readClaudeUsage,
+  readGrokQuota,
   readMagpieAccounts,
   readMagpieUsageLog,
 } from "../quota/index.js";
@@ -1214,6 +1215,7 @@ export class YouBrainDaemon {
     read: () => readMagpieAccounts({ env: this.#env, homeDir: this.#homeDir, signal: this.#abort.signal }),
     readTokens: () => readMagpieUsageLog({ env: this.#env, homeDir: this.#homeDir }),
     readAntigravity: () => readAntigravityQuota({ env: this.#env, homeDir: this.#homeDir, signal: this.#abort.signal }),
+    readGrok: () => readGrokQuota({ env: this.#env, homeDir: this.#homeDir, signal: this.#abort.signal }),
     readClaudeLive: () => readClaudeAccessToken(this.#env).then((token) => readClaudeUsage(token, this.#abort.signal)),
     nowMs: () => this.#clock.nowMs(),
   });

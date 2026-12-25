@@ -181,8 +181,9 @@ describe("parseUsageLog", () => {
     expect(parsed.codex?.today).toEqual({ calls: 2, input: 100, output: 20, cacheRead: 2000, total: 2120 });
   });
 
-  it("comes back empty when no wanted agent appears", () => {
+  it("comes back empty when no wanted agent appears or all rows are older than seven days", () => {
     expect(parseUsageLog(row(cuts.today, "claude"), ["codex"], cuts)).toEqual({});
+    expect(parseUsageLog(row(cuts.sevenDays - 1, "codex"), ["codex"], cuts)).toEqual({});
     expect(parseUsageLog("", ["codex"], cuts)).toEqual({});
   });
 });

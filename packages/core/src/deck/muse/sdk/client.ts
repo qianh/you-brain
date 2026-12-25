@@ -1,7 +1,7 @@
 // Adapted from Meta's muse-gadget-sdk and wong2/muse-client (Apache-2.0).
 import { MuseAccount, object, requiredString, type AccountOptions, type MuseVM } from "./api.js";
 import { NoiseConnection, NoiseUpgradeError, type MuseSocketFactory } from "./connection.js";
-import { MuseError, MuseHttpError, MuseProtocolError } from "./errors.js";
+import { MuseError, MuseHttpError, MuseProtocolError, MuseVmSuspendedError } from "./errors.js";
 import { decodeChatEvents, type ChatEvent } from "./events.js";
 import { chatRequest, validateMessage, type MessageOptions } from "./message.js";
 import {
@@ -24,6 +24,62 @@ export interface MuseHistoryItem {
 export interface ConnectOptions extends AccountOptions {
   vmId?: string | undefined;
   createSocket?: MuseSocketFactory | undefined;
+  /** Skip POST /vm/wake when the selected VM matches this ID (after an earlier 401/403 refusal). */
+  skipWakeForVmId?: string | undefined;
+  /** Cancels in-flight discovery, wake polling, and connection setup. */
+  signal?: AbortSignal | undefined;
+  /** Test hook for wake polling delay. */
+  sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+}
+
+const SUSPENDED_VM_STATES = new Set(["SUSPENDED", "STOPPED"]);
+const WAKING_VM_STATES = new Set(["STARTING", "WAKING", "RESUMING", "PROVISIONING"]);
+const WAKE_POLL_MAX = 6;
+const WAKE_POLL_INTERVAL_MS = 1_500;
+const MAX_RETRY_AFTER_MS = 120_000;
+
+function selectVm(vms: readonly MuseVM[], vmId: string | undefined): MuseVM {
+  const vm = vmId ? vms.find((v) => v.id === vmId) : vms.find((v) => v.isDefault) ?? vms[0];
+  if (!vm) {
+    throw new MuseError(vmId ? "找不到所选的 Muse VM" : "当前账号没有可用的 Muse VM");
+  }
+  return vm;
+}
+
+function normalizedVmState(vm: MuseVM): string | undefined {
+  const trimmed = vm.state?.trim().toUpperCase();
+  return trimmed || undefined;
+}
+
+function parseRetryAfterMs(headers?: Headers): number | undefined {
+  const raw = headers?.get("retry-after")?.trim();
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1_000));
+  }
+  const at = Date.parse(raw);
+  if (!Number.isNaN(at)) {
+    const delta = at - Date.now();
+    if (delta > 0) return Math.min(MAX_RETRY_AFTER_MS, delta);
+  }
+  return undefined;
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new MuseError("连接已取消"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new MuseError("连接已取消"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export interface SendOptions extends MessageOptions {
@@ -138,25 +194,94 @@ export class MuseClient {
 
   static async connect(options: ConnectOptions): Promise<MuseClient> {
     const account = new MuseAccount(options);
+    const sleep = options.sleep ?? defaultSleep;
+    const signal = options.signal;
     for (let attempt = 0; ; attempt++) {
-      const vms = await account.listVMs();
-      const vm = options.vmId ? vms.find((v) => v.id === options.vmId) : vms.find((v) => v.isDefault) ?? vms[0];
-      if (!vm) {
-        throw new MuseError(options.vmId ? "找不到所选的 Muse VM" : "当前账号没有可用的 Muse VM");
+      signal?.throwIfAborted();
+      let vms = await account.listVMs(signal);
+      let vm = selectVm(vms, options.vmId);
+      const state = normalizedVmState(vm);
+      if (state && WAKING_VM_STATES.has(state)) {
+        throw new MuseVmSuspendedError("Muse 虚拟机正在启动中，请稍候自动重连…", state, { vmId: vm.id });
       }
+      if (state && SUSPENDED_VM_STATES.has(state)) {
+        if (options.skipWakeForVmId === vm.id) {
+          throw new MuseVmSuspendedError(
+            "Muse 虚拟机已休眠，请打开手机或桌面 Muse App 唤醒，唤醒后将自动重连",
+            state,
+            { vmId: vm.id, wakeRefused: true },
+          );
+        }
+        let wake: { ok: boolean; status: number; headers?: Headers };
+        try {
+          wake = await account.wakeVM(vm.id, signal);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          wake = { ok: false, status: 0 };
+        }
+        if (!wake.ok) {
+          if (wake.status === 401 || wake.status === 403) {
+            throw new MuseVmSuspendedError(
+              "Muse 虚拟机已休眠，请打开手机或桌面 Muse App 唤醒，唤醒后将自动重连",
+              state,
+              { vmId: vm.id, wakeRefused: true },
+            );
+          }
+          if (wake.status === 429) {
+            throw new MuseVmSuspendedError(
+              "Muse 唤醒请求过于频繁，请稍候自动重试或打开 Muse App 唤醒",
+              state,
+              { vmId: vm.id, retryAfterMs: parseRetryAfterMs(wake.headers) },
+            );
+          }
+          if (wake.status >= 400 && wake.status < 500 && wake.status !== 408) {
+            throw new MuseHttpError(wake.status, "/vm/wake");
+          }
+          throw new MuseVmSuspendedError(
+            "Muse 虚拟机已休眠，自动唤醒暂时失败，请稍候自动重试或打开 Muse App 唤醒",
+            state,
+            { vmId: vm.id },
+          );
+        }
+        const targetVmId = vm.id;
+        let currentState: string | undefined = state;
+        for (let poll = 0; poll < WAKE_POLL_MAX; poll++) {
+          await sleep(WAKE_POLL_INTERVAL_MS, signal);
+          signal?.throwIfAborted();
+          vms = await account.listVMs(signal);
+          const locked = vms.find((entry) => entry.id === targetVmId);
+          if (!locked) {
+            currentState = state;
+            continue;
+          }
+          vm = locked;
+          currentState = normalizedVmState(vm);
+          if (!currentState || (!SUSPENDED_VM_STATES.has(currentState) && !WAKING_VM_STATES.has(currentState))) {
+            break;
+          }
+        }
+        if (currentState && (SUSPENDED_VM_STATES.has(currentState) || WAKING_VM_STATES.has(currentState))) {
+          throw new MuseVmSuspendedError("Muse 虚拟机正在唤醒中，请稍候自动重连…", currentState, { vmId: targetVmId });
+        }
+      }
+      signal?.throwIfAborted();
       const host = account.credentials.noiseHost || "hatch.metaaivm.com";
       if (/[\s/@?#\\]/u.test(host)) throw new MuseError("无效的 Noise 主机地址");
       const url = `wss://${host}/v1/noise?vm_id=${encodeURIComponent(vm.id)}`;
       try {
         const connection = await NoiseConnection.connect(url, vm.authToken, options.createSocket);
+        if (signal?.aborted) {
+          connection.close();
+          signal.throwIfAborted();
+        }
         const { authToken: _ignored, ...publicVM } = vm;
         const publicVMs = vms.map(({ authToken: _t, ...rest }) => rest);
         return new MuseClient(connection, publicVM, publicVMs);
       } catch (error) {
-        if (attempt === 0 && error instanceof NoiseUpgradeError) {
+        if (attempt === 0 && error instanceof NoiseUpgradeError && !signal?.aborted) {
           // Edge credentials may have rotated independently; refresh device token and retry once.
           if (account.credentials.refreshToken) {
-            await account.refresh().catch(() => undefined);
+            await account.refresh(signal).catch(() => undefined);
           }
           continue;
         }

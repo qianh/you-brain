@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { antigravityAccount, parseAntigravityQuota } from "./antigravity.js";
 import { ClaudeUsageError, readClaudeAccessToken, readClaudeUsage, type ClaudeUsageWindows } from "./claude-usage.js";
+import { grokAccount, parseGrokQuotaResult, type ParsedGrokQuota } from "./grok.js";
 import { parseMagpieAccounts } from "./parse.js";
 import type { QuotaAccount, QuotaTokens, QuotaTokenUsage, QuotaView } from "./types.js";
 import { parseUsageLog, tokenWindowCutoffs } from "./usage-log.js";
@@ -42,6 +43,9 @@ export const TOKEN_AGENTS: ReadonlyArray<{ name: string; agent: string }> = [
 /** `agy /quota` is a process start plus a network call, so it runs at most this often; failures wait the same. */
 export const ANTIGRAVITY_MIN_INTERVAL_MS = 5 * 60_000;
 
+/** `grok usage --json` is a process start plus a daemon round-trip; kept under the 5-minute freshness cap. */
+export const GROK_MIN_INTERVAL_MS = 3 * 60_000;
+
 export interface QuotaPorts {
   /** Runs `magpie accounts --json` and returns its stdout. Rejects on any failure. */
   read(): Promise<string>;
@@ -51,6 +55,8 @@ export interface QuotaPorts {
   readClaudeLive(): Promise<ClaudeUsageWindows>;
   /** Runs Antigravity's `/quota` and returns its stdout; rejects when `agy` is missing or fails. Optional. */
   readAntigravity?(): Promise<string>;
+  /** Runs `grok usage --json` when magpie has no fresh Grok numbers; rejects when `grok` is missing or fails. Optional. */
+  readGrok?(): Promise<string>;
   nowMs(): number;
 }
 
@@ -72,6 +78,11 @@ export class QuotaService {
   /** Last Antigravity windows and when the last attempt (good or bad) ran. */
   #antigravity: { windows: ReturnType<typeof parseAntigravityQuota>; atMs: number } | null = null;
   #antigravityAttemptMs: number | null = null;
+  /** Last local `grok usage --json` read and when the last attempt (good or bad) ran. */
+  #grok: { parsed: ParsedGrokQuota; atMs: number } | null = null;
+  #grokAttemptMs: number | null = null;
+  /** True after the latest local `grok usage --json` explicitly reported a non-subscription session (e.g. apiKey). */
+  #grokCleared = false;
 
   constructor(ports: QuotaPorts) {
     this.#ports = ports;
@@ -122,7 +133,6 @@ export class QuotaService {
         .then((text) => parseUsageLog(text, TOKEN_AGENTS.map(({ name }) => name), tokenWindowCutoffs(this.#ports.nowMs())))
         .catch(() => null);
       const antigravity = await this.#probeAntigravity();
-      if (magpie === null && antigravity === null && claudeProbe === null) throw new Error("magpie 与本机 agent 都没有可用的额度");
       const parsed = magpie ?? [];
       const now = this.#ports.nowMs();
       const readAt = new Date(now).toISOString();
@@ -139,6 +149,35 @@ export class QuotaService {
             stale: readMs < now - QUOTA_STALE_MS,
           };
         });
+      // Magpie wins when it already has a fresh active Grok allowance; otherwise fall back
+      // to local `grok usage --json` so Grok Build v2.x stays live without manual sync.
+      const magpieGrok = fresh.find((account) => account.agent === "grok" && account.active);
+      let grokProbe: { parsed: ParsedGrokQuota; atMs: number } | null = null;
+      let grokExplicitlyEmpty = false;
+      if (magpieGrok !== undefined && !magpieGrok.stale) {
+        // Magpie is fresher: drop any older local cache so a later fallback probes afresh
+        // instead of replaying stale numbers from before magpie recovered.
+        if (this.#grok !== null && Date.parse(magpieGrok.readAt) >= this.#grok.atMs) {
+          this.#grok = null;
+          this.#grokAttemptMs = null;
+          this.#grokCleared = false;
+        }
+      } else {
+        const result = await this.#probeGrok();
+        grokProbe = result.cached;
+        grokExplicitlyEmpty = result.cleared;
+      }
+      if (magpie === null && antigravity === null && claudeProbe === null && grokProbe === null && !grokExplicitlyEmpty) {
+        throw new Error("magpie 与本机 agent 都没有可用的额度");
+      }
+      if (grokProbe !== null) {
+        const localGrok = grokAccount(grokProbe.parsed, grokProbe.atMs, now, QUOTA_STALE_MS);
+        if (magpieGrok === undefined) {
+          fresh.push(localGrok);
+        } else if (grokProbe.atMs > Date.parse(magpieGrok.readAt)) {
+          fresh = fresh.map((account) => (account === magpieGrok ? localGrok : account));
+        }
+      }
       if (claudeProbe !== null) {
         fresh = fresh.map((account) => (account.agent === "claude" ? claudeAccount(account, claudeProbe.windows, claudeProbe.atMs, now) : account));
       }
@@ -164,8 +203,9 @@ export class QuotaService {
       // One subscription failing to answer must not wipe its numbers: keep the last good ones a while.
       const kept = this.#view.accounts
         .filter((old) => !fresh.some((account) => account.id === old.id))
-        // A stand-in Claude account has no magpie id; do not keep an older copy beside it.
+        // A stand-in Claude or Grok account has no magpie id; do not keep an older copy beside it.
         .filter((old) => !(old.agent === "claude" && fresh.some((account) => account.agent === "claude")))
+        .filter((old) => !(old.agent === "grok" && (grokExplicitlyEmpty || fresh.some((account) => account.agent === "grok"))))
         .filter((old) => now - Date.parse(old.readAt) < QUOTA_KEEP_MS)
         .map((old) => ({ ...old, stale: true }));
       this.#view = {
@@ -176,7 +216,14 @@ export class QuotaService {
       };
       this.#readAtMs = now;
     } catch {
-      this.#view = { ...this.#view, stale: this.#readAtMs !== null };
+      const now = this.#ports.nowMs();
+      const accounts = this.#view.accounts
+        .filter((account) => now - Date.parse(account.readAt) < QUOTA_KEEP_MS)
+        .map((account) => ({
+          ...account,
+          stale: account.stale || Date.parse(account.readAt) < now - QUOTA_STALE_MS,
+        }));
+      this.#view = { ...this.#view, accounts, stale: this.#readAtMs !== null };
     }
   }
 
@@ -199,6 +246,36 @@ export class QuotaService {
     // Numbers older than the keep window are dropped rather than shown as current.
     if (this.#antigravity !== null && this.#ports.nowMs() - this.#antigravity.atMs >= QUOTA_KEEP_MS) this.#antigravity = null;
     return this.#antigravity;
+  }
+
+  /**
+   * Local `grok usage --json`, asked at most every few minutes when magpie has no fresh Grok
+   * numbers. A transient failure keeps the previous reading (honestly aging) until `QUOTA_KEEP_MS`,
+   * while an explicit non-subscription status (`apiKey`) clears cached subscription numbers at once.
+   */
+  async #probeGrok(): Promise<{ cached: { parsed: ParsedGrokQuota; atMs: number } | null; cleared: boolean }> {
+    const read = this.#ports.readGrok;
+    if (read === undefined) return { cached: null, cleared: false };
+    const now = this.#ports.nowMs();
+    if (this.#grokAttemptMs !== null && now - this.#grokAttemptMs < GROK_MIN_INTERVAL_MS) {
+      if (this.#grok !== null && now - this.#grok.atMs >= QUOTA_KEEP_MS) this.#grok = null;
+      return { cached: this.#grok, cleared: this.#grokCleared };
+    }
+    this.#grokAttemptMs = now;
+    try {
+      const result = parseGrokQuotaResult(await read());
+      if (result.kind === "ok") {
+        this.#grok = { parsed: result.quota, atMs: this.#ports.nowMs() };
+        this.#grokCleared = false;
+      } else if (result.kind === "none") {
+        this.#grok = null;
+        this.#grokCleared = true;
+      }
+    } catch {
+      // Not installed or transient failure: keep cached numbers until QUOTA_KEEP_MS.
+    }
+    if (this.#grok !== null && this.#ports.nowMs() - this.#grok.atMs >= QUOTA_KEEP_MS) this.#grok = null;
+    return { cached: this.#grok, cleared: this.#grokCleared };
   }
 
   /**

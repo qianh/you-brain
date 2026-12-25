@@ -44,7 +44,7 @@ async function writeUsageLog(homeDir: string): Promise<void> {
   );
 }
 
-async function boot(magpie: string | null, homeDirs: readonly string[] = []): Promise<YouBrainDaemon> {
+async function boot(magpie: string | null, homeDirs: readonly string[] = [], grok: string | null = null): Promise<YouBrainDaemon> {
   const dirs = await makeDaemonDirs("you-brain-quota-");
   roots.push(dirs.root);
   let bin = "/nonexistent/magpie";
@@ -53,12 +53,18 @@ async function boot(magpie: string | null, homeDirs: readonly string[] = []): Pr
     await writeFile(bin, `#!/bin/sh\n${magpie}\n`);
     await chmod(bin, 0o755);
   }
+  let grokBin = "/nonexistent/grok";
+  if (grok !== null) {
+    grokBin = join(dirs.root, "grok");
+    await writeFile(grokBin, `#!/bin/sh\n${grok}\n`);
+    await chmod(grokBin, 0o755);
+  }
   await writeUsageLog(dirs.homeDir);
   for (const name of homeDirs) await mkdir(join(dirs.homeDir, name), { recursive: true });
   const daemon = await startDaemon({
     homeDir: dirs.homeDir,
     platform: "darwin",
-    env: { ...dirs.env, YOU_BRAIN_MAGPIE_BIN: bin, YOU_BRAIN_AGY_BIN: "/nonexistent/agy" },
+    env: { ...dirs.env, YOU_BRAIN_MAGPIE_BIN: bin, YOU_BRAIN_AGY_BIN: "/nonexistent/agy", YOU_BRAIN_GROK_BIN: grokBin },
     hostname: "test-host",
     clock: testClock(),
     sourceRoots: {},
@@ -126,5 +132,26 @@ describe("GET /api/quota", () => {
     await quota(daemon);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(await quota(daemon)).toEqual({ accounts: [], tokens: {}, readAt: null, stale: false, local: [] });
+  });
+
+  it("falls back to local grok usage --json when magpie is missing", async () => {
+    const grokJson = JSON.stringify({
+      status: "ok",
+      plan: "Ultra",
+      period: "monthly",
+      usedPercent: 1.5,
+      resetsAt: "2027-01-16T17:54:13Z",
+    });
+    const daemon = await boot(null, [], `echo '${grokJson}'`);
+    const view = await untilRead(daemon);
+    expect(view.accounts.map(({ id: _id, readAt: _readAt, ...rest }) => rest)).toEqual([
+      {
+        agent: "grok",
+        plan: "Ultra",
+        active: true,
+        windows: [{ name: "30 days", used: 1.5, resetsAt: "2027-01-16T17:54:13.000Z" }],
+        stale: false,
+      },
+    ]);
   });
 });

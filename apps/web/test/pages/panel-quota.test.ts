@@ -240,11 +240,11 @@ describe("nextQuotaIndex", () => {
 });
 
 describe("quotaOptions", () => {
-  test("lists what magpie returns: known agents first, unknown by id, hidden ones dropped", () => {
+  test("lists what has real quota or token data: known agents first, unknown by id, hidden ones dropped", () => {
     const mk = (agent: string, windows = [{ name: "7 days", used: 1, resetsAt: null }], active = true): QuotaAccount =>
       ({ id: agent, readAt: READ, stale: false, agent, plan: null, active, windows });
     const options = quotaOptions(view(
-      [mk("zcode"), mk("newtool"), mk("copilot"), mk("grok"), mk("gemini", []), mk("cursor", undefined, false)],
+      [mk("zcode"), mk("newtool"), mk("copilot"), mk("workbuddy"), mk("workbuddy-ai"), mk("grok"), mk("gemini", []), mk("cursor", undefined, false)],
       { codex: codexTokens },
     ));
     expect(options).toEqual([
@@ -262,17 +262,9 @@ describe("quotaOptions", () => {
     expect(cards.map((card) => [card.agent, card.label])).toEqual([["newtool", "newtool"]]);
   });
 
-  test("agents found on this machine are listed even when magpie has nothing for them", () => {
-    const options = quotaOptions({ ...view([]), local: ["claude", "kimi", "copilot", "cursor"] });
-    expect(options).toEqual([
-      { agent: "claude", label: "Claude Code" },
-      { agent: "cursor", label: "Cursor" },
-      { agent: "kimi", label: "Kimi CLI" },
-    ]);
-  });
-
-  test("a ticked agent with no numbers still gets an empty card straight away", () => {
-    const cards = buildQuotaCards({ ...view([]), local: ["cursor"] }, new Set(["cursor"]), NOW, "zh");
-    expect(cards).toEqual([{ agent: "cursor", label: "Cursor", plan: null, stale: false, readAt: null, windows: [] }]);
+  test("local-only agents with no quota or token data are omitted so empty cards do not appear", () => {
+    const options = quotaOptions({ ...view([]), local: ["claude", "kimi", "zcode", "cursor", "windsurf"] });
+    expect(options).toEqual([]);
+    expect(buildQuotaCards({ ...view([]), local: ["zcode", "cursor"] }, new Set(["zcode", "cursor"]), NOW, "zh")).toEqual([]);
   });
 });

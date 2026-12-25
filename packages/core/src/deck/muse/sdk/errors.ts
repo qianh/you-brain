@@ -8,6 +8,30 @@ export class MuseNetworkError extends MuseError {
   override name = "MuseNetworkError";
 }
 
+export interface MuseVmSuspendedOptions {
+  vmId?: string | undefined;
+  wakeRefused?: boolean | undefined;
+  retryAfterMs?: number | undefined;
+}
+
+export class MuseVmSuspendedError extends MuseNetworkError {
+  override name = "MuseVmSuspendedError";
+  readonly vmId: string | undefined;
+  readonly wakeRefused: boolean;
+  readonly retryAfterMs: number | undefined;
+
+  constructor(
+    message: string,
+    public readonly vmState: string,
+    options: MuseVmSuspendedOptions = {},
+  ) {
+    super(message);
+    this.vmId = options.vmId;
+    this.wakeRefused = options.wakeRefused === true;
+    this.retryAfterMs = options.retryAfterMs;
+  }
+}
+
 export class MuseHttpError extends MuseError {
   override name = "MuseHttpError";
 

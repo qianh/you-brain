@@ -83,7 +83,7 @@ export function parseUsageLog(
     }
     if (!isRecord(row) || row.rejected === true || typeof row.agent !== "string" || !wanted.has(row.agent)) continue;
     const at = Date.parse(typeof row.t === "string" ? row.t : "");
-    if (Number.isNaN(at) || at > cutoffs.today + 86_400_000) continue;
+    if (Number.isNaN(at) || at < cutoffs.sevenDays || at > cutoffs.today + 86_400_000) continue;
     const input = int(row.in);
     const output = int(row.out);
     const cacheRead = int(row.cache_read);

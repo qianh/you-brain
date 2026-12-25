@@ -162,6 +162,9 @@ export class NoiseUpgradeError extends MuseError {
 function socketError(error: unknown): MuseError {
   const message = error && typeof error === "object" && "message" in error ? String(error.message) : "";
   const reason = message.split(" failed: ").at(-1) ?? "";
+  if (/unexpected server response: (502|503|504)/iu.test(reason)) {
+    return new MuseNetworkError("Muse 网关暂时不可用，请稍候自动重试");
+  }
   if (/expected 101 status code|unexpected server response: (401|403)/iu.test(reason)) {
     return new NoiseUpgradeError("Muse 网关拒绝了 WebSocket 升级请求");
   }

@@ -23,7 +23,7 @@ export const QUOTA_AGENTS: ReadonlyArray<{ agent: string; sources: readonly stri
 ];
 
 /** Agents the user asked never to see in the usage display, even when magpie reports them. */
-const QUOTA_HIDDEN: ReadonlySet<string> = new Set(["copilot", "qoder", "kiro", "workbuddy-ai"]);
+const QUOTA_HIDDEN: ReadonlySet<string> = new Set(["copilot", "qoder", "kiro", "workbuddy", "workbuddy-ai"]);
 
 export type QuotaAgent = string;
 export type QuotaCaptures = ReadonlyArray<{ source: string; lastCaptureAt: string | null }> | undefined;
@@ -34,12 +34,12 @@ export interface QuotaOption {
 }
 
 /**
- * Every agent that can be ticked: the ones found on this machine plus any magpie has
- * numbers for (an active subscription with windows, or gateway token usage). Known ones
- * come first in a fixed order, then the rest by id.
+ * Every agent that can be ticked: only agents that currently have real allowance windows
+ * (from magpie or a live local probe) or gateway token usage. Known ones come first in a
+ * fixed order, then the rest by id.
  */
 export function quotaOptions(quota: Pick<QuotaView, "accounts" | "tokens" | "local"> | null): QuotaOption[] {
-  const ids = new Set<string>(quota?.local ?? []);
+  const ids = new Set<string>();
   for (const account of quota?.accounts ?? []) {
     if (account.active && account.windows.length > 0) ids.add(account.agent);
   }

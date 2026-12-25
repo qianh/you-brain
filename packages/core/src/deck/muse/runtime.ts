@@ -16,6 +16,7 @@ import {
   MuseNetworkError,
   MuseProtocolError,
   MuseTurn,
+  MuseVmSuspendedError,
   ReplayScope,
   acknowledgementIds,
   cleanControlChars,
@@ -104,6 +105,8 @@ export class MuseDeckRuntime {
   #generation = 0;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   #retryDelayMs = 1_000;
+  #connectAbort: AbortController | null = null;
+  #wakeRefusedFor: { vmId: string; accessToken: string } | null = null;
   #connectionState: MuseConnectionState = "idle";
   #connectionError: string | null = null;
   #warning: string | null = null;
@@ -167,14 +170,15 @@ export class MuseDeckRuntime {
     this.#retryDelayMs = 1_000;
   }
 
-  #scheduleReconnect(): void {
+  #scheduleReconnect(minDelayMs = 0): void {
     if (this.#stopped || !this.#listeners.size || this.#reconnectTimer) return;
+    const delay = Math.min(120_000, Math.max(this.#retryDelayMs, minDelayMs));
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = undefined;
-      void this.#ensureConnected().catch(() => undefined);
-    }, this.#retryDelayMs);
+      void this.#ensureConnected({ silent: true }).catch(() => undefined);
+    }, delay);
     this.#reconnectTimer.unref?.();
-    this.#retryDelayMs = Math.min(30_000, this.#retryDelayMs * 2);
+    this.#retryDelayMs = Math.min(30_000, Math.max(this.#retryDelayMs, Math.min(delay, 30_000)) * 2);
   }
 
   #emit(event: DeckMuseStreamEvent): void {
@@ -318,6 +322,7 @@ export class MuseDeckRuntime {
         this.#pairingState = { state: "idle" };
         this.#connectionState = "idle";
         this.#connectionError = null;
+        this.#wakeRefusedFor = null;
         await this.#ensureConnected().catch(() => undefined);
         await this.#historySyncPromise;
         return { overview: await this.#emitOverview() };
@@ -332,6 +337,7 @@ export class MuseDeckRuntime {
         this.#pairingState = { state: "idle" };
         this.#connectionState = "unpaired";
         this.#connectionError = null;
+        this.#wakeRefusedFor = null;
         this.#warning = null;
         this.#vm = null;
         this.#vms = [];
@@ -341,6 +347,7 @@ export class MuseDeckRuntime {
         this.#disconnectClient();
         this.#connectionState = "idle";
         this.#connectionError = null;
+        this.#wakeRefusedFor = null;
         await this.#ensureConnected();
         await this.#historySyncPromise;
         return { overview: await this.#emitOverview() };
@@ -350,6 +357,7 @@ export class MuseDeckRuntime {
         this.#disconnectClient();
         this.#connectionState = "idle";
         this.#connectionError = null;
+        this.#wakeRefusedFor = null;
         if (await hasPairingFiles(this.#museDir)) {
           await this.#ensureConnected();
         }
@@ -461,6 +469,8 @@ export class MuseDeckRuntime {
   #disconnectClient(): void {
     this.#generation++;
     this.#cancelReconnect();
+    this.#connectAbort?.abort(new MuseError("连接已取消"));
+    this.#connectAbort = null;
     this.#mainSubAbort?.abort();
     this.#mainSubAbort = null;
     const current = this.#client;
@@ -475,7 +485,7 @@ export class MuseDeckRuntime {
     }
   }
 
-  async #ensureConnected(): Promise<MuseClientLike> {
+  async #ensureConnected(options: { silent?: boolean } = {}): Promise<MuseClientLike> {
     if (this.#stopped) throw new MuseError("服务已停止");
     if (this.#client && !this.#client.closed) return this.#client;
     if (this.#connecting) return this.#connecting;
@@ -483,6 +493,10 @@ export class MuseDeckRuntime {
     this.#reconnectTimer = undefined;
     const generation = ++this.#generation;
     const current = () => this.#generation === generation;
+    this.#connectAbort?.abort(new MuseError("连接已取消"));
+    const connectAbort = new AbortController();
+    this.#connectAbort = connectAbort;
+    let attemptAccessToken: string | undefined;
 
     const task = (async (): Promise<MuseClientLike> => {
       const paired = await hasPairingFiles(this.#museDir);
@@ -491,18 +505,31 @@ export class MuseDeckRuntime {
         this.#connectionState = "unpaired";
         throw new MuseError("尚未配对 Muse，请先完成蓝牙配对。");
       }
-      this.#connectionState = "connecting";
-      this.#connectionError = null;
-      void this.#emitOverview();
+      if (!options.silent || this.#connectionState !== "error") {
+        this.#connectionState = "connecting";
+        this.#connectionError = null;
+        void this.#emitOverview();
+      }
       const credentials = await loadCredentials(this.#museDir);
+      attemptAccessToken = credentials.accessToken;
       const selectedVmId = await this.#store.selectedVmId();
       if (!current()) throw new MuseError("连接已取消");
       this.#warning = null;
+      const skipWakeForVmId =
+        this.#wakeRefusedFor && this.#wakeRefusedFor.accessToken === credentials.accessToken
+          ? this.#wakeRefusedFor.vmId
+          : undefined;
       const client = await this.#connectImpl({
         credentials,
+        signal: connectAbort.signal,
+        ...(skipWakeForVmId ? { skipWakeForVmId } : {}),
         ...(selectedVmId ? { vmId: selectedVmId } : {}),
         onCredentials: async (next) => {
           if (!current()) throw new MuseError("连接已取消");
+          attemptAccessToken = next.accessToken;
+          if (this.#wakeRefusedFor && this.#wakeRefusedFor.accessToken !== next.accessToken) {
+            this.#wakeRefusedFor = null;
+          }
           await saveCredentials(next, this.#museDir);
         },
         onWarning: (msg) => {
@@ -515,6 +542,7 @@ export class MuseDeckRuntime {
       }
       if (client.closed) throw new MuseNetworkError("Muse 连接已关闭");
       this.#cancelReconnect();
+      this.#wakeRefusedFor = null;
       this.#client = client;
       this.#connectionState = "connected";
       this.#connectionError = null;
@@ -548,12 +576,21 @@ export class MuseDeckRuntime {
       return await task;
     } catch (error) {
       if (!current() || this.#connectionState === "unpaired") throw error;
+      const nextError = error instanceof Error ? error.message : String(error);
+      const unchanged = this.#connectionState === "error" && this.#connectionError === nextError;
       this.#connectionState = "error";
-      this.#connectionError = error instanceof Error ? error.message : String(error);
-      if (retryableConnectionError(error)) this.#scheduleReconnect();
-      void this.#emitOverview();
+      this.#connectionError = nextError;
+      if (error instanceof MuseVmSuspendedError && error.wakeRefused && error.vmId && attemptAccessToken) {
+        this.#wakeRefusedFor = { vmId: error.vmId, accessToken: attemptAccessToken };
+      }
+      if (retryableConnectionError(error)) {
+        const minDelay = error instanceof MuseVmSuspendedError ? (error.retryAfterMs ?? 10_000) : 0;
+        this.#scheduleReconnect(minDelay);
+      }
+      if (!unchanged) void this.#emitOverview();
       throw error;
     } finally {
+      if (this.#connectAbort === connectAbort) this.#connectAbort = null;
       if (this.#connecting === task) this.#connecting = null;
     }
   }
