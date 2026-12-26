@@ -29,6 +29,14 @@ async function setup() {
   const ports: MissionPorts = {
     dataDir,
     now: () => time,
+    providers: () => [
+      { id: "local", provider: "openai", name: "test", enabled: true, models: ["a", "b"], hidden: ["b"], favorites: ["b", "a"] },
+      { id: "disabled", provider: "openai", name: "hidden", enabled: false, models: ["x"], hidden: [] },
+    ],
+    manageModels: async cmd => {
+      if (cmd.action !== "optimize") throw Error("unexpected");
+      return { suggestion: "改写结果", providers: [], types: [] };
+    },
     owner: () => account,
     backend: async () => backend,
     projects: async () => [{ id: "one", name: "A", cwd: project }, { id: "two", name: "B", cwd: project }],
@@ -134,6 +142,12 @@ test("只开放指定项目、手机任务和已登记工具，记忆权限独�
   expect(options.projects).toEqual([{ id: "one", name: "A" }]);
   expect(options.servers).toEqual([{ id: "sample", transport: "http" }]);
   expect(options.phones).toBeUndefined();
+  expect(options.providers).toEqual([
+    { id: "local", provider: "openai", name: "test", enabled: true, models: ["a"], hidden: [], favorites: ["a"] },
+  ]);
+  expect(await (await h.call("optimize", { text: "示例" })).json()).toEqual({ suggestion: "改写结果" });
+  expect((await h.call("optimize", { text: "示例", action: "add" })).status).toBe(400);
+  expect((await h.call("providers", { action: "list" })).status).toBe(404);
   expect((await h.call("integrations", { action: "remove", id: "sample" })).status).toBe(404);
   for (
     const data of [{ projectId: "two" }, { remote: true }, { shell: "auto" }, { accessLibrary: true }, {

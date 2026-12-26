@@ -3,7 +3,7 @@ import type { LlmBackend } from "../llm/types.js";
 
 export const roles = ["planner", "generator", "evaluator", "researcher"] as const;
 export type Role = typeof roles[number];
-const model = z.string().trim().min(1).max(180).regex(/^[\p{L}\p{N}][\p{L}\p{N}._:/@+ -]*$/u);
+export const model = z.string().trim().min(1).max(180).regex(/^[\p{L}\p{N}][\p{L}\p{N}._:/@+ -]*$/u);
 const localPath = z.string().trim().min(1).max(400).refine(p =>
   !p.startsWith("-") && p.split("/").every(x => !!x && !x.startsWith(".") && !/[\\:\x00-\x1f]/u.test(x)));
 export const BrowserStepSchema = z.strictObject({
@@ -87,7 +87,39 @@ export interface LearnedSkill extends z.infer<typeof SkillSchema> {
   revision: number;
   projectId: string | null;
 }
+export const MissionChoiceSchema = z.strictObject({
+  profile: z.string().regex(/^[a-z0-9-]{1,80}$/),
+  model: z.union([model, z.literal("")]),
+  effort: z.enum(["low", "medium", "high"]).optional(),
+});
+export type MissionChoice = z.infer<typeof MissionChoiceSchema>;
+export interface MissionProvider {
+  id: string;
+  name: string;
+  provider: string;
+  models: string[];
+  hidden: string[];
+  favorites?: string[];
+  enabled: boolean;
+}
+export interface ModelMenu {
+  toolModel?: MissionChoice;
+  suggestion?: string;
+  providers: MissionProvider[];
+  types: Array<{ provider: string; label: string; baseUrl: string; needsKey: boolean; defaultModel: string }>;
+  message?: string;
+}
+export type ModelCommand =
+  | { action: "list" }
+  | { action: "add"; provider: string; name: string; baseUrl: string; apiKey: string; models: string[] }
+  | { action: "change"; id: string; enabled: boolean; hidden: string[]; models: string[] }
+  | { action: "toolModel"; choice: MissionChoice | null }
+  | { action: "optimize"; text: string; choice?: MissionChoice | undefined }
+  | { action: "favorite"; id: string; model: string; starred: boolean }
+  | { action: "refresh"; id: string }
+  | { action: "test"; choice: MissionChoice };
 export const MissionStartSchema = z.strictObject({
+  choice: MissionChoiceSchema.optional(),
   brief: z.string().trim().min(1).max(12000),
   projectId: z.string().trim().min(1).max(512).nullable().default(null),
   requirements: z.array(z.string().trim().min(1).max(500)).max(12).default([]),
@@ -121,7 +153,8 @@ export const MissionStartSchema = z.strictObject({
 });
 export type MissionStart = z.infer<typeof MissionStartSchema>;
 export const MissionActionSchema = z.strictObject({
-  action: z.enum(["pause", "resume", "cancel", "apply", "approve", "deny", "steer", "finishTodo", "saveSkill", "disableSkill", "updateSkill", "restoreSkill", "stopTool", "messageMember", "stopMember", "sharePhone", "unsharePhone"]),
+  choice: MissionChoiceSchema.optional(),
+  action: z.enum(["followup", "switchModel", "pause", "resume", "cancel", "apply", "approve", "deny", "steer", "finishTodo", "saveSkill", "disableSkill", "updateSkill", "restoreSkill", "stopTool", "messageMember", "stopMember", "sharePhone", "unsharePhone"]),
   memberId: z.string().uuid().optional(),
   toolId: z.string().uuid().optional(),
   skill: SkillSchema.optional(),
@@ -185,6 +218,7 @@ export interface Mission extends MissionSummary {
   files: Proposal[];
   events: Array<{ at: string; role: Role; message: string }>;
   notes: string[];
+  history?: Array<{ user: string; answer: string }>;
   message: string;
   lesson: string;
   pendingTool?: Operation;
@@ -221,6 +255,7 @@ export interface MissionRecord extends Mission {
   research: { question: string; result: string }[];
 }
 export interface MissionOptions {
+  providers?: MissionProvider[];
   model: string;
   provider: string;
   ready: boolean;
@@ -238,14 +273,19 @@ export interface MissionPorts {
   owner: () => string;
   projects: () => Promise<Project[]>;
   now?: () => number;
+  seen?: (id: string, version: number) => void;
   notify?: (run: MissionSummary, message: string, waiting: Mission["waiting"]) => void;
   finishTodo?: (todo: NonNullable<MissionStart["todo"]>) => Promise<void>;
   dispatch?: (device: string, id: string, assignment: string) => Promise<{ state: string; answer: string }>;
   lookup?: (tool: "search_sessions" | "memory_search", query: string) => Promise<unknown>;
-  backend: (model?: string) => Promise<LlmBackend | null>;
+  providers?: () => MissionProvider[];
+  manageModels?: (input: ModelCommand) => Promise<ModelMenu>;
+  backend: (model?: string, choice?: MissionChoice) => Promise<LlmBackend | null>;
 }
 export class MissionError extends Error {}
 export interface MissionHttpPort {
+  manageModels?(input: ModelCommand): Promise<ModelMenu>;
+  seen?(id: string, version: number): void;
   options(): Promise<MissionOptions>;
   integrations?(input: IntegrationRequest, signal: AbortSignal): Promise<{ tools?: AvailableTool[] }>;
   list(): MissionSummary[];

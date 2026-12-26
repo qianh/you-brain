@@ -249,6 +249,7 @@ class RelayForegroundService : Service() {
         val terminalPane = ai.youbrain.mobile.ui.TerminalLogic.parsePaneFromPush(item)
         val mailLink = ai.youbrain.mobile.ui.MailLogic.parseLink(item)
         val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
+        if (mission != null && ai.youbrain.mobile.data.VisibleMission.matches(mission)) return
         val targetTab = when {
             mission != null -> "mission"
             mailLink != null -> "mail"

@@ -22,6 +22,7 @@ import { appendSchemaInstruction } from "./json.js";
 import {
   cliLoginCommand,
   cliNoResponseMessage,
+  compatibleCodex,
   formatUnusableCli,
   isCliProvider,
   locateRunnableCli,
@@ -39,6 +40,8 @@ export interface CreateCliBackendOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
 }
+
+class UnsupportedCodexSchema extends Error {}
 
 async function execute(
   driver: CliDriver,
@@ -67,6 +70,7 @@ async function execute(
   const ctx: CliBuildContext = {
     cwd,
     model: options.model,
+    ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
     system: request.system,
     user,
     secrets,
@@ -120,6 +124,10 @@ async function execute(
       throw cliFailure("auth", driver.loginMessage, result.stderr, secrets);
     }
     if (result.exitCode !== 0) {
+      if (driver.provider === "codex-cli" && ctx.schemaFile && result.exitCode === 2 &&
+          /^error: unexpected argument ['"]--output-schema['"] found/mu.test(result.stderr)) {
+        throw new UnsupportedCodexSchema();
+      }
       // claude 等会把错误写进 stdout 的 is_error JSON，stderr 反而为空；两处都带出来。
       const detail = [result.stderr, result.stdout].filter((v) => v.trim() !== "").join("\n");
       throw cliFailure(
@@ -257,12 +265,13 @@ export async function createCliBackend(options: CreateCliBackendOptions): Promis
   }
   const provider: CliProvider = options.provider;
   const driver = cliDriver(provider);
-  const located = await locateRunnableCli({
+  const lookup = {
     provider,
     ...(options.cliBin !== undefined ? { bin: options.cliBin } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
     ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  };
+  const located = await locateRunnableCli(lookup);
   if (!located.bin) {
     throw new LlmRequestError(
       "client",
@@ -272,6 +281,7 @@ export async function createCliBackend(options: CreateCliBackendOptions): Promis
     );
   }
   const bin = located.bin;
+  let structuredBin: string | null | undefined;
   const preset = LLM_PRESETS[provider];
   const backend: LlmBackend = {
     id: provider,
@@ -284,9 +294,19 @@ export async function createCliBackend(options: CreateCliBackendOptions): Promis
       requiresApiKey: false,
     },
     complete(request) {
-      return withCliSlot(() => {
+      return withCliSlot(async () => {
         request.onStart?.();
-        return execute(driver, bin, options, request);
+        if (!request.jsonSchema || provider !== "codex-cli") return execute(driver, bin, options, request);
+        try {
+          if (structuredBin === undefined) return await execute(driver, bin, options, request);
+        } catch (error) {
+          if (!(error instanceof UnsupportedCodexSchema)) throw error;
+          structuredBin = await compatibleCodex(lookup, bin);
+        }
+        request.signal?.throwIfAborted();
+        // Older pinned clients still accept the schema in the prompt like the other text CLIs.
+        return structuredBin ? execute(driver, structuredBin, options, request)
+          : execute({ ...driver, nativeSchema: false, schemaFile: false }, bin, options, request);
       });
     },
     ...(driver.stream

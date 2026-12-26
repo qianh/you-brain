@@ -1,0 +1,53 @@
+.missions.mp-host {display:contents}
+.missions .mp-dialog {
+  margin:auto; padding:0; width:min(470px, calc(100vw - 24px)); max-width:none;
+  border:1px solid var(--border); border-radius:19px; color:var(--text); background:var(--surface);
+  box-shadow:0 18px 72px #051a2433,0 3px 8px #051a2410; overflow:hidden;
+}
+.mp-dialog::backdrop { background:#0a202b36; backdrop-filter:blur(3px) }
+.mp-body {display:flex; flex-direction:column; max-height:min(690px,85dvh); padding:14px 17px; gap:10px}
+.mp-body :is(header,footer),.mp-buttons,.mp-effort,.mp-row {display:flex; align-items:center; justify-content:space-between; gap:8px}
+.mp-body header strong {margin-right:auto; font-size:16px}
+.mp-body footer:not(:empty) {padding-top:12px; border-top:1px solid var(--border)}
+.mp-body footer:empty {display:none}
+.mp-body button:not(.ms-primary) {border-color:transparent; background:transparent; color:var(--text-2); padding-inline:7px}
+.mp-body .ub-search {display:flex;align-items:center;padding:0 10px;background:var(--ub-paper);border-radius:10px;border:1px solid var(--border)}
+.mp-body .ub-search input {width:100%;border:0;background:none;outline:none;font-size:14px}
+.mp-body .ub-search:focus-within {box-shadow:var(--ub-ring)}
+.mp-body .mp-scroll {min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:0 2px}
+.mp-body h4 {margin:14px 8px 5px; font-size:12px; font-weight:550; color:var(--text-2)}
+.mp-body .mp-row {border-radius:10px; gap:0}
+.mp-row[data-picked=true] {background:var(--surface-2)}
+.mp-row button:first-child {flex:1;justify-content:space-between;text-align:left;color:var(--text);min-height:39px;font-size:14px}
+.mp-row button:last-child {font-size:17px;line-height:1.35; padding-inline:10px}
+.mp-row[data-picked=true] button:first-child,.mp-row button[aria-pressed=true] {color:var(--accent)}
+.mp-row small,.mp-body summary small {margin-left:auto;padding-left:8px}
+.mp-body .mp-effort {font-size:13px;color:var(--text-2)}
+.mp-body .mp-effort select {padding:4px 9px}
+.mp-body .mp-buttons {margin-block:6px; font-size:13px}
+.mp-body .mp-buttons button {flex:none;color:var(--accent)}
+.mp-body .mp-buttons input:not([type=checkbox]) {flex:1}
+.mp-body .mp-add :is(input,select) {width:100%;font-weight:400;font-size:14px}
+.mp-body .mp-add small {display:block;margin:14px 0}
+.mp-body .mp-add button {width:100%;min-height:40px}
+.mp-body p:is([role=status],[role=alert]) {margin:0; font-size:13px}
+.missions .ms-model {max-width:min(215px,32%);background:var(--ub-paper);min-height:36px}
+.missions .ms-model span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.missions .ms-model svg {flex:none}
+.missions .ms-config {border-color:transparent;color:var(--text-2);padding-inline:7px}
+.missions .ms-config[aria-expanded=true] {background:var(--surface-2);color:var(--accent)}
+.missions .ms-toolbar .ms-send {width:38px;min-height:38px;border-radius:50%;margin-top:0;padding:0;flex:none}
+.ms-draft[data-expanded=false] {padding-top:clamp(0px, 19dvh - 80px, 180px)}
+.ms-request {scroll-margin-top:26px;white-space:pre-wrap;width:fit-content;max-width:85%;margin:0 0 22px auto;padding:11px 17px;border-radius:18px 18px 4px 18px;background:var(--surface-2);font-size:15px}
+.ms-follow {display:flex;align-items:flex-end;gap:8px;border:1px solid var(--border-strong);border-radius:18px;padding:10px;box-shadow:var(--ub-lift);margin:22px auto}
+.ms-follow:focus-within {box-shadow:var(--ub-ring)}
+.missions .ms-follow textarea {flex:1;resize:none;field-sizing:content;max-height:30vh;border:0;outline:0;margin:0;min-height:38px}
+.missions .ms-follow button {border-radius:50%;width:36px;min-height:36px;padding:0;flex:none}
+.ms-history {margin-bottom:24px}
+@container mission-pane (max-width:680px) {
+  .ms-toolbar .ms-model {max-width:49%}
+  .ms-header .ms-model {max-width:25%}
+  .ms-header:has(.ms-model) b,.ms-header:has(.ms-model) .ms-slash {display:none}
+  .ms-header .ms-model {margin-right:auto}
+  .ms-draft[data-expanded=false] {padding-top:2dvh}
+}

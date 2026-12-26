@@ -47,6 +47,7 @@ const PREF_KEYS: ReadonlySet<string> = new Set([
   "you-brain-today-mode",
   "you-brain.devices.hidden-relay-peers",
   "you-brain.deck.view",
+  "you-brain.missions.model",
   "you-brain.deck.dsh-enabled",
   "you-brain.deck.muse-enabled",
   "you-brain.deck.rail-top",

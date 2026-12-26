@@ -102,6 +102,10 @@ if (log) {
   );
 }
 
+if (mode === "old-codex" && argv.includes("--output-schema")) {
+  console.error("error: unexpected argument '--output-schema' found");
+  process.exit(2);
+}
 if (mode === "timeout" || mode === "timeout-output") {
   if (mode === "timeout-output") writeSync(2, "still working\\n");
   const child = spawn("sleep", ["30"], { stdio: "ignore" });
@@ -205,7 +209,7 @@ const last = argValue(argv, "--output-last-message");
 if (driver === "codex") {
   if (last) {
     const written = mode === "ok" && argv.includes("--output-schema") ? "{\\"word\\":\\"ok\\"}" : body;
-    writeFileSync(last, written);
+    writeFileSync(last, mode === "old-codex" ? jsonBody : written);
   }
   console.log("codex-stdout");
 } else if (driver === "grok") {
@@ -380,6 +384,7 @@ async function backendFor(
 }
 
 function readLog(log: string): Array<{
+  stdin: string;
   event: string;
   argv: string[];
   cwd: string;
@@ -397,7 +402,7 @@ function readLog(log: string): Array<{
     .trim()
     .split("\n")
     .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as { event: string; argv: string[]; cwd: string; prompt: string; at: number });
+    .map((line) => JSON.parse(line) as { stdin: string; event: string; argv: string[]; cwd: string; prompt: string; at: number });
 }
 
 function alive(pid: number): boolean {
@@ -925,3 +930,17 @@ process.exit(1);
   await writeFile(path, script, { mode: 0o755 });
   return path;
 }
+
+test("固定旧版 Codex 仅在命令行拒绝结构化参数时回退，后续不再重复探测", async () => {
+  const root = await tempDir();
+  const bin = await installFake(root);
+  const { backend, log } = await backendFor(root, bin, DRIVERS.find(d => d.driver === "codex")!,
+    { mode: "old-codex", schema: true });
+  for (let i = 0; i < 2; i++) {
+    const result = await backend.complete({ system: "return JSON", user: "go", jsonSchema: schema });
+    expect(JSON.parse(result)).toEqual({ word: "ok" });
+  }
+  const calls = readLog(log).filter(row => row.event === "start");
+  expect(calls.map(row => row.argv.includes("--output-schema"))).toEqual([true, false, false]);
+  expect(calls[1]?.stdin).toContain("word");
+});

@@ -152,6 +152,10 @@ export function probeCliVersion(
   bin: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<{ ok: boolean; detail: string }> {
+  return probeCli(bin, ["--version"], env);
+}
+
+function probeCli(bin: string, args: string[], env?: NodeJS.ProcessEnv, required?: string): Promise<{ ok: boolean; detail: string }> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -164,7 +168,7 @@ export function probeCliVersion(
     };
     let child;
     try {
-      child = spawn(bin, ["--version"], {
+      child = spawn(bin, args, {
         env: probeEnv(env),
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -181,7 +185,7 @@ export function probeCliVersion(
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
-      stdout = (stdout + chunk).slice(-4096);
+      stdout = (stdout + chunk).slice(-32768);
     });
     child.stderr?.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-4096);
@@ -191,10 +195,19 @@ export function probeCliVersion(
       finish(false, error.message);
     });
     child.on("close", (code) => {
-      if (code === 0) finish(true, "");
+      if (code === 0) finish(!required || stdout.includes(required), "");
       else finish(false, cliRunFailureLine(stderr, stdout));
     });
   });
+}
+
+/** Only after a parser rejection. Never bypass an explicitly configured executable. */
+export async function compatibleCodex(options: LocateCliOptions, rejected: string): Promise<string | null> {
+  for (const bin of candidatePaths(options)) {
+    if (bin === rejected) continue;
+    if ((await probeCli(bin, ["exec", "--help"], options.env, "--output-schema")).ok) return bin;
+  }
+  return null;
 }
 
 export interface LocateCliOptions {

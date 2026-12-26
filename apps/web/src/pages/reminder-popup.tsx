@@ -409,7 +409,7 @@ export function ReminderPopupPage() {
                     : [notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")
                 }
               >
-                {notice.source === "mission" ? <span>{language === "en" ? "Agent tasks" : "自主任务"} · {notice.sessionName}</span> : notice.source === "grok-bot" ? (
+                {notice.source === "mission" ? <span>{notice.sessionName}</span> : notice.source === "grok-bot" ? (
                   <>
                     <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
                     <Icon name="external-link" size={12} />
@@ -543,6 +543,16 @@ export function ReminderPopupPage() {
 
 export function PopupHeading({ current, language }: { current: PopupItem | null; language: Language }) {
   const terminal = current?.type === "terminal";
+  if (terminal && current.notice.source === "mission") {
+    const en = language === "en";
+    const status = current.notice.kind === "done" ? (en ? "Completed" : "已完成")
+      : current.notice.externalTarget?.agentId.startsWith("question:") ? (en ? "Needs a reply" : "等你回复")
+      : (en ? "Needs attention" : "需处理");
+    return <span className="popup-brand" data-tauri-drag-region="">
+      <Icon name="sparkles" size={18}/>{en ? "Agent tasks" : "自主任务"}
+      <span className="popup-status-pill">{status}</span>
+    </span>;
+  }
   const badge = terminal
     ? current.notice.kind === "waiting" ? "popupTerminalWaiting" : "popupTerminalDone"
     : current?.reminder.recall?.grade === "important" ? "popupImportant" : null;

@@ -630,3 +630,28 @@ describe("Tty7.events", () => {
     expect(children).toHaveLength(2);
   });
 });
+
+it("前台只收起同任务同版本的提醒，其他任务、迟到的回执和退出互不干扰", async () => {
+  const { watcher } = harness();
+  const queue = (id: string, version: number) => watcher.queueMission({
+    source: "mission", kind: "waiting", sessionName: "测试", agent: "U-Brain", title: "确认", body: "继续",
+    externalTarget: { appId: "mission", agentId: "plan:" + version, taskId: "mission:" + id },
+  }, version, 5);
+  watcher.start();
+  queue("a", 1);
+  queue("b", 1);
+  watcher.missionSeen("a", 1);
+  await settle();
+  const open = () => watcher.list().notices.filter(n => n.status === "open").map(n => n.externalTarget?.taskId);
+  expect(open()).toEqual(["mission:b"]);
+  queue("b", 2);
+  watcher.missionSeen("b", 1);
+  await settle();
+  expect(open()).toEqual(["mission:b"]);
+  watcher.missionSeen("b", 2);
+  expect(open()).toEqual([]);
+  queue("a", 3);
+  watcher.stop();
+  await settle();
+  expect(open()).toEqual([]);
+});

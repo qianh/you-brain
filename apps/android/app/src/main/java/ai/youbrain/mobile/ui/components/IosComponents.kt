@@ -159,11 +159,11 @@ data class MainNavItem(
 )
 
 fun mainNavItems(inboxBadge: Int, todoBadge: Int): List<MainNavItem> = listOf(
+    MainNavItem(AppTab.AGENT, "自主任务", IosIcons.Sparkles),
     MainNavItem(AppTab.PUSHES, "收件箱", IosIcons.Inbox, inboxBadge),
     MainNavItem(AppTab.T3, "会话", IosIcons.TerminalWindow),
     MainNavItem(AppTab.TODOS, "TODO", IosIcons.CheckCircle, todoBadge),
     MainNavItem(AppTab.MAIL, "邮箱", IosIcons.Envelope),
-    MainNavItem(AppTab.AGENT, "主控", IosIcons.Sparkles),
 )
 
 @Composable

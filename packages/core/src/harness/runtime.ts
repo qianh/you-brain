@@ -9,12 +9,15 @@ export function endpointId(url: string) {
 // Reserve on the shared run synchronously, before any worker starts its request.
 export async function complete(run: MissionRecord, role: Role, ports: MissionPorts,
   signal: AbortSignal, record: (role: Role, message: string) => void,
-  prompt: { system: string; user: string; jsonSchema: object }, attempt = 1, override?: string) {
+  prompt: { system: string; user: string; jsonSchema: object }, attempt = 1, override?: string): Promise<string> {
+  const choice = run.request.choice;
   const selected = override ?? run.request.models[role] ?? run.model;
   const names = [...new Set([selected, ...(run.request.fallback ? [run.request.fallback] : [])])];
   for (const name of names) {
     signal.throwIfAborted();
-    const backend = await ports.backend(name || undefined);
+    if (choice !== run.request.choice) return complete(run, role, ports, signal, record, prompt, attempt, override);
+    const backend = await ports.backend(name || undefined, choice);
+    if (choice !== run.request.choice) return complete(run, role, ports, signal, record, prompt, attempt, override);
     signal.throwIfAborted();
     if (!backend || backend.descriptor.provider !== run.provider || endpointId(backend.descriptor.baseUrl) !== run.endpoint) {
       throw new MissionError("请恢复任务创建时的模型服务配置");
@@ -36,7 +39,8 @@ export async function complete(run: MissionRecord, role: Role, ports: MissionPor
     run.calls++;
     record(role, "第 " + attempt + " 步 · " + (name === selected ? "" : "备用 ") + model);
     try {
-      const output = await backend.complete({ ...prompt, signal, timeoutMs: 180000 });
+      const output = await backend.complete({ ...prompt, signal, timeoutMs: 180000,
+        ...(choice?.effort ? { reasoningEffort: choice.effort } : {}) });
       signal.throwIfAborted();
       if (run.expiresAt && (ports.now?.() ?? Date.now()) >= run.expiresAt) throw new MissionError("持续目标已到期，未采用迟到的结果");
       charge.output += output.length;

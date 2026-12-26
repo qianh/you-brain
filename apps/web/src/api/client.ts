@@ -1,4 +1,4 @@
-import type { AvailableTool, IntegrationRequest, ReviewRequest, ReviewResult, Mission, MissionOptions, MissionStart, MissionAction, MissionSummary, MissionProposal } from "@you-brain/core/http/types.js";
+import type { ModelCommand, ModelMenu, AvailableTool, IntegrationRequest, ReviewRequest, ReviewResult, Mission, MissionOptions, MissionStart, MissionAction, MissionSummary, MissionProposal } from "@you-brain/core/http/types.js";
 import type { ConversationRequest, ConversationResult, MemoryList, MemoryActionBody, MemoryRememberBody, SessionContentView } from "@you-brain/core/http/types.js";
 import type {
   MailAccountInput,
@@ -300,6 +300,8 @@ export interface BrowserDaemon
   missions(): Promise<{ items: MissionSummary[] }>;
   missionIntegration(input: IntegrationRequest): Promise<{ tools?: AvailableTool[] }>;
   missionOptions(): Promise<MissionOptions>;
+  missionModels(input: ModelCommand): Promise<ModelMenu>;
+  missionSeen(id: string, version: number): Promise<{ ok: true }>;
   mission(id: string): Promise<Mission>;
   startMission(body: MissionStart): Promise<Mission>;
   missionAction(id: string, body: MissionAction): Promise<Mission>;
@@ -616,6 +618,8 @@ export function createBrowserDaemon(options?: {
     missions: () => request("GET", "/api/missions"),
     missionIntegration: input => request("POST", "/api/missions/integrations", input),
     missionOptions: () => request("GET", "/api/missions/options"),
+    missionModels: input => request("POST", "/api/missions/providers", input),
+    missionSeen: (id, version) => request("POST", "/api/missions/seen", { id, version }),
     mission: id => request("GET", "/api/missions/" + encodeURIComponent(id)),
     startMission: body => request("POST", "/api/missions", body),
     missionAction: (id, body) => request("POST", "/api/missions/" + encodeURIComponent(id), body),

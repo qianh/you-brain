@@ -166,7 +166,11 @@ internal class MissionSession(
     fun act(m: Obj, action: String, prompt: String = "", args: Obj = blankObject) {
         perform(prompt) {
             check(route == m.str("id") && task?.num("version") == m.num("version")) { "状态已变化，请重新核对" }
-            task = call(route, decision(m, action, args))
+            val result = call(route, decision(m, action, args))
+            if (action == "followup") {
+                check(MissionLink.validId(result.str("id"))) { "未能打开新一轮，请刷新任务列表" }
+                navigate(result.str("id"), result)
+            } else task = result
             if (action.endsWith("Skill")) options = null
         }
     }
@@ -190,12 +194,22 @@ internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, targ
             val session = remember {
                 val forDevice = selected
                 MissionSession({ route, body -> repository.mission(forDevice, route, body) }, scope,
-                    if (target.device == forDevice) target.id else "")
+                    if (target.device == forDevice && target.id.isNotEmpty()) target.id else "new")
             }
             val c = IosTheme.colors
             val lifecycle = LocalLifecycleOwner.current
             val back = { if (session.route.isNotEmpty()) session.navigate("") else close() }
             BackHandler { if (!session.busy) back() }
+            val displayed = session.task?.str("id")?.takeIf {
+                it == session.route && device?.online == true && session.connection.isEmpty() && session.options != null && !session.pair
+            }
+            LaunchedEffect(selected, displayed, lifecycle) {
+                val link = MissionLink(selected, displayed ?: return@LaunchedEffect)
+                lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    VisibleMission.enter(link)
+                    try { awaitCancellation() } finally { VisibleMission.leave(link) }
+                }
+            }
             LaunchedEffect(selected, device?.online, session.route, session.refresh, lifecycle) {
                 if (device == null || !device.online) return@LaunchedEffect
                 lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -245,7 +259,7 @@ internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, targ
                                 MButton("选择设备") { menu = true }
                             }
                             session.pair -> MCard("连接自主任务") {
-                                MHint("申请后，在电脑「指挥台 → 自主任务 → 新任务 → 手机授权」刷新并核对识别码。申请有效期为 5 分钟。")
+                                MHint("申请后，在电脑「指挥台 → 自主任务 → 新任务 → 工具 → 手机授权」刷新并核对识别码。申请有效期为 5 分钟。")
                                 if (session.code.isNotEmpty()) Text(session.code, color = c.accentText, fontSize = 26.sp, fontFamily = FontFamily.Monospace)
                                 if (session.error.isNotEmpty()) MHint(session.error)
                                 MButton(if (session.code.isEmpty()) "申请授权" else "重新申请", !session.busy, true) {
@@ -276,7 +290,7 @@ internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, targ
 @Composable
 private fun MissionIndex(s: MissionSession) {
     val c = IosTheme.colors
-    AgentHeading("自主任务")
+    AgentHeading("任务列表")
     val tasks = s.tasks
     var search by remember { mutableStateOf("") }
     if (tasks == null) {

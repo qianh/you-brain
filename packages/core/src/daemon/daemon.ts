@@ -326,6 +326,7 @@ import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
 import { libraryExcerpts } from "../harness/catalog.js";
 import { isDispatchConnectionError } from "../dispatch/hub.js";
 import { phoneMission } from "../harness/phone.js";
+import { MissionModels } from "../harness/models.js";
 import { MissionHarness } from "../harness/service.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { redactText } from "../capture/redact.js";
@@ -4796,7 +4797,16 @@ export class YouBrainDaemon {
   }
 
   #ensureMissions(): MissionHarness {
-    this.#missions ??= new MissionHarness({
+    if (this.#missions) return this.#missions;
+    const models = new MissionModels({
+      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
+      active: () => this.#llm, current: () => this.#shared.llm,
+      secrets: () => this.#secretBackend, platform: this.#platform, env: this.#env,
+      dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
+    });
+    this.#missions = new MissionHarness({
+      providers: () => models.providers(),
+      manageModels: input => models.manage(input),
       dataDir: this.#paths.dataDir,
       owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
       projects: () => this.#ensureTaskAutomation().projects(),
@@ -4809,6 +4819,7 @@ export class YouBrainDaemon {
           }
         });
       },
+      seen: (id, version) => this.#deck?.notices.missionSeen(id, version),
       notify: (m, message, waiting) => {
         const notices = this.#deck?.notices;
         if (!notices) return;
@@ -4816,12 +4827,12 @@ export class YouBrainDaemon {
         notices.closeExternal(taskId);
         if (!m.needsInput && m.status !== "failed" && m.status !== "passed") return;
         if (this.#missions?.canNotifyPhone(m.id)) this.#deck?.telegram?.pushMission(m.id, m.status === "passed");
-        notices.pushExternal({
+        notices.queueMission({
           source: "mission", externalTarget: { appId: "mission", agentId: (waiting ?? "result") + ":" + m.version, taskId },
           kind: m.status === "passed" ? "done" : "waiting", agent: "U-Brain", sessionName: m.title,
           title: m.status === "passed" ? "自主任务已完成" : "自主任务需要处理",
-          body: m.title + " · " + message.slice(0, 300) + "（" + m.current + "/" + m.total + "）",
-        });
+          body: message.slice(0, 300) + (m.total ? "（" + m.current + "/" + m.total + "）" : ""),
+        }, m.version);
       },
       dispatch: async (to, id, assignment) => {
         const offline = { state: "offline", answer: "" };
@@ -4857,7 +4868,8 @@ export class YouBrainDaemon {
         }
         return libraryExcerpts(result.structuredContent.results, excluded);
       },
-      backend: async model => {
+      backend: async (model, choice) => {
+        if (choice) return models.backend(choice, model);
         const current = this.#llm;
         if (!current || !model || model === current.descriptor.model) return current;
         // A role may select another model on this device's configured provider.

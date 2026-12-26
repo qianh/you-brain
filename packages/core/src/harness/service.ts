@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { assertClean, executeAgent } from "./agent.js";
 import { extractSkill, learn, selectSkills } from "./learning.js";
 import { assessGoal, settleGoal } from "./goal.js";
+import { LlmRequestError } from "../llm/errors.js";
 import { endpointId } from "./runtime.js";
 import { canBrowse } from "./browser.js";
 import { canRunCommands } from "./sandbox.js";
@@ -147,6 +148,15 @@ export class MissionHarness implements MissionHttpPort {
     return this.#store.revision(id, sprint, attempt);
   }
 
+  async manageModels(input: import("./types.js").ModelCommand) {
+    if (!this.ports.manageModels) throw new MissionError("当前执行设备不支持模型管理");
+    return this.ports.manageModels(input);
+  }
+
+  seen(id: string, version: number) {
+    if (this.#load(id).version === version) this.ports.seen?.(id, version);
+  }
+
   async options(): Promise<MissionOptions> {
     const owner = this.#owner();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -158,6 +168,7 @@ export class MissionHarness implements MissionHttpPort {
     ]).finally(() => clearTimeout(timer));
     if (this.#closed || owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
     return {
+      ...(this.ports.providers ? { providers: this.ports.providers() } : {}),
       phones: this.#phones(),
       servers: this.#store.servers(owner),
       skills: this.#store.skills(owner).filter(s => s.enabled),
@@ -182,7 +193,7 @@ export class MissionHarness implements MissionHttpPort {
     const request = MissionStartSchema.parse(input);
     assertClean(request);
     const owner = this.#owner();
-    const [backend, project] = await Promise.all([this.ports.backend(), this.#project(request.projectId)]);
+    const [backend, project] = await Promise.all([this.ports.backend(request.choice?.model || undefined, request.choice), this.#project(request.projectId)]);
     if (!backend) throw new MissionError("请先在设置中配置模型");
     if (this.#closed || owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
     const now = new Date().toISOString();
@@ -229,7 +240,13 @@ export class MissionHarness implements MissionHttpPort {
       delete run.approved;
       run.status = "failed";
       run.version++;
-      run.message = error instanceof MissionError ? error.message : "执行中断，请检查模型连接、配额和项目访问权限";
+      run.message = error instanceof MissionError ? error.message : error instanceof LlmRequestError ? ({
+        auth: "模型登录已失效或密钥不可用。请重新登录，或选择其他模型后重试。",
+        network: "连接模型超时或网络中断。请重试，或换用其他模型。",
+        rate_limit: "模型请求被限流。请稍后重试，或选择其他模型。",
+        server: "模型服务未能完成请求。请重试，或在模型列表中测试连接。",
+        client: "模型拒绝了这次请求。请检查所选模型是否可用，或切换模型。",
+      })[error.kind] : "这一步未能完成，已保留进度。请重试或补充说明。";
       event(run, run.phase, run.message);
       this.#store.save(run);
     }).finally(() => {
@@ -270,6 +287,45 @@ export class MissionHarness implements MissionHttpPort {
     assertClean(cmd);
     const run = this.#load(id);
     if (this.#closed || run.version !== cmd.version) throw new MissionError("任务状态已变化，请刷新");
+    if (cmd.action === "followup") {
+      if (run.status !== "passed" || !cmd.note || run.invitedBy) throw new MissionError("请在任务完成后发送追问");
+      // Continue the conversation, never replay file writes, grants or scheduled work.
+      const { projectId, reviewPlan, mobile, accessLibrary, choice } = run.request;
+      const next = await this.#create(MissionStartSchema.parse({
+        brief: cmd.note, projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice,
+      }));
+      if (next.owner !== run.owner || next.root !== run.root || this.#load(id).version !== cmd.version) {
+        throw new MissionError("会话或工作区已变化，请刷新");
+      }
+      if (!cmd.choice && (run.provider !== next.provider || run.endpoint !== next.endpoint || run.model !== next.model)) {
+        throw new MissionError("原模型配置已变化，请先选择追问使用的模型");
+      }
+      next.history = [...(run.history ?? []), {
+        user: [run.request.brief, ...run.notes].join("\n").slice(0, 3000),
+        answer: run.sprints.at(-1)?.attempts.at(-1)?.answer.slice(-7000) ?? "",
+      }].slice(-4);
+      return this.#launch(next);
+    }
+    if (cmd.action === "switchModel") {
+      if (!cmd.choice || run.invitedBy || !["running", "paused", "failed", "scheduled"].includes(run.status)) {
+        throw new MissionError("当前任务不能切换模型");
+      }
+      const backend = await this.ports.backend(cmd.choice.model || undefined, cmd.choice);
+      if (!backend || this.#closed || run.owner !== this.#owner()) throw new MissionError("所选模型不可用");
+      const current = this.#live.get(id) ?? this.#load(id);
+      if (current.version !== cmd.version || current.status !== run.status) throw new MissionError("任务状态已变化，请刷新");
+      this.ports.seen?.(current.id, current.version);
+      current.request.choice = cmd.choice;
+      current.request.models = {};
+      delete current.request.fallback;
+      current.provider = backend.descriptor.provider;
+      current.model = backend.descriptor.model;
+      current.endpoint = endpointId(backend.descriptor.baseUrl);
+      current.version++;
+      event(current, current.phase, "后续步骤使用 " + (current.model || current.provider));
+      this.#store.save(current);
+      return view(current);
+    }
     if (cmd.action === "sharePhone" || cmd.action === "unsharePhone") {
       if (run.invitedBy) throw new MissionError("受邀协作必须在本机确认");
       const current = this.#live.get(id) ?? run;

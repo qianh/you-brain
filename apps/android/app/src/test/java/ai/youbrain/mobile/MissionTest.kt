@@ -7,6 +7,7 @@ import ai.youbrain.mobile.net.CommandOutcome
 import ai.youbrain.mobile.net.TunnelClient
 import ai.youbrain.mobile.net.missionRequest
 import ai.youbrain.mobile.ui.MissionSession
+import ai.youbrain.mobile.ui.canUseChoice
 import ai.youbrain.mobile.ui.groupMissions
 import ai.youbrain.mobile.ui.missionStatus
 import kotlinx.coroutines.*
@@ -21,6 +22,45 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class MissionTest {
+    @Test
+    fun suppressOnlyVisibleHostAndTask() {
+        val active = MissionLink("a", "task")
+        VisibleMission.enter(active)
+        try {
+            assertTrue(VisibleMission.matches(active.copy(seq = 19)))
+            assertFalse(VisibleMission.matches(active.copy(device = "b")))
+            assertFalse(VisibleMission.matches(active.copy(id = "other")))
+            VisibleMission.leave(active.copy())
+            assertTrue(VisibleMission.matches(active))
+        } finally { VisibleMission.leave(active) }
+        assertFalse(VisibleMission.matches(active))
+    }
+
+    @Test
+    fun chooseModelAndContinueInNewTurn() = runBlocking {
+        val options = Json.parseToJsonElement("""{"ready":false,"providers":[{"id":"work","enabled":true,"models":["a","b"],"hidden":["b"]}]}""").jsonObject
+        val choice = buildJsonObject { put("profile", "work"); put("model", "a"); put("effort", "medium") }
+        assertTrue(options.canUseChoice(choice))
+        assertFalse(options.canUseChoice(JsonObject(choice + ("model" to JsonPrimitive("b")))))
+        assertFalse(options.canUseChoice(null))
+        val payload = MissionDraft(brief = "样本", choice = choice).payload()
+        assertEquals(choice, payload.obj("choice"))
+        assertTrue(payload.obj("models").isEmpty())
+        val old = buildJsonObject { put("id", UUID.randomUUID().toString()); put("version", 3) }
+        val next = buildJsonObject { put("id", UUID.randomUUID().toString()); put("version", 1) }
+        val screen = MissionSession({ _, input ->
+            assertEquals("followup", input?.str("action"))
+            assertEquals(3, input?.num("version"))
+            assertEquals(choice, input?.obj("choice"))
+            next
+        }, this, old.str("id"))
+        screen.task = old
+        screen.act(old, "followup", args = buildJsonObject { put("note", "解释原因"); put("choice", choice) })
+        yield()
+        assertEquals(next.str("id"), screen.route)
+        assertEquals(next, screen.task)
+    }
+
     @Test
     fun draftPermissionsAndValidation() {
         val basic = MissionDraft(brief = "测试").payload()

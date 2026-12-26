@@ -37,9 +37,18 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
     val request = m.obj("request")
     val done = status == "passed"
     val available = !s.busy && s.connection.isEmpty()
-    MCard(m.str("title")) {
+    var followChoice by remember(m.str("id")) { mutableStateOf<Obj?>(null) }
+    if (m.rows("history").isNotEmpty()) MFold("之前的对话") {
+        m.rows("history").forEach { turn ->
+            Text(turn.str("user"), color = c.text2)
+            Text(turn.str("answer"), color = c.label)
+        }
+    }
+    MCard(request.str("brief")) {
+        m.lines("notes").forEach { Text(it, color = c.text2) }
+        if (m.num("total") > 0) Text(m.str("title"), color = c.label)
         MissionProgress(m)
-        MHint(m.str("project").ifEmpty { "独立任务" } + " · " + m.str("model"))
+        MHint(m.str("project").ifEmpty { "独立任务" } + " · " + m.str("model").ifBlank { m.str("provider") })
         Text(m.str("message").ifEmpty { m.rows("events").lastOrNull()?.str("message").orEmpty() }, color = c.text2)
         if (m.str("nextAt").isNotEmpty()) MHint("下次检查 " + localTime(m.str("nextAt")))
         if (request.obj("goal").isNotEmpty()) {
@@ -47,13 +56,29 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
             m.rows("rounds").takeLast(3).forEach { MHint((if (it.yes("reached")) "达成 · " else "待复查 · ") + it.str("reason")) }
         }
     }
-    if (status != "cancelled" && !done) key(m.num("version")) { MissionControls(s, m, available) }
+    if (status != "cancelled" && !done) {
+        MissionModelPicker(s.options ?: blankObject, request["choice"] as? Obj, available, m) { choice ->
+            s.act(m, "switchModel", args = buildJsonObject { put("choice", choice) })
+        }
+        MissionControls(s, m, available)
+    }
     if (done) {
         val answer = m.rows("sprints").lastOrNull()?.rows("attempts")?.lastOrNull()?.str("answer").orEmpty()
         if (answer.isNotEmpty()) MCard("交付结果") {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth
                 SelectionContainer { MarkdownContent(answer, width) }
+            }
+        }
+        if ("providers" in (s.options ?: blankObject)) {
+            var follow by remember(m.str("id")) { mutableStateOf("") }
+            MField("继续追问", follow, true) { follow = it }
+            MissionModelPicker(s.options ?: blankObject, followChoice ?: (request["choice"] as? Obj), available, m) { followChoice = it }
+            MButton("发送", available && follow.isNotBlank(), true) {
+                s.act(m, "followup", args = buildJsonObject {
+                    put("note", follow.trim())
+                    followChoice?.let { put("choice", it) }
+                })
             }
         }
     }
@@ -142,8 +167,7 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
     val request = m.obj("request")
     val waiting = m.str("waiting")
     val status = m.str("status")
-    var input by remember { mutableStateOf("") }
-    var models by remember { mutableStateOf(request.obj("models").keys.associateWith { request.obj("models").str(it) }) }
+    var input by remember(m.str("id"), m.lines("notes").size, waiting) { mutableStateOf("") }
     val exhausted = m.num("calls") >= (request.str("maxCalls").toIntOrNull() ?: 600) ||
         (m.str("expiresAt").toLongOrNull()?.let { it <= System.currentTimeMillis() } == true) ||
         (request.obj("goal").isNotEmpty() && m.rows("rounds").size >= request.obj("goal").num("maxRounds"))
@@ -217,19 +241,9 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
                     stage.rows("criteria").forEach { MHint("• " + it.str("description") + " ≥ " + it.num("threshold")) }
                 }
                 MField(if (waiting == "question") "你的回答" else "补充要求（可选）", input, true) { input = it }
-                MFold("切换角色模型") {
-                    listOf("planner", "generator", "researcher", "evaluator").forEach { role ->
-                        MField(stageLabel(role) + "模型，留空沿用默认", models[role].orEmpty()) {
-                            models = models + (role to it)
-                        }
-                    }
-                }
-                MButton(if (waiting == "plan") "确认并执行" else "继续", enabled && !exhausted && (waiting != "question" || input.isNotBlank()), true) {
+                MButton(if (status == "failed") "重试" else if (waiting == "plan") "确认并执行" else "继续", enabled && !exhausted && (waiting != "question" || input.isNotBlank()), true) {
                     s.act(m, "resume", args = buildJsonObject {
                         if (input.isNotBlank()) put("note", input.trim())
-                        putJsonObject("models") {
-                            models.forEach { (role, model) -> if (model.isNotBlank()) put(role, model.trim()) }
-                        }
                     })
                 }
             }

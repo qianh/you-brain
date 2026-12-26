@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  MemoryView, Mission, MissionAction, MissionOptions, MissionProposal, MissionRole, MissionStart, MissionSummary,
+  MemoryView, Mission, MissionChoice, MissionAction, MissionOptions, MissionProposal, MissionRole, MissionStart, MissionSummary,
 } from "@you-brain/core/http/types.js";
 import { useDaemon } from "../daemon-context.js";
 import { usePageActive } from "../page-active.js";
@@ -9,6 +9,7 @@ import { Board, Budget, Checks, Goal, GoalProgress, Proof, SkillDraft, SkillPick
 import { Tools, ToolLog, ToolApproval, PhoneAccess } from "./mission-tools.js";
 import { BrandMark, Icon } from "../components/icons.js";
 import { SettingTitle, Signal, TaskProgress } from "./agent-design.js";
+import { ModelSheet, available, lastModel, modelName, rememberModel } from "./mission-models.js";
 import "./missions.css";
 
 type Translate = (zh: string, en: string) => string;
@@ -43,6 +44,31 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
   const [id, select] = useState(target?.id ?? "");
   const [run, update] = useState<Mission>();
   const [draft, change] = useState(empty);
+  const [choosing, choose] = useState(false);
+  const [preferred, prefer] = useState(lastModel);
+  const [nextChoice, setNextChoice] = useState<MissionChoice>();
+  const [expanded, expand] = useState(false);
+  const providers = options?.providers ?? [];
+  const deviceDefault = providers.find(p => p.id === "device-" + options?.provider);
+  const selected = id ? nextChoice ?? run?.request.choice ?? (run && deviceDefault?.provider === run.provider
+    ? { profile: deviceDefault.id, model: run.model } : undefined)
+    : preferred ?? (deviceDefault && { profile: deviceDefault.id, model: options?.model ?? "" });
+  const selectedProfile = providers.find(p => p.id === selected?.profile);
+  const ready = selected ? available(providers, selected) : !!options?.ready;
+  const label = modelName(selectedProfile, selected?.model, (id ? run?.model || run?.provider : options?.model || options?.provider) || t("选择模型", "Select model"));
+  const canChoose = !device && (!id || !!run && !run.invitedBy && run.status !== "cancelled");
+  const [suggestion, suggest] = useState("");
+  const [optimizing, optimize] = useState(false);
+  async function editPrompt() {
+    if (!draft.brief.trim() || busy || optimizing) return;
+    optimize(true);
+    report("");
+    try {
+      const response = await client.missionModels({ action: "optimize", text: draft.brief, choice: selected });
+      suggest(response.suggestion ?? "");
+    } catch (e) { report(e instanceof Error ? e.message : String(e)); }
+    finally { optimize(false); }
+  }
   const [requirements, setRequirements] = useState("");
   const [error, report] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -57,6 +83,7 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
   }, [target, handled, busy]);
   useEffect(() => {
     if (!active) return;
+    prefer(lastModel());
     let dead = false;
     void client.missionOptions().then(o => { if (!dead) configure(o); }).catch(e => { if (!dead) report(String(e)); });
     void client.dispatchDevices?.().then(r => {
@@ -85,7 +112,7 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
           const [result, detail] = await Promise.all([client.missions(), id ? client.mission(id) : undefined]);
           rows = result.items;
           current = detail;
-          if (current?.status === "running") delay = 1800;
+          if (current?.status === "running" || current?.status === "scheduled") delay = 1800;
         }
         if (!dead) { list(rows); update(current); setLoadError(""); }
       } catch (e) {
@@ -96,32 +123,56 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
     return () => { dead = true; clearTimeout(timer); };
   }, [active, client, device, id, busy, tick, reloadVersion]);
 
+  // Only the visible detail acknowledges delivery. A list, hidden tab, or a remote task never counts.
+  const seenVersion = !device && active && run && run.id === id &&
+    (run.needsInput || run.status === "failed" || run.status === "passed") ? run.version : null;
+  useEffect(() => {
+    if (seenVersion === null) return;
+    const seen = () => {
+      if (!document.hidden && document.hasFocus()) void client.missionSeen(id, seenVersion).catch(() => {});
+    };
+    const frame = requestAnimationFrame(seen);
+    window.addEventListener("focus", seen);
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("focus", seen);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [client, id, seenVersion]);
+
   function open(next: string, value?: Mission) {
+    choose(false);
+    setNextChoice(undefined);
     select(next);
     update(value);
     report("");
     setLoadError("");
   }
-  async function submit(task?: MissionSummary, action?: MissionAction["action"], note?: string, models?: MissionStart["models"], skill?: MissionAction["skill"], toolId?: string, memberId?: string) {
+  async function submit(task?: MissionSummary, action?: MissionAction["action"], note?: string, models?: MissionStart["models"], skill?: MissionAction["skill"], toolId?: string, memberId?: string, choice?: MissionChoice) {
     if (busy) return;
     pending(true);
     report("");
     try {
       if (task && action) {
-        const command = { action, ...(memberId ? { memberId } : {}), ...(toolId ? { toolId } : {}), ...(skill ? { skill } : {}), ...(models ? { models } : {}), version: task.version, ...(note ? { note } : {}) };
+        const command = { action, ...(choice ? { choice } : {}), ...(memberId ? { memberId } : {}), ...(toolId ? { toolId } : {}), ...(skill ? { skill } : {}), ...(models ? { models } : {}), version: task.version, ...(note ? { note } : {}) };
         if (device) {
           if (!client.dispatchSend) throw Error("Dispatch unavailable");
           const result = await client.dispatchSend({ to: device, kind: "missions.control", args: { id: task.id, ...command } });
           if (!result.ok) throw Error(result.error);
         } else {
-          update(await client.missionAction(task.id, command));
+          const response = await client.missionAction(task.id, command);
+          if (response.id === task.id) update(response);
+          else open(response.id, response);
           if (["saveSkill", "disableSkill", "updateSkill", "restoreSkill"].includes(action)) refresh(v => v + 1);
         }
       } else {
         const lines = requirements.split("\n").map(v => v.trim()).filter(Boolean);
         if (lines.length > 12 || lines.some(v => v.length > 500)) throw Error(t("最多 12 条要求，每条最多 500 字", "Use up to 12 requirements of 500 characters each"));
-        const result = await client.startMission({ ...draft, ...(draft.web ? { web: { ...draft.web, origins: draft.web.origins.map(v => v.trim()).filter(Boolean) } } : {}), requirements: lines });
+        const result = await client.startMission({ ...draft, ...(selected ? { choice: selected } : {}), ...(draft.web ? { web: { ...draft.web, origins: draft.web.origins.map(v => v.trim()).filter(Boolean) } } : {}), requirements: lines });
+        suggest("");
         change(empty);
+        expand(false);
         setRequirements("");
         open(result.id, result);
       }
@@ -149,6 +200,8 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
       </div>
       {onBack && <><button onClick={onBack}><Icon name="chevron-left"/>{t("会话", "Chats")}</button>
         <span className="ms-slash">/</span></>}<b>{t("自主任务", "Autonomous tasks")}</b>
+      {id && canChoose && <button className="ms-model" type="button" disabled={busy} onClick={() => choose(true)}
+        aria-label={t("切换模型", "Switch model")} title={label}><span>{label}</span><Icon name="chevron-down" size={14}/></button>}
       <label className="ms-pick"><Icon name="laptop"/>
         <select aria-label={t("设备", "Device")} disabled={busy} value={device}
           onChange={e => { connect(e.target.value); list([]); open(""); }}>
@@ -203,30 +256,33 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
             {m.status === "paused" && !m.needsInput && <button disabled={busy} onClick={() => void submit(m, "resume")}>{t("继续", "Resume")}</button>}
           </div>)}
         </> : id ? run && run.id === id
-          ? <Run key={id} run={run} busy={busy} act={(action, note, models, skill, toolId, memberId) => void submit(run, action, note, models, skill, toolId, memberId)} /> : "…"
-          : <form onSubmit={e => {
+          ? <Run key={id} run={run} busy={busy} act={(action, note, models, skill, toolId, memberId) => void submit(run, action, note, models, skill, toolId, memberId, action === "followup" ? nextChoice : undefined)} /> : "…"
+          : <form className="ms-draft" data-expanded={expanded} onSubmit={e => {
             e.preventDefault();
-            if (options?.ready && !missingProject && draft.brief.trim()) void submit();
+            if (!optimizing && ready && !missingProject && draft.brief.trim()) void submit();
           }} onKeyDown={e => {
             if (e.key === "Enter" && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) e.preventDefault();
           }}>
             <div className="ms-intro">
               <div><h2>{t("今天想完成什么？", "What should we work on?")}</h2>
-                <p>{t("告诉我目标，我来规划步骤、执行并验收。", "Describe a goal. I’ll plan, execute and check the result.")}</p></div>
+                <p>{t("说说你的目标，或选择一个工作区开始。", "Describe a goal. I’ll plan, execute and check the result.")}</p></div>
               <Signal/>
             </div>
-            <fieldset disabled={busy}>
+            <fieldset disabled={busy || optimizing}>
               <div className="ms-composer">
                 <textarea ref={brief} aria-label={t("任务目标", "Goal")} required maxLength={12000} rows={3}
-                  placeholder={t("描述你想要的结果…", "Describe the outcome you want…")}
-                  value={draft.brief} onChange={e => change({ ...draft, brief: e.target.value })}
+                  placeholder={t("给 U-Brain 发消息…", "Message U-Brain…")}
+                  value={draft.brief} onChange={e => { suggest(""); change({ ...draft, brief: e.target.value }); }}
                   onKeyDown={e => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && !e.repeat) {
+                    if (!e.shiftKey && !e.altKey && e.key === "Enter" && !e.nativeEvent.isComposing && !e.repeat) {
                       e.preventDefault();
                       e.currentTarget.form?.requestSubmit();
                     }
                   }}/>
                 <div className="ms-toolbar">
+                  <button type="button" className="ms-model" disabled={busy} onClick={() => choose(true)}
+                    title={label} aria-label={t("选择模型", "Select model")}><Icon name="sparkles" size={15}/>
+                    <span>{label}</span><Icon name="chevron-down" size={14}/></button>
                   <label className="ms-pick"><Icon name="folder"/>
                     <select aria-label={t("工作区", "Workspace")} value={draft.projectId ?? ""}
                       onChange={e => change({ ...draft, projectId: e.target.value || null, skillIds: [], learning: undefined })}>
@@ -240,25 +296,38 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
                       checked={draft.reviewPlan} onChange={e => change({ ...draft, reviewPlan: e.target.checked })}/>
                     {t("先确认计划", "Review plan")}
                   </label>
-                  <button type="submit" className="ms-primary" title={t("开始任务 (⌘ / Ctrl + Enter)", "Start task (⌘ / Ctrl + Enter)")}
-                    disabled={!draft.brief.trim() || !options?.ready || missingProject}>
-                    {busy ? t("提交中", "Starting…") : t("开始任务", "Start task")}<Icon name="arrow-up" size={17}/></button>
+                  <button type="button" className="ms-config" aria-expanded={expanded} aria-controls="ms-advanced" onClick={() => expand(!expanded)}
+                    title={t("工具、技能和授权", "Tools, skills and permissions")}><Icon name="sliders" size={15}/>{t("工具", "Tools")}</button>
+                  {!!draft.brief.trim() && !suggestion && <button type="button" className="ms-config" onClick={() => void editPrompt()}
+                    title={t("用工具模型优化提示词，预览后再采用", "Preview an improved prompt from the tool model")}>
+                    {optimizing ? t("优化中…", "Editing…") : t("优化提示词", "Improve prompt")}</button>}
+                  <button type="submit" className="ms-primary ms-send" aria-label={t("开始任务", "Start task")} title={t("发送 ↵ · Shift + Enter 换行", "Send ↵ · Shift + Enter for a new line")}
+                    disabled={!draft.brief.trim() || !ready || missingProject}>
+                    <Icon name="arrow-up" size={19}/></button>
                 </div>
               </div>
-              {options && !options.ready && <p role="alert">{t("请先在设置中配置模型，再刷新此页。", "Configure a model in Settings, then refresh.")}</p>}
+              {suggestion && <section className="ms-card">
+                <strong>{t("提示词建议", "Suggested prompt")}</strong><p className="ms-plain">{suggestion}</p>
+                <div className="ms-row">
+                  <button type="button" className="ms-primary" onClick={() => { change({ ...draft, brief: suggestion }); suggest(""); focusBrief(); }}>{t("采用", "Use suggestion")}</button>
+                  <button type="button" onClick={() => suggest("")}>{t("保留原文", "Keep original")}</button>
+                </div>
+              </section>}
+              {options && !ready && <p role="alert">{t("请选择可用的模型", "Choose an available model")} <button type="button" onClick={() => choose(true)}>{t("选择模型", "Select model")}</button></p>}
               <p className="ms-context">{draft.projectId ? t("项目文本可能发送给模型。变更先暂存，确认后写入。", "Project text may be sent to your model. Changes are staged until confirmed.")
                 : options?.projectError ? t("无法连接 T3，仍可创建独立任务。", "T3 unavailable. Standalone tasks still work.") :
                 t("独立任务不读取项目文件。离开此页后，任务会在后台继续执行。", "No project files are read. Work continues in the background when you leave this page.")}</p>
               <AccessSummary draft={draft}/>
+              <div id="ms-advanced" hidden={!expanded}>
               <div className="ms-addons">
-                <Recall brief={draft.brief} insert={brief => change({ ...draft, brief })}/>
+                <Recall brief={draft.brief} insert={brief => { suggest(""); change({ ...draft, brief }); }}/>
                 <details className="ms-requirements"><summary><Icon name="check-square" size={15}/>{t("验收标准", "Acceptance criteria")}{checks > 0 && " · " + checks}</summary>
                   <textarea aria-label={t("验收标准", "Acceptance criteria")} rows={2}
                     placeholder={t("每行一条，必须逐条满分通过。", "One per line. Each must score 100.")}
                     value={requirements} onChange={e => setRequirements(e.target.value)}/>
                 </details>
               </div>
-              <div className="ms-settings-title">{t("任务设置", "Task settings")}<span>{options?.model || options?.provider}</span></div>
+              <div className="ms-settings-title">{t("任务设置", "Task settings")}<span>{label}</span></div>
               <div className="ms-options">
               <SkillPicker draft={draft} change={change} options={options}/>
               <Goal draft={draft} change={change}/>
@@ -266,19 +335,9 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
               <PhoneAccess options={options} draft={draft} change={change} reload={() => refresh(v => v + 1)}/>
               <Tools draft={draft} change={change} options={options} reload={() => refresh(v => v + 1)}/>
               <Checks draft={draft} change={change} options={options}/>
-              <details><SettingTitle icon="sliders" active={!!Object.keys(draft.models).length || !!draft.accessLibrary || !!draft.maxCalls || draft.maxAttempts !== 5}
-                info={t("预算与重试", "Budget & retries")}>{t("角色模型", "Role models")}</SettingTitle>
-                <small>{t("沿用当前服务商，留空使用默认模型。", "Models on the current provider. Leave blank to use the default.")}</small>
-                <div className="ms-grid">
-                  {(["planner", "generator", "evaluator", "researcher"] as const).map(role =>
-                    <label key={role}>{roleName(role, t)}<input list="ms-models" maxLength={180} value={draft.models[role] ?? ""}
-                      placeholder={options?.model || options?.provider} onChange={e => {
-                        const models = { ...draft.models, [role]: e.target.value };
-                        if (!e.target.value) delete models[role];
-                        change({ ...draft, models });
-                      }}/></label>)}
-                </div>
-                <Budget draft={draft} change={change} options={options}/>
+              <details><SettingTitle icon="sliders" active={!!draft.accessLibrary || !!draft.maxCalls || draft.maxAttempts !== 5}>
+                {t("预算与重试", "Budget & retries")}</SettingTitle>
+                <Budget draft={draft} change={change} models={selectedProfile?.models.filter(m => m && m !== selected?.model && !selectedProfile.hidden.includes(m)) ?? []}/>
                 <label>{t("每阶段尝试上限", "Attempts per stage")}
                   <input type="number" min={1} max={20} required value={draft.maxAttempts || ""}
                     onChange={e => change({ ...draft, maxAttempts: Number(e.target.value) })}/></label>
@@ -289,10 +348,19 @@ export default function Missions({ target, onBack, onClose, reloadVersion = 0 }:
               </details>
               </div>
               <button type="button" className="ms-return" onClick={focusBrief}><Icon name="arrow-up" size={14}/>{t("返回任务目标", "Back to goal")}</button>
+              </div>
             </fieldset>
           </form>}
       </div></main>
     </div>
+    {choosing && active && canChoose && <ModelSheet choice={selected} close={() => choose(false)} task={!!id}
+      update={next => configure(old => old && { ...old, providers: next })}
+      change={value => {
+        choose(false);
+        if (id && run?.status === "passed") setNextChoice(value);
+        else if (id && run) void submit(run, "switchModel", undefined, undefined, undefined, undefined, undefined, value);
+        else { prefer(value); rememberModel(value); change({ ...draft, fallback: undefined }); }
+      }}/>}
   </section>;
 }
 
@@ -356,34 +424,38 @@ function Recall({ brief, insert }: { brief: string; insert: (brief: string) => v
 function Run({ run, busy, act }: { run: Mission; busy: boolean; act: (action: MissionAction["action"], note?: string, models?: MissionStart["models"], skill?: MissionAction["skill"], toolId?: string, memberId?: string) => void }) {
   const t = useText();
   const [note, write] = useState("");
-  const [models, changeModels] = useState(run.request.models);
+
   const [confirm, ask] = useState<"apply" | "cancel" | null>(null);
   const [toolStop, confirmToolStop] = useState<number>();
   const done = run.status === "passed";
   const waiting = run.status === "paused" || run.status === "failed";
   const exhausted = !!run.request.goal && (run.rounds.length >= run.request.goal.maxRounds || Date.now() >= (run.expiresAt ?? 0));
   const answer = done ? run.sprints.at(-1)?.attempts.at(-1)?.answer : undefined;
-  useEffect(() => { write(""); ask(null); confirmToolStop(undefined); }, [run.version]);
+  useEffect(() => { ask(null); confirmToolStop(undefined); }, [run.version]);
+  useEffect(() => { write(""); }, [run.notes.length]);
+  const currentBrief = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (run.history?.length) currentBrief.current?.scrollIntoView({ block: "start" });
+  }, [run.id]);
+  const follow = done && !run.invitedBy;
+  const send = () => { if (!busy && note.trim()) act(follow ? "followup" : "steer", note.trim()); };
   return <>
+    {run.history?.map((turn, i) => <div className="ms-history" key={i}>
+      <div className="ms-request">{turn.user}</div><MarkdownView source={turn.answer}/>
+    </div>)}
+    <div className="ms-request" ref={currentBrief}>{run.request.brief}</div>
+    {run.notes.map((text, i) => <div className="ms-request" key={i}>{text}</div>)}
     <div className="ms-run" data-state={run.status}>
       <div className="ms-row">
         <em data-kind={run.status}><i className="ub-state" data-kind={run.status}/>{state(run, t)}
           {run.total > 0 && " · " + run.current + "/" + run.total}</em>
         <small>{run.project || t("独立任务", "Standalone")} · {run.model || run.provider} · {run.calls} {t("次调用", "calls")}</small>
       </div>
-      <h2>{run.title}</h2>
+      {run.total > 0 && <h2>{run.title}</h2>}
       <TaskProgress current={run.current} total={run.total} label={t("已完成阶段", "Stages completed")}/>
       <div role="status" className="ms-plain">{run.message || run.events.at(-1)?.message || t("正在读取进度…", "Checking progress…")}</div>
     </div>
-    {run.status === "running" && (!run.total || run.current < run.total) && <details><summary>{t("追加指令", "Steer task")}</summary>
-      <textarea maxLength={3000} value={note} onChange={e => write(e.target.value)} placeholder={t("下一步生效，无需暂停", "Applies at the next step")}/>
-      <button disabled={busy || !note.trim()} onClick={() => act("steer", note)}>{t("发送指令", "Send")}</button></details>}
     {run.waiting === "plan" && <Stages run={run}/>}
-    {waiting && !run.invitedBy && run.waiting !== "operation" && run.waiting !== "verification" && <details><summary>{t("继续时切换模型", "Change models on resume")}</summary>
-      <div className="ms-grid">{(["planner","generator","researcher","evaluator"] as const).map(r => <label key={r}>{roleName(r,t)}
-        <input placeholder={run.model} value={models[r] ?? ""} onChange={e => {
-          const next = { ...models, [r]: e.target.value }; if (!next[r]) delete next[r]; changeModels(next);
-        }}/></label>)}</div></details>}
     {run.waiting === "invitation" && <div className="ms-card">
       <b>{t("请求设备", "From")} · {run.invitedBy}</b><p className="ms-plain">{run.request.brief}</p>
       <button disabled={busy} className="ms-primary" onClick={() => act("approve")}>{t("批准并返回最终答复", "Allow and share answer")}</button>
@@ -414,7 +486,7 @@ function Run({ run, busy, act }: { run: Mission; busy: boolean; act: (action: Mi
       : !done && run.waiting !== "operation" && run.waiting !== "invitation" && run.waiting !== "verification" && run.status !== "cancelled" && <div className="ms-row">
       {confirm !== "cancel" ? <>
         {waiting ? <button className="ms-primary" disabled={busy || exhausted || (run.waiting === "question" && !note.trim()) || run.calls >= (run.request.maxCalls ?? 600)}
-          onClick={() => act("resume", note.trim(), models)}>{run.waiting === "plan" ? t("确认计划并执行", "Approve and run") : t("继续执行", "Resume")}</button>
+          onClick={() => act("resume", note.trim())}>{run.status === "failed" ? t("重试", "Retry") : run.waiting === "plan" ? t("确认计划并执行", "Approve and run") : t("继续执行", "Resume")}</button>
           : <button disabled={busy} onClick={() => act("pause")}>{t("暂停", "Pause")}</button>}
         <button className="ms-danger" disabled={busy} onClick={() => ask("cancel")}>{t("终止", "Stop")}</button>
       </> : <><span>{t("终止后不可继续，已有产物会保留。", "Stopping is permanent. Existing outputs are kept.")}</span>
@@ -434,6 +506,16 @@ function Run({ run, busy, act }: { run: Mission; busy: boolean; act: (action: Mi
           <button className="ms-primary" disabled={busy} onClick={() => ask("apply")}>{t("应用到项目", "Apply to project")}</button></>}
       </div>}
     </section>}
+    {(follow || (run.status === "running" && (!run.total || run.current < run.total))) && <div className="ms-follow">
+      <textarea rows={1} maxLength={3000} disabled={busy} value={note} onChange={e => write(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && !e.repeat) {
+            e.preventDefault(); send();
+          }
+        }}
+        placeholder={follow ? t("继续追问…", "Ask a follow-up…") : t("补充要求，下一步生效…", "Add instructions for the next step…")}/>
+      <button className="ms-primary" aria-label={t("发送", "Send")} disabled={busy || !note.trim()} onClick={send}><Icon name="arrow-up" size={18}/></button>
+    </div>}
     <GoalProgress run={run} busy={busy} finish={() => act("finishTodo")}/>
     <Board run={run} busy={busy} send={(memberId, text, model) => act(
       text || model ? "messageMember" : "stopMember", text, model ? { generator: model } : undefined, undefined, undefined, memberId,
@@ -451,6 +533,7 @@ function Run({ run, busy, act }: { run: Mission; busy: boolean; act: (action: Mi
         <div>{ev.message}</div>
       </div>).reverse()}
     </details>
+    <details><summary>{t("任务详情", "Task details")}</summary>
     <Usage run={run}/>
     {!run.invitedBy && <details>
       <summary>{t("手机管理", "Phone access")} · {run.request.mobile ? t("已开放", "Enabled") : t("未开放", "Off")}</summary>
@@ -459,11 +542,11 @@ function Run({ run, busy, act }: { run: Mission; busy: boolean; act: (action: Mi
         {run.request.mobile ? t("停止手机管理", "Stop sharing") : t("允许已授权手机管理本任务", "Share with trusted phones")}
       </button>
     </details>}
-    <details><summary>{t("任务说明与角色", "Brief and roles")}</summary>
+    <details><summary>{t("任务说明", "Task brief")}</summary>
       <p className="ms-plain">{run.request.brief}</p>
       {run.request.requirements.map((v, i) => <p key={i}>· {v}</p>)}
       {run.notes.map((v, i) => <p key={i}>{t("补充", "Note")} · {v}</p>)}
-      <small>{(["planner", "generator", "evaluator", "researcher"] as const).map(r => roleName(r, t) + " · " + (run.request.models[r] ?? (run.model || run.provider))).join("　")}</small>
+    </details>
     </details>
     {!!run.skills?.length && <details><summary>{t("本次引用的技能", "Skills used")} · {run.skills.length}</summary>
       {run.skills.map(s => <div key={s.id}><b>{s.name} · v{s.revision}</b><pre>{s.procedure}</pre></div>)}</details>}

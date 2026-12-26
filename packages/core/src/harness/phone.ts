@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OptimizeSchema } from "./models.js";
 import type { DispatchSender } from "../dispatch/policy.js";
 import type { MissionHarness } from "./service.js";
 import { type Mission, MissionActionSchema, MissionError, MissionStartSchema } from "./types.js";
@@ -55,6 +56,10 @@ export async function phoneMission(
       const opt = await host.options();
       return json({
         model: opt.model,
+        providers: opt.providers?.filter(p => p.enabled).map(p => {
+          const models = p.models.filter(m => !p.hidden.includes(m));
+          return { ...p, hidden: [], models, favorites: p.favorites?.filter(m => models.includes(m)) };
+        }),
         provider: opt.provider,
         ready: opt.ready,
         capabilities: opt.capabilities,
@@ -64,6 +69,11 @@ export async function phoneMission(
         servers: opt.servers?.map((s) => ({ id: s.id, transport: s.transport })),
         skills: opt.skills.filter((s) => readable(s.projectId)),
       });
+    }
+    if (path === "/missions/optimize" && post) {
+      const input = OptimizeSchema.parse(parse());
+      const { suggestion } = await host.manageModels({ action: "optimize", ...input });
+      return json({ suggestion });
     }
     if (path === "/missions/tools" && post) {
       const { id } = z.strictObject({ id: z.string().min(1).max(64) }).parse(parse());

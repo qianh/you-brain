@@ -25,7 +25,29 @@ internal fun NewMission(s: MissionSession) {
     val skills = options.rows("skills").filter { it.str("projectId") == draft.project }
     val selected = options.rows("projects").find { it.str("id") == draft.project }
     AgentHeading("今天想完成什么？")
-    AgentInput(draft.brief, "描述你想要的结果…", !s.busy, { s.draft = s.draft.copy(brief = it) }, lines = 3)
+    var suggestion by remember(draft.brief) { mutableStateOf("") }
+    AgentInput(draft.brief, "给 U-Brain 发消息…", !s.busy, { s.draft = s.draft.copy(brief = it) }, lines = 3)
+    if (draft.brief.isNotBlank() && "providers" in options) {
+        if (suggestion.isBlank()) TextButton(enabled = !s.busy, onClick = {
+            s.perform {
+                suggestion = s.call("optimize", buildJsonObject {
+                    put("text", draft.brief)
+                    draft.choice?.let { put("choice", it) }
+                }).str("suggestion")
+            }
+        }) { Text("优化提示词") }
+        else MCard("提示词建议") {
+            Text(suggestion, color = c.label)
+            MRow {
+                MButton("采用", !s.busy, true) {
+                    s.draft = s.draft.copy(brief = suggestion)
+                    suggestion = ""
+                }
+                MButton("保留原文", !s.busy) { suggestion = "" }
+            }
+        }
+    }
+    MissionModelPicker(options, draft.choice, !s.busy) { s.draft = s.draft.copy(choice = it, fallback = "") }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
             OutlinedButton(onClick = { workspace = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -61,115 +83,110 @@ internal fun NewMission(s: MissionSession) {
         Icon(IosIcons.Shield, null, Modifier.size(16.dp), tint = c.warnText)
         Text(access.joinToString(" · "), color = c.warnText, fontSize = 13.sp, lineHeight = 19.sp)
     }
-    Text("任务设置", color = c.secondaryLabel, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-    MFold("验收标准" + if (draft.requirements.isBlank()) "" else " · 已填写", icon = IosIcons.Checklist) {
-        MField("每行一条，需逐条通过", draft.requirements, true) { s.draft = draft.copy(requirements = it) }
-    }
-    MFold("协作与资料" + if (draft.team || draft.library) " · 已开启" else "", icon = IosIcons.Layers) {
-        MCheck("允许 2–4 位成员并行协作", draft.team) { s.draft = draft.copy(team = it) }
-        if (options.yes("memory")) MCheck("允许检索执行设备上的记忆和会话", draft.library) { s.draft = draft.copy(library = it) }
-    }
-    val toolCount = listOf(draft.shell, draft.origins).count { it.isNotBlank() } + draft.tools.size
-    MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", icon = IosIcons.Shield) {
-        MHint("手机新建的任务每次使用工具都要确认。命令在断网快照中执行，网页不共享登录状态。")
-        if (options.obj("capabilities").yes("commands")) MCheck("隔离 Shell", draft.shell.isNotEmpty()) {
-            s.draft = draft.copy(shell = if (it) "ask" else "")
+    MFold("工具、技能和授权", icon = IosIcons.Gear) {
+        MFold("验收标准" + if (draft.requirements.isBlank()) "" else " · 已填写", icon = IosIcons.Checklist) {
+            MField("每行一条，需逐条通过", draft.requirements, true) { s.draft = draft.copy(requirements = it) }
         }
-        if (options.obj("capabilities").yes("browser")) {
-            MField("允许的网站，每行一个 HTTPS 来源", draft.origins, true) { s.draft = draft.copy(origins = it) }
-            if (draft.origins.isNotBlank()) MCheck("允许申请提交同源表单和执行网页表达式", draft.interactive) {
-                s.draft = draft.copy(interactive = it)
+        MFold("协作与资料" + if (draft.team || draft.library) " · 已开启" else "", icon = IosIcons.Layers) {
+            MCheck("允许 2–4 位成员并行协作", draft.team) { s.draft = draft.copy(team = it) }
+            if (options.yes("memory")) MCheck("允许检索执行设备上的记忆和会话", draft.library) { s.draft = draft.copy(library = it) }
+        }
+        val toolCount = listOf(draft.shell, draft.origins).count { it.isNotBlank() } + draft.tools.size
+        MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", icon = IosIcons.Shield) {
+            MHint("手机新建的任务每次使用工具都要确认。命令在断网快照中执行，网页不共享登录状态。")
+            if (options.obj("capabilities").yes("commands")) MCheck("隔离 Shell", draft.shell.isNotEmpty()) {
+                s.draft = draft.copy(shell = if (it) "ask" else "")
             }
-        }
-        MHint("MCP 仅列出执行设备已登记的服务。加载时会连接服务或运行登记的程序。")
-        options.rows("servers").forEach { server ->
-            val id = server.str("id")
-            MButton("加载 " + id + " · " + server.str("transport"), !s.busy) {
-                s.perform {
-                    val rows = s.call("tools", buildJsonObject { put("id", id) }).rows("tools")
-                    tools = tools + (id to rows)
-                    s.draft = s.draft.copy(tools = s.draft.tools.filter { g ->
-                        g.str("server") != id || rows.any { it.str("digest") == g.str("digest") }
-                    })
+            if (options.obj("capabilities").yes("browser")) {
+                MField("允许的网站，每行一个 HTTPS 来源", draft.origins, true) { s.draft = draft.copy(origins = it) }
+                if (draft.origins.isNotBlank()) MCheck("允许申请提交同源表单和执行网页表达式", draft.interactive) {
+                    s.draft = draft.copy(interactive = it)
                 }
             }
-            tools[id]?.forEach { tool ->
-                val digest = tool.str("digest")
-                val active = draft.tools.any { it.str("digest") == digest }
-                MCheck(tool.str("name"), active) { checked ->
-                    val next = draft.tools.filterNot { it.str("digest") == digest }
-                    val grant = buildJsonObject {
-                        put("name", tool.str("name")); put("server", id); put("digest", digest); put("mode", "ask")
+            MHint("MCP 仅列出执行设备已登记的服务。加载时会连接服务或运行登记的程序。")
+            options.rows("servers").forEach { server ->
+                val id = server.str("id")
+                MButton("加载 " + id + " · " + server.str("transport"), !s.busy) {
+                    s.perform {
+                        val rows = s.call("tools", buildJsonObject { put("id", id) }).rows("tools")
+                        tools = tools + (id to rows)
+                        s.draft = s.draft.copy(tools = s.draft.tools.filter { g ->
+                            g.str("server") != id || rows.any { it.str("digest") == g.str("digest") }
+                        })
                     }
-                    s.draft = draft.copy(tools = if (checked) next + grant else next)
                 }
-                MHint(tool.str("description"))
-            }
-        }
-        draft.tools.forEach { g ->
-            if (g.str("server") !in tools) MCheck(g.str("server") + " / " + g.str("name"), true) {
-                s.draft = draft.copy(tools = draft.tools - g)
-            }
-        }
-    }
-    MFold("执行检查与页面验收", icon = IosIcons.CheckCircle) {
-        if (options.obj("capabilities").yes("commands")) {
-            MRow {
-                listOf("" to "不运行", "test" to "bun test", "typecheck" to "类型检查", "build" to "构建", "run" to "运行").forEach { (value, title) ->
-                    MButton(title, primary = draft.check == value) { s.draft = draft.copy(check = value) }
+                tools[id]?.forEach { tool ->
+                    val digest = tool.str("digest")
+                    val active = draft.tools.any { it.str("digest") == digest }
+                    MCheck(tool.str("name"), active) { checked ->
+                        val next = draft.tools.filterNot { it.str("digest") == digest }
+                        val grant = buildJsonObject {
+                            put("name", tool.str("name")); put("server", id); put("digest", digest); put("mode", "ask")
+                        }
+                        s.draft = draft.copy(tools = if (checked) next + grant else next)
+                    }
+                    MHint(tool.str("description"))
                 }
             }
-            if (draft.check !in listOf("", "typecheck")) MField("相对文件路径，测试可留空", draft.testPath) { s.draft = draft.copy(testPath = it) }
-        }
-        if (options.obj("capabilities").yes("browser")) {
-            MField("待验收的 HTML 相对路径", draft.html) { s.draft = draft.copy(html = it) }
-            if (draft.html.isNotBlank()) MField("页面应包含的文字", draft.expected) { s.draft = draft.copy(expected = it) }
-        }
-        MHint("每轮检查都先请求确认，失败后重新修订。")
-    }
-    MFold("持续目标" + if (draft.goal.isBlank()) "" else " · 已开启", icon = IosIcons.Bolt) {
-        MField("达到什么条件才停止，留空关闭", draft.goal, true) { s.draft = draft.copy(goal = it) }
-        if (draft.goal.isNotBlank()) {
-            MField("复查间隔（分钟）", draft.interval) { s.draft = draft.copy(interval = it) }
-            MField("最大轮数", draft.rounds) { s.draft = draft.copy(rounds = it) }
-            MField("到期时间（小时）", draft.hours) { s.draft = draft.copy(hours = it) }
-        }
-    }
-    MFold("复用技能与验收后学习", icon = IosIcons.Sparkles) {
-        MCheck("自动匹配同工作区技能", draft.autoMatch) { s.draft = draft.copy(autoMatch = it) }
-        skills.forEach { skill ->
-            val id = skill.str("id")
-            MCheck(skill.str("name") + " · v" + skill.num("revision"), id in draft.skills) { checked ->
-                if (checked && draft.skills.size >= 3) s.error = "最多选择三项技能"
-                else s.draft = draft.copy(skills = if (checked) draft.skills + id else draft.skills - id,
-                    target = if (!checked && draft.target == id) "" else draft.target)
-            }
-            MHint(skill.str("description"))
-        }
-        MRow {
-            listOf("" to "关闭", "review" to "先审阅", "auto" to "自动保存").forEach { (value, title) ->
-                MButton(title, primary = draft.learning == value) { s.draft = draft.copy(learning = value) }
+            draft.tools.forEach { g ->
+                if (g.str("server") !in tools) MCheck(g.str("server") + " / " + g.str("name"), true) {
+                    s.draft = draft.copy(tools = draft.tools - g)
+                }
             }
         }
-        if (draft.learning.isNotEmpty()) {
-            MHint("通过验收后提炼流程。未选改进目标时创建新技能。")
-            skills.filter { it.str("id") in draft.skills }.forEach { skill ->
+        MFold("执行检查与页面验收", icon = IosIcons.CheckCircle) {
+            if (options.obj("capabilities").yes("commands")) {
+                MRow {
+                    listOf("" to "不运行", "test" to "bun test", "typecheck" to "类型检查", "build" to "构建", "run" to "运行").forEach { (value, title) ->
+                        MButton(title, primary = draft.check == value) { s.draft = draft.copy(check = value) }
+                    }
+                }
+                if (draft.check !in listOf("", "typecheck")) MField("相对文件路径，测试可留空", draft.testPath) { s.draft = draft.copy(testPath = it) }
+            }
+            if (options.obj("capabilities").yes("browser")) {
+                MField("待验收的 HTML 相对路径", draft.html) { s.draft = draft.copy(html = it) }
+                if (draft.html.isNotBlank()) MField("页面应包含的文字", draft.expected) { s.draft = draft.copy(expected = it) }
+            }
+            MHint("每轮检查都先请求确认，失败后重新修订。")
+        }
+        MFold("持续目标" + if (draft.goal.isBlank()) "" else " · 已开启", icon = IosIcons.Bolt) {
+            MField("达到什么条件才停止，留空关闭", draft.goal, true) { s.draft = draft.copy(goal = it) }
+            if (draft.goal.isNotBlank()) {
+                MField("复查间隔（分钟）", draft.interval) { s.draft = draft.copy(interval = it) }
+                MField("最大轮数", draft.rounds) { s.draft = draft.copy(rounds = it) }
+                MField("到期时间（小时）", draft.hours) { s.draft = draft.copy(hours = it) }
+            }
+        }
+        MFold("复用技能与验收后学习", icon = IosIcons.Sparkles) {
+            MCheck("自动匹配同工作区技能", draft.autoMatch) { s.draft = draft.copy(autoMatch = it) }
+            skills.forEach { skill ->
                 val id = skill.str("id")
-                MCheck("改进 " + skill.str("name"), draft.target == id) { s.draft = draft.copy(target = if (it) id else "") }
+                MCheck(skill.str("name") + " · v" + skill.num("revision"), id in draft.skills) { checked ->
+                    if (checked && draft.skills.size >= 3) s.error = "最多选择三项技能"
+                    else s.draft = draft.copy(skills = if (checked) draft.skills + id else draft.skills - id,
+                        target = if (!checked && draft.target == id) "" else draft.target)
+                }
+                MHint(skill.str("description"))
+            }
+            MRow {
+                listOf("" to "关闭", "review" to "先审阅", "auto" to "自动保存").forEach { (value, title) ->
+                    MButton(title, primary = draft.learning == value) { s.draft = draft.copy(learning = value) }
+                }
+            }
+            if (draft.learning.isNotEmpty()) {
+                MHint("通过验收后提炼流程。未选改进目标时创建新技能。")
+                skills.filter { it.str("id") in draft.skills }.forEach { skill ->
+                    val id = skill.str("id")
+                    MCheck("改进 " + skill.str("name"), draft.target == id) { s.draft = draft.copy(target = if (it) id else "") }
+                }
             }
         }
-    }
-    MFold("模型与预算  ·  " + options.str("model"), icon = IosIcons.Gear) {
-        listOf("planner", "generator", "researcher", "evaluator").forEach { role ->
-            MField(stageLabel(role) + "模型，留空沿用默认", draft.models[role].orEmpty()) {
-                s.draft = draft.copy(models = draft.models + (role to it))
-            }
+        MFold("调用与预算", icon = IosIcons.Gear) {
+            MField("全任务模型调用上限", draft.budget) { s.draft = draft.copy(budget = it) }
+            MField("每阶段最多尝试次数", draft.attempts) { s.draft = draft.copy(attempts = it) }
+            MField("总输入字符上限（可选）", draft.maxInput) { s.draft = draft.copy(maxInput = it) }
+            MField("单次上下文字数（可选）", draft.contextChars) { s.draft = draft.copy(contextChars = it) }
         }
-        MField("同服务商备用模型（可选）", draft.fallback) { s.draft = draft.copy(fallback = it) }
-        MField("全任务模型调用上限", draft.budget) { s.draft = draft.copy(budget = it) }
-        MField("每阶段最多尝试次数", draft.attempts) { s.draft = draft.copy(attempts = it) }
-        MField("总输入字符上限（可选）", draft.maxInput) { s.draft = draft.copy(maxInput = it) }
-        MField("单次上下文字数（可选）", draft.contextChars) { s.draft = draft.copy(contextChars = it) }
     }
 }
 
@@ -180,12 +197,13 @@ internal fun MissionDock(s: MissionSession) {
     val draft = s.draft
     val creating = s.route == "new"
     val validProject = draft.project.isBlank() || options.rows("projects").any { it.str("id") == draft.project }
+    val ready = options.canUseChoice(draft.choice)
     val enabled = !s.busy && s.connection.isBlank() &&
-        (!creating || (draft.brief.isNotBlank() && options.yes("ready") && validProject))
+        (!creating || (draft.brief.isNotBlank() && ready && validProject))
     Surface(color = c.chromeBg) {
         Column(Modifier.fillMaxWidth()) {
             HorizontalDivider(color = c.border)
-            if (creating && !options.yes("ready")) Text("请先在执行设备配置模型", color = c.warnText,
+            if (creating && !ready) Text("请选择可用模型，或在电脑上添加服务商", color = c.warnText,
                 fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -194,7 +212,7 @@ internal fun MissionDock(s: MissionSession) {
                     if (!creating) s.navigate("new")
                     else s.perform {
                         val result = s.call("start", draft.payload())
-                        s.draft = MissionDraft()
+                        s.draft = MissionDraft(choice = draft.choice)
                         s.navigate(result.str("id"), result)
                     }
                 }, enabled = enabled, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {

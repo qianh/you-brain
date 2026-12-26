@@ -22,6 +22,14 @@ internal data class MissionLink(val device: String, val id: String, val seq: Lon
     }
 }
 
+// Only the resumed detail for this exact host and task suppresses a system alert.
+internal object VisibleMission {
+    @Volatile private var visible: MissionLink? = null
+    fun enter(link: MissionLink) { visible = link }
+    fun leave(link: MissionLink) { if (visible === link) visible = null }
+    fun matches(link: MissionLink): Boolean = visible?.let { it.device == link.device && it.id == link.id } == true
+}
+
 // A button always captures the displayed revision. Never substitute a newer
 // version after an approval dialog, retry a POST or accept an action from a push.
 internal fun decision(task: JsonObject, action: String, extra: JsonObject = buildJsonObject {}): JsonObject =
@@ -41,7 +49,7 @@ internal data class MissionDraft(
     val learning: String = "", val target: String = "", val autoMatch: Boolean = false,
     val library: Boolean = false, val goal: String = "", val interval: String = "30",
     val rounds: String = "5", val hours: String = "24", val attempts: String = "5",
-    val budget: String = "60", val models: Map<String, String> = emptyMap(),
+    val budget: String = "60", val choice: JsonObject? = null,
     val fallback: String = "", val maxInput: String = "", val contextChars: String = "",
     val check: String = "", val testPath: String = "", val html: String = "", val expected: String = "",
 ) {
@@ -63,9 +71,7 @@ internal data class MissionDraft(
         if (fallback.isNotBlank()) put("fallback", fallback.trim())
         if (maxInput.isNotBlank()) put("maxInput", number(maxInput, 10000..50000000, "总输入字符上限"))
         if (contextChars.isNotBlank()) put("contextChars", number(contextChars, 32000..500000, "单次上下文字符数"))
-        putJsonObject("models") {
-            models.filterValues { it.isNotBlank() }.forEach { (role, model) -> put(role, model.trim()) }
-        }
+        choice?.let { put("choice", it) }
         if (shell.isNotEmpty()) put("shell", "ask")
         val sites = lines(origins).distinct()
         if (sites.isNotEmpty()) {

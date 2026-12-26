@@ -59,6 +59,16 @@ describe("popup presentation", () => {
     expect(important.text).toBe("重要：检查 <strong>&lt;test&gt;</strong> 配置");
   });
 
+  test("自主任务失败只标记需处理，只有实际提问才显示等你回复", () => {
+    const item = notice(3, "2026-11-18T08:00:00.000Z", { source: "mission",
+      externalTarget: { appId: "mission", taskId: "mission:sample", agentId: "result:2" } });
+    const heading = render(item).heading;
+    expect(heading).toContain("自主任务");
+    expect(heading).toContain("需处理");
+    expect(heading).not.toContain("终端提醒");
+    expect(render({ ...item, externalTarget: { ...item.externalTarget!, agentId: "question:2" } }).heading).toContain("等你回复");
+  });
+
   test("uses terminal status and falls back to the title for empty messages", () => {
     const item = notice(1, "2026-11-18T08:00:00.000Z");
     expect(render(item).heading).toContain("等你回复");

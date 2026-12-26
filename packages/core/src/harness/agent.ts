@@ -76,7 +76,7 @@ function context(run: MissionRecord, role: Role, question?: string) {
     selectedSkills: run.skills.map(s => ({ name: s.name, description: s.description, procedure: s.procedure })),
     goal: run.request.goal, lastReview: run.rounds.at(-1), verification: run.request.verification, evidence: digest(run.evidence),
     board: run.board.slice(-12).map(m => ({ job: m.job, path: m.path, state: m.state, result: m.result.slice(-2600) })),
-    task: run.request.brief, requirements: run.request.requirements, notes: run.notes.slice(-6),
+    history: run.history, task: run.request.brief, requirements: run.request.requirements, notes: run.notes.slice(-6),
     ...(role === "planner" || role === "generator" ? { research: run.research } : {}),
     recentActions: run.events.filter(e => e.role === role && !e.message.startsWith("第 ")).slice(-12).map(e => e.message),
     project: run.project ?? "独立任务（仅任务产物）", files: run.files.map(f => ({ path: f.path, length: f.content.length })),

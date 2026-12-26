@@ -784,3 +784,28 @@ test("自动浏览权限不能替代脚本审批，关闭交互或没有可确�
   expect(second.toolRuns ?? []).toHaveLength(0);
   expect(h.calls[8]?.task).toContain("请先打开网页再申请操作");
 });
+
+test("单次会话换模型会清除旧角色覆盖，追问携带对话而不重放授权", async () => {
+  const h = setup(plan, finish, report, plan, finish, report);
+  const { id } = await h.start({ reviewPlan: true, mobile: true, models: { generator: "old" }, fallback: "old", shell: "auto" });
+  const paused = await h.until(id, "paused");
+  const choice = { profile: "work", model: "new" };
+  const changed = await h.host.act(id, { version: paused.version, action: "switchModel", choice });
+  expect(changed.request.models).toEqual({});
+  expect(changed.request.fallback).toBeUndefined();
+  expect(changed.waiting).toBe("plan");
+  await h.host.act(id, { version: changed.version, action: "resume" });
+  const done = await h.until(id, "passed");
+  expect(h.calls.map(c => c.model)).toEqual(["default", "new", "new"]);
+  const next = await h.host.act(id, { version: done.version, action: "followup", note: "解释一下" });
+  expect(next.id).not.toBe(id);
+  expect(next.request.choice).toEqual(choice);
+  expect(next.request.shell).toBeUndefined();
+  expect(next.request.mobile).toBe(true);
+  const review = await h.until(next.id, "paused");
+  expect(h.calls.at(-1)?.task).toContain("交付内容");
+  expect(review.history).toEqual([{ user: "修改文案", answer: "交付内容" }]);
+  await h.host.act(next.id, { version: review.version, action: "resume" });
+  await h.until(next.id, "passed");
+  expect(h.host.get(id).version).toBe(done.version);
+});

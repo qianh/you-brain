@@ -23,6 +23,7 @@ import {
   TEST_RESULT_MS,
   type CliProbe,
 } from "./logic.js";
+import { ModelSheet, lastModel, rememberModel } from "../mission-models.js";
 import { SettingRow } from "./setting-row.js";
 
 const PROBE_TONE: Record<CliProbe, ChipTone> = {
@@ -73,6 +74,7 @@ export function ModelSection({
   const magpie = provider === "magpie";
   const probe = cliProbe(provider, savedProvider, status?.warnings ?? []);
   const baseError = issues.includes("invalidBase") ? t("invalidBase") : undefined;
+  const [managing, manage] = useState(false);
   const [testing, setTesting] = useState(false);
   const testRevision = useRef(0);
   const [result, setResult] = useState<{ ok: boolean; message: string; at: number } | null>(null);
@@ -136,6 +138,14 @@ export function ModelSection({
 
   return (
     <Card>
+      <SettingRow title={language === "en" ? "Agent models" : "自主任务模型"}
+        hint={language === "en" ? "Manage accounts and available models. These settings apply immediately." : "添加账号、测试连接、选择要显示的模型。更改立即生效。"}>
+        <Button variant="ghost" onClick={() => manage(true)}>{language === "en" ? "Manage providers" : "管理服务商"}</Button>
+      </SettingRow>
+      {managing && <div className="missions mp-host">
+        <ModelSheet initialManage task={false} choice={lastModel()} update={() => {}} close={() => manage(false)}
+          change={value => { rememberModel(value); manage(false); }} />
+      </div>}
       <SettingRow title={t("provider")} control="select">
         <span className="settings-provider">
           <Select

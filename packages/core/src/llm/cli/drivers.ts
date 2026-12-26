@@ -13,6 +13,7 @@ import { GROK_DENY_RULES, GROK_DISALLOWED_TOOLS } from "./grok-isolation.js";
 import { cliLoginCommand, type CliProvider } from "./locate.js";
 
 export interface CliBuildContext {
+  reasoningEffort?: "low" | "medium" | "high";
   cwd: string;
   model: string;
   system: string;
@@ -383,6 +384,7 @@ const codexDriver: CliDriver = {
         "--output-last-message",
         ctx.lastMessageFile ?? "",
         ...modelArgs(ctx.model, "-m"),
+        ...(ctx.reasoningEffort ? ["-c", `model_reasoning_effort="${ctx.reasoningEffort}"`] : []),
         ...(ctx.schemaFile ? ["--output-schema", ctx.schemaFile] : []),
         "-",
       ],

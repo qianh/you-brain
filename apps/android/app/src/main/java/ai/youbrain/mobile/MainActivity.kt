@@ -264,8 +264,8 @@ private fun MainTabsShell(
 ) {
     val state by repository.uiState.collectAsState()
     val wide = isWideLayout()
-    var mission by remember { mutableStateOf<ai.youbrain.mobile.data.MissionLink?>(null) }
-    var currentTab by rememberSaveable { mutableStateOf(AppTab.PUSHES) }
+    var mission by remember { mutableStateOf<ai.youbrain.mobile.data.MissionLink?>(ai.youbrain.mobile.data.MissionLink("", "")) }
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.AGENT) }
     var sessionSegment by rememberSaveable { mutableStateOf(SessionSegment.TERMINAL) }
     var terminalDeviceFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var preferredTerminalFilterSeq by remember { mutableLongStateOf(0L) }
@@ -288,6 +288,7 @@ private fun MainTabsShell(
             // 再点一次「会话」从全屏 T3 回到会话列表
             t3Open = false
         }
+        if (tab == AppTab.AGENT && mission == null) mission = ai.youbrain.mobile.data.MissionLink("", "")
         currentTab = tab
     }
 

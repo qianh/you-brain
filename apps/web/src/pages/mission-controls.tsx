@@ -1,5 +1,5 @@
+import { useState } from "react";
 import { SettingTitle } from "./agent-design.js";
-import { useEffect, useState } from "react";
 import type { Mission, MissionOptions, MissionStart } from "@you-brain/core/http/types.js";
 import type { TaskBoard } from "@you-brain/core/tasks/types.js";
 import { useDaemon } from "../daemon-context.js";
@@ -69,22 +69,14 @@ export function Proof({ items }: { items: Mission["evidence"] }) {
   </details>)}</>;
 }
 
-export function Budget({ draft, change, options }: Form) {
+export function Budget({ draft, change, models }: Pick<Form, "draft" | "change"> & { models: string[] }) {
   const t = useText();
-  const { client } = useDaemon();
-  const [models, list] = useState<string[]>([]);
-  useEffect(() => {
-    let alive = true;
-    if (options?.provider === "magpie") void client.llmModels({ provider: "magpie" }).then(v => {
-      if (alive) list(v.models.map(m => m.id));
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [client, options?.provider]);
   return <>
-    <datalist id="ms-models">{models.map(m => <option key={m} value={m}/>)}</datalist>
-    <label>{t("服务异常时使用备用模型", "Fallback model for service errors")}
-      <input list="ms-models" placeholder={t("同一服务商，可选", "Same provider, optional")} value={draft.fallback ?? ""}
-        onChange={e => change({ ...draft, fallback: e.target.value || undefined })}/></label>
+    {models.length > 0 && <label>{t("备用模型", "Fallback model")}
+      <select value={draft.fallback ?? ""} onChange={e => change({ ...draft, fallback: e.target.value || undefined })}>
+        <option value="">{t("不自动切换", "Off")}</option>
+        {models.map(model => <option key={model} value={model}>{model}</option>)}
+      </select></label>}
     <div className="ms-grid">
       <label>{t("全任务调用上限", "Total calls")}<input type="number" min={3} max={600} placeholder="600" value={draft.maxCalls ?? ""}
         onChange={e => change({ ...draft, maxCalls: Number(e.target.value) || undefined })}/></label>

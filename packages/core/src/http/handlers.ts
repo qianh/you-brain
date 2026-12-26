@@ -1,3 +1,4 @@
+import { ModelCommandSchema } from "../harness/models.js";
 import { IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
 import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -290,6 +291,21 @@ export async function handleApi(
       if (request.method === "GET") return json({ items: missions.list() });
       if (request.method !== "POST") return methodNotAllowed("GET, POST");
       return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/providers") {
+      return method(request, "POST", async () => {
+        if (!missions.manageModels) notSupported();
+        const command = ModelCommandSchema.safeParse(await readJson(request));
+        if (!command.success) throw new MissionError("请检查服务地址、模型名称和服务商信息");
+        return json(await missions.manageModels(command.data));
+      });
+    }
+    if (path === "/api/missions/seen") {
+      return method(request, "POST", async () => {
+        const { id, version } = z.strictObject({ id: z.string().uuid(), version: z.number().int().positive() }).parse(await readJson(request));
+        missions.seen?.(id, version);
+        return json({ ok: true });
+      });
     }
     if (path === "/api/missions/integrations") {
       if (!missions.integrations) notSupported();
