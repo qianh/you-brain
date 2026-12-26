@@ -22,7 +22,6 @@ import {
   type ProxyPaths,
 } from "./config.js";
 import {
-  helperReload,
   helperStart,
   helperStop,
   isProxyHelperInstalled,
@@ -30,6 +29,8 @@ import {
   queryHelperStatus,
 } from "./helper-client.js";
 import { deduplicateNodes, maskSubscriptionUrl, parseProxyLinks } from "./parser.js";
+import { startVerifiedTun } from "./tun.js";
+import { healthy, TunHealth } from "./health.js";
 import type {
   ProxyConnectionView,
   ProxyDelayResult,
@@ -110,6 +111,10 @@ export class ProxyService {
   private child: ChildProcess | null = null;
   private childMode: ProxyMode = "off";
   private systemProxyServices: string[] = [];
+  private switchingMode = false;
+  private health = new TunHealth();
+  private healthPid: number | null = null;
+  private monitor: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: ProxyServiceOptions) {
     this.paths = resolveProxyPaths(options.dataDir, options.legacyDir);
@@ -161,6 +166,60 @@ export class ProxyService {
     return new ClashApiClient({ port: st.clashPort, secret });
   }
 
+  private async ownsTun(pid: number, health: TunHealth): Promise<boolean> {
+    const helper = await queryHelperStatus(this.helperSocket);
+    return !!helper?.running && helper.pid === pid && helper.configPath === this.paths.runtimeConfigFile
+      && !(await this.detectExternalSfmConnected()) && this.health === health;
+  }
+
+  private async localHelper() {
+    const helper = await queryHelperStatus(this.helperSocket);
+    if (helper?.running && helper.configPath !== this.paths.runtimeConfigFile) {
+      throw new Error("网络守护正在使用其他配置，已保留现有 TUN 连接");
+    }
+    return helper;
+  }
+
+  private async stopOwnedTun(opts: { previousPid?: number | null; startedPid: number | null }) {
+    const current = await this.localHelper();
+    if (!current) throw new Error("无法确认 TUN 网络守护状态");
+    if (!current.running || current.pid === opts.previousPid) return;
+    if (!current.pid || (opts.startedPid && current.pid !== opts.startedPid)) {
+      throw new Error("TUN 进程已改变，已保留现有连接");
+    }
+    await helperStop(this.helperSocket);
+  }
+
+  // Only the daemon starts this loop. A root helper can outlive a daemon restart.
+  startMonitoring(): void {
+    if (this.monitor || process.platform !== "darwin") return;
+    const poll = async () => {
+      let next = 60_000;
+      try {
+        if (this.switchingMode) return;
+        const state = await loadState(this.paths);
+        if (state.mode !== "tun") return;
+        const helper = await queryHelperStatus(this.helperSocket);
+        if (this.switchingMode || !helper?.running || !helper.pid || helper.configPath !== this.paths.runtimeConfigFile) return;
+        const pid = helper.pid;
+        if (pid !== this.healthPid) {
+          this.healthPid = pid;
+          this.health = new TunHealth();
+        }
+        const health = this.health;
+        if (await this.detectExternalSfmConnected() || this.health !== health || !this.monitor) return;
+        const sample = await health.check(await this.clashClient(state), execText, () => this.ownsTun(pid, health));
+        if (!healthy(sample)) next = 10_000;
+      } catch {
+        // A controller or IPC error is not evidence that the selected node failed.
+        next = 10_000;
+      } finally {
+        if (this.monitor) this.monitor = setTimeout(poll, next).unref();
+      }
+    };
+    this.monitor = setTimeout(poll, 5_000).unref();
+  }
+
   async status(): Promise<ProxyStatusResponse> {
     const [state, manualNodes, subNodes, binaryPath, helperInstalled, helperStatus, externalSfmConnected, canImportLegacy] =
       await Promise.all([
@@ -187,7 +246,7 @@ export class ProxyService {
       }
     }
 
-    const helperRunning = Boolean(helperStatus?.running);
+    const helperRunning = Boolean(helperStatus?.running && helperStatus.configPath === this.paths.runtimeConfigFile);
     const childRunning = Boolean(this.child && this.child.exitCode === null && !this.child.killed);
     let engine: ProxyEngineSource = "none";
     let running = false;
@@ -210,6 +269,10 @@ export class ProxyService {
     const mergedCount = deduplicateNodes([manualNodes, subNodes]).length;
 
     return {
+      ...(helperRunning && this.healthPid === helperStatus?.pid && this.health.snapshot && !externalSfmConnected
+        && Date.now() - this.health.snapshot.checkedAt < 120_000
+        && (activeNode === "auto" || activeNode === this.health.snapshot.node)
+        ? { health: this.health.snapshot } : {}),
       supported: process.platform === "darwin" || process.platform === "linux",
       running,
       engine,
@@ -278,6 +341,7 @@ export class ProxyService {
       manualNodes,
       subscriptionNodes: subNodes,
       mode: effectiveMode,
+      cacheDir: this.paths.dir,
     });
 
     const content = `${JSON.stringify(config, null, 2)}\n`;
@@ -368,14 +432,26 @@ export class ProxyService {
   }
 
   async setMode(mode: ProxyMode, options: { stopExternalSfm?: boolean } = {}): Promise<ProxyStatusResponse> {
+    if (this.switchingMode) throw new Error("正在切换代理模式，请稍后重试");
+    this.switchingMode = true;
+    this.health = new TunHealth();
+    this.healthPid = null;
+    try {
+      return await this.switchMode(mode, options);
+    } finally {
+      this.switchingMode = false;
+    }
+  }
+
+  private async switchMode(mode: ProxyMode, options: { stopExternalSfm?: boolean }): Promise<ProxyStatusResponse> {
     const state = await loadState(this.paths);
     state.lastError = null;
 
     if (mode === "off") {
       await this.stopLocalChild();
-      const helperStatus = await queryHelperStatus(this.helperSocket);
+      const helperStatus = await this.localHelper();
       if (helperStatus?.running) {
-        await helperStop(this.helperSocket);
+        await this.stopOwnedTun({ startedPid: helperStatus.pid });
       }
       state.mode = "off";
       await saveState(this.paths, state);
@@ -392,13 +468,8 @@ export class ProxyService {
 
     // Check for external SFM conflict before starting U-Brain engine
     const sfmConnected = await this.detectExternalSfmConnected();
-    if (sfmConnected) {
-      if (options.stopExternalSfm && process.platform === "darwin") {
-        await execText("scutil", ["--nc", "stop", "SFM"], 5_000);
-        await sleep(1_500);
-      } else {
-        throw new Error("检测到独立 SFM 正在运行，请先断开 SFM 或勾选接管切换");
-      }
+    if (sfmConnected && !options.stopExternalSfm) {
+      throw new Error("检测到独立 SFM 正在运行，请先断开 SFM 或勾选接管切换");
     }
 
     const { configPath } = await this.rebuildConfigFile(mode);
@@ -411,24 +482,62 @@ export class ProxyService {
       if (!installed) {
         throw new Error("尚未安装 TUN 网络守护组件（ai.you-brain.proxy-helper），请先点击「授权安装网络守护」");
       }
+      const helper = await this.localHelper();
+      if (!helper?.ok) throw new Error("TUN 网络守护无响应");
+      let startedPid: number | null = null;
+      const clash = await this.clashClient(state);
       await this.stopLocalChild();
-      await helperStart(
-        {
-          binaryPath: bin,
-          configPath,
-          manageDns: state.manageDnsInTun,
-        },
-        this.helperSocket,
-      );
-      state.mode = "tun";
-      await saveState(this.paths, state);
+      try {
+        await startVerifiedTun({
+          takeOverSfm: sfmConnected,
+          run: execText,
+          start: async () => {
+            const result = await helperStart({ binaryPath: bin, configPath, manageDns: state.manageDnsInTun }, this.helperSocket);
+            startedPid = result.pid;
+            return result.running;
+          },
+          stop: () => this.stopOwnedTun({ previousPid: helper.pid, startedPid }),
+          ready: async () => Boolean(await clash.version()),
+          confirm: async () => {
+            const current = await queryHelperStatus(this.helperSocket);
+            if (!current?.running || !current.pid || current.pid !== startedPid || current.configPath !== configPath) throw new Error("TUN 内核已退出");
+            const pid = current.pid;
+            const health = this.health;
+            this.healthPid = pid;
+            const check = () => health.check(clash, execText, () => this.ownsTun(pid, health));
+            let sample = await check();
+            if (!healthy(sample)) {
+              await sleep(500);
+              sample = await check();
+            }
+            if (!healthy(sample)) throw new Error(sample.direct ? "TUN 代理出口检测失败" : "TUN 直连检测失败");
+            if (!(await this.ownsTun(pid, health))) throw new Error("TUN 状态已改变");
+            state.mode = "tun";
+            await saveState(this.paths, state);
+          },
+        });
+      } catch (err) {
+        const remaining = await queryHelperStatus(this.helperSocket);
+        state.mode = remaining?.running && remaining.configPath === configPath ? "tun" : "off";
+        state.lastError = err instanceof Error ? err.message : String(err);
+        await saveState(this.paths, state);
+        throw err;
+      }
       return this.status();
     }
 
     // mode === "system" (pure user-space sing-box without root)
-    const helperStatus = await queryHelperStatus(this.helperSocket);
+    const helperStatus = await this.localHelper();
+    if (sfmConnected) {
+      await execText("scutil", ["--nc", "stop", "SFM"], 5_000);
+      await sleep(1_500);
+    }
     if (helperStatus?.running) {
-      await helperStop(this.helperSocket);
+      await this.stopOwnedTun({ startedPid: helperStatus.pid });
+      // Right after TUN teardown the route table / default interface detection is
+      // still settling; rule-set init dials through the proxy and dies instantly
+      // ("no route to host") if we spawn too early. Give macOS a moment.
+      await sleep(1_500);
     }
     await this.stopLocalChild();
 
@@ -470,13 +579,9 @@ export class ProxyService {
 
   async reload(): Promise<ProxyStatusResponse> {
     const st = await this.status();
-    const state = await loadState(this.paths);
     if (st.engine === "u-brain-helper") {
-      const bin = await this.findSingBoxBinary();
-      if (!bin) throw new Error("未找到 sing-box 内核");
-      const { configPath } = await this.rebuildConfigFile("tun");
-      await helperReload({ binaryPath: bin, configPath, manageDns: state.manageDnsInTun }, this.helperSocket);
-      return this.status();
+      // The helper uses the same restart path for start and reload.
+      return this.setMode("tun");
     }
     if (st.engine === "u-brain") {
       return this.setMode("system");
@@ -716,6 +821,8 @@ export class ProxyService {
   }
 
   async selectNode(group: string, name: string): Promise<ProxyOverviewResponse> {
+    if (this.switchingMode) throw new Error("正在切换代理模式，请稍后重试");
+    this.health = new TunHealth();
     const clash = await this.clashClient();
     await clash.selectProxy(group, name);
     return this.overview();
@@ -782,6 +889,9 @@ export class ProxyService {
   }
 
   async close(): Promise<void> {
+    if (this.monitor) clearTimeout(this.monitor);
+    this.monitor = null;
+    this.health = new TunHealth();
     await this.stopLocalChild();
   }
 }

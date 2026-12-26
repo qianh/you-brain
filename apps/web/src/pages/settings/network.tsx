@@ -1,771 +1,685 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ProxyConnectionView,
+  ProxyGroupView,
   ProxyMode,
   ProxyOverviewResponse,
   ProxyRuleKind,
   ProxyRuleOutbound,
+  ProxyStatusResponse,
 } from "@you-brain/core/http/types.js";
 
-import { Button } from "../../components/button.js";
-import { Card, Section } from "../../components/card.js";
-import { Icon } from "../../components/icons.js";
-import { Row } from "../../components/row.js";
-import { useToast } from "../../components/toast.js";
+import { Button, IconButton } from "../../components/button.js";
+import { ConfirmDialog, Dialog } from "../../components/dialog.js";
+import { Icon, type IconName } from "../../components/icons.js";
+import { Input, SearchField } from "../../components/input.js";
+import { Spinner } from "../../components/spinner.js";
+import { useToast, type ToastOptions } from "../../components/toast.js";
 import { useDaemon } from "../../daemon-context.js";
+import "../../styles/pages/network.css";
 
-function formatEngineLabel(overview: ProxyOverviewResponse): string {
-  const { status } = overview;
-  if (!status.running) return "已停止";
-  if (status.engine === "u-brain-helper") return "U-Brain 内置 TUN";
-  if (status.engine === "u-brain") return "U-Brain 系统代理";
-  if (status.engine === "external") return status.externalSfmConnected ? "外部 SFM 运行中" : "外部 sing-box 运行中";
-  return "已停止";
-}
+const tabs = [
+  { id: "nodes", label: "代理节点", icon: "server" },
+  { id: "subs", label: "订阅管理", icon: "link" },
+  { id: "rules", label: "分流规则", icon: "sliders" },
+  { id: "connections", label: "实时连接", icon: "activity" },
+] as const;
+type Tab = typeof tabs[number]["id"];
+const modes = { off: "关闭", system: "系统代理", tun: "TUN 透明代理" } as const;
+const kinds = { ip_cidr: "IP CIDR", domain: "完整域名", domain_suffix: "域名后缀", domain_keyword: "域名关键词" };
+const policies = { direct: "直连", proxy: "代理", reject: "拒绝" };
+const editors = { subscription: "添加订阅", manual: "添加手动节点", rule: "添加规则" };
+type Editor = keyof typeof editors;
+type Delays = Record<string, number | null | undefined>;
+type NodeView = { query: string; groupName: string; sort: "default" | "asc" | "desc" };
+type Confirmation = {
+  title: string;
+  description: string;
+  label: string;
+  danger?: boolean;
+  action: () => void;
+};
+type Controls = {
+  busy: string | null;
+  push: (options: ToastOptions) => void;
+  confirm: (request: Confirmation) => void;
+  run: (key: string, action: () => Promise<ProxyOverviewResponse | ProxyStatusResponse | { ok: true } | void>, message?: string) => Promise<boolean>;
+};
 
-function delayTone(delay: number | null | undefined): string {
-  if (delay === null || delay === undefined) return "var(--text-3)";
-  if (delay < 150) return "var(--success-text)";
-  if (delay < 400) return "var(--warn-text)";
-  return "var(--danger-text)";
-}
+const restartNotice = "代理会重新加载配置，连接可能短暂中断。";
+const owned = (status: ProxyStatusResponse) => status.engine === "u-brain-helper" || status.engine === "u-brain";
+const time = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+const isAuto = (group: ProxyGroupView) => /^url-?test$/i.test(group.type);
 
 export function NetworkSection() {
   const { client } = useDaemon();
-  const { push } = useToast();
-
+  const toast = useToast();
+  const lastToast = useRef<number | null>(null);
   const [overview, setOverview] = useState<ProxyOverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [activeGroup, setActiveGroup] = useState<string>("proxy");
-  const [delays, setDelays] = useState<Record<string, number | null>>({});
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("nodes");
+  const [confirmation, confirm] = useState<Confirmation | null>(null);
+  const [editor, edit] = useState<Editor | null>(null);
+  const [tested, setTested] = useState<Delays>({});
+  const [view, setView] = useState<NodeView>({ query: "", groupName: "", sort: "default" });
+  const request = useRef(0);
+  const locked = useRef(false);
 
-  // Subscriptions & manual nodes form
-  const [subName, setSubName] = useState("");
-  const [subUrl, setSubUrl] = useState("");
-  const [manualLinks, setManualLinks] = useState("");
+  // Repeated tests and switches should not stack messages over the next control.
+  function dismissNotice() {
+    if (lastToast.current !== null) toast.dismiss(lastToast.current);
+    lastToast.current = null;
+  }
+  function push(options: ToastOptions) {
+    dismissNotice();
+    lastToast.current = toast.push(options);
+  }
 
-  // Custom rule form
-  const [ruleKind, setRuleKind] = useState<ProxyRuleKind>("ip_cidr");
-  const [ruleValue, setRuleValue] = useState("");
-  const [ruleOutbound, setRuleOutbound] = useState<ProxyRuleOutbound>("direct");
-  const [ruleNote, setRuleNote] = useState("");
-
-  // Live connections
-  const [showConnections, setShowConnections] = useState(false);
-  const [connections, setConnections] = useState<ProxyConnectionView[]>([]);
-  const [connFilter, setConnFilter] = useState("");
-
+  // An older poll must never undo a user action or a more recent refresh.
   const refresh = useCallback(async () => {
+    const id = ++request.current;
     try {
-      const data = await client.proxyOverview();
-      setOverview(data);
-      const nextDelays: Record<string, number | null> = {};
-      for (const g of data.groups) {
-        for (const [k, v] of Object.entries(g.delays)) {
-          if (v !== null) nextDelays[k] = v;
+      const next = await client.proxyOverview();
+      if (id !== request.current) return;
+      setOverview(next);
+      // Let fresh controller samples replace local results, including failed probes.
+      setTested((previous) => {
+        if (!Object.keys(previous).length) return previous;
+        const remaining: Delays = {};
+        for (const group of next.groups) {
+          for (const name of group.all) {
+            if (previous[name] !== undefined && group.delays[name] == null) remaining[name] = previous[name];
+          }
         }
-      }
-      setDelays((prev) => ({ ...prev, ...nextDelays }));
-      if (data.groups.length > 0 && !data.groups.some((g) => g.name === activeGroup)) {
-        setActiveGroup(data.groups[0]!.name);
-      }
-    } catch (err) {
-      push({ message: err instanceof Error ? err.message : "加载代理状态失败", tone: "danger" });
-    } finally {
-      setLoading(false);
-    }
-  }, [client, push, activeGroup]);
-
-  const refreshConnections = useCallback(async () => {
-    try {
-      const res = await client.proxyConnections();
-      setConnections(res.connections);
+        return remaining;
+      });
+      setFailed(false);
     } catch {
-      setConnections([]);
+      if (id === request.current) setFailed(true);
     }
   }, [client]);
 
   useEffect(() => {
     void refresh();
+    return () => { request.current++; };
   }, [refresh]);
 
   useEffect(() => {
-    if (!showConnections) return;
-    void refreshConnections();
-    const timer = setInterval(() => void refreshConnections(), 3_000);
-    return () => clearInterval(timer);
-  }, [showConnections, refreshConnections]);
+    if (overview?.status.engine !== "u-brain-helper") return;
+    const update = () => { if (!document.hidden && !locked.current) void refresh(); };
+    const timer = setInterval(update, 15_000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [overview?.status.engine, refresh]);
 
-  async function runAction(key: string, fn: () => Promise<void>, okMsg?: string) {
-    setBusyAction(key);
+  const run: Controls["run"] = async (key, action, message) => {
+    if (locked.current) return false;
+    locked.current = true;
+    request.current++;
+    setBusy(key);
+    const mutatesConfig = !key.startsWith("test:") && !key.startsWith("close:");
     try {
-      await fn();
-      if (okMsg) push({ message: okMsg, tone: "success" });
-      await refresh();
+      const result = await action();
+      if (mutatesConfig) {
+        if (!key.startsWith("select:")) setTested({});
+        if (result && "groups" in result) {
+          setOverview(result);
+          setFailed(false);
+        } else {
+          await refresh();
+        }
+      }
+      if (message) push({ message, tone: "success" });
+      return true;
     } catch (err) {
-      push({ message: err instanceof Error ? err.message : String(err), tone: "danger" });
+      push({ message: err instanceof Error ? err.message : "操作失败，请重试", tone: "danger" });
+      if (mutatesConfig) await refresh();
+      return false;
     } finally {
-      setBusyAction(null);
+      setBusy(null);
+      confirm(null);
+      locked.current = false;
     }
-  }
-
-  async function handleMode(mode: ProxyMode, stopExternalSfm = false) {
-    const label = mode === "off" ? "已停止代理" : mode === "tun" ? "已切换为 TUN 透明代理" : "已切换为系统代理";
-    await runAction(
-      `mode:${mode}`,
-      async () => {
-        await client.proxySetMode(mode, { stopExternalSfm });
-      },
-      label,
-    );
-  }
-
-  async function handleTestGroup(group: string) {
-    setBusyAction(`delay:${group}`);
-    try {
-      const res = await client.proxyTestGroupDelay(group);
-      setDelays((prev) => ({ ...prev, ...res.delays }));
-      push({ message: `已完成「${group}」延迟测试`, tone: "success" });
-    } catch (err) {
-      push({ message: err instanceof Error ? err.message : "测速失败", tone: "danger" });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handleTestNode(name: string) {
-    setBusyAction(`node:${name}`);
-    try {
-      const res = await client.proxyTestDelay(name);
-      setDelays((prev) => ({ ...prev, [name]: res.delay }));
-    } catch (err) {
-      push({ message: err instanceof Error ? err.message : "节点测速失败", tone: "danger" });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  const currentGroup = useMemo(
-    () => overview?.groups.find((g) => g.name === activeGroup) ?? overview?.groups[0] ?? null,
-    [overview, activeGroup],
+  };
+  const controls: Controls = {
+    busy, run, push,
+    confirm: (request) => { dismissNotice(); confirm(request); },
+  };
+  const retry = (
+    <div className="net-notice" role="alert">
+      <Icon name="alert-circle" />{overview ? "刷新失败，正在显示上次读取的状态" : "无法读取网络状态"}
+      <Button size="sm" onClick={() => void refresh()}>重试</Button>
+    </div>
   );
+  if (!overview) return failed ? retry : <div className="net-empty" role="status"><Spinner />正在读取网络状态…</div>;
 
-  const filteredConnections = useMemo(() => {
-    const q = connFilter.trim().toLowerCase();
-    if (!q) return connections;
-    return connections.filter(
-      (c) =>
-        c.host.toLowerCase().includes(q) ||
-        c.destinationIP.toLowerCase().includes(q) ||
-        c.rule.toLowerCase().includes(q) ||
-        c.chains.join(" ").toLowerCase().includes(q),
-    );
-  }, [connections, connFilter]);
+  const delays: Delays = {};
+  for (const group of overview.groups) {
+    for (const [name, delay] of Object.entries(group.delays)) {
+      if (delay !== null) delays[name] = delay;
+    }
+  }
+  Object.assign(delays, tested);
 
-  if (loading || !overview) {
+  return (
+    <div className="net-page">
+      {failed && retry}
+      <Engine overview={overview} controls={controls} delays={delays} />
+      <div className="net-tabs" role="tablist" aria-label="网络管理">
+        {tabs.map(({ id, label, icon }, index) => (
+          <button type="button" role="tab" key={id} id={`net-tab-${id}`} aria-selected={tab === id}
+            aria-controls="net-panel" tabIndex={tab === id ? 0 : -1}
+            onClick={() => setTab(id)}
+            onKeyDown={(event) => {
+              const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              const target = tabs[(next + tabs.length) % tabs.length]!;
+              setTab(target.id);
+              document.getElementById(`net-tab-${target.id}`)?.focus();
+            }}>
+            <Icon name={icon} size={16} />{label}
+          </button>
+        ))}
+      </div>
+      <div className="net-panel" key={tab} id="net-panel" role="tabpanel" aria-labelledby={`net-tab-${tab}`}>
+        {tab === "nodes" && <Nodes overview={overview} controls={controls} delays={delays} view={view} setView={setView}
+          onTest={(samples) => setTested((prev) => ({ ...prev, ...samples }))}
+          onManage={() => setTab("subs")} onRefresh={refresh} />}
+        {(tab === "subs" || tab === "rules") && <Library tab={tab} overview={overview} controls={controls}
+          edit={(kind) => { dismissNotice(); edit(kind); }} />}
+        {tab === "connections" && <Connections controls={controls} running={overview.status.running} />}
+      </div>
+      {editor && <EditorDialog editor={editor} controls={controls} running={owned(overview.status)} close={() => edit(null)} />}
+      {confirmation && (
+        <ConfirmDialog open title={confirmation.title} description={confirmation.description}
+          onClose={() => { if (!busy) confirm(null); }} onConfirm={confirmation.action}
+          confirmLabel={confirmation.label} cancelLabel="取消" loading={!!busy} tone={confirmation.danger ? "danger" : "primary"} />
+      )}
+    </div>
+  );
+}
+
+function NetworkArt() {
+  return (
+    <svg className="net-wave" viewBox="0 0 480 116" fill="none" preserveAspectRatio="none" aria-hidden="true">
+      {Array.from({ length: 16 }, (_, i) => (
+        <path key={i} d={`M0 ${74 + i * 3} C120 ${124 - i * 6} 153 ${-48 + i * 10} 244 ${55 + i * 2} S370 ${55 - i * 5} 480 ${34 + i * 4}`}
+          stroke="currentColor" strokeWidth=".85" />
+      ))}
+    </svg>
+  );
+}
+
+function Engine({ overview, controls, delays }: { overview: ProxyOverviewResponse; controls: Controls; delays: Delays }) {
+  const { client } = useDaemon();
+  const [details, setDetails] = useState(false);
+  const { status, groups } = overview;
+  const { externalSfmConnected: sfm, activeNode, helperInstalled } = status;
+  const { busy, confirm, run, push } = controls;
+  const local = owned(status);
+  const health = status.engine === "u-brain-helper" && !sfm ? status.health : undefined;
+  const checks = [["直连", health?.direct], ["代理出口", health?.nodeOk], ["Google", health?.google], ["X", health?.x]] as const;
+  const degraded = checks.some(([, ok]) => ok === false);
+  const current = sfm ? null : local ? status.mode : status.running ? null : "off";
+  const auto = groups.find((group) => group.name === activeNode && isAuto(group));
+  const exit = auto?.now || activeNode;
+  const delay = exit ? delays[exit] : undefined;
+  const switching = busy?.startsWith("mode:");
+  const headline = switching ? "正在切换代理…" : busy === "reload" ? "正在重载配置…"
+    : sfm ? "SFM 已连接" : status.engine === "external" ? "外部 sing-box 运行中"
+    : !local ? "代理已关闭" : degraded ? "部分连接异常" : "代理运行中";
+
+  function changeMode(mode: ProxyMode) {
+    if (current === mode) return;
+    const takeover = sfm && mode === "tun";
+    const action = () => void run(`mode:${mode}`, () => client.proxySetMode(mode, { stopExternalSfm: takeover }),
+      mode === "off" ? "已关闭内置代理" : `已切换为${modes[mode]}`);
+    if (takeover || local || mode === "tun") {
+      confirm({
+        title: takeover ? "断开 SFM 并接管网络？" : mode === "off" ? "关闭内置代理？" : `切换到${modes[mode]}？`,
+        description: takeover ? "将断开独立 SFM，由 U-Brain 的 TUN 接管系统流量。切换期间网络可能短暂中断。"
+          : mode === "off" ? "正在使用代理的连接将中断，部分网站可能无法访问。" : "切换代理模式可能使当前网络短暂中断。",
+        label: takeover ? "断开并接管" : mode === "off" ? "关闭代理" : "确认切换", danger: mode === "off", action,
+      });
+    } else action();
+  }
+
+  return (
+    <section className="net-box net-engine" id="network-engine" aria-label="代理状态">
+      <div className="net-hero" data-state={degraded ? "warn" : sfm || status.running ? "active" : "off"}>
+        <NetworkArt />
+        <div className="net-identity">
+          <div className="net-orb" aria-hidden="true"><Icon name="globe" size={32} /><i /></div>
+          <div className="net-summary">
+            <h3 aria-live="polite">{headline}</h3>
+            <div className="net-exit">
+              {status.running && exit ? <>
+                <span>{auto ? "自动选择" : "当前出口"}</span>
+                <strong title={exit}>{exit === "direct" ? "直连" : exit}</strong>
+                {delay != null && <span>{delay} ms</span>}
+              </> : sfm ? "当前由独立 SFM 管理网络" : local ? "正在读取出口信息"
+                : status.binaryPath ? `内核已就绪 · ${status.nodeCount} 个节点` : "未检测到 sing-box 内核"}
+            </div>
+          </div>
+        </div>
+        <div className="net-modes" role="group" aria-label="内置代理模式">
+          {(Object.keys(modes) as ProxyMode[]).map((mode) => (
+            <button key={mode} type="button" aria-pressed={current === mode} onClick={() => changeMode(mode)}
+              disabled={!!busy || (mode === "tun" && !helperInstalled) || (sfm && mode === "system") || (mode === "off" && !local)}>
+              {busy === `mode:${mode}` && <Spinner />}{modes[mode]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="net-health">
+        {status.engine === "u-brain-helper" && !sfm ? <>
+          <div className="net-checks">
+            {checks.map(([name, ok]) => {
+              const result = ok == null ? "未检测" : ok ? "正常" : "失败";
+              return <span key={name} data-result={result} aria-label={`${name} ${result}`} title={`${name} · ${result}`}>
+                <Icon name={ok == null ? "clock" : ok ? "check-circle" : "x-circle"} size={16} />{name}{ok === false && "失败"}
+              </span>;
+            })}
+          </div>
+          <span className="net-time">{health ? `${time(health.checkedAt)} 检测` : "等待检测"}</span>
+        </> : <span className="net-caption">{status.version || "sing-box"} · 混合端口 {status.mixedPort}</span>}
+        <button type="button" className="net-details-toggle" aria-expanded={details} aria-controls="net-details"
+          onClick={() => setDetails(!details)}>运行详情<Icon name="chevron-down" size={14} /></button>
+      </div>
+      <div className="net-details" id="net-details" hidden={!details}>
+        <div>
+          <p>内核 {status.version || "sing-box"}　·　混合端口 {status.mixedPort}　·　节点 {status.nodeCount} 个</p>
+          {health?.lastSwitch && <p>上次自动切换 {time(health.lastSwitch.at)}　{health.lastSwitch.from} → {health.lastSwitch.to}</p>}
+          {!!health?.cooling.length && <p>冷却中　{health.cooling.join("、")}</p>}
+        </div>
+        {local && <Button size="sm" disabled={!!busy} icon={<Icon name="refresh" />} onClick={() => confirm({
+          title: "重载代理配置？", description: restartNotice, label: "重载",
+          action: () => void run("reload", () => client.proxyReload(), "配置已重载"),
+        })}>重载配置</Button>}
+      </div>
+      {health && health.failures > 0 && <Notice>{health.failures === 1 ? "将复查当前节点" : "暂无可用备用节点"}</Notice>}
+      {status.canImportLegacy && <Notice icon="download">
+        检测到本机 sing-box 配置，可导入订阅、节点和分流规则。
+        <Button disabled={!!busy} size="sm" loading={busy === "import"} onClick={() => void run("import", async () => {
+          const res = await client.proxyImportLegacy();
+          push({ message: `已导入 ${res.importedSubscriptions} 个订阅、${res.importedManualNodes} 个手动节点、${res.importedExistingNodes} 个已有节点和 ${res.importedRules} 条规则`, tone: "success" });
+        })}>一键导入</Button>
+      </Notice>}
+      {!helperInstalled && <Notice icon="shield">
+        使用 TUN 透明代理前，需授权安装网络守护。
+        <Button size="sm" disabled={!!busy} loading={busy === "helper"} onClick={() => void run("helper", () => client.proxyInstallHelper(), "已安装并启动网络守护")}>授权安装</Button>
+      </Notice>}
+      {sfm && helperInstalled && <Notice icon="info">
+        选择 TUN 透明代理将断开独立 SFM。
+        <Button size="sm" disabled={!!busy} onClick={() => changeMode("tun")}>由 U-Brain 接管</Button>
+      </Notice>}
+      {status.lastError && <div className="net-error" role="alert">最近错误　{status.lastError}</div>}
+    </section>
+  );
+}
+
+function Notice({ icon = "alert", children }: { icon?: IconName; children: ReactNode }) {
+  return <div className="net-notice"><Icon name={icon} />{children}</div>;
+}
+
+function Latency({ delay }: { delay: number | null | undefined }) {
+  if (delay === undefined) return <span className="net-caption">未测速</span>;
+  if (delay === null) return <span className="net-unreachable">无响应</span>;
+  const strength = delay < 150 ? 4 : delay < 300 ? 3 : delay < 500 ? 2 : 1;
+  return (
+    <span className="net-latency" data-slow={strength < 3}>
+      <span aria-hidden="true">{[1, 2, 3, 4].map((n) => <i key={n} data-lit={n <= strength} />)}</span>
+      {delay} ms
+    </span>
+  );
+}
+
+function Nodes({ overview, controls, delays, view, setView, onTest, onManage, onRefresh }: {
+  overview: ProxyOverviewResponse;
+  controls: Controls;
+  delays: Delays;
+  view: NodeView;
+  setView: (view: NodeView) => void;
+  onTest: (samples: Delays) => void;
+  onManage: () => void;
+  onRefresh: () => void;
+}) {
+  const { client } = useDaemon();
+  const { query, groupName, sort } = view;
+  const { status, groups } = overview;
+  const { busy, run, push } = controls;
+  const group = groups.find((g) => g.name === (groupName || status.activeGroup)) ?? groups[0];
+  if (!group) {
     return (
-      <div className="settings-stack">
-        <Card>
-          <div style={{ padding: "18px 20px", color: "var(--text-2)", fontSize: 13 }}>正在读取网络与代理状态…</div>
-        </Card>
+      <div className="net-box net-empty">
+        <Icon name="server" size={26} />
+        <strong>{!status.nodeCount ? "还没有代理节点" : status.running ? "暂时无法读取节点" : "内置代理未启动"}</strong>
+        <span>{!status.nodeCount ? "添加订阅并同步，或直接导入节点链接。" : status.running
+          ? "请稍后重新读取代理状态。" : `已配置 ${status.nodeCount} 个节点，开启代理后即可切换和测速。`}</span>
+        <div className="net-actions">
+          <Button onClick={onManage}>管理订阅与节点</Button>
+          {status.running && <Button onClick={onRefresh}>刷新状态</Button>}
+        </div>
       </div>
     );
   }
 
-  const { status } = overview;
-  const inputStyle: React.CSSProperties = {
-    padding: "7px 10px",
-    borderRadius: 8,
-    border: "1px solid var(--border-strong)",
-    background: "var(--surface)",
-    color: "var(--text)",
-    fontSize: 13,
+  const automatic = isAuto(group);
+  const auto = groups.find((g) => g.name === "auto" && isAuto(g));
+  const shortcuts = automatic ? [] : ["auto", "direct"].filter((name) => group.all.includes(name));
+  const nodes = group.all.filter((name) => !shortcuts.includes(name));
+  const filtered = nodes.filter((name) => name.toLowerCase().includes(query.trim().toLowerCase()));
+  if (sort !== "default") {
+    filtered.sort((a, b) => {
+      const left = delays[a];
+      const right = delays[b];
+      if (left == null || right == null) return Number(left == null) - Number(right == null);
+      return sort === "asc" ? left - right : right - left;
+    });
+  }
+
+  const option = (name: string, shortcut = false) => {
+    const label = !shortcut ? name : name === "auto" ? "自动选择" : "直连";
+    const subtitle = name === "auto" ? auto?.now || "自动选择低延迟节点" : "不经过代理节点";
+    const selected = name === group.now;
+    const testing = busy === `test:node:${name}` || busy === "test:group";
+    const selecting = busy === `select:${name}`;
+    return (
+      <div className={shortcut ? "net-option net-shortcut net-box" : "net-option"} key={name} data-selected={selected}>
+        <button type="button" className="net-select" aria-pressed={selected} aria-label={label}
+          disabled={!!busy || automatic} aria-disabled={selected || automatic}
+          onClick={() => {
+            if (selected || automatic) return;
+            void run(`select:${name}`, () => client.proxySelectNode(group.name, name), `已切换到${label}`);
+          }}>
+          {shortcut ? <span className="net-glyph"><Icon name={name === "auto" ? "sparkles" : "globe"} size={20} /></span>
+            : <span className="net-radio">{selecting ? <Spinner /> : selected && <Icon name="check" size={12} />}</span>}
+          <span className="net-option-copy">
+            <span className="net-label">
+              <strong title={label}>{label}</strong>
+              {selected && <span className="net-badge">{automatic ? "优选" : "当前"}</span>}
+              {status.health?.cooling.includes(name) && <span className="net-badge warn">冷却中</span>}
+            </span>
+            {shortcut && <span className="net-caption" title={subtitle}>{subtitle}</span>}
+          </span>
+          {selecting && shortcut ? <Spinner /> : testing ? <span className="net-caption">测速中…</span>
+            : <Latency delay={delays[name]} />}
+        </button>
+        <IconButton label={`测试延迟 · ${label}`} disabled={!!busy} onClick={() => void run(`test:node:${name}`, async () => {
+          const res = await client.proxyTestDelay(name);
+          onTest({ [name]: res.delay });
+          if (res.delay === null) push({ message: res.error || "节点测速失败", tone: "warn" });
+        })}>{testing ? <Spinner /> : <Icon name="activity" size={16} />}</IconButton>
+      </div>
+    );
   };
 
+  return <>
+    {shortcuts.length > 0 && <div className="net-shortcuts">{shortcuts.map((name) => option(name, true))}</div>}
+    <section className="net-box" aria-label="节点列表">
+      <div className="net-toolbar">
+        <div className="net-group">
+          <h3>{group.name === "proxy" ? "全部节点" : group.name === "auto" ? "自动优选组" : group.name}</h3>
+          <span className="net-count">{query ? `${filtered.length}/` : ""}{nodes.length}</span>
+          {groups.length > 1 && <>
+            <Icon name="chevron-down" size={14} />
+            <select aria-label="查看节点组" value={group.name} onChange={(event) => setView({ ...view, groupName: event.target.value, query: "" })}>
+              {groups.map((g) => <option key={g.name} value={g.name}>
+                {g.name === "proxy" ? "全部节点 · proxy" : g.name === "auto" ? "自动优选组 · auto" : g.name}
+              </option>)}
+            </select>
+          </>}
+        </div>
+        <div className="net-actions">
+          <SearchField label="搜索节点" placeholder="搜索节点" value={query} onChange={(query) => setView({ ...view, query })} />
+          <button type="button" className="net-sort" aria-label={sort === "default" ? "按延迟升序" : sort === "asc" ? "按延迟降序" : "恢复默认顺序"}
+            data-sorted={sort !== "default"} onClick={() => setView({ ...view, sort: sort === "default" ? "asc" : sort === "asc" ? "desc" : "default" })}>
+            延迟<Icon name={sort === "default" ? "swap" : sort === "asc" ? "arrow-up" : "arrow-down"} size={14} />
+          </button>
+          <Button variant="primary" icon={<Icon name="gauge" size={16} />} disabled={!!busy} loading={busy === "test:group"}
+            onClick={() => void run("test:group", async () => {
+              const res = await client.proxyTestGroupDelay(group.name);
+              const results = Object.fromEntries(group.all.map((name) => [name, res.delays[name] ?? null]));
+              onTest(results);
+              const count = nodes.filter((name) => results[name] != null).length;
+              push({ message: `测速完成，${count}/${nodes.length} 个节点有响应`, tone: count === nodes.length ? "success" : "warn" });
+            })}>全部测速</Button>
+        </div>
+      </div>
+      {automatic && <Notice icon="info">此组由内核自动选择节点。要手动切换，请在节点组中选择「全部节点」。</Notice>}
+      {filtered.map((name) => option(name))}
+      {!filtered.length && <div className="net-empty">{query ? "没有匹配的节点" : "此组没有其他节点"}</div>}
+    </section>
+  </>;
+}
+
+function Library({ tab, overview, controls, edit }: {
+  tab: "subs" | "rules"; overview: ProxyOverviewResponse; controls: Controls; edit: (editor: Editor) => void;
+}) {
+  const { client } = useDaemon();
+  const { run, busy, confirm, push } = controls;
+  const { subscriptions, manualNodes, rules, status } = overview;
+  const running = owned(status);
+  const sync = () => void run("sync", async () => {
+    const result = await client.proxySyncSubscriptions();
+    push({ message: `已同步 ${result.okSubs}/${result.totalSubs} 个订阅，共 ${result.totalNodes} 个节点${result.reloaded ? "，配置已重载" : ""}`,
+      tone: result.errors.length ? "warn" : "success" });
+  });
+
+  function remove(kind: Editor, name: string, action: () => Promise<ProxyOverviewResponse>) {
+    const label = { subscription: "订阅", manual: "节点", rule: "规则" }[kind];
+    return <IconButton label={`删除${label} · ${name}`} className="net-delete" disabled={!!busy}
+      onClick={() => confirm({
+        title: `删除${label}？`, label: "删除", danger: true,
+        description: `将移除「${name}」。${kind !== "subscription" && running ? restartNotice : ""}`,
+        action: () => void run("delete", action, `已删除${label}`),
+      })}><Icon name="trash" size={16} /></IconButton>;
+  }
+
+  function toolbar(title: string, count: number, kind: Editor) {
+    return <div className="net-toolbar">
+      <h3>{title}<span className="net-count">{count}</span></h3>
+      <div className="net-actions">
+        {kind === "subscription" && <Button variant="ghost" icon={<Icon name="refresh" />} disabled={!!busy || !count}
+          loading={busy === "sync"} onClick={() => running
+            ? confirm({ title: "同步所有订阅？", description: restartNotice, label: "同步订阅", action: sync }) : sync()}>同步订阅</Button>}
+        <Button variant={kind === "manual" ? "secondary" : "primary"} icon={<Icon name="plus" />}
+          disabled={!!busy} onClick={() => edit(kind)}>{editors[kind]}</Button>
+      </div>
+    </div>;
+  }
+
+  if (tab === "rules") return (
+    <section className="net-box">
+      {toolbar("自定义规则", rules.length, "rule")}
+      {rules.map((rule) => (
+        <div className="net-item" key={rule.id}>
+          <span className="net-glyph"><Icon name="sliders" /></span>
+          <div className="net-copy"><strong>{rule.value}</strong><span>{kinds[rule.kind]}{rule.note && ` · ${rule.note}`}</span></div>
+          <span className={`net-badge ${rule.outbound}`}>{policies[rule.outbound]}</span>
+          {remove("rule", rule.value, () => client.proxyRemoveRule(rule.id))}
+        </div>
+      ))}
+      {!rules.length && <div className="net-empty">暂无自定义规则，已内置 Tailscale、私网与中国大陆直连规则。</div>}
+    </section>
+  );
+
+  return <>
+    <section className="net-box">
+      {toolbar("订阅来源", subscriptions.length, "subscription")}
+      {subscriptions.map((sub) => (
+        <div className="net-item" key={sub.id}>
+          <span className="net-glyph"><Icon name="link" /></span>
+          <div className="net-copy">
+            <strong>{sub.name}</strong>
+            <span>{sub.urlMasked} · {sub.lastSyncAt ? `上次同步 ${new Date(sub.lastSyncAt).toLocaleString("zh-CN", { hour12: false })}` : "尚未同步"}</span>
+            {sub.lastError && <span className="net-unreachable">{sub.lastError}</span>}
+          </div>
+          <span className="net-caption">{sub.nodeCount} 个节点</span>
+          {remove("subscription", sub.name, () => client.proxyRemoveSubscription(sub.id))}
+        </div>
+      ))}
+      {!subscriptions.length && <div className="net-empty">添加订阅地址后，点击「同步订阅」获取节点。</div>}
+    </section>
+    <section className="net-box">
+      {toolbar("手动节点", manualNodes.length, "manual")}
+      {manualNodes.map((node) => (
+        <div className="net-item" key={node.tag}>
+          <span className="net-glyph"><Icon name="server" /></span>
+          <div className="net-copy">
+            <strong>{node.tag}</strong>
+            <span>{node.type.toUpperCase()} · {node.serverMasked}{node.serverPort && `:${node.serverPort}`}</span>
+          </div>
+          {remove("manual", node.tag, () => client.proxyRemoveManualNode(node.tag))}
+        </div>
+      ))}
+      {!manualNodes.length && <div className="net-empty">可从分享链接批量导入节点。</div>}
+    </section>
+  </>;
+}
+
+function EditorDialog({ editor, controls, running, close }: {
+  editor: Editor; controls: Controls; running: boolean; close: () => void;
+}) {
+  const { client } = useDaemon();
+  const { run, busy, push } = controls;
+  const [kind, setKind] = useState<ProxyRuleKind>("ip_cidr");
+  const [value, setValue] = useState("");
+  const examples = { ip_cidr: "192.0.2.0/24", domain: "www.example.com", domain_suffix: "example.com", domain_keyword: "example" };
+  const dismiss = () => { if (!busy) close(); };
+
+  async function submit(form: FormData) {
+    if (!value.trim() || busy) return;
+    const success = await run("save", async () => {
+      if (editor === "subscription") {
+        const name = String(form.get("name") || "").trim();
+        const next = await client.proxyAddSubscription({ url: value.trim(), ...(name ? { name } : {}) });
+        push({ message: "已添加订阅，点击「同步订阅」获取节点", tone: "success" });
+        return next;
+      }
+      if (editor === "manual") {
+        const result = await client.proxyAddManualLinks(value.trim());
+        push({ message: `已添加 ${result.added} 个手动节点${result.skippedUnsupported ? `，跳过 ${result.skippedUnsupported} 个不支持的链接` : ""}`,
+          tone: result.skippedUnsupported ? "warn" : "success" });
+        return result.overview;
+      }
+      const note = String(form.get("note") || "").trim();
+      return client.proxyAddRule({ kind, value: value.trim(), outbound: form.get("outbound") as ProxyRuleOutbound, ...(note ? { note } : {}) });
+    }, editor === "rule" ? "已添加规则" : undefined);
+    if (success) close();
+  }
+
   return (
-    <div className="settings-stack">
-      {/* 1. 引擎状态与模式 */}
-      <Section id="network-engine" title="代理引擎与接管">
-        <Card>
-          <Row
-            icon={<Icon name="globe" size={18} />}
-            title={formatEngineLabel(overview)}
-            subtitle={
-              status.version
-                ? `内核 ${status.version} · 当前出口 ${status.activeNode ?? "—"} · 混合端口 ${status.mixedPort} · 节点 ${status.nodeCount} 个`
-                : status.binaryPath
-                  ? `内核已就绪（${status.nodeCount} 个节点）`
-                  : "未检测到 sing-box 内核"
-            }
-            trailing={
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                <Button
-                  variant={status.mode === "off" && !status.running ? "primary" : "ghost"}
-                  disabled={busyAction !== null}
-                  loading={busyAction === "mode:off"}
-                  onClick={() => void handleMode("off")}
-                >
-                  关闭
-                </Button>
-                <Button
-                  variant={status.engine === "u-brain" && status.mode === "system" ? "primary" : "ghost"}
-                  disabled={busyAction !== null}
-                  loading={busyAction === "mode:system"}
-                  onClick={() => void handleMode("system")}
-                >
-                  系统代理
-                </Button>
-                <Button
-                  variant={status.engine === "u-brain-helper" && status.mode === "tun" ? "primary" : "ghost"}
-                  disabled={busyAction !== null}
-                  loading={busyAction === "mode:tun"}
-                  onClick={() => void handleMode("tun")}
-                >
-                  TUN 透明代理
-                </Button>
-                {status.running && status.engine !== "external" ? (
-                  <Button
-                    variant="ghost"
-                    disabled={busyAction !== null}
-                    loading={busyAction === "reload"}
-                    onClick={() => void runAction("reload", async () => { await client.proxyReload(); }, "配置已重载")}
-                  >
-                    重载
-                  </Button>
-                ) : null}
-              </div>
-            }
-          />
-
-          {status.canImportLegacy ? (
-            <Row
-              icon={<Icon name="download" size={16} />}
-              title="检测到现有 ~/.config/sing-box 配置"
-              subtitle="可一键导入 template.json、订阅列表、手动节点与直连规则，并保留 Tailscale ts-ep 登录态。"
-              trailing={
-                <Button
-                  variant="primary"
-                  disabled={busyAction !== null}
-                  loading={busyAction === "import-legacy"}
-                  onClick={() =>
-                    void runAction(
-                      "import-legacy",
-                      async () => {
-                        const res = await client.proxyImportLegacy();
-                        push({
-                          message: `已导入：订阅 ${res.importedSubscriptions}、手动节点 ${res.importedManualNodes}、节点 ${res.importedExistingNodes}、规则 ${res.importedRules}`,
-                          tone: "success",
-                        });
-                      },
-                    )
-                  }
-                >
-                  一键导入
-                </Button>
-              }
-            />
-          ) : null}
-
-          {!status.helperInstalled ? (
-            <Row
-              icon={<Icon name="shield" size={16} />}
-              title="TUN 网络守护未安装"
-              subtitle="开启全机 TUN 透明代理（彻底替代 SFM）需一次性授权安装轻量 LaunchDaemon（ai.you-brain.proxy-helper），之后升级 U-Brain 无需再授权。"
-              trailing={
-                <Button
-                  variant="primary"
-                  disabled={busyAction !== null}
-                  loading={busyAction === "install-helper"}
-                  onClick={() =>
-                    void runAction(
-                      "install-helper",
-                      async () => {
-                        await client.proxyInstallHelper();
-                      },
-                      "已安装并启动 TUN 网络守护",
-                    )
-                  }
-                >
-                  授权安装网络守护
-                </Button>
-              }
-            />
-          ) : null}
-
-          {status.externalSfmConnected ? (
-            <Row
-              icon={<Icon name="alert" size={16} />}
-              title="检测到独立 SFM 正在运行"
-              subtitle="可一键断开独立 SFM 并无缝切由 U-Brain 内置 TUN 接管；验证稳定后即可卸载 SFM。"
-              trailing={
-                <Button
-                  variant="primary"
-                  disabled={busyAction !== null || !status.helperInstalled}
-                  loading={busyAction === "mode:tun"}
-                  onClick={() => void handleMode("tun", true)}
-                >
-                  断开 SFM 并由 U-Brain 接管
-                </Button>
-              }
-            />
-          ) : null}
-
-          {status.lastError ? (
-            <div
-              style={{
-                padding: "10px 16px",
-                fontSize: 12,
-                color: "var(--danger-text)",
-                background: "var(--danger-soft)",
-                borderTop: "1px solid var(--border)",
-              }}
-            >
-              最近错误：{status.lastError}
-            </div>
-          ) : null}
-        </Card>
-      </Section>
-
-      {/* 2. 节点选择与测速 */}
-      <Section id="network-nodes" title="节点切换与延迟测速">
-        <Card>
-          {overview.groups.length === 0 ? (
-            <div style={{ padding: "16px 18px", fontSize: 13, color: "var(--text-2)" }}>
-              代理引擎未运行或尚未加载节点；先导入配置/同步订阅并开启代理即可切换节点与测速。
-            </div>
-          ) : (
-            <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {overview.groups.map((g) => (
-                    <Button
-                      key={g.name}
-                      variant={currentGroup?.name === g.name ? "primary" : "ghost"}
-                      onClick={() => setActiveGroup(g.name)}
-                    >
-                      {g.name} ({g.all.length})
-                    </Button>
-                  ))}
-                </div>
-                {currentGroup ? (
-                  <Button
-                    variant="ghost"
-                    disabled={busyAction !== null}
-                    loading={busyAction === `delay:${currentGroup.name}`}
-                    onClick={() => void handleTestGroup(currentGroup.name)}
-                  >
-                    全部测速
-                  </Button>
-                ) : null}
-              </div>
-
-              {currentGroup ? (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
-                    gap: 8,
-                  }}
-                >
-                  {currentGroup.all.map((member) => {
-                    const selected = currentGroup.now === member;
-                    const ms = delays[member] ?? currentGroup.delays[member] ?? null;
-                    return (
-                      <div
-                        key={member}
-                        onClick={() => {
-                          if (busyAction !== null || selected) return;
-                          void runAction(
-                            `select:${member}`,
-                            async () => {
-                              await client.proxySelectNode(currentGroup.name, member);
-                            },
-                            `已切换 ${currentGroup.name} → ${member}`,
-                          );
-                        }}
-                        style={{
-                          cursor: selected ? "default" : "pointer",
-                          padding: "10px 12px",
-                          borderRadius: 10,
-                          border: selected ? "1.5px solid var(--accent)" : "1px solid var(--border)",
-                          background: selected ? "var(--accent-soft)" : "var(--surface)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontSize: 13,
-                              fontWeight: selected ? 600 : 500,
-                              color: "var(--text)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                            title={member}
-                          >
-                            {member}
-                          </div>
-                          <div style={{ fontSize: 11, color: delayTone(ms), marginTop: 2 }}>
-                            {ms !== null ? `${ms} ms` : selected ? "当前选中" : "未测速"}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          title="测试延迟"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleTestNode(member);
-                          }}
-                          style={{
-                            border: "none",
-                            background: "transparent",
-                            color: "var(--text-3)",
-                            cursor: "pointer",
-                            padding: 4,
-                            flexShrink: 0,
-                          }}
-                        >
-                          <Icon name="activity" size={14} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
-          )}
-        </Card>
-      </Section>
-
-      {/* 3. 订阅与手动节点 */}
-      <Section id="network-subs" title="订阅与手动节点">
-        <Card>
-          <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <input
-                type="text"
-                placeholder="订阅名称（可选）"
-                value={subName}
-                onChange={(e) => setSubName(e.target.value)}
-                style={{ ...inputStyle, width: 150 }}
-              />
-              <input
-                type="url"
-                placeholder="https://... 订阅地址"
-                value={subUrl}
-                onChange={(e) => setSubUrl(e.target.value)}
-                style={{ ...inputStyle, flex: 1, minWidth: 220 }}
-              />
-              <Button
-                variant="primary"
-                disabled={busyAction !== null || !subUrl.trim()}
-                loading={busyAction === "add-sub"}
-                onClick={() =>
-                  void runAction(
-                    "add-sub",
-                    async () => {
-                      await client.proxyAddSubscription({
-                        url: subUrl.trim(),
-                        ...(subName.trim() ? { name: subName.trim() } : {}),
-                      });
-                      setSubName("");
-                      setSubUrl("");
-                    },
-                    "已添加订阅",
-                  )
-                }
-              >
-                添加订阅
-              </Button>
-              <Button
-                variant="ghost"
-                disabled={busyAction !== null || overview.subscriptions.length === 0}
-                loading={busyAction === "sync-subs"}
-                onClick={() =>
-                  void runAction("sync-subs", async () => {
-                    const res = await client.proxySyncSubscriptions();
-                    push({
-                      message: `同步完成：${res.okSubs}/${res.totalSubs} 成功，共 ${res.totalNodes} 个节点${res.reloaded ? "（已热重载）" : ""}`,
-                      tone: res.errors.length > 0 ? "danger" : "success",
-                    });
-                  })
-                }
-              >
-                立即同步订阅
-              </Button>
-            </div>
-
-            {overview.subscriptions.map((sub) => (
-              <Row
-                key={sub.id}
-                icon={<Icon name="link" size={15} />}
-                title={sub.name}
-                subtitle={`${sub.urlMasked} · 节点 ${sub.nodeCount} 个${sub.lastError ? ` · 错误：${sub.lastError}` : ""}`}
-                trailing={
-                  <Button
-                    variant="ghost"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction(
-                        `del-sub:${sub.id}`,
-                        async () => {
-                          await client.proxyRemoveSubscription(sub.id);
-                        },
-                        "已删除订阅",
-                      )
-                    }
-                  >
-                    删除
-                  </Button>
-                }
-              />
-            ))}
-
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
-                手动节点链接（支持 vless / hy2 / trojan / ss / vmess / tuic，一行一条或 Base64）
-              </div>
-              <textarea
-                rows={2}
-                placeholder="粘贴节点分享链接…"
-                value={manualLinks}
-                onChange={(e) => setManualLinks(e.target.value)}
-                style={{ ...inputStyle, width: "100%", fontFamily: "monospace", resize: "vertical" }}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <Button
-                  variant="ghost"
-                  disabled={busyAction !== null || !manualLinks.trim()}
-                  loading={busyAction === "add-manual"}
-                  onClick={() =>
-                    void runAction("add-manual", async () => {
-                      const res = await client.proxyAddManualLinks(manualLinks);
-                      setManualLinks("");
-                      push({ message: `已添加 ${res.added} 个手动节点`, tone: "success" });
-                    })
-                  }
-                >
-                  解析并加入手动节点
-                </Button>
-              </div>
-              {overview.manualNodes.map((node) => (
-                <Row
-                  key={node.tag}
-                  icon={<Icon name="server" size={15} />}
-                  title={node.tag}
-                  subtitle={`${node.type} · ${node.serverMasked}${node.serverPort ? `:${node.serverPort}` : ""}`}
-                  trailing={
-                    <Button
-                      variant="ghost"
-                      disabled={busyAction !== null}
-                      onClick={() =>
-                        void runAction(
-                          `del-manual:${node.tag}`,
-                          async () => {
-                            await client.proxyRemoveManualNode(node.tag);
-                          },
-                          `已删除节点 ${node.tag}`,
-                        )
-                      }
-                    >
-                      删除
-                    </Button>
-                  }
-                />
-              ))}
-            </div>
+    <Dialog open title={editors[editor]} onClose={dismiss}
+      footer={<>
+        <Button variant="ghost" onClick={dismiss} disabled={!!busy}>取消</Button>
+        <Button variant="primary" type="submit" form="net-editor" loading={!!busy} disabled={!value.trim()}>
+          {editor === "manual" ? "导入节点" : editors[editor]}
+        </Button>
+      </>}>
+      <form id="net-editor" autoComplete="off" className="net-editor" onSubmit={(event) => {
+        event.preventDefault();
+        void submit(new FormData(event.currentTarget));
+      }}>
+        {editor === "subscription" ? <>
+          <div><label htmlFor="net-url">订阅地址</label>
+            <Input id="net-url" label="订阅地址" secret placeholder="https://…" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} required />
           </div>
-        </Card>
-      </Section>
+          <label>订阅名称（可选）<input className="field-control" name="name" placeholder="例如，个人订阅" /></label>
+        </> : editor === "manual" ? <>
+          <label>节点分享链接
+            <textarea className="field-control" placeholder="每行一个链接，或粘贴 Base64 内容" rows={5} spellCheck={false}
+              value={value} onChange={(e) => setValue(e.target.value)} required />
+          </label>
+          <p>支持 VLESS、HY2、Trojan、SS、VMess 和 TUIC。</p>
+        </> : <>
+          <label>匹配类型
+            <select className="field-control" value={kind} onChange={(e) => setKind(e.target.value as ProxyRuleKind)}>
+              {Object.entries(kinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+          <label>匹配内容<input className="field-control" value={value} placeholder={examples[kind]} required
+            onChange={(e) => setValue(e.target.value)} /></label>
+          <label>处理方式
+            <select className="field-control" name="outbound">
+              {Object.entries(policies).map(([key, label]) => <option key={key} value={key}>{label}（{key}）</option>)}
+            </select>
+          </label>
+          <label>备注（可选）<input className="field-control" name="note" /></label>
+        </>}
+        {editor !== "subscription" && running && <p className="net-caution"><Icon name="info" />{restartNotice}</p>}
+      </form>
+    </Dialog>
+  );
+}
 
-      {/* 4. 自定义分流规则 */}
-      <Section id="network-rules" title="自定义分流规则">
-        <Card>
-          <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <select
-                value={ruleKind}
-                onChange={(e) => setRuleKind(e.target.value as ProxyRuleKind)}
-                style={inputStyle}
-              >
-                <option value="ip_cidr">IP CIDR</option>
-                <option value="domain_suffix">域名后缀</option>
-                <option value="domain">完整域名</option>
-                <option value="domain_keyword">域名关键词</option>
-              </select>
-              <input
-                type="text"
-                placeholder="如 8.133.x.209/32 或 example.com"
-                value={ruleValue}
-                onChange={(e) => setRuleValue(e.target.value)}
-                style={{ ...inputStyle, flex: 1, minWidth: 180 }}
-              />
-              <select
-                value={ruleOutbound}
-                onChange={(e) => setRuleOutbound(e.target.value as ProxyRuleOutbound)}
-                style={inputStyle}
-              >
-                <option value="direct">直连 (direct)</option>
-                <option value="proxy">代理 (proxy)</option>
-                <option value="reject">拦截 (reject)</option>
-              </select>
-              <input
-                type="text"
-                placeholder="备注（可选）"
-                value={ruleNote}
-                onChange={(e) => setRuleNote(e.target.value)}
-                style={{ ...inputStyle, width: 130 }}
-              />
-              <Button
-                variant="primary"
-                disabled={busyAction !== null || !ruleValue.trim()}
-                loading={busyAction === "add-rule"}
-                onClick={() =>
-                  void runAction(
-                    "add-rule",
-                    async () => {
-                      await client.proxyAddRule({
-                        kind: ruleKind,
-                        value: ruleValue.trim(),
-                        outbound: ruleOutbound,
-                        ...(ruleNote.trim() ? { note: ruleNote.trim() } : {}),
-                      });
-                      setRuleValue("");
-                      setRuleNote("");
-                    },
-                    "已新增分流规则",
-                  )
-                }
-              >
-                添加规则
-              </Button>
-            </div>
+function Connections({ controls, running }: { controls: Controls; running: boolean }) {
+  const { client } = useDaemon();
+  const { busy, run, confirm } = controls;
+  const [query, setQuery] = useState("");
+  const [connections, setConnections] = useState<ProxyConnectionView[] | null>(null);
+  const [failed, setFailed] = useState(false);
 
-            {overview.rules.length === 0 ? (
-              <div style={{ fontSize: 12, color: "var(--text-3)" }}>暂无自定义规则（内置已含 Tailscale ts-ep、私网与 CN 直连规则）。</div>
-            ) : (
-              overview.rules.map((rule) => (
-                <Row
-                  key={rule.id}
-                  icon={<Icon name="sliders" size={15} />}
-                  title={`${rule.kind}: ${rule.value}`}
-                  subtitle={`策略：${rule.outbound}${rule.note ? ` · ${rule.note}` : ""}`}
-                  trailing={
-                    <Button
-                      variant="ghost"
-                      disabled={busyAction !== null}
-                      onClick={() =>
-                        void runAction(
-                          `del-rule:${rule.id}`,
-                          async () => {
-                            await client.proxyRemoveRule(rule.id);
-                          },
-                          "已删除规则",
-                        )
-                      }
-                    >
-                      删除
-                    </Button>
-                  }
-                />
-              ))
-            )}
+  // This component only mounts on the live tab. Never overlap slow requests.
+  useEffect(() => {
+    if (!running || busy) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const update = async () => {
+      try {
+        if (document.hidden) return;
+        const res = await client.proxyConnections();
+        if (!disposed) {
+          setConnections(res.connections);
+          setFailed(false);
+        }
+      } catch {
+        if (!disposed) setFailed(true);
+      } finally {
+        if (!disposed) timer = setTimeout(update, 3000);
+      }
+    };
+    void update();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [client, running, busy]);
+
+  if (!running) return <div className="net-box net-empty"><Icon name="activity" size={24} />开启代理后可查看实时连接与命中规则。</div>;
+  const keyword = query.toLowerCase().trim();
+  const filtered = (connections ?? []).filter((c) => !keyword ||
+    [c.host, c.destinationIP, c.destinationPort, c.network, c.rule, c.rulePayload, ...c.chains].some((part) => part.toLowerCase().includes(keyword)));
+  return (
+    <section className="net-box">
+      <div className="net-toolbar">
+        <h3>活跃连接<span className="net-count">{keyword ? `${filtered.length}/` : ""}{connections?.length ?? "—"}</span></h3>
+        <div className="net-actions">
+          <SearchField label="筛选连接" placeholder="域名、IP、规则或出口" value={query} onChange={setQuery} />
+          <Button variant="danger" disabled={!!busy || !connections?.length} onClick={() => confirm({
+            title: "断开全部连接？", description: "所有活跃连接都将中断，包括当前筛选结果之外的连接。", label: "全部断开", danger: true,
+            action: () => void run("close:all", () => client.proxyCloseAllConnections(), "已断开全部活跃连接"),
+          })}>全部断开</Button>
+        </div>
+      </div>
+      {failed && <Notice>读取连接失败，正在重试…</Notice>}
+      {!failed && !connections && <div className="net-empty"><Spinner />读取连接中…</div>}
+      {connections && !filtered.length && <div className="net-empty">{keyword ? "没有匹配的连接" : "暂无活跃连接"}</div>}
+      {filtered.map((c) => (
+        <div key={c.id} className="net-item">
+          <span className="net-badge">{c.network.toUpperCase()}</span>
+          <div className="net-copy">
+            <strong>{c.host || c.destinationIP}:{c.destinationPort}</strong>
+            <span>出口　{c.chains.join(" → ") || "—"}　·　规则　{c.rule || "final"} {c.rulePayload}</span>
           </div>
-        </Card>
-      </Section>
-
-      {/* 5. 实时连接与命中规则 */}
-      <Section id="network-connections" title="实时连接与命中规则">
-        <Card>
-          <Row
-            icon={<Icon name="activity" size={16} />}
-            title={showConnections ? `活跃连接（${filteredConnections.length}）` : "查看活跃连接与路由命中"}
-            subtitle="排查某条流量是否命中 direct / proxy / ts-ep 规则。"
-            trailing={
-              <div style={{ display: "flex", gap: 6 }}>
-                <Button variant="ghost" onClick={() => setShowConnections((v) => !v)}>
-                  {showConnections ? "收起" : "展开"}
-                </Button>
-                {showConnections && status.running ? (
-                  <Button
-                    variant="danger"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      void runAction(
-                        "close-all-conn",
-                        async () => {
-                          await client.proxyCloseAllConnections();
-                          await refreshConnections();
-                        },
-                        "已断开全部活跃连接",
-                      )
-                    }
-                  >
-                    全部断开
-                  </Button>
-                ) : null}
-              </div>
-            }
-          />
-          {showConnections ? (
-            <div style={{ padding: "0 16px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
-              <input
-                type="text"
-                placeholder="按域名、IP、规则或出口链筛选…"
-                value={connFilter}
-                onChange={(e) => setConnFilter(e.target.value)}
-                style={{ ...inputStyle, width: "100%" }}
-              />
-              <div style={{ maxHeight: 280, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                {filteredConnections.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "var(--text-3)", padding: "8px 0" }}>无匹配连接</div>
-                ) : (
-                  filteredConnections.slice(0, 80).map((c) => (
-                    <div
-                      key={c.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        padding: "7px 10px",
-                        borderRadius: 8,
-                        background: "var(--surface-2)",
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 500, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          [{c.network.toUpperCase()}] {c.host || c.destinationIP}:{c.destinationPort}
-                        </div>
-                        <div style={{ color: "var(--text-2)", marginTop: 2 }}>
-                          出口：{c.chains.join(" → ") || "—"} · 规则：{c.rule || "final"}
-                        </div>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        onClick={() =>
-                          void runAction(`close-conn:${c.id}`, async () => {
-                            await client.proxyCloseConnection(c.id);
-                            await refreshConnections();
-                          })
-                        }
-                      >
-                        断开
-                      </Button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          ) : null}
-        </Card>
-      </Section>
-    </div>
+          <IconButton className="net-delete" label={`断开连接 · ${c.host || c.destinationIP}`} disabled={!!busy}
+            onClick={() => void run(`close:${c.id}`, () => client.proxyCloseConnection(c.id), "已断开连接")}>
+            <Icon name="x" />
+          </IconButton>
+        </div>
+      ))}
+    </section>
   );
 }

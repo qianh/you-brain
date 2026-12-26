@@ -86,7 +86,20 @@ export interface ProxyConnectionView {
   start: string;
 }
 
+export interface ProxyHealth {
+  checkedAt: number;
+  node: string;
+  direct: boolean;
+  google: boolean | null;
+  x: boolean | null;
+  nodeOk: boolean | null;
+  failures: number;
+  cooling: string[];
+  lastSwitch: { from: string; to: string; at: number } | null;
+}
+
 export interface ProxyStatusResponse {
+  health?: ProxyHealth;
   supported: boolean;
   running: boolean;
   engine: ProxyEngineSource;

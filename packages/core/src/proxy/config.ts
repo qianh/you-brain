@@ -364,6 +364,8 @@ export function buildRuntimeConfig(options: {
   manualNodes: ProxyNodeOutbound[];
   subscriptionNodes: ProxyNodeOutbound[];
   mode: ProxyMode;
+  cacheDir: string;
+  platform?: NodeJS.Platform;
 }): { config: Record<string, unknown>; totalNodes: number } {
   const cfg = structuredClone(options.template);
   const { state, manualNodes, subscriptionNodes, mode } = options;
@@ -404,14 +406,49 @@ export function buildRuntimeConfig(options: {
       strict_route: true,
     });
   }
+  if (mode === "tun" && (options.platform ?? process.platform) === "darwin") {
+    // The standalone macOS helper lacks SFM's Network Extension. Avoid the
+    // mixed stack's second TCP handshake through a kernel listener on utun.
+    for (const inbound of nextInbounds) {
+      if (inbound.type !== "tun") continue;
+      inbound.stack ??= "gvisor";
+      inbound.mtu ??= 4064; // Match sing-box's Network Extension default.
+    }
+  }
   cfg.inbounds = nextInbounds;
 
-  // 2. Clash API controller
+  // 2. Clash API controller + cache file. Without an explicit path sing-box puts
+  //    cache.db in its working directory, which is / (read-only on macOS) for both
+  //    the daemon and the root TUN helper. Pin an absolute path and split per engine
+  //    so the root-owned TUN cache is never reopened by user-mode sing-box.
   const exp = (cfg.experimental as Record<string, unknown> | undefined) ?? {};
   const clash = (exp.clash_api as Record<string, unknown> | undefined) ?? {};
   clash.external_controller = `127.0.0.1:${state.clashPort}`;
   exp.clash_api = clash;
+  const cacheFile = (exp.cache_file as Record<string, unknown> | undefined) ?? undefined;
+  if (cacheFile && cacheFile.enabled) {
+    cacheFile.path = join(options.cacheDir, mode === "tun" ? "cache-tun.db" : "cache.db");
+    exp.cache_file = cacheFile;
+  }
   cfg.experimental = exp;
+
+  // Tailscale endpoints have the same working-directory problem: state_directory
+  // and taildrop_directory resolve relative paths against cwd, which is /
+  // (read-only on macOS) for both engines. Pin per-engine absolute dirs unless
+  // the template pins explicit absolute ones.
+  if (Array.isArray(cfg.endpoints)) {
+    const endpoints = cfg.endpoints as Record<string, unknown>[];
+    const engineSuffix = mode === "tun" ? "-tun" : "";
+    for (const ep of endpoints) {
+      if (ep.type !== "tailscale") continue;
+      if (!(typeof ep.state_directory === "string" && ep.state_directory.startsWith("/"))) {
+        ep.state_directory = join(options.cacheDir, `ts-ep${engineSuffix}`);
+      }
+      if (!(typeof ep.taildrop_directory === "string" && ep.taildrop_directory.startsWith("/"))) {
+        ep.taildrop_directory = join(options.cacheDir, `taildrop${engineSuffix}`);
+      }
+    }
+  }
 
   // 3. Outbounds
   const merged = deduplicateNodes([manualNodes, subscriptionNodes]);
@@ -444,6 +481,15 @@ export function buildRuntimeConfig(options: {
   // 4. Custom rules idempotently inserted into route.rules
   const route = (cfg.route as Record<string, unknown> | undefined) ?? {};
   const rules = Array.isArray(route.rules) ? [...(route.rules as Record<string, unknown>[])] : [];
+
+  // Remote rule-sets: implicit fallback to the default outbound is deprecated
+  // (removed in sing-box 1.16) and each download logs a warning. Pin the proxy
+  // group explicitly once real nodes exist.
+  if (tags.length > 0 && Array.isArray(route.rule_set)) {
+    route.rule_set = (route.rule_set as Record<string, unknown>[]).map((rs) =>
+      rs.type === "remote" && !rs.download_detour ? { ...rs, download_detour: "proxy" } : rs,
+    );
+  }
 
   let rejectInsertIdx = 0;
   for (let i = 0; i < rules.length; i += 1) {

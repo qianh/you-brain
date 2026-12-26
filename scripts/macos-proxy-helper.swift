@@ -151,6 +151,7 @@ final class ProxySupervisor {
     private let lock = NSLock()
     private var proc: Process?
     private var currentConfigPath: String?
+    private var logHandle: FileHandle?
 
     init(config: HelperConfig) {
         self.config = config
@@ -242,9 +243,17 @@ final class ProxySupervisor {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: validBin)
         child.arguments = ["run", "-c", validCfg]
-        child.standardOutput = FileHandle.nullDevice
-        let errPipe = Pipe()
-        child.standardError = errPipe
+        // sing-box logs to stderr at info level; an unread pipe fills its 64KB
+        // buffer in under a minute and then blocks sing-box mid-write, freezing
+        // the engine while its TUN routes stay up (total network blackout).
+        // Send both streams to a fresh log file instead.
+        let logPath = "/var/log/you-brain-singbox.log"
+        FileManager.default.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o644])
+        let logFile = FileHandle(forWritingAtPath: logPath)
+        try? logFile?.truncate(atOffset: 0)
+        logHandle = logFile
+        child.standardOutput = logFile ?? FileHandle.nullDevice
+        child.standardError = logFile ?? FileHandle.nullDevice
 
         child.terminationHandler = { [weak self] finished in
             guard let self = self else { return }
@@ -274,7 +283,7 @@ final class ProxySupervisor {
         // Wait briefly to catch immediate startup crash
         Thread.sleep(forTimeInterval: 0.4)
         if !child.isRunning {
-            let errText = String(data: errPipe.fileHandleForReading.availableData, encoding: .utf8) ?? ""
+            let errText = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
             _ = stop()
             return ["ok": false, "error": "sing-box exited early (\(child.terminationStatus)): \(String(errText.prefix(240)))"]
         }

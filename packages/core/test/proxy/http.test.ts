@@ -5,12 +5,12 @@ import { describe, expect, test } from "bun:test";
 
 import type { HttpDeps } from "../../src/http/deps.js";
 import { startDaemonHttp } from "../../src/http/server.js";
-import { ProxyService } from "../../src/proxy/service.js";
+import { isolatedProxy } from "./isolated.js";
 
 describe("proxy HTTP routes", () => {
   test("requires auth, validates input, and serves status/overview/rules/subscriptions CRUD", async () => {
     const dir = await mkdtemp(join(tmpdir(), "yb-proxy-http-"));
-    const proxy = new ProxyService({
+    const proxy = await isolatedProxy({
       dataDir: dir,
       legacyDir: join(dir, "no-legacy"),
       fetchFn: async () =>
@@ -83,4 +83,32 @@ describe("proxy HTTP routes", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test.skipIf(process.platform !== "darwin")("sync and cleanup never restart or stop another configuration's helper", async () => {
+  const { createServer } = await import("node:net");
+  const dir = await mkdtemp("/tmp/yb-guard-");
+  const actions: string[] = [];
+  const helper = createServer((socket) => {
+    socket.once("data", (data) => {
+      actions.push(JSON.parse(data.toString()).action);
+      socket.end(JSON.stringify({ ok: true, pid: 123, running: true, configPath: "/other/config.json" }) + "\n");
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      helper.once("error", reject);
+      helper.listen(join(dir, "test.sock"), resolve);
+    });
+    const proxy = await isolatedProxy({ dataDir: dir, legacyDir: join(dir, "no-legacy") });
+    expect((await proxy.status()).helperRunning).toBe(false);
+    expect((await proxy.syncSubscriptions()).reloaded).toBe(false);
+    await expect(proxy.setMode("off")).rejects.toThrow("其他配置");
+    await proxy.close();
+    expect(actions.length).toBeGreaterThan(0);
+    expect(actions.every((action) => action === "status")).toBe(true);
+  } finally {
+    helper.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

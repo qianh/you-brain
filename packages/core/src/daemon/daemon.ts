@@ -1333,6 +1333,7 @@ export class YouBrainDaemon {
       }),
     );
     this.#http = http;
+    this.#proxy.startMonitoring();
     this.port = http.port;
     this.token = http.token;
     this.baseUrl = http.baseUrl;
