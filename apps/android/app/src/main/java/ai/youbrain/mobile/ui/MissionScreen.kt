@@ -40,8 +40,8 @@ private val phases = mapOf("planner" to "规划", "generator" to "执行", "eval
 internal fun stageLabel(phase: String) = phases[phase] ?: phase
 internal fun missionStatus(m: Obj): String = when (m.str("status")) {
     "running" -> if ("skill" in m) "提炼经验" else stageLabel(m.str("phase")) + "中"
-    "passed" -> if (m.yes("applied")) "已应用" else "已通过"
-    "paused" -> if (m.yes("needsInput")) "等你处理" else "已暂停"
+    "passed" -> if (m.yes("applied")) "已应用" else if (m.num("total") == 0) "已完成" else "已通过"
+    "paused" -> if (m.str("waiting") == "blocked") "任务受阻" else if (m.yes("needsInput")) "等你处理" else "已暂停"
     "cancelled" -> "已终止"
     "scheduled" -> "等待复查"
     "failed" -> "需处理"
@@ -348,7 +348,6 @@ internal fun MissionProgress(m: Obj) {
         Spacer(Modifier.size(8.dp).background(color, RoundedCornerShape(50)))
         Text(missionStatus(m) + if (total > 0) " · " + current + "/" + total else "",
             color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        MHint(m.num("calls").toString() + " 次调用")
     }
     if (total > 0) Row(Modifier.fillMaxWidth().semantics {
         progressBarRangeInfo = ProgressBarRangeInfo(current.coerceIn(0, total).toFloat(), 0f..total.toFloat())
@@ -356,7 +355,6 @@ internal fun MissionProgress(m: Obj) {
         repeat(total) { i ->
             val fill = when {
                 i < current -> c.success
-                i == current -> color
                 else -> c.tertiaryFill
             }
             Spacer(Modifier.weight(1f).height(4.dp).background(fill, RoundedCornerShape(50)))

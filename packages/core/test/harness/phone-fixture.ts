@@ -31,10 +31,13 @@ if (import.meta.main) {
       feedbackSummary: "通过",
       lesson: "先查看原文",
     },
+    { tool: "project_shell", purpose: "检查刚写入的文件", command: "cat proof.txt", timeout: 10, background: false },
+    { tool: "finish", answer: "读取到合成内容" },
   ];
   const backend = {
     descriptor: { provider: "openai", model: "test", baseUrl: "https://synthetic.invalid" },
-    complete: async () => JSON.stringify({ step: queue.shift() }),
+    complete: async (request: { system: string }) => JSON.stringify(request.system.includes("只读核验者")
+      ? { passed: true, canRepair: false, reason: "已对照命令输出" } : { step: queue.shift() }),
   } as unknown as LlmBackend;
   const harness = new MissionHarness({
     dataDir,
@@ -84,7 +87,7 @@ if (import.meta.main) {
         const device = (await harness.options()).phones![0]!;
         if (msg.code !== device.id.slice(0, 8)) throw Error("check code mismatch");
         await harness.integrations(
-          { action: "phone", id: device.id, enabled: msg.grant, memory: false },
+          { action: "phone", id: device.id, enabled: msg.grant, memory: false, execute: msg.execute === true },
           new AbortController().signal,
         );
         write({ ok: true });

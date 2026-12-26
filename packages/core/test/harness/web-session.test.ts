@@ -114,3 +114,62 @@ test.skipIf(!canBrowse())("提交和页面脚本要求单次许可，提交前�
     session.stop();
   }
 }, 30000);
+
+test.skipIf(!canBrowse())("等待输入框时跳转到同站的另一页，原授权不能用于新页面", async () => {
+  const origin = "https://demo.invalid";
+  const session = new WebSessions(async url => ({
+    code: 200, type: "text/html; charset=utf-8", body: Buffer.from(url.pathname === "/"
+      ? '<!doctype html><p>原页面</p><script>setTimeout(()=>location.assign("/next"),1000)</script>'
+      : '<!doctype html><input id="target">'),
+  }));
+  const s = AbortSignal.timeout(12000);
+  try {
+    assert.ok((await session.perform("bound", [origin], { action: "open", value: origin, selector: "" }, s)).ok);
+    const { page } = await session.perform("bound", [origin], { action: "previewPage", value: "", selector: "" }, s);
+    assert.ok(page);
+    const r = await session.perform("bound", [origin], { action: "fill", value: "one", selector: "#target", page }, s, true);
+    assert.equal(r.ok, false);
+    assert.match(r.output, /网页已变化/);
+  } finally { session.stop(); }
+}, 15000);
+
+test.skipIf(!canBrowse())("专用浏览器复用同账号同站点的资料，不接入日常 Chrome，不允许无审批操作", async () => {
+  const { browserProfile } = await import("../../src/harness/browser-profile.js");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(tmpdir() + "/ub-profile-");
+  const origin = "https://demo.invalid";
+  const profile = browserProfile(dir, "first", [origin]);
+  const other = browserProfile(dir, "second", [origin]);
+  assert.notEqual(other, profile);
+  assert.notEqual(browserProfile(dir, "first", [origin, "https://other.invalid"]), profile);
+  const session = new WebSessions(async () => ({
+    code: 200, type: "text/html", body: Buffer.from(
+      '<!DOCTYPE html><body><script>document.body.innerText=localStorage.getItem("visits")||"fresh";localStorage.setItem("visits","returned")</script>'),
+  }));
+  const open = { action: "open", selector: "", value: origin };
+  const signal = new AbortController().signal;
+  const visit = async (id: string, selected: string) => {
+    for (let n = 0; n < 120; n++) {
+      const result = await session.perform(id, [origin], open, signal, true, selected);
+      if (!result.output.includes("关闭中")) return result;
+      await Bun.sleep(35);
+    }
+    throw new Error("浏览器尚未退出");
+  };
+  try {
+    assert.equal((await session.perform("one", [origin], open, signal, false, profile)).ok, false);
+    assert.equal((await session.perform("one", [origin], { ...open, action: "handoff" }, signal)).ok, false);
+    assert.match((await visit("one", profile)).output, /fresh/);
+    assert.equal((await session.perform("other", [origin], open, signal, true, profile)).ok, false);
+    const preview = await session.perform("one", [origin], { action: "previewPage", selector: "", value: "" }, signal, false, profile);
+    assert.ok(preview.page);
+    assert.equal((await session.perform("one", [origin], { action: "evaluate", selector: "", value: "1+1", page: preview.page }, signal, true, profile)).ok, false);
+    session.close("one");
+    assert.match((await visit("two", profile)).output, /returned/);
+    assert.match((await visit("three", other)).output, /fresh/);
+  } finally {
+    session.stop();
+    await rm(dir, { recursive: true, force: true, maxRetries: 7, retryDelay: 190 });
+  }
+}, 45000);

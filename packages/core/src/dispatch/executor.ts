@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   DISPATCH_KINDS,
   DispatchCommandSchema,
@@ -54,6 +55,7 @@ const SUMMARY_LIMIT = 32_000;
 /** 中转对单条 result 帧上限为 256 KB，这里预留外层封装与转义空间。 */
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
 const UNLEDGERED_READ_KINDS = new Set<string>([
+  "missions.execution",
   "missions.assist",
   "missions.list",
   "agent.models",
@@ -157,6 +159,8 @@ export interface DispatchOutboxPort {
 }
 
 export interface DispatchT3Port {
+  missionState?(threadId: string, stopRun?: string, promptDigest?: string, expectedRun?: string): Promise<{ state: string; summary: string; runId?: string }>;
+  missionFollowup?(threadId: string, message: string, requestId: string): Promise<string>;
   projects(): Promise<Array<{ id: string; name: string; cwd: string }>>;
   launchThread(input: {
     projectId: string;
@@ -167,7 +171,7 @@ export interface DispatchT3Port {
     maxMode?: RuntimeModeName;
     modelSelection?: MasterModelSelection;
     fastOrchestrator?: boolean;
-  }): Promise<{ threadId: string; threadUrl: string; modelSelection?: { instanceId: string; model: string } }>;
+  }): Promise<{ threadId: string; threadUrl: string; runId?: string; modelSelection?: { instanceId: string; model: string } }>;
   followup(threadId: string, prompt: string, commandId: string): Promise<void>;
   inspect(threadId: string): Promise<{ state: "planning" | "running" | "ready" | "failed"; summary: string; error?: string }>;
   threadStates(): Promise<T3ThreadBrief[]>;
@@ -695,6 +699,17 @@ export class DispatchExecutor {
 
   async #run(command: DispatchCommand, frame: CmdFrame, policy: DispatchPolicy, sender: DispatchSender, now: number): Promise<unknown> {
     switch (command.kind) {
+      case "missions.execution": {
+        const a = command.args;
+        const record = await this.#ledger.getDispatch("d-mission-" + a.job);
+        if (!record || record.from !== frameFrom(frame) || a.project !== record.projectId ||
+          (!policy.allProjects && !policy.allowedProjects.includes(record.projectId))) {
+          throw new DispatchFailure("设备或项目无权操作此任务");
+        }
+        if (!this.#t3.missionState || (a.action === "stop" && !a.runId)) throw new DispatchFailure("无法确认对端的执行轮次");
+        if (a.requestId !== record.missionRequest) throw new DispatchFailure("尚未确认本轮指令，不能沿用其他轮次的结果");
+        return this.#t3.missionState(record.threadId, a.action === "stop" ? a.runId : undefined, record.missionPrompt, record.missionRun);
+      }
       case "missions.assist": {
         if (!this.#missions) throw new DispatchFailure("此设备没有启用自主任务");
         return this.#missions.remote({ ...command.args, action: "assist", sender: frameFrom(frame) }, () => false);
@@ -710,11 +725,33 @@ export class DispatchExecutor {
       case "t3.start":
         return this.#start(command.args, frame, policy, sender, now);
       case "t3.followup":
-        return this.#followup(command.args.threadId, command.args.prompt, command.args.requestId);
-      case "t3.read":
-        return this.#read(command.args.threadId);
+      case "t3.read": {
+        const entry = await this.#ledger.findByThread(command.args.threadId);
+        if (!entry || !this.#visibleMission(entry, frameFrom(frame), policy)) throw new DispatchFailure("找不到这个派活会话");
+        if (entry.missionPrompt && this.#t3.missionState) {
+          if (command.kind === "t3.followup" && entry.missionRequest === command.args.requestId) return {};
+          const current = await this.#t3.missionState(entry.threadId, undefined, entry.missionPrompt, entry.missionRun);
+          if (command.kind === "t3.read") return {
+            state: current.state === "completed" ? "ready" : ["failed", "stopped"].includes(current.state) ? "failed" : "running",
+            summary: current.summary.slice(0, SUMMARY_LIMIT), link: null,
+          };
+          if (!["completed", "failed", "stopped"].includes(current.state)) throw new DispatchFailure("请等待原执行轮次结束后再追问");
+        }
+        if (command.kind === "t3.read") return this.#read(command.args.threadId);
+        if (entry.missionPrompt) {
+          if (!this.#t3.missionState || !this.#t3.missionFollowup) throw new DispatchFailure("请升级对端后再追加自主任务指令");
+          const { dispatchId, ...record } = entry;
+          record.missionRun = await this.#t3.missionFollowup(entry.threadId, command.args.prompt, command.args.requestId);
+          record.missionRequest = command.args.requestId;
+          record.missionPrompt = createHash("sha256").update(command.args.prompt).digest("hex");
+          await this.#ledger.putDispatch(dispatchId, record);
+        } else {
+          await this.#t3.followup(command.args.threadId, command.args.prompt, command.args.requestId);
+        }
+        return {};
+      }
       case "t3.threads":
-        return { threads: await this.#threads() };
+        return { threads: await this.#threads(frameFrom(frame), policy) };
       case "agent.session":
         return this.#agentSession(command.args, frame, policy);
       case "agent.send":
@@ -841,7 +878,10 @@ export class DispatchExecutor {
     if (!effective) throw new DispatchFailure("参数不对：权限模式不可用");
     const capped = effective !== requested;
     const existing = await this.#ledger.getDispatch(args.dispatchId);
-    if (existing) return this.#startResult(existing);
+    if (existing) {
+      if (existing.from !== frame.from || existing.projectId !== args.projectId) throw new DispatchFailure("派活记录与设备或项目不匹配");
+      return this.#startResult(existing);
+    }
     const launched = await this.#t3.launchThread({
       projectId: args.projectId,
       title: args.title,
@@ -852,6 +892,9 @@ export class DispatchExecutor {
     });
     const record: DispatchRecord = {
       threadId: launched.threadId,
+      ...(args.dispatchId.startsWith("d-mission-") ? {
+        missionPrompt: createHash("sha256").update(args.prompt).digest("hex"), missionRun: launched.runId,
+      } : {}),
       from: frame.from,
       projectId: args.projectId,
       title: args.title,
@@ -887,14 +930,12 @@ export class DispatchExecutor {
     }
   }
 
-  async #followup(threadId: string, prompt: string, requestId: string): Promise<Record<string, never>> {
-    if (!(await this.#ledger.findByThread(threadId))) throw new DispatchFailure("找不到这个派活会话");
-    await this.#t3.followup(threadId, prompt, requestId);
-    return {};
+  #visibleMission(entry: DispatchRecord & { dispatchId: string }, from: string, policy: DispatchPolicy) {
+    return !entry.dispatchId.startsWith("d-mission-") ||
+      (entry.from === from && (policy.allProjects || policy.allowedProjects.includes(entry.projectId)));
   }
 
   async #read(threadId: string): Promise<{ state: "planning" | "running" | "ready" | "failed"; summary: string; error?: string; link: string | null }> {
-    if (!(await this.#ledger.findByThread(threadId))) throw new DispatchFailure("找不到这个派活会话");
     const inspected = await this.#t3.inspect(threadId);
     const brief = (await this.#t3.threadStates()).find((item) => item.threadId === threadId);
     const result: { state: "planning" | "running" | "ready" | "failed"; summary: string; error?: string; link: string | null } = {
@@ -906,8 +947,8 @@ export class DispatchExecutor {
     return result;
   }
 
-  async #threads(): Promise<Array<{ threadId: string; title: string; status: string; link: string | null; dispatchId: string }>> {
-    const entries = await this.#ledger.listDispatches();
+  async #threads(from: string, policy: DispatchPolicy): Promise<Array<{ threadId: string; title: string; status: string; link: string | null; dispatchId: string }>> {
+    const entries = (await this.#ledger.listDispatches()).filter(entry => this.#visibleMission(entry, from, policy));
     if (entries.length === 0) return [];
     const states = await this.#t3.threadStates();
     return entries.map((entry) => {

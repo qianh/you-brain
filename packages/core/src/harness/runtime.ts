@@ -54,17 +54,64 @@ export async function complete(run: MissionRecord, role: Role, ports: MissionPor
   throw new MissionError("没有可用模型");
 }
 
-// Like Alma's compaction archive, retain handles to evicted tool results.
-// The original objective, the contract and the current handoff stay outside this window.
-export function compact(run: MissionRecord, role: Role, observations: string[], reserved = 0, member?: string) {
-  const available = Math.min(42000, (run.request.contextChars ?? 180000) - reserved - 4200);
-  while (observations.length && JSON.stringify(observations).length > available) {
-    const text = observations.shift()!;
-    const id = ++run.compressed;
-    run.archive.push({ role, id, text: text.slice(0, 48000), ...(member ? { member } : {}) });
-    if (run.archive.length > 20) run.archive.shift();
+// Preserve role/member isolation when offloading context. Reuse handles for
+// unchanged material such as a large device inventory across consecutive turns.
+function remember(run: MissionRecord, role: Role, text: string, member?: string) {
+  const existing = run.archive.findIndex(a => a.role === role && a.member === member && a.text === text);
+  const item = existing >= 0 ? run.archive.splice(existing, 1)[0]! :
+    { role, id: ++run.compressed, text, ...(member ? { member } : {}) };
+  run.archive.push(item);
+  if (run.archive.length > 20) run.archive.shift();
+  return item.id;
+}
+
+// Keep the objective, current instructions, acceptance criteria and active
+// assignment intact. Tool results and earlier context can be read back by ID.
+export function compact(run: MissionRecord, role: Role, payload: Record<string, unknown>, observations: string[],
+  overhead: number, member?: string) {
+  const available = (run.request.contextChars ?? 180000) - overhead;
+  const context = { ...payload };
+  const earlier: Record<string, number[]> = {};
+  const size = () => JSON.stringify({ ...context, earlier }).length;
+  const target = available - Math.min(8500, Math.max(2500, available * .3));
+  const fields = ["recentActions", "progress", "history", "research", "board", "toolHistory", "previous", "lastAttempt",
+    "selectedSkills", "matchingSkills", "mcpTools", "plan", "handoffs", "lastReview", "notes", "jobs", "devices", "checks", "evidence", "delivery"];
+  for (const name of fields) {
+    if (size() <= target) break;
+    const field = context[name];
+    if (!field) continue;
+    const original = JSON.stringify(field);
+    if (original.length < 650) continue;
+    let short: unknown;
+    if (Array.isArray(field) && name === "notes") short = field.slice(-1);
+    else if (Array.isArray(field) && name === "devices") short = field.map(({ projects, ...d }) => ({ ...d, projects: projects.slice(0, 2) }));
+    else if (Array.isArray(field) && name === "jobs") short = field.map(j => ({ ...j, summary: j.summary.slice(-150) }));
+    else if (Array.isArray(field) && name === "toolHistory") short = field.slice(-3).map(t => ({ ...t, output: t.output.slice(-500) }));
+    else if (Array.isArray(field) && name === "history") short = field.slice(-1).map(t => ({ user: t.user.slice(-600), answer: t.answer.slice(-900) }));
+    else if (typeof field === "string") short = field.slice(0, 400) + " … " + field.slice(-400);
+    if (short !== undefined && JSON.stringify(short).length >= original.length) continue;
+    const ids: number[] = [];
+    for (let i = 0; i < Math.min(original.length, 48000 * 8); i += 48000) {
+      ids.push(remember(run, role, original.slice(i, i + 48000), member));
+    }
+    earlier[name] = ids;
+    context[name] = short;
+    if (size() > target && (name === "devices" || name === "jobs")) {
+      context[name] = (short as unknown[]).slice(0, 8);
+    }
   }
-  return run.archive.filter(a => a.role === role && a.member === member).slice(-8).map(a => ({
+  const reserved = size();
+  const window = Math.min(42000, available - reserved - 2800);
+  while (observations.length && JSON.stringify(observations).length > window) {
+    remember(run, role, observations.shift()!.slice(0, 48000), member);
+  }
+  const records = run.archive.filter(a => a.role === role && a.member === member);
+  for (const [name, ids] of Object.entries(earlier)) earlier[name] = ids.filter(id => records.some(a => a.id === id));
+  const archive = records.filter(a => !Object.values(earlier).some(ids => ids.includes(a.id))).slice(-8).map(a => ({
     id: a.id, summary: a.text.slice(0, 220) + (a.text.length > 220 ? " … " + a.text.slice(-100) : ""),
   }));
+  const compose = () => JSON.stringify({ ...context, ...(Object.keys(earlier).length ? { earlier } : {}), archive, observations });
+  let body = compose();
+  while (archive.length && body.length > available) { archive.shift(); body = compose(); }
+  return body;
 }

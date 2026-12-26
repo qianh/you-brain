@@ -724,7 +724,7 @@ export class DispatchHub {
     to: string,
     kind: string,
     args: unknown,
-    options?: { timeoutMs?: number; cmdId?: string },
+    options?: { timeoutMs?: number; cmdId?: string; canSend?: () => boolean },
   ): Promise<CommandOutcome> {
     const link = this.#link;
     if (!link) return { ok: false, error: NOT_CONNECTED_ERROR };
@@ -734,6 +734,7 @@ export class DispatchHub {
     const nonce = newNonce();
     const cmd = { kind, args };
 
+    if (options?.canSend && !options.canSend()) return { ok: false, error: "任务已中止，未发送指令" };
     let sig: string;
     try {
       sig = await this.#identity.sign({ cmdId, from: this.#deviceId, to, ts, nonce, cmd });
@@ -742,6 +743,7 @@ export class DispatchHub {
     }
 
     if (this.#link !== link) return { ok: false, error: DISCONNECTED_ERROR };
+    if (options?.canSend && !options.canSend()) return { ok: false, error: "任务已中止，未发送指令" };
 
     const timeoutMs = options?.timeoutMs ?? this.#timeoutMs;
     // 先挂等待者再发请求：内存假中转或低延迟场景下 cmdres 可能先于 cmd 受理回执到达。
@@ -783,9 +785,11 @@ export class DispatchHub {
   async startThread(
     to: string,
     input: DispatchStartInput,
-    options?: { timeoutMs?: number; retries?: number },
+    options?: { timeoutMs?: number; retries?: number; missionJob?: string; canSend?: () => boolean },
   ): Promise<DispatchStartResult> {
-    const dispatchId = `d-${this.#newId()}`;
+    // The mission journals this ID before sending. Never generate a second
+    // thread when reconnecting after a lost response.
+    const dispatchId = options?.missionJob ? "d-mission-" + options.missionJob : `d-${this.#newId()}`;
     const cmdId = `c-${this.#newId()}`;
     const createdAt = this.#now();
     const deviceName = this.#devices.find((device) => device.id === to)?.name ?? (to === this.#deviceId ? this.#deviceName : to);
@@ -805,6 +809,7 @@ export class DispatchHub {
     };
     await this.#enqueueOutbox(async () => {
       const table = await this.#loadOutbox();
+      if (options?.missionJob && table.has(dispatchId)) throw new Error("此操作已派发，请查询已有进度");
       table.set(dispatchId, { ...initial });
       this.#pruneOutbox(table, this.#now());
       await this.#saveOutbox(table);
@@ -823,6 +828,7 @@ export class DispatchHub {
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       outcome = await this.dispatch(to, "t3.start", args, {
         cmdId,
+        ...(options?.canSend ? { canSend: options.canSend } : {}),
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       });
       if (outcome.ok || outcome.error !== WAIT_TIMEOUT_ERROR) break;
@@ -894,11 +900,11 @@ export class DispatchHub {
   }
 
   /** 向已发起的派活会话追加一条指令。 */
-  async followup(dispatchId: string, prompt: string, options?: { timeoutMs?: number }): Promise<DispatchFollowupResult> {
+  async followup(dispatchId: string, prompt: string, options?: { timeoutMs?: number; requestId?: string; canSend?: () => boolean }): Promise<DispatchFollowupResult> {
     const entry = await this.getOutbox(dispatchId);
     if (!entry) return { ok: false, dispatchId, error: "找不到这个派活记录" };
     if (!entry.threadId) return { ok: false, dispatchId, error: "这个派活还没有创建会话" };
-    const requestId = `r-${this.#newId()}`;
+    const requestId = options?.requestId ?? `r-${this.#newId()}`;
     const outcome = await this.dispatch(
       entry.to,
       "t3.followup",

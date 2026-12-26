@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 
 import {
   T3Automation,
@@ -23,6 +24,46 @@ function harness(input: { projects?: FakeProject[]; threads?: FakeThread[]; prov
 }
 
 describe("T3 TODO automation MCP adapter", () => {
+  test("only reads or interrupts the mission's own turn", async () => {
+    const expected = createHash("sha256").update("Do it").digest("hex");
+    const { client } = harness({ threads: [fakeThread()] });
+    expect(await client.missionState("task-thread", undefined, expected)).toEqual({
+      state: "completed", summary: "Implemented and tested.",
+    });
+    const next = fakeThread({ status: "running", activeRunId: "run-2", latestRunId: "run-2" });
+    next.items.push({ type: "user_message", text: "New request", runId: "run-2" });
+    const changed = harness({ threads: [next] });
+    await expect(changed.client.missionState("task-thread", undefined, expected)).rejects.toThrow("其他轮次");
+    await expect(changed.client.missionState("task-thread", "run-2", expected)).rejects.toThrow("其他轮次");
+    expect(changed.t3.calls.some(c => c.name === "t3_thread_interrupt")).toBe(false);
+    const active = harness({ threads: [fakeThread({ status: "running", activeRunId: "run-1", pendingRequestCount: 1 })] });
+    expect(await active.client.missionState("task-thread", undefined, expected)).toMatchObject({ state: "waiting", runId: "run-1" });
+    await expect(active.client.missionState("task-thread", "run-0", expected)).rejects.toThrow("轮次已变化");
+    expect(await active.client.missionState("task-thread", "run-1", expected)).toMatchObject({ state: "stopping" });
+    expect(await active.client.missionState("task-thread", undefined, expected)).toMatchObject({ state: "stopped" });
+    expect(active.t3.calls.filter(c => c.name === "t3_thread_interrupt")).toHaveLength(1);
+  });
+
+  test("long mission runs and repeated instructions stay bound to the right run", async () => {
+    const expected = createHash("sha256").update("Do it").digest("hex");
+    const thread = fakeThread();
+    for (let i = 0; i < 160; i++) thread.items.push({ type: "assistant_message", text: "progress " + i, runId: "run-1" });
+    const { client, sends } = harness({ threads: [thread] });
+    expect(await client.missionState("task-thread", undefined, expected)).toMatchObject({ state: "completed", summary: "progress 159" });
+    const run = await client.missionFollowup("task-thread", "Do it", "again");
+    expect(sends()).toHaveLength(1);
+    await expect(client.missionState("task-thread", undefined, expected, "run-1")).rejects.toThrow("其他轮次");
+    await expect(client.missionState("task-thread", undefined, expected)).rejects.toThrow("其他轮次");
+    expect(await client.missionState("task-thread", undefined, expected, run)).toMatchObject({ state: "running", runId: run });
+  });
+
+  test("mission links use the T3 session link instead of a URL on the target's localhost", async () => {
+    const { client } = harness({ projects: [{ ...project, defaultModelSelection: selection }] });
+    const started = await client.launchThread({ projectId: project.id, title: "Launch", prompt: "Check",
+      requestId: "d-mission-sample", runtimeMode: "auto-accept-edits" });
+    expect(started.threadUrl).toBe("https://app.t3.codes/threads/env/" + started.threadId);
+  });
+
   test("loads projects through one MCP session without reading T3 storage", async () => {
     const { client, t3 } = harness({ projects: [project, { ...project, id: "gone", deletedAt: "2026-11-16T00:00:00.000Z" }] });
     expect(await client.projects()).toEqual([{ id: project.id, name: project.title, cwd: "/repo" }]);

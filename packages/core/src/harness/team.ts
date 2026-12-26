@@ -27,6 +27,7 @@ export function teamContext(run: MissionRecord, m?: Member) {
       id: p.id,
       job: p.job,
       path: p.path,
+      additionalPaths: p.additionalPaths,
       state: p.state,
       delivery: p.result.slice(0, 1400),
     })),

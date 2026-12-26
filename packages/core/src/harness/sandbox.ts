@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CommandSchema, MissionError, type Operation, type Command, type Evidence, type MissionRecord } from "./types.js";
-import { containsSecrets, Workspace } from "./workspace.js";
+import { containsSecrets, projectLocation, Workspace } from "./workspace.js";
 
 const seatbelt = "/usr/bin/sandbox-exec";
 const bubblewrap = "/usr/bin/bwrap";
@@ -145,7 +145,7 @@ export async function runShell(run: MissionRecord, step: Extract<Operation, { to
     const mod = run.root ? join(run.root, "node_modules") : null;
     const modules = mod && await realpath(mod).catch(() => null) === mod ? mod : null;
     if (modules) await symlink(modules, join(dir, "node_modules"), "dir");
-    const sandbox = new Workspace({ ...run, root: dir, files: [] });
+    const sandbox = new Workspace({ ...run, root: dir, rootId: (await projectLocation(dir)).rootId, files: [] });
     const before = await Promise.all(step.outputs.map(p => sandbox.read(p).catch(() => null)));
     const version = run.version;
     const result = await launch([...isolation(bin, dir, modules, true), "--noprofile", "--norc", "-o", "pipefail", "-c",

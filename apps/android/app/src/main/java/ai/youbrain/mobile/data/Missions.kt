@@ -35,26 +35,40 @@ internal object VisibleMission {
 internal fun decision(task: JsonObject, action: String, extra: JsonObject = buildJsonObject {}): JsonObject =
     buildJsonObject {
         require(task.num("version") > 0)
-        require("version" !in extra && "action" !in extra)
+        require("version" !in extra && "action" !in extra && "approvalId" !in extra)
+        if (action == "approve" && task.str("waiting") == "operation") {
+            val tool = task.obj("pendingTool").str("tool")
+            require(tool in setOf("shell", "web", "mcp", "project_shell", "project_apply", "dispatch_to_device", "send_to_dispatch", "web_search", "web_fetch")) {
+                "当前版本无法预览此操作，请在执行设备核对"
+            }
+            if (tool !in setOf("shell", "web", "mcp")) {
+                require(task.str("approvalId").isNotBlank()) { "请求已变化，请刷新" }
+                put("approvalId", task.str("approvalId"))
+            }
+        }
         put("action", action)
         put("version", task.num("version"))
         extra.forEach { (k, v) -> put(k, v) }
     }
 
+private val planInstruction = Regex("""^(?:(?:请|麻烦|帮我)\s*)*(?:先(?:规划|制定计划|做计划)\s*[,，、]?\s*再(?:执行|实施|动手)|分阶段(?:执行并)?验收|(?:please )?plan (?:it out )?first,? then (?:execute|implement)\b)""", RegexOption.IGNORE_CASE)
+
 internal data class MissionDraft(
     val brief: String = "", val requirements: String = "", val project: String = "",
-    val team: Boolean = false, val review: Boolean = true,
-    val shell: String = "", val origins: String = "", val interactive: Boolean = false,
+    val team: Boolean = true, val review: Boolean = true,
+    val stagedPlan: Boolean? = null, val realProject: Boolean = true, val deviceTools: Boolean = true,
+    val shell: String = "", val origins: String = "", val interactive: Boolean = false, val network: Boolean = true,
     val tools: List<JsonObject> = emptyList(), val skills: List<String> = emptyList(),
-    val learning: String = "", val target: String = "", val autoMatch: Boolean = false,
+    val learning: String = "", val target: String = "", val autoMatch: Boolean = true,
     val library: Boolean = false, val goal: String = "", val interval: String = "30",
     val rounds: String = "5", val hours: String = "24", val attempts: String = "5",
     val budget: String = "60", val choice: JsonObject? = null,
     val fallback: String = "", val maxInput: String = "", val contextChars: String = "",
     val check: String = "", val testPath: String = "", val html: String = "", val expected: String = "",
 ) {
+    val planSelected: Boolean get() = stagedPlan ?: planInstruction.containsMatchIn(brief.trim())
     fun workspace(id: String) = copy(project = id, skills = emptyList(), target = "", check = "", testPath = "", html = "", expected = "")
-    fun payload(): JsonObject = buildJsonObject {
+    fun payload(capabilities: JsonObject = buildJsonObject {}): JsonObject = buildJsonObject {
         fun number(text: String, range: IntRange, label: String): Int =
             text.toIntOrNull()?.takeIf { it in range } ?: error(label + "应为 " + range.first + "–" + range.last)
         fun lines(text: String) = text.lines().map(String::trim).filter(String::isNotEmpty)
@@ -64,7 +78,16 @@ internal data class MissionDraft(
         put("brief", brief.trim())
         put("requirements", JsonArray(criteria.map(::JsonPrimitive)))
         if (project.isNotBlank()) put("projectId", project)
-        put("reviewPlan", review)
+        val agent = capabilities.yes("agent")
+        val planned = planSelected || criteria.isNotEmpty() || goal.isNotBlank() || check.isNotBlank() ||
+            html.isNotBlank() || learning.isNotEmpty()
+        if (agent) {
+            put("flow", if (planned) "sprint" else "agent")
+            if (project.isNotBlank()) put("workspace", if (realProject && capabilities.yes("execute")) "project" else "staged")
+            if (deviceTools && capabilities.yes("devices")) put("devices", true)
+            if (network && capabilities.yes("webFetch")) put("network", true)
+        }
+        put("reviewPlan", review && (!agent || planned))
         put("team", team)
         put("maxCalls", number(budget, 3..600, "调用次数"))
         put("maxAttempts", number(attempts, 1..20, "每阶段尝试次数"))

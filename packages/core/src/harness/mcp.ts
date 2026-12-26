@@ -12,6 +12,7 @@ import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { UriTemplate } from "@modelcontextprotocol/sdk/shared/uriTemplate.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { McpCredential } from "./mcp-oauth.js";
 
 export type Server = { id: string; transport: "stdio" | "http" | "sse"; address: string; args: string[] };
 export type McpEntry = { name: string; description: string; inputSchema: object; digest: string };
@@ -22,7 +23,7 @@ class Rejected extends Error {}
 const maxBytes = 2 * 1024 * 1024;
 const maxItems = 256;
 
-function network(server: Server, signal: AbortSignal) {
+function network(server: Server, signal: AbortSignal, auth?: McpCredential) {
   const base = new URL(server.address);
   if (
     base.username || base.password || base.search || base.hash || server.args.length ||
@@ -38,8 +39,10 @@ function network(server: Server, signal: AbortSignal) {
       url.origin !== base.origin || url.username || url.password ||
       (server.transport === "http" && url.href !== base.href)
     ) throw new Rejected("MCP 地址已变化");
+    const headers = new Headers(init.headers);
+    if (auth) headers.set("authorization", "Bearer " + auth.bearer);
     const response = await fetch(url, {
-      ...init,
+      ...init, headers,
       credentials: "omit",
       redirect: "error",
       signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
@@ -85,11 +88,11 @@ async function pages<T extends { nextCursor?: string | undefined }>(
   throw new Rejected("MCP 服务分页过多");
 }
 
-async function inventory(client: Client, server: Server, signal: AbortSignal, requested?: string) {
+async function inventory(client: Client, server: Server, signal: AbortSignal, requested?: string, auth?: McpCredential) {
   const found = new Map<string, Entry>();
   const opts = { signal, timeout: 10000 };
   const caps = client.getServerCapabilities();
-  const serverId = hash([server.id, server.transport, server.address, server.args, client.getServerVersion()]);
+  const serverId = hash([server.id, server.transport, server.address, server.args, client.getServerVersion(), ...(auth ? [auth.binding] : [])]);
   let size = 0;
   function add(item: Omit<Entry, "digest">, raw: object) {
     const len = Buffer.byteLength(JSON.stringify(raw));
@@ -161,6 +164,7 @@ export class MissionMcp {
   async #session<T>(
     server: Server,
     outer: AbortSignal,
+    auth: McpCredential | undefined,
     operation: (client: Client, signal: AbortSignal) => Promise<T>,
   ) {
     const signal = AbortSignal.any([outer, this.#lifetime.signal, AbortSignal.timeout(45000)]);
@@ -185,7 +189,7 @@ export class MissionMcp {
           maxBufferSize: maxBytes,
           env: { ...blank, HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" },
         });
-      } else transport = network(server, signal);
+      } else transport = network(server, signal, auth);
       signal.throwIfAborted();
       const stopped = new Promise<never>((_, reject) => {
         cancel = () => reject(signal.reason);
@@ -223,10 +227,10 @@ export class MissionMcp {
     }
   }
 
-  async list(server: Server, signal: AbortSignal): Promise<McpEntry[]> {
+  async list(server: Server, signal: AbortSignal, auth?: McpCredential): Promise<McpEntry[]> {
     const config = structuredClone(server);
-    return this.#session(config, signal, async (client, active) => {
-      const entries = await inventory(client, config, active);
+    return this.#session(config, signal, auth, async (client, active) => {
+      const entries = await inventory(client, config, active, undefined, auth);
       return Array.from(
         entries.values(),
         ({ name, description, inputSchema, digest }) => ({ name, description, inputSchema, digest }),
@@ -240,13 +244,14 @@ export class MissionMcp {
     args: Record<string, unknown>,
     digest: string,
     signal: AbortSignal,
+    auth?: McpCredential,
   ): Promise<Reply> {
     const config = structuredClone(server);
     const input = structuredClone(args);
     let dispatched = false;
     try {
-      return await this.#session(config, signal, async (client, active) => {
-        const items = await inventory(client, config, active, name);
+      return await this.#session(config, signal, auth, async (client, active) => {
+        const items = await inventory(client, config, active, name, auth);
         const item = items.get(name);
         if (!item || item.digest !== digest) throw new Rejected("MCP 定义已变化，请重新选择并审批");
         if (

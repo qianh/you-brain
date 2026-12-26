@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.*
 import ai.youbrain.mobile.ui.markdown.MarkdownContent
@@ -49,11 +50,88 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
         if (m.num("total") > 0) Text(m.str("title"), color = c.label)
         MissionProgress(m)
         MHint(m.str("project").ifEmpty { "独立任务" } + " · " + m.str("model").ifBlank { m.str("provider") })
-        Text(m.str("message").ifEmpty { m.rows("events").lastOrNull()?.str("message").orEmpty() }, color = c.text2)
+        Text(m.str("message").ifEmpty { m.str("activity") }.ifEmpty { m.rows("events").lastOrNull()?.str("message").orEmpty() },
+            color = if (m.str("waiting") == "blocked") c.warnText else c.text2)
+        m.rows("toolRuns").lastOrNull { it.str("state") == "running" }?.str("output")?.takeIf { it.isNotBlank() }?.let { MCode(it.takeLast(900)) }
+        m.rows("progress").takeLast(3).forEach { MHint(it.str("text")) }
+        val review = m.obj("executionReview")
+        if (review.isNotEmpty()) MFold(if (review.yes("passed")) "执行核验通过" else "上次核验发现问题") {
+            MHint(review.str("reason"))
+        }
         if (m.str("nextAt").isNotEmpty()) MHint("下次检查 " + localTime(m.str("nextAt")))
         if (request.obj("goal").isNotEmpty()) {
             MHint("目标  " + request.obj("goal").str("condition"))
             m.rows("rounds").takeLast(3).forEach { MHint((if (it.yes("reached")) "达成 · " else "待复查 · ") + it.str("reason")) }
+        }
+    }
+    if (m.rows("jobs").isNotEmpty() || m.rows("inventory").isNotEmpty()) MCard("设备进展") {
+        val jobs = m.rows("jobs")
+        val scope = m.lines("deviceScope")
+        val local = m.rows("toolRuns").lastOrNull { it.obj("action").str("tool") in listOf("project_status", "project_shell", "project_apply") }
+        val pending = m.obj("pendingTool")
+        val terminal = done || status == "cancelled"
+        val awaiting = pending.str("device").takeIf { pending.str("tool") == "dispatch_to_device" }
+        val localPending = pending.str("tool") in listOf("project_shell", "project_apply")
+        val idle = m.rows("inventory").filter { d -> jobs.none { it.str("device") == d.str("id") } }
+        val focus = (terminal || m.str("waiting") == "operation") && (jobs.isNotEmpty() || local != null || awaiting != null || localPending)
+        val (visible, other) = idle.partition { d ->
+            !focus || d.str("id") == awaiting || d.yes("self") && (local != null || localPending)
+        }
+        fun caption(d: Obj) = d.str("name") + " · " + when {
+                scope.isNotEmpty() && d.str("id") !in scope -> "本次已排除"
+                d.str("id") == awaiting || d.yes("self") && localPending -> "等你批准"
+                d.yes("self") && local != null -> when (local.str("state")) {
+                    "done" -> "本机已返回"
+                    "running" -> "本机执行中"
+                    else -> "本机需检查"
+                }
+                d.yes("self") -> "本机"
+                !d.yes("online") -> "离线"
+                !d.yes("enabled") -> "未开放派活"
+                !d.yes("ready") -> "T3 未就绪"
+                d.rows("projects").isEmpty() -> "项目未开放"
+                terminal -> "在线"
+                else -> "尚未派发"
+            }
+        visible.forEach { d -> MHint(caption(d)) }
+        jobs.forEach { job ->
+            val followup = pending.str("tool") == "send_to_dispatch" && pending.str("job") == job.str("id")
+            val state = when (job.str("state")) {
+                "running" -> "执行中"
+                "starting" -> "正在派发"
+                "waiting" -> "对端待确认"
+                "completed" -> if (followup) "上轮已返回，等你批准追加指令" else "已返回结果"
+                "failed" -> "执行失败"
+                "stopped" -> "已停止"
+                "stopping" -> "等待停止"
+                else -> "结果未知"
+            }
+            val label = if (scope.isNotEmpty() && job.str("device") !in scope) "本次已排除 · $state" else state
+            MFold(job.str("name") + " · " + job.str("projectName") + " · " + label, job.str("state") in listOf("waiting", "unknown", "failed")) {
+                job.str("approvedInstruction").takeIf { it.isNotBlank() }?.let {
+                    MHint("已批准的指令")
+                    MCode(it)
+                    MHint("对端回复")
+                }
+                MCode(job.str("summary"))
+                val link = job.str("link")
+                if (link.startsWith("https://app.t3.codes/threads/")) {
+                    val handler = LocalUriHandler.current
+                    MButton("打开执行会话", available) { runCatching { handler.openUri(link) } }
+                } else if (job.str("state") == "waiting") {
+                    MHint("请在对端 T3 打开会话「" + job.str("title") + "」处理。")
+                }
+                if (status in listOf("paused", "failed", "cancelled") && job.str("state") !in listOf("completed", "stopped", "failed")) {
+                    val args = buildJsonObject { put("toolId", job.str("id")) }
+                    MRow {
+                        MButton("刷新结果", available) { s.act(m, "refreshJob", args = args) }
+                        MButton("停止对端任务", available) { s.act(m, "stopJob", "确认停止 " + job.str("name") + " 的当前任务？", args) }
+                    }
+                }
+            }
+        }
+        if (other.isNotEmpty()) MFold("其他设备 · " + other.size) {
+            other.forEach { d -> MHint(caption(d)) }
         }
     }
     if (status != "cancelled" && !done) {
@@ -63,7 +141,7 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
         MissionControls(s, m, available)
     }
     if (done) {
-        val answer = m.rows("sprints").lastOrNull()?.rows("attempts")?.lastOrNull()?.str("answer").orEmpty()
+        val answer = m.str("answer").ifEmpty { m.rows("sprints").lastOrNull()?.rows("attempts")?.lastOrNull()?.str("answer").orEmpty() }
         if (answer.isNotEmpty()) MCard("交付结果") {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = maxWidth
@@ -82,6 +160,7 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
             }
         }
     }
+    if (m.lines("written").isNotEmpty()) MFold("已写入项目") { m.lines("written").forEach { MHint(it) } }
     if (m.rows("files").isNotEmpty()) MCard(if (m.yes("applied")) "已应用的文件" else "暂存文件") {
         m.rows("files").forEachIndexed { index, file ->
             key(file.str("path")) {
@@ -195,12 +274,22 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
         "verification" -> "批准本轮验证"
         "plan" -> "请核对执行计划"
         "question" -> "等待你的回答"
+        "blocked" -> "需要补充条件"
         else -> "继续处理"
     }, attention = waiting == "operation" || waiting == "verification") {
         if (exhausted) MHint("已达到预算或目标上限，可终止后拆分任务。")
         when (waiting) {
             "operation", "verification" -> {
-                if (waiting == "operation") ToolPreview(m.obj("pendingTool"))
+                if (waiting == "operation") {
+                    ToolPreview(m.obj("pendingTool"))
+                    if (m.obj("pendingTool").str("tool") == "project_apply") {
+                        m.rows("files").forEachIndexed { i, file ->
+                            key(m.str("approvalId"), m.num("version"), file.str("path")) {
+                                MFold(file.str("path")) { FileContent(s, m.str("id") + "/file/" + i, null) }
+                            }
+                        }
+                    }
+                }
                 else {
                     MHint("将对当前暂存文件执行以下检查，请先核对文件。")
                     val checks = request.obj("verification")
@@ -225,7 +314,7 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
                     }
                 }
                 MRow {
-                    MButton("仅允许这一次", enabled && !exhausted, true) {
+                    MButton("仅允许这一次", enabled && !exhausted && runCatching { decision(m, "approve") }.isSuccess, true) {
                         s.act(m, "approve", "确认仅允许当前这一次操作？\n" +
                             if (waiting == "operation") toolName(m.obj("pendingTool")) else "执行本轮验证")
                     }
@@ -241,6 +330,54 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
                     stage.rows("criteria").forEach { MHint("• " + it.str("description") + " ≥ " + it.num("threshold")) }
                 }
                 MField(if (waiting == "question") "你的回答" else "补充要求（可选）", input, true) { input = it }
+                if (waiting == "blocked" || waiting == "question") {
+                    val options = s.options ?: blankObject
+                    val caps = options.obj("capabilities")
+                    val devices = m.rows("inventory")
+                    if (request.yes("devices") && devices.isNotEmpty()) MFold("选择本次要处理的设备") {
+                        var selected by remember(m.str("id"), m.num("version")) {
+                            mutableStateOf(m.lines("deviceScope").ifEmpty { devices.map { it.str("id") } }.toSet())
+                        }
+                        MHint("只检查所选设备的完成情况。已有记录会保留，仍在执行的设备需先停止或等它完成。")
+                        devices.forEach { device ->
+                            val id = device.str("id")
+                            val active = m.rows("jobs").any { it.str("device") == id && it.str("state") !in listOf("completed", "stopped", "failed") }
+                            val name = device.str("name") + " · " + if (device.yes("self")) "本机" else id
+                            if (active) MHint("$name · 等待结果") else MCheck(name, id in selected) { check ->
+                                selected = if (check) selected + id else selected - id
+                            }
+                        }
+                        MButton("仅处理所选设备并继续", enabled && selected.isNotEmpty()) {
+                            s.act(m, "resume", args = buildJsonObject {
+                                putJsonObject("access") { putJsonArray("deviceScope") { selected.forEach { add(it) } } }
+                                if (input.isNotBlank()) put("note", input.trim())
+                            })
+                        }
+                    }
+                    if (!request.yes("devices") && caps.yes("devices")) MButton("启用设备查询并继续", enabled) {
+                        s.act(m, "resume", args = buildJsonObject {
+                            putJsonObject("access") { put("devices", true) }
+                            if (input.isNotBlank()) put("note", input.trim())
+                        })
+                    }
+                    if (request.str("workspace") != "project" && caps.yes("execute")) {
+                        val selected = request.str("projectId")
+                        val projects = options.rows("projects").filter { it.str("id") == selected || (selected.isBlank() && m.rows("files").isEmpty()) }
+                        MFold("选择真实项目并继续") {
+                            projects.forEach { p ->
+                                MButton(p.str("name"), enabled) {
+                                    s.act(m, "resume", args = buildJsonObject {
+                                        putJsonObject("access") {
+                                            put("workspace", "project")
+                                            if (selected.isBlank()) put("projectId", p.str("id"))
+                                        }
+                                        if (input.isNotBlank()) put("note", input.trim())
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
                 MButton(if (status == "failed") "重试" else if (waiting == "plan") "确认并执行" else "继续", enabled && !exhausted && (waiting != "question" || input.isNotBlank()), true) {
                     s.act(m, "resume", args = buildJsonObject {
                         if (input.isNotBlank()) put("note", input.trim())
@@ -253,6 +390,15 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
 }
 
 private fun toolName(a: Obj) = when (a.str("tool")) {
+    "web_search" -> "联网搜索 · " + a.str("provider")
+    "web_fetch" -> "读取公开网页"
+    "project_shell" -> "本机命令 · " + a.str("target")
+    "project_apply" -> "写入项目 · " + a.str("target")
+    "project_status" -> "检查项目 Git 状态"
+    "list_devices" -> "查看设备和开放项目"
+    "dispatch_to_device" -> "派发到 " + a.str("target")
+    "get_dispatch_result" -> "查看对端结果"
+    "send_to_dispatch" -> "向对端追加指令 · " + a.str("target")
     "shell" -> "Shell"
     "web" -> "网页 · " + a.str("action")
     "mcp" -> a.str("server") + " / " + a.str("name")
@@ -262,6 +408,26 @@ private fun toolName(a: Obj) = when (a.str("tool")) {
 @Composable
 private fun ToolPreview(a: Obj) {
     when (a.str("tool")) {
+        "web_search" -> {
+            MHint("将以下搜索词发送给 " + a.str("provider"))
+            MCode(a.str("query"))
+        }
+        "web_fetch" -> {
+            MHint("仅请求此地址，不使用登录状态，不跟随重定向。")
+            MCode(a.str("url"))
+        }
+        "project_shell" -> {
+            MHint(a.str("purpose"))
+            MHint("将在执行设备的真实环境运行，可联网、写入项目外文件。修改直接生效。")
+            MHint((if (a.yes("background")) "后台" else "前台") + " · " + a.num("timeout") + " 秒")
+            MCode(a.str("command"))
+        }
+        "project_apply" -> MHint("确认后将下列变更写入真实项目。")
+        "dispatch_to_device" -> {
+            MHint(a.str("device") + " / " + a.str("project") + " · auto-accept-edits")
+            MCode(a.str("title") + "\n" + a.str("prompt"))
+        }
+        "send_to_dispatch" -> MCode(a.str("message"))
         "shell" -> {
             MHint((if (a.yes("background")) "后台" else "前台") + " · " + a.num("timeout") + " 秒 · 断网快照")
             MCode(a.str("command"))
@@ -393,7 +559,8 @@ private fun MissionTeam(s: MissionSession, m: Obj, enabled: Boolean) {
             }
             key(id) {
                 MFold(status + "  ·  " + member.str("job")) {
-                    MHint(member.str("path").ifEmpty { member.str("device") })
+                    MHint((listOf(member.str("path")) + member.lines("additionalPaths")).filter { it.isNotBlank() }
+                        .joinToString("、").ifEmpty { member.str("device") })
                     MHint(member.str("model"))
                     MCode(member.str("result"))
                     if (state == "working" && member.str("group").isNotBlank()) {

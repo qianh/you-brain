@@ -8,6 +8,9 @@ import { writeFileAtomic } from "../domain/atomic.js";
 /** 一次派活创建的会话。threadUrl / mode / capped 用来在相同 dispatchId 再次到来时返回同一结果。 */
 export interface DispatchRecord {
   threadId: string;
+  missionPrompt?: string;
+  missionRequest?: string;
+  missionRun?: string;
   from: string;
   projectId: string;
   title: string;

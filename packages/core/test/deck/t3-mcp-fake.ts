@@ -134,6 +134,12 @@ export function fakeT3(input: { projects: FakeProject[]; threads?: FakeThread[];
       Object.assign(thread, { status: "running", activeRunId: runId, latestRunId: runId });
       return result({ threadId: thread.threadId, messageId: "m", runId, status: "running", delivery: "started" });
     }
+    if (name === "t3_thread_interrupt") {
+      const thread = find(args.threadId);
+      if (!thread || !thread.activeRunId || thread.activeRunId !== args.runId) return failure("invalid_input", "run changed");
+      Object.assign(thread, { status: "interrupted", activeRunId: null });
+      return result({ threadId: thread.threadId, runId: args.runId, status: "interrupt_requested" });
+    }
     return failure("unknown_tool", name);
   }
 

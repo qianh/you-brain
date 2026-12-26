@@ -28,7 +28,7 @@ export function InlineText({ text }: { text: string }) {
   );
 }
 
-export function MarkdownView({ source }: { source: string }) {
+export function MarkdownView({ source, tables = false }: { source: string; tables?: boolean }) {
   const blocks = parseMarkdown(source);
   if (blocks.length === 0) return null;
   return (
@@ -89,6 +89,24 @@ export function MarkdownView({ source }: { source: string }) {
           return <pre key={key}><code>{block.text}</code></pre>;
         }
         if (block.kind === "rule") return <hr key={key} />;
+        if (tables && block.kind === "table") {
+          return (
+            <div className="markdown-table" key={key}>
+              <table>
+                <thead><tr>{block.header.map((cell, i) => (
+                  <th key={i} scope="col" data-align={block.align[i]}><InlineText text={cell} /></th>
+                ))}</tr></thead>
+                <tbody>{block.rows.map((row, j) => (
+                  <tr key={j}>{row.map((cell, i) => (
+                    <td key={i} data-align={block.align[i]} data-label={block.header[i]}>
+                      <div><InlineText text={cell} /></div>
+                    </td>
+                  ))}</tr>
+                ))}</tbody>
+              </table>
+            </div>
+          );
+        }
         return (
           <p key={key}>
             <InlineText text={block.text} />

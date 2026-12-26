@@ -14,6 +14,8 @@ import type { HttpDeps } from "../../src/http/deps.js";
 import { createDispatchHttpPort } from "../../src/http/handlers.js";
 import { startDaemonHttp, type DaemonHttpServer } from "../../src/http/server.js";
 import { FakeRelay } from "./fake-relay.js";
+import { missionDevices, resolveDevice, updateJob } from "../../src/harness/devices.js";
+import type { DeviceJob } from "../../src/harness/types.js";
 
 interface ThreadRow {
   title: string;
@@ -114,6 +116,86 @@ async function makeTempDir(): Promise<string> {
 }
 
 describe("two-daemon HTTP + FakeRelay end-to-end dispatch", () => {
+  it("自主任务在两端使用同一任务号，能读、追问和停止，并遵守对端撤权", async () => {
+    const relay = new FakeRelay();
+    const stopped: string[] = [];
+    class Execution extends FakeT3 {
+      async missionFollowup(threadId: string, message: string, requestId: string) {
+        await this.followup(threadId, message, requestId);
+        return "turn-2";
+      }
+      async missionState(threadId: string, stop?: string) {
+        const row = this.threads.get(threadId)!;
+        if (stop === "turn-2") { stopped.push(threadId); return { state: "stopped", summary: "已停止" }; }
+        if (row.state === "ready") return { state: "completed", summary: row.summary };
+        return { state: "running", summary: "执行中", runId: this.followups.length ? "turn-2" : "turn-1" };
+      }
+    }
+    async function computer(deviceId: string) {
+      const dataDir = await makeTempDir();
+      const identity = new DeviceIdentity({ store: new MemorySecretStore(null) });
+      const { publicKey } = await identity.ensure();
+      const t3 = new Execution();
+      let hub!: DispatchHub;
+      const executor = new DispatchExecutor({ dataDir, deviceId, t3, emitEvent: (to, frame) => hub.emitEvent(to, frame) });
+      hub = new DispatchHub({ dataDir, deviceId, deviceName: deviceId, identity, executor });
+      const sender = { deviceId, name: deviceId, publicKey };
+      relay.connect({ ...sender, hub });
+      return { sender, hub, executor, t3 };
+    }
+    const a = await computer("dev-a-1111");
+    const b = await computer("dev-b-2222");
+    const c = await computer("dev-c-3333");
+    try {
+      await until(() => relay.hellos.length === 3, "hello");
+      await b.executor.updatePolicy({ enabled: true, maxMode: "auto", allowedProjects: ["p1"], allowedSenders: [a.sender, c.sender] });
+      await b.hub.refreshHello();
+      const port = missionDevices(() => a.hub);
+      const inventory = await port.list();
+      const target = resolveDevice(inventory, b.sender.deviceId, "p1");
+      const job: DeviceJob = { id: crypto.randomUUID(), ...target, title: "核对版本", state: "starting", summary: "", updatedAt: 0 };
+      let checks = 0;
+      const aborted = await port.start({ ...job, id: crypto.randomUUID() }, "取消后不得收到", () => ++checks < 3);
+      expect(aborted.state).toBe("failed");
+      expect(checks).toBe(3);
+      expect(b.t3.launches).toHaveLength(0);
+      updateJob(job, await port.start(job, "查看版本"));
+      expect(job.link).toBeUndefined();
+      expect(job.state).toBe("running");
+      updateJob(job, await port.start(job, "同编号不得重复"));
+      expect(job.runId).toBe("turn-1");
+      expect(b.t3.launches).toHaveLength(1);
+      expect(b.t3.launches[0]?.runtimeMode).toBe("auto-accept-edits");
+      const threadId = "thread-1";
+      const read = { job: job.id, project: "p1", action: "read" };
+      expect((await c.hub.dispatch(job.device, "missions.execution", read)).ok).toBe(false);
+      expect((await c.hub.dispatch(job.device, "t3.read", { threadId })).ok).toBe(false);
+      expect((await c.hub.dispatch(job.device, "t3.followup", { threadId, prompt: "无权访问", requestId: "no" })).ok).toBe(false);
+      expect((await c.hub.dispatch(job.device, "t3.threads", {}))).toMatchObject({ ok: true, result: { threads: [] } });
+      Object.assign(b.t3.threads.get(threadId)!, { state: "ready", summary: "版本 2" });
+      updateJob(job, await port.read(job));
+      expect(job).toMatchObject({ state: "completed", summary: "版本 2" });
+      const messageId = crypto.randomUUID();
+      job.requestId = messageId;
+      expect((await port.read(job)).state).toBe("unknown");
+      updateJob(job, await port.send(job, "再次核对", messageId));
+      expect((await port.read({ ...job, requestId: crypto.randomUUID() })).state).toBe("unknown");
+      expect((await port.send(job, "再次核对", messageId)).state).toBe("running");
+      expect(b.t3.followups).toEqual([{ threadId, prompt: "再次核对", commandId: messageId }]);
+      updateJob(job, await port.read(job));
+      expect(job.runId).toBe("turn-2");
+      updateJob(job, await port.stop(job));
+      expect(stopped).toEqual([threadId]);
+      expect(job.state).toBe("stopped");
+      await b.executor.updatePolicy({ allowedProjects: [] });
+      expect((await a.hub.dispatch(job.device, "missions.execution", read)).ok).toBe(false);
+      expect((await a.hub.dispatch(job.device, "t3.read", { threadId })).ok).toBe(false);
+      expect((await port.send(job, "失效", crypto.randomUUID())).state).toBe("unknown");
+      expect(b.t3.followups).toHaveLength(1);
+    } finally {
+      for (const host of [a, b, c]) { host.hub.shutdown(); host.executor.stop(); }
+    }
+  });
   it("A dispatches via HTTP -> B creates thread -> B status changes -> A outbox & Telegram push update", async () => {
     const dirA = await makeTempDir();
     const dirB = await makeTempDir();

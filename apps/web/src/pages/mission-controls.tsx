@@ -105,7 +105,7 @@ export function Team({ draft, change, devices }: Pick<Form, "draft" | "change"> 
   const peers = draft.peers ?? [];
   return <details><SettingTitle icon="users" active={draft.team || !!peers.length} info={draft.team ? t("已开启", "On") : ""}>{t("并行协作", "Team")}</SettingTitle>
     <label className="ms-check"><input type="checkbox" checked={!!draft.team} onChange={e => change({ ...draft, team: e.target.checked })}/>
-      {t("允许同时委派 2–4 个本机成员，每人限写一个文件，共用任务预算", "Allow 2–4 concurrent local workers, one file each with a shared budget")}</label>
+      {t("按需委派 1–4 个本机成员，可在后台协作。各自认领文件，共用任务预算。", "Delegate to 1–4 local workers, including in the background. Each owns its files and shares the task budget.")}</label>
     <small>{t("仅发送下方填写的子任务。对端批准后独立执行，使用对端模型额度并返回最终答复。", "Only the assignment below is sent. The remote device approves and runs it with its own budget.")}</small>
     {peers.map((p, i) => <div key={i}>
       <div className="ms-row"><select value={p.device} required aria-label={t("协作设备", "Peer")}
@@ -144,7 +144,7 @@ export function Board({ run, busy, send }: BoardProps) {
     {run.board.map(m => <details key={m.id}>
       <summary><em data-kind={m.state === "done" ? "passed" : m.state === "blocked" ? "failed" : "running"}>
         {{ waiting: t("等待", "Pending"), working: t("执行中", "Working"), done: t("完成", "Done"), blocked: t("受阻", "Blocked") }[m.state]}
-      </em> · {m.device || m.path || t("只读调查", "Research")} · {m.job}</summary>
+      </em> · {m.device || [m.path, ...m.additionalPaths ?? []].filter(Boolean).join(", ") || t("只读调查", "Research")} · {m.job}</summary>
       <p className="ms-plain">{m.result || "…"}</p>
       {m.model && <small>{m.model}</small>}
       {m.heartbeat && m.state === "working" && Date.now() - m.heartbeat > 90000 &&
@@ -217,6 +217,20 @@ export function GoalProgress({ run, finish, busy }: { run: Mission; finish: () =
   </>;
 }
 
+export function FileSkillAccess({ draft, change, options }: Form) {
+  const t = useText();
+  if (!options?.capabilities.skillFiles || draft.mobile) return null;
+  return <>
+    {(["project", "personal"] as const).map(scope => <label key={scope} className="ms-check">
+      <input type="checkbox" disabled={scope === "project" && !draft.projectId} checked={!!draft.skillSources?.includes(scope)}
+        onChange={e => change({ ...draft, skillSources: e.target.checked ? [...draft.skillSources ?? [], scope] :
+          draft.skillSources?.filter(s => s !== scope) })}/>
+      {scope === "project" ? t("按需读取项目技能", "Use project skills") : t("按需读取个人技能", "Use personal skills")}
+    </label>)}
+    <small>{t("在所选目录下查找 .agents、.claude 和 .codex 的 skills 文件夹。选中的技能说明会发给模型，此任务仅供本机使用。", "Search skills under .agents, .claude and .codex. Selected instructions go to the model. Local tasks only.")}</small>
+  </>;
+}
+
 export function SkillPicker({ draft, change, options }: Form) {
   const t = useText();
   const skills = options?.skills?.filter(s => s.projectId === draft.projectId) ?? [];
@@ -226,6 +240,7 @@ export function SkillPicker({ draft, change, options }: Form) {
     <label className="ms-check"><input type="checkbox" checked={!!draft.matchSkills}
       onChange={e => change({ ...draft, matchSkills: e.target.checked })}/>
       {t("自动匹配当前工作区的已批准技能，最多 3 项", "Match up to three approved skills in this workspace")}</label>
+    <FileSkillAccess draft={draft} change={change} options={options}/>
     {!skills.length && <small>{t("在通过验收的任务中审阅并保存技能。", "Review and save skills from successful tasks.")}</small>}
     {skills.map(s => <div key={s.id}>
       <label className="ms-check"><input type="checkbox" checked={ids.includes(s.id)}

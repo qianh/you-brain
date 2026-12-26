@@ -70,8 +70,17 @@ internal fun NewMission(s: MissionSession) {
         }
         if (options.yes("projectError")) MHint("项目列表暂不可用，仍可创建独立任务。")
         else if (options.rows("projects").isEmpty()) MHint("如需操作项目，请在执行设备的派活设置中开放对应项目。")
-        if (selected != null) MHint("项目文本可能发送给模型。变更先暂存，确认后写入。")
-        MCheck("先确认计划，再执行", draft.review) { s.draft = draft.copy(review = it) }
+        val caps = options.obj("capabilities")
+        if (selected != null && caps.yes("execute")) {
+            MCheck("真实项目 · 执行命令和写入前确认", draft.realProject) { s.draft = draft.copy(realProject = it) }
+        } else if (selected != null) MHint("当前只能暂存文件。在电脑的手机授权中可开启真实命令与派活审批。")
+        if (caps.yes("agent")) {
+            MCheck("分阶段验收", draft.planSelected) { s.draft = draft.copy(stagedPlan = it) }
+            if (!draft.planSelected) MHint("默认直接执行。填写验收标准、持续目标或学习要求后自动分阶段。")
+        }
+        if (!caps.yes("agent") || draft.planSelected || draft.requirements.isNotBlank() || draft.goal.isNotBlank() ||
+            draft.learning.isNotEmpty() || draft.check.isNotBlank() || draft.html.isNotBlank())
+            MCheck("先确认计划，再执行", draft.review) { s.draft = draft.copy(review = it) }
     }
     MHint("有相应权限的已授权手机可以管理此任务。离开此页后电脑会继续执行。")
     val access = buildList {
@@ -88,12 +97,20 @@ internal fun NewMission(s: MissionSession) {
             MField("每行一条，需逐条通过", draft.requirements, true) { s.draft = draft.copy(requirements = it) }
         }
         MFold("协作与资料" + if (draft.team || draft.library) " · 已开启" else "", icon = IosIcons.Layers) {
-            MCheck("允许 2–4 位成员并行协作", draft.team) { s.draft = draft.copy(team = it) }
+            MCheck("允许按需委派 1–4 位成员并行或后台协作", draft.team) { s.draft = draft.copy(team = it) }
             if (options.yes("memory")) MCheck("允许检索执行设备上的记忆和会话", draft.library) { s.draft = draft.copy(library = it) }
         }
         val toolCount = listOf(draft.shell, draft.origins).count { it.isNotBlank() } + draft.tools.size
         MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", icon = IosIcons.Shield) {
-            MHint("手机新建的任务每次使用工具都要确认。命令在断网快照中执行，网页不共享登录状态。")
+            MHint("隔离命令在断网快照中执行。真实命令和派活须逐次确认。")
+            if (options.obj("capabilities").yes("devices")) MCheck("查询已入网设备，按需申请项目派活", draft.deviceTools) {
+                s.draft = draft.copy(deviceTools = it)
+            }
+            if (options.obj("capabilities").yes("webFetch")) {
+                val provider = options.obj("capabilities").str("searchProvider")
+                val label = if (provider.isBlank()) "读取公开网页 · 每次确认" else "联网搜索和读取公开网页 · 每次确认 · $provider"
+                MCheck(label, draft.network) { s.draft = draft.copy(network = it) }
+            }
             if (options.obj("capabilities").yes("commands")) MCheck("隔离 Shell", draft.shell.isNotEmpty()) {
                 s.draft = draft.copy(shell = if (it) "ask" else "")
             }
@@ -211,7 +228,7 @@ internal fun MissionDock(s: MissionSession) {
                 Button(onClick = {
                     if (!creating) s.navigate("new")
                     else s.perform {
-                        val result = s.call("start", draft.payload())
+                        val result = s.call("start", draft.payload(options.obj("capabilities")))
                         s.draft = MissionDraft(choice = draft.choice)
                         s.navigate(result.str("id"), result)
                     }

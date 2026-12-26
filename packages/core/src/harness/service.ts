@@ -3,8 +3,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { assertClean, executeAgent } from "./agent.js";
+import { indexSkillFiles } from "./file-skills.js";
 import { extractSkill, learn, selectSkills } from "./learning.js";
 import { assessGoal, settleGoal } from "./goal.js";
+import { reviewExecution } from "./execution-review.js";
 import { LlmRequestError } from "../llm/errors.js";
 import { endpointId } from "./runtime.js";
 import { canBrowse } from "./browser.js";
@@ -13,19 +15,38 @@ import { verifyDelivery } from "./verification.js";
 import { gradeEvaluation } from "./grading.js";
 import { Team } from "./team.js";
 import { ApprovalNeeded, Operations } from "./operations.js";
+import { activity, deliveryProblem, describeAction, direct, fleetRequest, needsApprovalId, progressKey } from "./progress.js";
+import { unresolved, updateJob } from "./devices.js";
 import { MissionStore, finishInterruptedLearning, interruptTools, summary } from "./store.js";
-import { applyFiles, projectRoot, validateFiles } from "./workspace.js";
+import { applyFiles, projectLocation, validateFiles } from "./workspace.js";
 import {
   IntegrationSchema, type IntegrationRequest, MissionError, MissionActionSchema, MissionStartSchema, type Mission, type MissionAction, type MissionHttpPort,
   type MissionOptions, type PhoneAccess, type MissionPorts, type MissionRecord, type MissionStart, type Role, type Sprint,
 } from "./types.js";
 
-function view({ owner: _owner, endpoint: _endpoint, root: _root, research: _research, attemptBase: _base, approved: _approved, archive: _archive, catalog: _catalog, checkpoint: _checkpoint, requireReview: _review, ...run }: MissionRecord): Mission {
+function view({ mcpBindings: _bindings, skillFiles: _files, owner: _owner, endpoint: _endpoint, root: _root, rootId: _rootId, research: _research, attemptBase: _base, approved: _approved, archive: _archive, catalog: _catalog, checkpoint: _checkpoint, requireReview: _review, refused: _refused, ...run }: MissionRecord): Mission {
   return structuredClone(run);
 }
 function event(run: MissionRecord, role: Role, message: string) {
+  activity(run, message);
   run.events.push({ at: new Date().toISOString(), role, message });
   if (run.events.length > 400) run.events.shift();
+}
+function failureMessage(error: unknown): string {
+  if (error instanceof MissionError) return error.message;
+  if (!(error instanceof LlmRequestError)) return "这一步未能完成，已保留进度。请重试或补充说明。";
+  // Provider errors can echo the prompt and schema. Only surface the cause.
+  if ((error.kind === "server" || error.kind === "client") &&
+      /invalid_json_schema|invalid schema for response_format|json_schema.{0,80}(?:unsupported|not supported)/i.test(error.message)) {
+    return "模型拒绝了这一步的工具参数格式。进度已保存，可切换支持结构化输出的模型后重试。";
+  }
+  return {
+    auth: "模型登录已失效或密钥不可用。请重新登录，或选择其他模型后重试。",
+    network: "连接模型超时或网络中断。请重试，或换用其他模型。",
+    rate_limit: "模型请求被限流。请稍后重试，或选择其他模型。",
+    server: "模型服务未能完成请求。请重试，或在模型列表中测试连接。",
+    client: "模型拒绝了这次请求。请检查所选模型是否可用，或切换模型。",
+  }[error.kind];
 }
 function pause(run: MissionRecord, message: string, waiting: Mission["waiting"] = null) {
   delete run.approved;
@@ -54,7 +75,7 @@ export class MissionHarness implements MissionHttpPort {
   readonly #timer: ReturnType<typeof setInterval>;
   constructor(private readonly ports: MissionPorts) {
     this.#store = new MissionStore(ports.dataDir);
-    this.#operations = new Operations(this.#store, () => this.#owner());
+    this.#operations = new Operations(this.#store, () => this.#owner(), ports);
     this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 15000);
     this.#timer.unref();
   }
@@ -74,7 +95,7 @@ export class MissionHarness implements MissionHttpPort {
         if (run.nextAt && now < run.nextAt && now < (run.expiresAt ?? 0)) continue;
         try {
           if (now >= (run.expiresAt ?? 0)) throw new MissionError("持续目标已到期，停止自动执行");
-          const project = await this.#project(run.request.projectId);
+          const project = await this.#project(run.request.projectId, run.rootId);
           if (this.#closed || this.#load(id).version !== run.version) continue;
           if (project?.cwd !== (run.root ?? undefined)) throw new MissionError("项目目录发生变化");
           delete run.nextAt;
@@ -114,7 +135,7 @@ export class MissionHarness implements MissionHttpPort {
     }
     return result;
   }
-  phoneAccess(sender: { deviceId: string; name: string; publicKey: string }, request = false) {
+  phoneAccess(sender: { deviceId: string; name: string; publicKey: string }, request = false): PhoneAccess | undefined {
     const owner = this.#owner();
     const id = createHash("sha256").update(JSON.stringify([owner, sender.deviceId, sender.publicKey])).digest("hex");
     const phones = this.#phones();
@@ -125,11 +146,17 @@ export class MissionHarness implements MissionHttpPort {
     this.#pendingPhones.set(id, { owner, ...entry });
     return entry;
   }
-  phoneList(allowed: (project: string) => boolean, library: boolean) {
-    return this.#store.list(this.#owner(), allowed, true, library);
+  phoneList(allowed: (project: string) => boolean, library: boolean, execute = false) {
+    return this.#store.list(this.#owner(), allowed, true, library, execute);
+  }
+  phoneServer(id: string) {
+    return this.#store.servers(this.#owner()).some(s => s.id === id && !s.oauth);
   }
   canNotifyPhone(id: string) {
-    return this.#store.phones(this.#owner()).length > 0 && this.#load(id).request.mobile === true;
+    const run = this.#load(id);
+    return !run.localOnly && run.request.mobile === true && this.#store.phones(this.#owner()).some(phone =>
+      phone.enabled && (!(run.requiresLibrary || run.request.accessLibrary) || phone.memory) &&
+      (!(run.request.workspace === "project" || run.request.devices) || phone.execute));
   }
   async integrations(input: IntegrationRequest, signal: AbortSignal) {
     const parsed = IntegrationSchema.parse(input);
@@ -137,7 +164,8 @@ export class MissionHarness implements MissionHttpPort {
     if (parsed.action === "phone") {
       const current = this.#phones().find(p => p.id === parsed.id);
       if (!current) throw new MissionError("手机申请已失效，请重新申请");
-      this.#store.setPhone(this.#owner(), { id: current.id, name: current.name, enabled: parsed.enabled, memory: parsed.memory });
+      this.#store.setPhone(this.#owner(), { id: current.id, name: current.name, enabled: parsed.enabled, memory: parsed.memory,
+        ...(parsed.execute ? { execute: true } : {}) });
       this.#pendingPhones.delete(current.id);
       return {};
     }
@@ -160,11 +188,12 @@ export class MissionHarness implements MissionHttpPort {
   async options(): Promise<MissionOptions> {
     const owner = this.#owner();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const [llm, projects] = await Promise.all([
+    const [llm, projects, searchProvider] = await Promise.all([
       this.ports.backend(), Promise.race([
         this.ports.projects().catch(() => null),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 4000); }),
       ]),
+      this.ports.searchProvider?.().catch(() => null),
     ]).finally(() => clearTimeout(timer));
     if (this.#closed || owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
     return {
@@ -172,17 +201,19 @@ export class MissionHarness implements MissionHttpPort {
       phones: this.#phones(),
       servers: this.#store.servers(owner),
       skills: this.#store.skills(owner).filter(s => s.enabled),
-      capabilities: { commands: canRunCommands(), browser: canBrowse() },
+      capabilities: { commands: canRunCommands(), browser: canBrowse(), agent: true, skillFiles: !!this.ports.skillHome,
+        devices: !!this.ports.devices, adjustTools: true, profile: canBrowse(), mcpOAuth: !!this.ports.mcpSecrets,
+        webFetch: true, ...(searchProvider && this.ports.webSearch ? { searchProvider } : {}) },
       ready: !!llm, provider: llm?.descriptor.provider ?? "", model: llm?.descriptor.model ?? "",
       projects: projects?.map(({ id, name }) => ({ id, name })) ?? [], projectError: !projects,
     };
   }
 
-  async #project(id: string | null) {
+  async #project(id: string | null, expected?: string) {
     if (!id) return null;
     const project = (await this.ports.projects().catch(() => [])).find(p => p.id === id);
     if (!project) throw new MissionError("所选项目不可用，请检查 T3 连接和项目目录");
-    return { ...project, cwd: await projectRoot(project.cwd) };
+    return { ...project, ...await projectLocation(project.cwd, expected) };
   }
 
   async start(input: MissionStart) {
@@ -192,15 +223,20 @@ export class MissionHarness implements MissionHttpPort {
   async #create(input: MissionStart) {
     const request = MissionStartSchema.parse(input);
     assertClean(request);
+    if (request.workspace === "project" && !request.projectId) throw new MissionError("请先选择要操作的项目");
+    if (request.flow === "agent" && (request.reviewPlan || request.goal || request.requirements.length || request.learning || request.verification)) {
+      request.flow = "sprint";
+    }
     const owner = this.#owner();
     const [backend, project] = await Promise.all([this.ports.backend(request.choice?.model || undefined, request.choice), this.#project(request.projectId)]);
     if (!backend) throw new MissionError("请先在设置中配置模型");
     if (this.#closed || owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
     const now = new Date().toISOString();
     const run: MissionRecord = {
+      ...(request.accessLibrary ? { requiresLibrary: true } : {}),
       skills: selectSkills(request, this.#store.skills(owner)), rounds: [], ...(request.goal ? { expiresAt: this.#now() + request.goal.expiresHours * 3600000 } : {}),
       id: randomUUID(), owner, endpoint: endpointId(backend.descriptor.baseUrl), request, provider: backend.descriptor.provider, model: backend.descriptor.model,
-      title: "待规划任务", project: project?.name ?? null, root: project?.cwd ?? null,
+      title: "待规划任务", project: project?.name ?? null, root: project?.cwd ?? null, ...(project && { rootId: project.rootId }),
       status: "running", phase: "planner", version: 1, calls: 0, createdAt: now, updatedAt: now,
       current: 0, total: 0, attemptBase: 0, sprints: [], notes: [], events: [], files: [], research: [],
       message: "", lesson: "", board: (request.peers ?? []).map(p => ({
@@ -211,6 +247,13 @@ export class MissionHarness implements MissionHttpPort {
       throw new MissionError("请先选择需要改进的技能");
     }
     this.#operations.bind(run);
+    await indexSkillFiles(run, this.ports.skillHome);
+    if (this.#closed || owner !== this.#owner()) throw new MissionError("账号已切换");
+    if (direct(run)) {
+      run.title = request.brief.replace(/\s+/g, " ").slice(0, 70);
+      run.phase = "generator";
+      run.activity = "正在处理请求";
+    }
     return run;
   }
 
@@ -233,20 +276,15 @@ export class MissionHarness implements MissionHttpPort {
       }
       if (error instanceof ApprovalNeeded) {
         run.pendingTool = error.action;
-        pause(run, error.message, "operation");
+        if (needsApprovalId(error.action.tool) || (error.action.tool === "web" && run.request.web?.profile)) run.approvalId = randomUUID();
+        pause(run, "等待你确认 · " + describeAction(error.action), "operation");
         this.#store.save(run);
         return;
       }
       delete run.approved;
       run.status = "failed";
       run.version++;
-      run.message = error instanceof MissionError ? error.message : error instanceof LlmRequestError ? ({
-        auth: "模型登录已失效或密钥不可用。请重新登录，或选择其他模型后重试。",
-        network: "连接模型超时或网络中断。请重试，或换用其他模型。",
-        rate_limit: "模型请求被限流。请稍后重试，或选择其他模型。",
-        server: "模型服务未能完成请求。请重试，或在模型列表中测试连接。",
-        client: "模型拒绝了这次请求。请检查所选模型是否可用，或切换模型。",
-      })[error.kind] : "这一步未能完成，已保留进度。请重试或补充说明。";
+      run.message = failureMessage(error);
       event(run, run.phase, run.message);
       this.#store.save(run);
     }).finally(() => {
@@ -290,19 +328,21 @@ export class MissionHarness implements MissionHttpPort {
     if (cmd.action === "followup") {
       if (run.status !== "passed" || !cmd.note || run.invitedBy) throw new MissionError("请在任务完成后发送追问");
       // Continue the conversation, never replay file writes, grants or scheduled work.
-      const { projectId, reviewPlan, mobile, accessLibrary, choice } = run.request;
+      const { projectId, reviewPlan, mobile, accessLibrary, choice, flow, workspace, devices, team, network } = run.request;
       const next = await this.#create(MissionStartSchema.parse({
-        brief: cmd.note, projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice,
+        brief: cmd.note, projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice, flow, workspace, devices, team, network,
       }));
-      if (next.owner !== run.owner || next.root !== run.root || this.#load(id).version !== cmd.version) {
+      if (next.owner !== run.owner || next.root !== run.root || (run.rootId && next.rootId !== run.rootId) || this.#load(id).version !== cmd.version) {
         throw new MissionError("会话或工作区已变化，请刷新");
       }
       if (!cmd.choice && (run.provider !== next.provider || run.endpoint !== next.endpoint || run.model !== next.model)) {
         throw new MissionError("原模型配置已变化，请先选择追问使用的模型");
       }
+      if (run.localOnly) next.localOnly = true;
+      if (run.requiresLibrary || run.request.accessLibrary) next.requiresLibrary = true;
       next.history = [...(run.history ?? []), {
         user: [run.request.brief, ...run.notes].join("\n").slice(0, 3000),
-        answer: run.sprints.at(-1)?.attempts.at(-1)?.answer.slice(-7000) ?? "",
+        answer: (run.answer ?? run.sprints.at(-1)?.attempts.at(-1)?.answer ?? "").slice(-7000),
       }].slice(-4);
       return this.#launch(next);
     }
@@ -329,6 +369,7 @@ export class MissionHarness implements MissionHttpPort {
     if (cmd.action === "sharePhone" || cmd.action === "unsharePhone") {
       if (run.invitedBy) throw new MissionError("受邀协作必须在本机确认");
       const current = this.#live.get(id) ?? run;
+      if (cmd.action === "sharePhone" && current.localOnly) throw new MissionError("包含本机专用内容的任务不能共享给手机");
       if (current.owner !== run.owner || current.version !== cmd.version) throw new MissionError("任务已变化");
       const share = cmd.action === "sharePhone";
       if (share === !!current.request.mobile) return view(current);
@@ -399,6 +440,33 @@ export class MissionHarness implements MissionHttpPort {
       this.#store.save(live);
       return view(live);
     }
+    if (cmd.action === "refreshJob" || cmd.action === "stopJob") {
+      const port = this.ports.devices;
+      const job = run.jobs?.find(j => j.id === cmd.toolId);
+      if (!port || !job || run.invitedBy || !run.request.devices || !unresolved(job) ||
+        !["paused", "failed", "cancelled"].includes(run.status)) throw new MissionError("请在本机暂停后管理未完成的派活");
+      const valid = () => {
+        if (this.#closed || run.owner !== this.#owner() || this.#load(id).version !== cmd.version) {
+          throw new MissionError("任务状态已变化，请刷新");
+        }
+      };
+      const turn = job.runId;
+      try {
+        updateJob(job, await port.read(job));
+        valid();
+        if (cmd.action === "stopJob" && unresolved(job) && (!turn || job.runId === turn)) {
+          updateJob(job, await port.stop(job));
+          valid();
+          if (job.state === "stopping") updateJob(job, await port.read(job));
+        }
+      } catch { updateJob(job, { state: "unknown", summary: "未收到对端确认，请稍后刷新或在对端检查" }); }
+      valid();
+      run.version++;
+      if (run.status === "cancelled" && !run.jobs?.some(unresolved)) run.message = "本机已终止，所有对端已结束。";
+      event(run, run.phase, job.name + " · " + (cmd.action === "stopJob" ? "已核对停止结果" : "已刷新对端状态"));
+      this.#store.save(run);
+      return view(run);
+    }
     if (cmd.action === "stopTool") {
       if (run.status !== "running" || !cmd.toolId) throw new MissionError("工具不在执行中");
       this.#operations.stopTool(run, cmd.toolId);
@@ -408,6 +476,7 @@ export class MissionHarness implements MissionHttpPort {
       const live = this.#live.get(id);
       if (run.total && run.current === run.total) throw new MissionError("交付阶段已结束，无法追加指令");
       if (!live || run.status !== "running" || !cmd.note) throw new MissionError("只能给执行中的任务追加指令");
+      delete live.refused;
       live.notes.push(cmd.note);
       live.version++;
       event(live, live.phase, "收到新指令，下一个模型步骤生效");
@@ -416,15 +485,16 @@ export class MissionHarness implements MissionHttpPort {
     }
     if (cmd.action === "apply") {
       if (run.status !== "passed" || !run.root || run.applied || !run.files.length ||
-        !run.sprints.length || !run.sprints.every(verified)) throw new MissionError("尚无可应用的已验收变更");
+        (direct(run) ? !run.answer || validateFiles(run.files).some(c => !c.ok) :
+          !run.sprints.length || !run.sprints.every(verified))) throw new MissionError("尚无可应用的已验收变更");
       if (this.#applying.has(run.root)) throw new MissionError("该项目正在写入其他变更，请稍后重试");
       this.#applying.add(run.root);
       try {
-        const project = await this.#project(run.request.projectId);
+        const project = await this.#project(run.request.projectId, run.rootId);
         if (project?.cwd !== run.root || this.#closed || run.owner !== this.#owner()) throw new MissionError("项目或账号已变化");
         await applyFiles(run.root, run.files, () => {
           if (this.#closed || run.owner !== this.#owner()) throw new MissionError("写入中断，已应用的文件将保留");
-        });
+        }, run.rootId);
         run.applied = true;
         run.version++;
         event(run, run.phase, "用户已应用项目变更");
@@ -443,7 +513,9 @@ export class MissionHarness implements MissionHttpPort {
       run.status = "cancelled";
       this.#operations.close(id);
       delete run.pendingTool;
-      run.message = "已拒绝请求，保留暂存产物";
+      delete run.approvalId;
+      await this.#stopJobs(run);
+      run.message = run.jobs?.some(unresolved) ? "已拒绝请求，仍有设备未确认停止，请在对端核对" : "已拒绝请求，保留暂存产物";
       run.needsInput = false;
       run.waiting = null;
       run.version++;
@@ -454,6 +526,8 @@ export class MissionHarness implements MissionHttpPort {
     }
     if (cmd.action === "resume" || cmd.action === "approve" || cmd.action === "deny") {
       const operation = run.waiting === "operation";
+      if (cmd.action === "approve" && operation && (needsApprovalId(run.pendingTool?.tool) || run.approvalId) &&
+        (!run.approvalId || cmd.approvalId !== run.approvalId)) throw new MissionError("请在新版任务详情中核对本次具体操作后批准");
       if ((run.waiting === "verification" || run.waiting === "invitation" || operation) !== (cmd.action !== "resume")) throw new MissionError("需要明确批准本轮验证");
       if (run.waiting === "verification" && cmd.action === "approve") run.approved = true;
       if (run.status !== "paused" && run.status !== "failed") throw new MissionError("该任务不处于可继续状态");
@@ -462,14 +536,69 @@ export class MissionHarness implements MissionHttpPort {
       }
       if (cmd.models) run.request.models = cmd.models;
       if (run.calls >= (run.request.maxCalls ?? 600)) throw new MissionError("已达到模型调用上限，请拆分任务");
-      if (run.waiting === "question" && !cmd.note) throw new MissionError("请先回答任务中的问题");
+      if (run.waiting === "question" && !cmd.note && !cmd.access) throw new MissionError("请先回答任务中的问题");
+      if (cmd.access) {
+        if (cmd.action !== "resume" || run.invitedBy || (run.waiting !== "blocked" && run.waiting !== "question")) {
+          throw new MissionError("此时无法变更工作区或设备访问权限");
+        }
+        if (cmd.access.projectId) {
+          if (run.root || run.files.length) throw new MissionError("已有项目或暂存文件，不能更换工作区");
+          const selected = await this.#project(cmd.access.projectId);
+          if (!selected) throw new MissionError("请先选择项目");
+          run.request.projectId = selected.id;
+          run.project = selected.name;
+          run.root = selected.cwd;
+          run.rootId = selected.rootId;
+        }
+        if (cmd.access.workspace && !run.root) throw new MissionError("请先选择真实项目");
+        if (cmd.access.workspace) run.request.workspace = "project";
+        if (cmd.access.devices) run.request.devices = true;
+        if (cmd.access.deviceScope) {
+          const selected = new Set(cmd.access.deviceScope);
+          if (!run.request.devices || [...selected].some(id => !run.inventory?.some(d => d.id === id))) {
+            throw new MissionError("设备清单已变化，请刷新后重选");
+          }
+          if (run.jobs?.some(j => unresolved(j) && !selected.has(j.device))) {
+            throw new MissionError("要移除的设备仍有任务，请先刷新结果或确认停止");
+          }
+          run.deviceScope = [...selected];
+          const names = run.inventory!.filter(d => selected.has(d.id)).map(d => d.name);
+          run.notes.push("用户确认本轮仅处理设备 " + names.join("、") + "。其他设备不执行，也不计入本次完成范围。");
+        }
+        if (cmd.access.tools) {
+          const { web, network, shell, mcp, mcpSources, skillSources, accessLibrary, team } = cmd.access.tools;
+          if (accessLibrary || run.request.accessLibrary) run.requiresLibrary = true;
+          Object.assign(run.request, { web, network, shell, mcp, mcpSources, accessLibrary, team });
+          this.#operations.bind(run);
+          if (skillSources) {
+            run.request.skillSources = skillSources;
+            delete run.skillFiles;
+            await indexSkillFiles(run, this.ports.skillHome);
+          }
+          delete run.activeTools;
+        }
+        event(run, run.phase, "已按你的选择更新本任务的可用工具");
+      }
+      if (run.waiting === "blocked") {
+        if (!cmd.note && !cmd.access && !run.jobs?.length && !run.request.devices) throw new MissionError("请先补充说明或提供所缺的操作权限");
+        const stage = run.sprints[run.current];
+        if (stage) {
+          stage.candidate = null;
+          run.evidence = [];
+          delete run.approved;
+          if (run.checkpoint?.phase === "evaluator") delete run.checkpoint;
+          run.attemptBase = stage.attempts.length;
+        }
+      }
+      if (cmd.note || cmd.access) delete run.refused;
       if (cmd.note) {
         run.notes.push(run.waiting === "question" ? "问题「" + run.message + "」\n答复「" + cmd.note + "」" : cmd.note);
       }
-      const project = await this.#project(run.request.projectId);
+      const project = await this.#project(run.request.projectId, run.rootId);
       if (this.#closed || project?.cwd !== (run.root ?? undefined) || this.#load(id).version !== run.version) {
         throw new MissionError("项目或任务版本已变化");
       }
+      if (project) run.rootId = project.rootId;
       const incomplete = run.sprints.findIndex(s => !verified(s));
       if (incomplete >= 0) {
         run.current = incomplete;
@@ -485,21 +614,25 @@ export class MissionHarness implements MissionHttpPort {
       event(run, run.phase, "从已保存的进度继续");
       return this.#launch(run, operation && cmd.action !== "resume" ? cmd.action : undefined);
     }
+    if (cmd.action !== "pause" && cmd.action !== "cancel") throw new MissionError("不支持的任务操作");
     if (["passed", "cancelled"].includes(run.status)) throw new MissionError("任务已经结束");
     if (cmd.action === "pause" && run.status !== "running" && run.status !== "scheduled") throw new MissionError("该任务没有在运行");
     delete run.nextAt;
     this.#active.get(id)?.abort();
     this.#operations.close(id);
     delete run.pendingTool;
+    delete run.approvalId;
     interruptTools(run);
     this.#active.delete(id);
     this.#live.delete(id);
+    if (cmd.action === "cancel") await this.#stopJobs(run);
     if (finishInterruptedLearning(run)) event(run, run.phase, run.message);
-    else if (cmd.action === "pause") pause(run, "已暂停，可补充要求后继续");
+    else if (cmd.action === "pause") pause(run, run.jobs?.some(unresolved) ?
+      "本机已暂停，已派发的任务仍可能在对端执行。可以查询或单独停止。" : "已暂停，可补充要求后继续");
     else {
       run.status = "cancelled";
       run.version++;
-      run.message = "已终止，保留已有产物";
+      run.message = run.jobs?.some(unresolved) ? "本机已终止，仍有设备未确认停止，请在对端核对" : "已终止，保留已有产物";
       run.waiting = null;
       run.needsInput = false;
       event(run, run.phase, run.message);
@@ -507,6 +640,20 @@ export class MissionHarness implements MissionHttpPort {
     this.#store.save(run);
     this.#notice(run);
     return view(run);
+  }
+
+  async #stopJobs(run: MissionRecord) {
+    const devices = this.ports.devices;
+    const active = () => !this.#closed && run.owner === this.#owner();
+    if (!devices || !active()) return;
+    await Promise.all((run.jobs ?? []).filter(unresolved).map(async job => {
+      try {
+        if (!job.runId) updateJob(job, await devices.read(job));
+        if (active() && unresolved(job)) updateJob(job, await devices.stop(job));
+        if (active() && job.state === "stopping") updateJob(job, await devices.read(job));
+      } catch { updateJob(job, { state: "unknown", summary: "未能确认对端已停止" }); }
+    }));
+    if (!active()) throw new MissionError("任务或账号已变化，请切回原账号核对停止结果");
   }
 
   async #drive(run: MissionRecord, signal: AbortSignal, permission?: "approve" | "deny") {
@@ -524,6 +671,7 @@ export class MissionHarness implements MissionHttpPort {
     if (permission) {
       const step = run.pendingTool;
       delete run.pendingTool;
+      delete run.approvalId;
       if (!step) throw new MissionError("待授权操作已失效");
       const output = await this.#operations.execute(run, step, signal, msg => record("generator", msg), permission);
       ensure();
@@ -538,6 +686,11 @@ export class MissionHarness implements MissionHttpPort {
     const ask = (question: string) => {
       interruptTools(run);
       pause(run, question, "question");
+      this.#store.save(run);
+    };
+    const block = (reason: string) => {
+      interruptTools(run);
+      pause(run, reason, "blocked");
       this.#store.save(run);
     };
     const peers = run.board.filter(m => m.device && m.state !== "done");
@@ -598,9 +751,36 @@ export class MissionHarness implements MissionHttpPort {
       ensure();
       if (completed.some(x => !x)) throw new MissionError("远端任务未完成，可在对端处理后继续");
     }
+    if (fleetRequest(run) && (!run.inventory || !permission)) {
+      if (!run.request.devices || !this.ports.devices) return block("需要读取已入网设备与开放项目。请在此任务中启用设备工具后继续。");
+      await this.#operations.execute(run, { tool: "list_devices" }, signal, msg => record("generator", msg));
+      ensure();
+      if (run.toolRuns?.at(-1)?.state !== "done" || !run.inventory?.length) return block("未能取得设备清单，请检查跨设备派活连接。已有进度会保留。");
+    }
+    while (direct(run)) {
+      const result = await execute("generator");
+      ensure();
+      if (result.tool === "ask") return ask(result.question);
+      if (result.tool === "blocked") return block(result.reason);
+      if (result.tool !== "finish") throw new MissionError("执行者没有返回答复");
+      const problem = deliveryProblem(run) || validateFiles(run.files).find(check => !check.ok)?.text;
+      if (problem) return block(problem);
+      const verdict = await reviewExecution(run, result.answer, this.ports, signal, record);
+      ensure();
+      if (verdict?.block) return block(verdict.block);
+      if (verdict?.retry) continue;
+      run.answer = result.answer;
+      run.status = "passed";
+      run.message = run.files.length ? "已生成暂存文件，请核对后应用" : "已完成";
+      run.version++;
+      event(run, "generator", run.message);
+      this.#store.save(run);
+      return;
+    }
     if (!run.sprints.length) {
       const plan = await execute("planner");
       if (plan.tool === "ask") return ask(plan.question);
+      if (plan.tool === "blocked") return block(plan.reason);
       if (plan.tool !== "plan") throw new MissionError("没有生成有效计划");
       run.research = [];
       run.title = plan.title;
@@ -625,7 +805,12 @@ export class MissionHarness implements MissionHttpPort {
       if (!sprint.candidate) {
         const result = await execute("generator");
         if (result.tool === "ask") return ask(result.question);
+        if (result.tool === "blocked") return block(result.reason);
         if (result.tool !== "finish") throw new MissionError("执行者没有提交结果");
+        if (run.current === run.total - 1) {
+          const problem = deliveryProblem(run);
+          if (problem) return block(problem);
+        }
         run.research = [];
         sprint.candidate = result.answer;
         record("generator", "第 " + (sprint.attempts.length + 1) + " 次交付，等待独立验收");
@@ -642,15 +827,26 @@ export class MissionHarness implements MissionHttpPort {
         delete run.approved;
         record("evaluator", "已保存本轮验证结果");
       }
+      const key = progressKey(run, sprint.candidate);
+      if (sprint.attempts.length > run.attemptBase && sprint.attempts.at(-1)?.progressKey === key) {
+        sprint.candidate = null;
+        run.evidence = [];
+        return block("上轮验收未通过，本轮没有新的交付或执行证据，已停止重复尝试。" + sprint.attempts.at(-1)!.feedback.slice(0, 450));
+      }
       const report = await execute("evaluator");
+      if (report.tool === "blocked") return block(report.reason);
       if (report.tool !== "evaluate") throw new MissionError("缺少验收报告");
+      if (run.current === run.total - 1) {
+        const problem = deliveryProblem(run);
+        if (problem) return block(problem);
+      }
       const evaluation = gradeEvaluation(sprint.criteria, report);
       const checks = validateFiles(run.files);
       const passed = evaluation.overallPassed && checks.every(c => c.ok) && run.evidence.every(e => e.ok);
       const attempt = sprint.attempts.length + 1;
       const revision = { sprint: run.current + 1, attempt };
       sprint.attempts.push({
-        answer: sprint.candidate, attempt, passed, grades: evaluation.grades,
+        answer: sprint.candidate, attempt, passed, grades: evaluation.grades, progressKey: key,
         feedback: report.feedbackSummary, checks: checks.map(c => c.text),
         ...(run.evidence.length ? { evidence: run.evidence } : {}),
       });

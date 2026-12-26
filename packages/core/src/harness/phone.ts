@@ -62,11 +62,11 @@ export async function phoneMission(
         }),
         provider: opt.provider,
         ready: opt.ready,
-        capabilities: opt.capabilities,
+        capabilities: { ...opt.capabilities, profile: false, adjustTools: false, skillFiles: false, mcpOAuth: false, execute: !!grant.execute, devices: !!grant.execute && !!opt.capabilities.devices },
         memory: grant.memory,
         projects: opt.projects.filter((p) => allowed(p.id)),
         projectError: opt.projectError,
-        servers: opt.servers?.map((s) => ({ id: s.id, transport: s.transport })),
+        servers: opt.servers?.filter(s => !s.oauth).map((s) => ({ id: s.id, transport: s.transport })),
         skills: opt.skills.filter((s) => readable(s.projectId)),
       });
     }
@@ -77,6 +77,7 @@ export async function phoneMission(
     }
     if (path === "/missions/tools" && post) {
       const { id } = z.strictObject({ id: z.string().min(1).max(64) }).parse(parse());
+      if (!host.phoneServer(id)) return denied();
       const { tools } = await host.integrations({ action: "list", id }, AbortSignal.timeout(30000));
       return json({
         tools: tools?.map(({ name, digest, description }) => ({
@@ -86,11 +87,12 @@ export async function phoneMission(
         })),
       });
     }
-    if (path === "/missions/list" && !post) return json({ items: host.phoneList(allowed, grant.memory) });
+    if (path === "/missions/list" && !post) return json({ items: host.phoneList(allowed, grant.memory, grant.execute) });
     if (path === "/missions/start" && post) {
       const input = MissionStartSchema.parse(parse());
       if (
         !readable(input.projectId) || input.remote || input.peers?.length || input.todo ||
+        input.mcpSources?.length || input.skillSources?.length || input.web?.profile || ((input.workspace === "project" || input.devices) && !grant.execute) ||
         (input.accessLibrary && !grant.memory)
       ) return denied();
       if (
@@ -109,12 +111,14 @@ export async function phoneMission(
       throw e;
     }
     if (
-      !run.request.mobile || run.invitedBy || !readable(run.request.projectId) ||
-      (run.request.accessLibrary && !grant.memory)
+      !run.request.mobile || run.localOnly || run.invitedBy || !readable(run.request.projectId) ||
+      ((run.request.workspace === "project" || run.request.devices) && !grant.execute) ||
+      ((run.requiresLibrary || run.request.accessLibrary) && !grant.memory)
     ) return denied(undefined, "TASK_HIDDEN");
     if (!segments.length) {
       if (!post) return json(detail(run));
       const command = MissionActionSchema.parse(parse());
+      if (command.access && (!grant.execute || command.access.tools || (command.access.projectId && !allowed(command.access.projectId)))) return denied();
       if (command.action === "sharePhone" || command.action === "unsharePhone") {
         return denied("共享设置只能在执行设备更改");
       }

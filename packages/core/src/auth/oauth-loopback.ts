@@ -27,6 +27,9 @@ export async function startOAuthLoopback(
     resolveCode = resolve;
     rejectCode = reject;
   });
+  // The callback (or an abort) may arrive before the opener resolves.
+  // Observe the rejection immediately. authorize still awaits the original promise.
+  void codePromise.catch(() => {});
   const settleError = (error: Error): void => {
     if (settled) return;
     settled = true;

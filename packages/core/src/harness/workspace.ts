@@ -20,20 +20,28 @@ function parts(path: string) {
   if (path.length > 500 || pieces.length > 30 || !pieces.every(allowed)) throw new MissionError("路径超出范围或文件受保护");
   return pieces;
 }
-export async function projectRoot(path: string) {
+// A new clone may occupy the same path after approval was requested.
+// Keep the directory identity local to the daemon across pauses and restarts.
+export async function projectLocation(path: string, expected?: string) {
   if (!isAbsolute(path)) throw new MissionError("项目缺少本地目录");
   const root = await realpath(path).catch(() => "");
-  if (!root || root === parse(root).root || root === homedir() || !(await lstat(root)).isDirectory()) {
+  const stat = root && await lstat(root, { bigint: true }).catch(() => null);
+  if (!root || root === parse(root).root || root === homedir() || !stat || !stat.isDirectory()) {
     throw new MissionError("项目目录不可用");
   }
-  return root;
+  const rootId = stat.dev + ":" + stat.ino;
+  if (expected && rootId !== expected) throw new MissionError("项目目录已被替换，请重新选择项目并新建任务");
+  return { cwd: root, rootId };
+}
+export async function projectRoot(path: string, expected?: string) {
+  return (await projectLocation(path, expected)).cwd;
 }
 
 function missing(e: unknown) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
 
 // Never follow a link in the workspace, even when a directory has changed since planning.
-async function resolveSafe(root: string, path: string) {
-  if (await realpath(root) !== root) throw new MissionError("项目目录已变化");
+async function resolveSafe(root: string, path: string, rootId?: string) {
+  if (await projectRoot(root, rootId) !== root) throw new MissionError("项目目录已变化");
   let current = root;
   for (const part of parts(path)) {
     current = join(current, part);
@@ -42,10 +50,10 @@ async function resolveSafe(root: string, path: string) {
   }
   return current;
 }
-async function original(root: string | null, path: string): Promise<string | null> {
+async function original(root: string | null, path: string, rootId?: string): Promise<string | null> {
   parts(path);
   if (!root) return null;
-  const name = await resolveSafe(root, path);
+  const name = await resolveSafe(root, path, rootId);
   const stat = await lstat(name).catch(e => { if (!missing(e)) throw e; return null; });
   if (!stat) return null;
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxFile) throw new MissionError("仅支持 128 KB 以内的普通文本文件");
@@ -68,7 +76,7 @@ export class Workspace {
     const prefix = path === "." || path === "" ? "" : parts(path).join("/") + "/";
     const entries = new Set<string>();
     if (this.run.root) {
-      const dir = prefix ? await resolveSafe(this.run.root, path) : await projectRoot(this.run.root);
+      const dir = prefix ? await resolveSafe(this.run.root, path, this.run.rootId) : await projectRoot(this.run.root, this.run.rootId);
       if (!prefix && dir !== this.run.root) throw new MissionError("项目目录已变化");
       const rows = await readdir(dir, { withFileTypes: true }).catch(e => { if (!missing(e)) throw e; return []; });
       for (const row of rows) {
@@ -87,14 +95,14 @@ export class Workspace {
   }
 
   async read(path: string) {
-    const text = this.run.files.find(f => f.path === path)?.content ?? await original(this.run.root, path);
+    const text = this.run.files.find(f => f.path === path)?.content ?? await original(this.run.root, path, this.run.rootId);
     if (text === null) throw new MissionError("文件不存在");
     return text;
   }
 
   async accept(proposal: Proposal) {
     const current = this.run.files.find(f => f.path === proposal.path);
-    const base = current?.content ?? await original(this.run.root, proposal.path);
+    const base = current?.content ?? await original(this.run.root, proposal.path, this.run.rootId);
     if (!current && base !== proposal.original) throw new MissionError("工作区文件已变化，请重新检查");
     if (base === proposal.content) return;
     await this.stage(proposal.path, proposal.content, base ?? undefined);
@@ -103,7 +111,7 @@ export class Workspace {
   async stage(path: string, content: string, before?: string) {
     const files = this.run.files;
     const staged = files.find(f => f.path === path);
-    const base = staged ? staged.original : await original(this.run.root, path);
+    const base = staged ? staged.original : await original(this.run.root, path, this.run.rootId);
     const text = staged?.content ?? base;
     if (before !== undefined) {
       if (text !== "" || before !== "") {
@@ -149,11 +157,21 @@ export function validateFiles(files: Proposal[]) {
   });
 }
 
-// Application is a separate user action. Check the whole set before the first write;
+// Both an inline approval and "apply after review" can target the same checkout.
+// Hold the same lock across validation, temporary files and all final renames.
+const applying = new Set<string>();
+export async function applyFiles(root: string, files: Proposal[], ensure?: () => void, rootId?: string) {
+  if (applying.has(root)) throw new MissionError("该项目正在写入其他变更，请稍后重试");
+  applying.add(root);
+  try { await applyChecked(root, files, ensure, rootId); }
+  finally { applying.delete(root); }
+}
+
+// Check the whole set before the first write;
 // an interrupted application can be retried without rewriting already applied files.
-export async function applyFiles(root: string, files: Proposal[], ensure?: () => void) {
+async function applyChecked(root: string, files: Proposal[], ensure?: () => void, rootId?: string) {
   const verify = async (f: Proposal) => {
-    const current = await original(root, f.path);
+    const current = await original(root, f.path, rootId);
     if (current === f.content) return false;
     if (current !== f.original) throw new MissionError(f.path + " 已被其他人修改，未覆盖");
     return true;
@@ -161,10 +179,10 @@ export async function applyFiles(root: string, files: Proposal[], ensure?: () =>
   for (const f of files) await verify(f);
   for (const f of files) {
     if (!await verify(f)) continue;
-    const file = await resolveSafe(root, f.path);
+    const file = await resolveSafe(root, f.path, rootId);
     ensure?.();
     await mkdir(dirname(file), { recursive: true });
-    await resolveSafe(root, f.path);
+    await resolveSafe(root, f.path, rootId);
     ensure?.();
     if (f.original === null) {
       await writeFile(file, f.content, { flag: "wx", mode: 0o600 });

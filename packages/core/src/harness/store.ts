@@ -6,17 +6,21 @@ import { MissionError, type PhoneAccess, type Operation, type MissionServer, typ
 export function permissionKey(action: Operation) {
   return action.tool === "mcp" ? "mcp/" + action.digest : action.tool;
 }
+export function readOnlyQuery(action: Operation) {
+  return ["list_devices", "get_dispatch_result", "project_status"].includes(action.tool);
+}
 export function requireReview(run: MissionRecord, action: Operation) {
+  if (readOnlyQuery(action)) return;
   const keys = run.requireReview ??= [];
   const key = permissionKey(action);
   if (!keys.includes(key)) keys.push(key);
 }
 export function interruptTools(run: MissionRecord) {
-  for (const m of run.board ?? []) if (m.state === "working") m.state = "blocked";
+  for (const m of run.board ?? []) if (m.state === "working" || (m.group && m.state === "waiting")) m.state = "blocked";
   for (const row of run.toolRuns ?? []) if (row.state === "running") {
     requireReview(run, row.action);
     row.state = "interrupted";
-    row.output = "执行已中断，外部操作结果未知。先核对结果，不能自动重放。";
+    row.output = readOnlyQuery(row.action) ? "查询已中断，继续时可重新查询。" : "执行已中断，外部操作结果未知。先核对结果，不能自动重放。";
     row.duration = Date.now() - row.at;
   }
 }
@@ -91,19 +95,22 @@ export class MissionStore {
         run.id, revision.sprint, revision.attempt, JSON.stringify(run.files));
       this.#db.query("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?, ?)").run(
         run.id, run.owner, run.status, run.updatedAt, JSON.stringify({
-          ...summary(run), remote: run.request.remote, mobile: run.request.mobile, library: run.request.accessLibrary, projectId: run.request.projectId,
+          ...summary(run), remote: run.request.remote, mobile: !run.localOnly && run.request.mobile,
+          library: run.requiresLibrary || run.request.accessLibrary, projectId: run.request.projectId,
+          realExecution: run.request.workspace === "project" || !!run.request.devices,
         }), JSON.stringify(run));
     })();
   }
 
-  list(owner: string, allowed?: (id: string) => boolean, phone = false, library = false): MissionSummary[] {
+  list(owner: string, allowed?: (id: string) => boolean, phone = false, library = false, execute = false): MissionSummary[] {
     // Do not load all the project sources and revisions to answer a remote progress poll.
     const rows = this.#db.query<{ summary: string }, [string]>(
       "SELECT summary FROM runs WHERE owner=? " + (phone ? "AND json_extract(summary, '$.mobile') = 1 " : "") +
         "ORDER BY updated DESC LIMIT 100",
     ).all(owner);
     return rows.flatMap(row => {
-      const { remote, mobile, library: requiresLibrary, projectId, ...item } = JSON.parse(row.summary) as MissionSummary & { remote: boolean; mobile?: boolean; library?: boolean; projectId: string | null };
+      const { remote, mobile, library: requiresLibrary, realExecution, projectId, ...item } = JSON.parse(row.summary) as MissionSummary & { remote: boolean; mobile?: boolean; library?: boolean; realExecution?: boolean; projectId: string | null };
+      if (phone && realExecution && !execute) return [];
       if (phone && requiresLibrary && !library) return [];
       if (allowed && (!(phone ? mobile : remote) || (projectId && !allowed(projectId)))) return [];
       return [item];
@@ -158,6 +165,13 @@ export class MissionStore {
     run.board ??= [];
     run.rounds ??= [];
     run.skills ??= [];
+    if (run.waiting === "operation" && run.pendingTool && readOnlyQuery(run.pendingTool)) {
+      delete run.pendingTool;
+      delete run.approvalId;
+      run.waiting = null;
+      run.needsInput = false;
+      run.message = "只读查询已中断，可继续查询。";
+    }
     return run;
   }
 

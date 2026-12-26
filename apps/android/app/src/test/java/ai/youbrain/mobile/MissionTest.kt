@@ -23,6 +23,36 @@ import java.util.concurrent.TimeUnit
 
 class MissionTest {
     @Test
+    fun agentPermissionsAndOneTimeApproval() {
+        val draft = MissionDraft(brief = "核对项目", project = "demo")
+        val caps = buildJsonObject { put("agent", true); put("execute", true); put("devices", true); put("webFetch", true) }
+        val enabled = draft.payload(caps)
+        assertEquals("agent", enabled.str("flow"))
+        assertFalse(enabled.yes("reviewPlan"))
+        assertEquals("project", enabled.str("workspace"))
+        assertTrue(enabled.yes("devices"))
+        assertTrue(enabled.yes("network"))
+        assertFalse("network" in draft.copy(network = false).payload(caps))
+        assertFalse("devices" in draft.copy(deviceTools = false).payload(caps))
+        assertEquals("staged", draft.payload(buildJsonObject { put("agent", true) }).str("workspace"))
+        assertEquals("sprint", draft.copy(requirements = "验收").payload(caps).str("flow"))
+        assertEquals("sprint", draft.copy(brief = "请先规划，再执行任务").payload(caps).str("flow"))
+        assertEquals("agent", draft.copy(brief = "请先规划，再执行任务", stagedPlan = false).payload(caps).str("flow"))
+        assertFalse("flow" in draft.payload())
+        val approval = UUID.randomUUID().toString()
+        fun request(name: String, includeId: Boolean) = buildJsonObject {
+            put("waiting", "operation"); put("version", 4)
+            put("pendingTool", buildJsonObject { put("tool", name) })
+            if (includeId) put("approvalId", approval)
+        }
+        assertEquals(approval, decision(request("dispatch_to_device", true), "approve").str("approvalId"))
+        assertEquals(approval, decision(request("web_search", true), "approve").str("approvalId"))
+        assertTrue(runCatching { decision(request("web_fetch", false), "approve") }.isFailure)
+        assertTrue(runCatching { decision(request("project_shell", false), "approve") }.isFailure)
+        assertTrue(runCatching { decision(request("unknown", true), "approve") }.isFailure)
+    }
+
+    @Test
     fun suppressOnlyVisibleHostAndTask() {
         val active = MissionLink("a", "task")
         VisibleMission.enter(active)
@@ -303,6 +333,28 @@ class MissionTest {
                 val restored = api(id, decision(disabled, "restoreSkill"))
                 assertTrue(restored.obj("skill").yes("enabled"))
                 assertEquals(3, restored.obj("skill").num("revision"))
+                val draft = MissionDraft(brief = "真实读取", project = selected)
+                assertEquals("FORBIDDEN", (runCatching {
+                    api("start", draft.payload(buildJsonObject { put("agent", true); put("execute", true) }))
+                }.exceptionOrNull() as MissionFailure).code)
+                fun allowExecution() = assertTrue(control(buildJsonObject {
+                    put("grant", true); put("code", code); put("execute", true)
+                }).yes("ok"))
+                allowExecution()
+                val capabilities = api("options").obj("capabilities")
+                assertTrue(capabilities.yes("execute"))
+                val direct = api("start", draft.payload(capabilities)).str("id")
+                val command = until(direct, "waiting", "operation")
+                assertEquals("cat proof.txt", command.obj("pendingTool").str("command"))
+                assertTrue(command.str("approvalId").isNotEmpty())
+                grant(true)
+                assertEquals("TASK_HIDDEN", (runCatching { api(direct, decision(command, "approve")) }.exceptionOrNull() as MissionFailure).code)
+                allowExecution()
+                api(direct, decision(command, "approve"))
+                val completed = until(direct, "status", "passed")
+                assertEquals("读取到合成内容", completed.str("answer"))
+                assertTrue(completed.obj("executionReview").yes("passed"))
+                assertTrue(completed.rows("toolRuns").single().str("output").contains("合成内容"))
                 grant(false)
                 assertEquals("PAIR_REQUIRED", (runCatching { api(id) }.exceptionOrNull() as MissionFailure).code)
             }

@@ -397,7 +397,7 @@ export class T3Automation implements TaskAutomationPort {
     maxMode?: RuntimeMode;
     modelSelection?: ModelSelection;
     fastOrchestrator?: boolean;
-  }): Promise<{ threadId: string; threadUrl: string; modelSelection: { instanceId: string; model: string } }> {
+  }): Promise<{ threadId: string; threadUrl: string; runId?: string; modelSelection: { instanceId: string; model: string } }> {
     const url = await this.#url();
     let project = (await this.#projects()).find((item) => item.id === input.projectId);
     if (!project) {
@@ -451,9 +451,14 @@ export class T3Automation implements TaskAutomationPort {
     }
     if (lastError !== undefined) throw lastError;
     if (!object(launched) || !text(launched.threadId)) invalidResponse();
+    const mission = input.requestId.startsWith("d-mission-");
+    const link = text(launched.link) ? URL.parse(launched.link) : null;
+    const publicLink = link?.origin === "https://app.t3.codes" && !link.search && !link.hash && !link.username && !link.password &&
+      link.pathname.startsWith("/threads/") && link.pathname.endsWith("/" + encodeURIComponent(launched.threadId)) ? link.href : "";
     return {
       threadId: launched.threadId,
-      threadUrl: await this.#threadUrl(url, launched.threadId),
+      threadUrl: mission && publicLink ? publicLink : await this.#threadUrl(url, launched.threadId).catch(() => publicLink),
+      ...(text(launched.runId) ? { runId: launched.runId } : {}),
       modelSelection: { instanceId: selection.instanceId, model: selection.model },
     };
   }
@@ -532,6 +537,58 @@ export class T3Automation implements TaskAutomationPort {
     // 新消息已写入但新一轮尚未投影时，不能把上一轮 completed 当作返工完成。
     if (!answer || (lastUser && lastUser.position > answer.position)) return { state: "running", summary: "" };
     return { state: "ready", summary: (answer.text ?? "").slice(0, 32_000) };
+  }
+
+  // Interrupt only the exact running turn observed by the mission. A late
+  // stop from an earlier turn must never stop a user's subsequent follow-up.
+  async missionFollowup(threadId: string, message: string, requestId: string) {
+    // A human can deliberately request the same check twice. Only the client
+    // request ID deduplicates retries. Bind all future reads to the returned run.
+    const reply = await this.#call("t3_thread_send", { threadId, message, mode: "queue", clientRequestId: "ub-mission-" + requestId });
+    if (!object(reply) || reply.threadId !== threadId || !text(reply.runId)) invalidResponse();
+    return reply.runId;
+  }
+
+  async missionState(threadId: string, stopRun?: string, promptDigest?: string, expectedRun?: string) {
+    const { thread, items } = await this.#read(threadId, { limit: TAIL_ITEMS, runLimit: 1, maxCharsPerItem: 20_000 });
+    const tail = items.sort((a, b) => a.position - b.position);
+    let user = tail.findLast(item => item.type === "user_message");
+    const turn = thread.activeRunId ?? thread.latestRunId;
+    if (expectedRun && turn !== expectedRun) throw new T3AutomationError("INVALID_INPUT", "会话已进入其他轮次，请在对端核对");
+    // A launch can return a null runId. Only the first turn belongs to the
+    // launch, even when a later manual request repeats the exact same text.
+    // Every mission follow-up has its own returned runId.
+    if (promptDigest && !expectedRun) {
+      const head = tail[0]?.position === 0 ? { thread, items: tail } :
+        await this.#read(threadId, { afterPosition: -1, limit: 8, runLimit: 1 });
+      const first = head.items.sort((a, b) => a.position - b.position).find(item => item.type === "user_message");
+      if (!first?.runId || first.runId !== turn || (head.thread.activeRunId ?? head.thread.latestRunId) !== turn) {
+        throw new T3AutomationError("INVALID_INPUT", "会话已进入其他轮次或原请求尚未就绪，请在对端核对");
+      }
+      user ??= first;
+    }
+    if (promptDigest && (user || !expectedRun) && (!user || !user.text || user.textTruncated || !user.runId || user.runId !== turn ||
+      createHash("sha256").update(user.text).digest("hex") !== promptDigest)) {
+      throw new T3AutomationError("INVALID_INPUT", "会话已进入其他轮次或原请求尚未就绪，请在对端核对");
+    }
+    if (thread.archived || thread.status === "failed") return { state: "failed", summary: "T3 会话已归档或执行失败" };
+    if (STOPPED_STATUSES.has(thread.status)) return { state: "stopped", summary: "对端确认已停止" };
+    if (stopRun) {
+      if (thread.activeRunId !== stopRun) throw new T3AutomationError("INVALID_INPUT", "执行轮次已变化，请刷新后重试");
+      await this.#call("t3_thread_interrupt", { threadId, runId: stopRun, clientRequestId: "ub-stop-" + stopRun });
+      return { state: "stopping", summary: "已请求对端停止，等待确认", runId: stopRun };
+    }
+    if (thread.activeRunId || thread.pendingRequestCount || thread.status === "waiting") {
+      const waiting = thread.pendingRequestCount > 0 || thread.status === "waiting";
+      return { state: waiting ? "waiting" : "running", summary: waiting ? "请在对端会话中处理待确认事项" : "正在执行项目任务",
+        ...(thread.activeRunId ? { runId: thread.activeRunId } : {}) };
+    }
+    const answer = tail.findLast(item => item.type === "assistant_message" && item.runId === turn);
+    if (thread.status === "completed" && answer && (!user || answer.position > user.position)) {
+      if (!answer.text?.trim() || answer.textTruncated) return { state: "waiting", summary: "对端答复为空或被截断，请在对端核对" };
+      return { state: "completed", summary: answer.text };
+    }
+    return { state: "running", summary: "正在等待本轮答复" };
   }
 
   /** 全部项目的顶层会话及状态（最新的 100 个）：给手机推送监视「做完一轮 / 等你处理」用，不读会话内容。 */
@@ -759,7 +816,7 @@ export class T3Automation implements TaskAutomationPort {
   }
 
   async #read(threadId: string, extra: Record<string, unknown>): Promise<T3ThreadRead> {
-    const value = await this.#call("t3_thread_read", { threadId, view: "messages", maxCharsPerItem: 32_000, ...extra });
+    const value = await this.#call("t3_thread_read", { threadId, view: "messages", maxCharsPerItem: 20_000, ...extra });
     if (!object(value) || !isThreadState(value.thread) || value.thread.threadId !== threadId ||
       !Array.isArray(value.items) || !value.items.every(isItem)) invalidResponse();
     this.#threadItemCounts.set(threadId, value.thread.itemCount);

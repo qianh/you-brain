@@ -35,6 +35,7 @@ import {
   clearGoogleConnection,
   clearUserOAuthCredentials,
   createConfigSecretStore,
+  createNamedSecretStore,
   createOAuthClientSecretStore,
   getLlmApiKey,
   isUsableOfficialOAuthClient,
@@ -325,6 +326,8 @@ import { acquireDaemonLock } from "./lock.js";
 import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
 import { libraryExcerpts } from "../harness/catalog.js";
 import { isDispatchConnectionError } from "../dispatch/hub.js";
+import { missionDevices } from "../harness/devices.js";
+import { searchPublicWeb } from "../harness/network-tools.js";
 import { phoneMission } from "../harness/phone.js";
 import { MissionModels } from "../harness/models.js";
 import { MissionHarness } from "../harness/service.js";
@@ -4805,6 +4808,18 @@ export class YouBrainDaemon {
       dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
     });
     this.#missions = new MissionHarness({
+      devices: missionDevices(() => this.#dispatchHub),
+      searchProvider: () => readSearchActive(this.#searchConfigPath()),
+      webSearch: async (provider, query, signal) => {
+        const secret = await getSearchKey(provider, { platform: this.#platform, backend: this.#secretBackend });
+        if (!secret || await readSearchActive(this.#searchConfigPath()) !== provider) {
+          return { ok: false, output: "搜索服务已变化或尚未配置，请检查设置" };
+        }
+        signal.throwIfAborted();
+        return searchPublicWeb(provider, query, secret, signal);
+      },
+      skillHome: this.#homeDir,
+      mcpSecrets: account => createNamedSecretStore({ account, platform: this.#platform, backend: this.#secretBackend }),
       providers: () => models.providers(),
       manageModels: input => models.manage(input),
       dataDir: this.#paths.dataDir,
