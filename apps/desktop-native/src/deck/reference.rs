@@ -98,6 +98,7 @@ pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
             let text = value.get("text")?.as_str()?;
             (!text.is_empty() && text.len() <= 4096).then(|| PartMessage::RefInsert(text.to_string()))
         }
+        "missions-open" => Some(PartMessage::OpenMissions),
         "ref-close" => Some(PartMessage::RefClose { literal: value.get("literal").and_then(Value::as_bool).unwrap_or(false) }),
         "ref-open-terminal" => Some(PartMessage::RefOpenTerminal(u32::try_from(value.get("pane")?.as_u64()?).ok()?)),
         _ => None,
@@ -351,30 +352,13 @@ impl Deck {
     }
 
     pub(super) fn show_conversations(&mut self, pane: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_agent_workspace(pane, false, window, cx);
-    }
-
-    pub(super) fn show_agent_workspace(&mut self, pane: Option<u32>, missions: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_workspace(pane, missions, None, window, cx);
-    }
-
-    fn open_workspace(&mut self, pane: Option<u32>, missions: bool, mission: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picker) = &self.picker {
-            if let Some(id) = mission {
-                let request = json!({ "mission": id });
-                let script = format!("window.dispatchEvent(new CustomEvent('you-brain:deck-part', {{detail:{request}}}))");
-                picker.webview.update(cx, |webview, _| {
-                    let _ = webview.raw().evaluate_script(&script);
-                });
-            }
+        if self.picker.is_some() {
             return;
         }
         let mut query = "part=agents".to_string();
-        if let Some(id) = mission {
-            query.push_str(&format!("&mission={}", super::encode_query(id)));
-        }
-        if missions {
-            query.push_str("&view=missions");
+        // 独立终端窗口没有指挥台页签，仍在会话面板内打开任务。
+        if !self.terminal_window {
+            query.push_str("&docked=1");
         }
         if let Some(id) = pane {
             query.push_str(&format!("&pane={id}"));
@@ -441,6 +425,10 @@ impl Deck {
                 }
             }
             PartMessage::RefClose { literal } => self.close_reference(literal, window, cx),
+            PartMessage::OpenMissions => {
+                self.close_reference(false, window, cx);
+                self.switch_page(Page::Missions, window, cx);
+            }
             PartMessage::RefOpenTerminal(pane) => {
                 self.close_reference(false, window, cx);
                 self.open_local_pane(pane, window, cx);
@@ -582,9 +570,20 @@ impl Deck {
 
     /// 网页跳到 `/deck?pane=…`、`?t3Thread=…&device=…`、`?view=…`（提醒、TODO「在 T3 中打开」、快捷栏）。
     pub fn open_link(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prefs_loaded {
+            self.pending_link = Some(path.to_string());
+            return;
+        }
         let link = parse_link(path);
         if let Some(id) = link.mission {
-            self.open_workspace(None, true, Some(&id), window, cx);
+            self.close_reference(false, window, cx);
+            if let Some(webview) = self.parts.get("missions") {
+                let event = crate::app::page_event("you-brain:deck-part", &json!({ "mission": id }));
+                webview.update(cx, |webview, _| { let _ = webview.raw().evaluate_script(&event); });
+            } else {
+                self.ensure_part("missions", &format!("part=missions&mission={id}"), window, cx);
+            }
+            self.switch_page(Page::Missions, window, cx);
             return;
         }
         if let Some(page) = link.view {
@@ -694,6 +693,7 @@ mod tests {
         assert_eq!(parse_link("/deck?mission=foo%26x=b").mission, None);
         assert_eq!(parse_link("/deck?pane=12").pane, Some(12));
         assert_eq!(parse_link("/deck?pane=1x").pane, None);
+        assert_eq!(parse_link("/deck?view=missions").view, Some(Page::Missions));
         assert_eq!(parse_link("/deck?view=dsh").view, Some(Page::Dsh));
         assert_eq!(
             parse_link("/deck?t3Thread=http%3A%2F%2F127.0.0.1%3A3773%2Fenv%2Fabc&device=mac-b").thread,
@@ -732,6 +732,7 @@ mod tests {
         assert!(parse_ref_message(&json!({"type": "ref-insert", "text": ""})).is_none());
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose { literal: false })));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close", "literal": true})), Some(PartMessage::RefClose { literal: true })));
+        assert!(matches!(parse_ref_message(&json!({"type": "missions-open"})), Some(PartMessage::OpenMissions)));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-open-terminal", "pane": 7})), Some(PartMessage::RefOpenTerminal(7))));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:t3-ref:open"}})), Some(T3Message::Open));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "x"}})), None);

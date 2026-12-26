@@ -39,8 +39,10 @@ describe("deck-tty7-sessions", () => {
     expect(sessionTitle(make({ tabLabel: "标签", task: null }))).toBe("标签");
   });
 
-  it("initialDeckView 首次使用默认 T3，记住 dsh 或 muse", () => {
-    expect(initialDeckView(null)).toBe("t3");
+  it("initialDeckView 首次使用默认自主任务，记住上次选择", () => {
+    expect(initialDeckView(null)).toBe("missions");
+    expect(initialDeckView("unknown")).toBe("missions");
+    expect(initialDeckView("missions")).toBe("missions");
     expect(initialDeckView("dsh")).toBe("dsh");
     expect(initialDeckView("muse")).toBe("muse");
     expect(initialDeckView("t3")).toBe("t3");

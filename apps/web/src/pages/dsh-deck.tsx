@@ -1,6 +1,6 @@
 import { AgentWorkspace } from "./agent-workspace.js";
 import { prefs } from "../lib/prefs.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, IconButton } from "../components/button.js";
 import { Icon } from "../components/icons.js";
@@ -13,7 +13,7 @@ import { deckMission, parseDeckPane, readQuery } from "../lib/route.js";
 import { DECK_VIEW_KEY, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView } from "../lib/deck-view.js";
 import { postToShell } from "../lib/embedded.js";
 import { isTextEntry, modLabel, shortcutMod } from "../lib/shortcuts.js";
-import { usePageActive } from "../page-active.js";
+import { PageActiveContext, usePageActive } from "../page-active.js";
 import { useRoute } from "../router.js";
 import { createDshCookiePreparer } from "../lib/dsh-cookies.js";
 import { terminalReferenceMessage, type TerminalReference } from "../lib/terminal-reference.js";
@@ -36,30 +36,44 @@ type DshWebView =
   | { state: "ready"; url: string }
   | { state: "error"; error: string };
 
+const Missions = lazy(() => import("./missions.js"));
 const POLL_MS = 1_000;
 const TTY7_OPEN_KEY = "you-brain.deck.tty7-open";
 const compactDeck = () => window.matchMedia("(max-width: 899px)").matches;
 
 /**
- * 指挥台：左边切换 T3 / DSH / Muse，右边共用可收起的 tty7 会话面板（ADR-0004）。
+ * 指挥台：左边切换自主任务 / T3 / DSH / Muse，右边共用可收起的 tty7 会话面板（ADR-0004）。
  */
 export function DshDeckPage() {
   const { client, t, language } = useDaemon();
   const { href, navigate } = useRoute();
   const { push } = useToast();
   const pageActive = usePageActive();
-  const [agents, setAgents] = useState<"chats" | "missions" | { id: string } | null>(null);
-  const [activePage, setActivePage] = useState<DeckViewId>(() => {
+  const [agents, setAgents] = useState(false);
+  const [mission, setMission] = useState<{ id: string } | null>(null);
+  const requestedView = readQuery(href, "view");
+  const requestedMission = readQuery(href, "mission");
+  // 各页首次访问才加载（包括会启动本地服务的 DSH），切走时保留草稿和连接。
+  const [{ activePage, visited }, setPages] = useState(() => {
     let stored: string | null = null;
     try { stored = prefs.getItem(DECK_VIEW_KEY); } catch { /* 读不到就按没记过。 */ }
-    return visibleDeckView(initialDeckView(stored), isDeckViewEnabled);
+    const initial = isDeckView(requestedView) ? requestedView : initialDeckView(stored);
+    const activePage = deckMission(requestedMission) ? "missions" : visibleDeckView(initial, isDeckViewEnabled);
+    return { activePage, visited: new Set<DeckViewId>([activePage]) };
   });
+  const setActivePage = useCallback((next: DeckViewId) => {
+    setPages(prev => prev.activePage === next ? prev : {
+      activePage: next,
+      visited: prev.visited.has(next) ? prev.visited : new Set(prev.visited).add(next),
+    });
+  }, []);
   useEffect(() => {
     postToShell({ type: "deck-active", view: activePage });
   }, [activePage]);
-  // 设置里可以关掉 DSH / Muse：关掉的页面不出现在切换里，也不加载；正停在上面就回到 T3。
+  // 设置里可以关掉 DSH / Muse：关掉的页面不出现在切换里，也不加载；正停在上面就回到自主任务。
   const enabledViews = useEnabledDeckViews();
   const dshEnabled = enabledViews.some((item) => item.value === "dsh");
+  const loadDsh = dshEnabled && visited.has("dsh");
   const museEnabled = enabledViews.some((item) => item.value === "muse");
   const [activeT3Device, setActiveT3Device] = useState<ActiveT3Device | null>(null);
   const [knownDevices, setKnownDevices] = useState<ActiveT3Device[]>([]);
@@ -135,13 +149,16 @@ export function DshDeckPage() {
     }
     setTabsByDevice((all) => ({ ...all, local: openTab(all.local ?? EMPTY_TABS, pane) }));
   }, [activeTty7Device]);
-  const requestedMission = readQuery(href, "mission");
   useEffect(() => {
     const target = deckMission(requestedMission);
     if (!target || !pageActive) return;
-    setAgents(target);
+    setAgents(false);
+    setMission(target);
+    setActivePage("missions");
+    setTabsForDevice("local", hideScreen);
+    if (compactDeck()) setTty7Open(false);
     navigate("/deck", "replace");
-  }, [requestedMission, pageActive, navigate]);
+  }, [requestedMission, pageActive, navigate, setTabsForDevice, setActivePage]);
   const requestedPane = parseDeckPane(href);
   const reloadSessions = sessions.reload;
   useEffect(() => {
@@ -164,7 +181,6 @@ export function DshDeckPage() {
       setTabsByDevice((all) => ({ ...all, local: openTab(all.local ?? EMPTY_TABS, requestedPane) }));
     });
   }, [requestedPane, pageActive, activeTty7Device, client, navigate, reloadSessions, push, t]);
-  const [t3Visited, setT3Visited] = useState(activePage === "t3");
   const [t3Thread, setT3Thread] = useState<{ deviceId: string | null; url: string; seq: number } | null>(null);
   const requestedT3Thread = readQuery(href, "t3Thread");
   const requestedT3Device = readQuery(href, "device");
@@ -175,23 +191,20 @@ export function DshDeckPage() {
       url: requestedT3Thread,
       seq: (prev?.seq ?? 0) + 1,
     }));
-    setT3Visited(true);
     setActivePage("t3");
     navigate("/deck", "replace");
-  }, [requestedT3Thread, requestedT3Device, pageActive, navigate]);
+  }, [requestedT3Thread, requestedT3Device, pageActive, navigate, setActivePage]);
   // 其他页面左侧快捷栏点进来时带着 ?view=，切到对应页面后把地址换回 /deck。
-  const requestedView = readQuery(href, "view");
   useEffect(() => {
     if (requestedView === null || !pageActive) return;
     if (isDeckView(requestedView)) {
       const next = visibleDeckView(requestedView, isDeckViewEnabled);
       setActivePage(next);
-      if (next === "t3") setT3Visited(true);
-      if (next === "muse") setMuseVisited(true);
+      if (next === "missions" && compactDeck()) setTty7Open(false);
       try { prefs.setItem(DECK_VIEW_KEY, next); } catch { /* 本次切换仍可用。 */ }
     }
     navigate("/deck", "replace");
-  }, [requestedView, pageActive, navigate]);
+  }, [requestedView, pageActive, navigate, setActivePage]);
   const [t3SettingsOpen, setT3SettingsOpen] = useState(false);
   const [t3ReloadVersion, setT3ReloadVersion] = useState(0);
   const [t3RefPickerOpen, setT3RefPickerOpen] = useState(false);
@@ -226,15 +239,13 @@ export function DshDeckPage() {
     });
   };
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
-  const [museVisited, setMuseVisited] = useState(activePage === "muse");
   const [museSettingsOpen, setMuseSettingsOpen] = useState(false);
   const [museReconnectVersion, setMuseReconnectVersion] = useState(0);
   useEffect(() => {
     if ((activePage === "dsh" && !dshEnabled) || (activePage === "muse" && !museEnabled)) {
-      setActivePage("t3");
-      setT3Visited(true);
+      setActivePage("missions");
     }
-  }, [activePage, dshEnabled, museEnabled]);
+  }, [activePage, dshEnabled, museEnabled, setActivePage]);
   const [view, setView] = useState<DshWebView>({ state: "starting" });
   const [attempt, setAttempt] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -284,7 +295,7 @@ export function DshDeckPage() {
   }, [client, prepareCookies]);
 
   useEffect(() => {
-    if (!dshEnabled) {
+    if (!loadDsh) {
       setView({ state: "starting" });
       return undefined;
     }
@@ -303,7 +314,7 @@ export function DshDeckPage() {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [load, attempt, dshEnabled]);
+  }, [load, attempt, loadDsh]);
 
   // 就绪后每 3 秒确认一次：DSH 崩溃被自动拉起、或设置页里订阅登录成功后被 daemon 重启，
   // 都会换新的端口和令牌，旧地址的 iframe 会失效，要跟着换。
@@ -403,11 +414,8 @@ export function DshDeckPage() {
   };
 
   const switchPage = (next: string): void => {
-    if (next !== "dsh" && next !== "t3" && next !== "muse") return;
-    if (!isDeckViewEnabled(next)) return;
+    if (!isDeckView(next) || !isDeckViewEnabled(next)) return;
     setActivePage(next);
-    if (next === "t3") setT3Visited(true);
-    if (next === "muse") setMuseVisited(true);
     try { prefs.setItem(DECK_VIEW_KEY, next); } catch { /* 本次切换仍可用。 */ }
   };
 
@@ -441,18 +449,17 @@ export function DshDeckPage() {
     );
   }
 
-  // 三个页面保留挂载，切换只隐藏；tty7 面板独立于页面和连接状态。
+  // 各页面保留挂载，切换只隐藏；tty7 面板独立于页面和连接状态。
   return (
     <Page>
       <div className="dsh-deck" ref={deck}>
         <div className="dsh-deck-main">
           <div className="dsh-deck-toolbar">
             {enabledViews.length > 1 ? (
-              <Segmented label={t("dshDeckPageSwitch")} value={activePage} options={[...enabledViews]} onChange={switchPage} labelledBy="radiogroup" />
+              <Segmented label={t("dshDeckPageSwitch")} value={activePage} options={enabledViews.map(item => item.value === "missions" && language === "en" ? { ...item, label: "Agent tasks" } : item)} onChange={switchPage} labelledBy="radiogroup" />
             ) : <span />}
             <div className="dsh-deck-actions">
-              <Button size="sm" variant="secondary" onClick={() => setAgents("missions")}>{language === "zh" ? "自主任务" : "Autonomous tasks"}</Button>
-              <Button size="sm" variant="secondary" onClick={() => setAgents("chats")}>{language === "zh" ? "全部会话" : "Agents"}</Button>
+              <Button size="sm" variant="secondary" onClick={() => setAgents(true)}>{language === "zh" ? "全部会话" : "Agents"}</Button>
               {activePage === "t3" ? (
                 <>
                   <Button
@@ -491,9 +498,14 @@ export function DshDeckPage() {
               </IconButton>
             </div>
           </div>
-          <div className="dsh-deck-view" role="region" aria-label={t("dshDeckFrameTitle")} hidden={activePage !== "dsh"}>{dshEnabled ? main : null}</div>
+          <div className="dsh-deck-view deck-missions" hidden={activePage !== "missions"}>
+            {visited.has("missions") && <PageActiveContext.Provider value={pageActive && activePage === "missions" && tabs.active === null && !agents}>
+              <Suspense fallback={<Spinner />}><Missions target={mission}/></Suspense>
+            </PageActiveContext.Provider>}
+          </div>
+          <div className="dsh-deck-view" role="region" aria-label={t("dshDeckFrameTitle")} hidden={activePage !== "dsh"}>{loadDsh ? main : null}</div>
           <div className="dsh-deck-view" role="region" aria-label={t("dshDeckT3FrameTitle")} hidden={activePage !== "t3"}>
-            {t3Visited ? (
+            {visited.has("t3") ? (
               <DeckT3Panel
                 frameRef={t3Frame}
                 threadUrl={t3Thread?.deviceId === null ? t3Thread.url : null}
@@ -510,7 +522,7 @@ export function DshDeckPage() {
             ) : null}
           </div>
           <div className="dsh-deck-view" role="region" aria-label={t("deckMuseFrameTitle")} hidden={activePage !== "muse"}>
-            {museVisited && museEnabled ? (
+            {visited.has("muse") && museEnabled ? (
               <DeckMusePanel
                 active={activePage === "muse"}
                 reconnectVersion={museReconnectVersion}
@@ -532,7 +544,8 @@ export function DshDeckPage() {
           />
         ) : null}
       </div>
-      {agents && pageActive && <AgentWorkspace tasks={typeof agents === "string" ? agents === "missions" : agents} onClose={() => setAgents(null)}/>}
+      {agents && pageActive && <AgentWorkspace onClose={() => setAgents(false)}
+        onOpenMissions={() => { setAgents(false); switchPage("missions"); }}/>}
       {Object.entries(tabsByDevice).map(([deviceKey, deviceTabs]) => {
         if (deviceTabs.open.length === 0) return null;
         const isCurrentDevice = deviceKey === activeDeviceKey;

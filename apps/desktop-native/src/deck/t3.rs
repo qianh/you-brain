@@ -58,6 +58,7 @@ pub(super) enum PartMessage {
     RefClose { literal: bool },
     /// 引用选择器预览里点「打开终端」。
     RefOpenTerminal(u32),
+    OpenMissions,
     /// T3 注入脚本的消息（哪个标签的）。
     T3 { tab: String, message: super::reference::T3Message },
     /// DSH 插件的消息（`uri` 是发消息的页面）。
@@ -331,7 +332,7 @@ impl Deck {
     pub(super) fn shown_webview(&self) -> Option<Entity<WebView>> {
         match self.page {
             Page::Dsh => self.dsh.webview().cloned(),
-            Page::Muse => self.parts.get("muse").cloned(),
+            Page::Missions | Page::Muse => self.parts.get(self.page.id()).cloned(),
             Page::T3 => self.t3_panes.get(&self.active_tab().id).and_then(Pane::webview).cloned(),
         }
     }

@@ -1,4 +1,8 @@
 .missions {position:fixed;inset:0;z-index:1250;display:flex;flex-direction:column;background:var(--surface);color:var(--text);font-size:14px;line-height:1.6;isolation:isolate;overflow-wrap:anywhere}
+/* 终端和导航栏可独立开合，任务布局跟随实际可用宽度。 */
+.missions {container:mission-pane / inline-size}
+.deck-missions {position:relative;min-width:0}
+.deck-missions > .missions {position:absolute;z-index:auto;border-radius:12px;overflow:hidden}
 .ms-row {display:flex;align-items:center;gap:10px}
 .ms-row>:first-child:not(button) {flex:1;min-width:0}
 .missions button,.missions select,.missions textarea,.missions input {font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:9px;min-width:0;padding:8px 11px;max-width:100%}
@@ -12,7 +16,7 @@
 .missions aside {overflow:auto;border-right:1px solid var(--border);padding:18px 14px}
 .missions aside>select {display:none}
 .missions main {display:block;min-width:0;overflow:auto;flex:1}
-.ms-page {max-width:840px;margin:0 auto;padding:clamp(24px,4vw,56px) clamp(20px,4vw,48px) 80px}
+.ms-page {max-width:840px;margin:0 auto;padding:clamp(24px,4cqw,56px) clamp(20px,4cqw,48px) 80px}
 .missions h2 {margin:8px 0;font-size:23px;line-height:1.35;letter-spacing:-.025em}
 .missions h3 {font-size:16px;margin:24px 0 10px}
 .missions p {font-size:14px;color:var(--text-2);margin:6px 0 10px}
@@ -75,14 +79,14 @@
 .missions .ms-pick select {appearance:none;background:none;field-sizing:content;text-overflow:ellipsis;border:none;font-weight:500;min-width:48px;max-width:100%;padding:7px 0}
 .ms-pick .ub-icon {pointer-events:none}
 .ms-pick option {color:var(--text);background:var(--surface)}
-@media(min-width:721px) {
+@container mission-pane (min-width:721px) {
   .ms-wordmark .ms-collapse {margin-left:auto;margin-right:-9px}
   .missions[data-sidebar=false] .ms-wordmark {width:auto;border:0;background:transparent;padding-right:0}
   .missions[data-sidebar=false] .ms-wordmark span,.missions[data-sidebar=false] .ms-body>aside {display:none}
 }
 /* Composer */
 .ms-intro {display:flex;align-items:center;justify-content:space-between;gap:24px;margin:clamp(4px,4vh,52px) 0 28px}
-.missions .ms-intro h2 {font-size:clamp(26px,2.5vw,34px);font-weight:650;letter-spacing:-.04em;margin:0 0 9px}
+.missions .ms-intro h2 {font-size:clamp(26px,2.5cqw,34px);font-weight:650;letter-spacing:-.04em;margin:0 0 9px}
 .missions .ms-intro p {font-size:15px;margin:0;color:var(--text-3)}
 .ms-composer {border:1px solid var(--border-strong);background:var(--surface);border-radius:21px;padding:17px 14px 13px;box-shadow:var(--ub-lift);transition:border-color .2s,box-shadow .2s}
 .ms-composer:focus-within {border-color:color-mix(in srgb,var(--accent) 60%,transparent);box-shadow:var(--ub-ring),var(--ub-lift)}
@@ -122,12 +126,12 @@
 .ms-options>details[open]>.ms-option,.ms-option[data-active=true] :is(svg:first-child,small,span) {color:var(--accent)}
 .missions .ms-return {display:none}
 .ms-options:has(>details[open])+.ms-return {display:inline-flex;margin-top:20px}
-@media(max-width:950px){
+@container mission-pane (max-width:950px){
   .ms-options {grid-template-columns:1fr}
   .ms-intro .ub-signal {width:120px}
   .ms-toolbar .ms-pick {max-width:48%}
 }
-@media(max-width:720px){
+@container mission-pane (max-width:720px){
   .missions .ms-header {min-height:48px;padding:3px 9px;gap:3px}
   .missions .ms-header button {padding:8px 5px}
   .ms-wordmark,.missions aside>div {display:none}
@@ -145,8 +149,8 @@
   .ms-options {column-gap:10px}
   .ms-grid {grid-template-columns:1fr}
 }
-@media(max-width:540px){
-  .missions .ms-intro h2 {font-size:clamp(21px,6.6vw,26px)}
+@container mission-pane (max-width:540px){
+  .missions .ms-intro h2 {font-size:clamp(21px,6.6cqw,26px)}
   .ms-toolbar {gap:7px}
   .ms-composer {padding:12px}
   .ms-toolbar .ms-pick {padding-inline:7px;gap:4px}
@@ -201,7 +205,7 @@
 .missions .ms-pick:has(select:focus-visible) {box-shadow:var(--ub-ring)}
 .missions .ms-pick select {margin-inline:-29px;padding-inline:29px;max-width:calc(100% + 58px)}
 
-@media(max-width:540px){
+@container mission-pane (max-width:540px){
   .missions .ms-permission {padding:14px}
   .missions .ms-permission button {padding:9px 10px}
   .missions button.ms-danger {margin-left:0}

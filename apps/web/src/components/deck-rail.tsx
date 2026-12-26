@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
+import { useDaemon } from "../daemon-context.js";
 import { DECK_VIEW_KEY, deckViewHref, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView, type DeckView } from "../lib/deck-view.js";
 import { EMBEDDED, postToShell } from "../lib/embedded.js";
 import { prefs } from "../lib/prefs.js";
@@ -11,9 +12,9 @@ const DEFAULT_TOP = 0.5;
 function lastDeckView(): DeckView {
   try {
     const stored = prefs.getItem(DECK_VIEW_KEY);
-    return isDeckView(stored) ? visibleDeckView(stored, isDeckViewEnabled) : "t3";
+    return isDeckView(stored) ? visibleDeckView(stored, isDeckViewEnabled) : "missions";
   } catch {
-    return "t3";
+    return "missions";
   }
 }
 
@@ -37,7 +38,7 @@ function clampTop(ratio: number, height: number): number {
 }
 
 /**
- * 离开指挥台后，T3 / DSH / Muse 悬浮在窗口左侧，平时只露出 10px，悬停展开（样式见 shell.css）；点一下回到指挥台的对应页面；
+ * 离开指挥台后，指挥台页面快捷栏悬浮在窗口左侧，平时只露出 10px，悬停展开（样式见 shell.css）；点一下回到指挥台的对应页面；
  * 按住顶部把手可上下拖动，位置会记住。
  */
 export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabel: string; onOpen: (href: string) => void }) {
@@ -47,6 +48,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
   const [, setViewport] = useState(0);
   const current = lastDeckView();
   const views = useEnabledDeckViews();
+  const { language } = useDaemon();
   const native = EMBEDDED && "__youBrainDeckRail" in window;
 
   useEffect(() => {
@@ -109,7 +111,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
             onOpen(deckViewHref(item.value));
           }}
         >
-          {item.label}
+          {item.value === "missions" ? (language === "en" ? "Tasks" : "任务") : item.label}
         </a>
       ))}
     </nav>

@@ -1,14 +1,17 @@
 import { AgentWorkspace } from "./agent-workspace.js";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 import { EMBEDDED, postToShell } from "../lib/embedded.js";
 import { deckMission, readQuery } from "../lib/route.js";
 import { parseThemeChoice } from "../lib/theme.js";
+import { PageActiveContext } from "../page-active.js";
 import { useRoute } from "../router.js";
 import { useTheme } from "../theme-context.js";
 import { DeckMusePanel } from "./deck-muse.js";
 import { DeckReferencePicker } from "./deck-reference-picker.js";
 import { DeckRemoteDesktopPane } from "./deck-remote-desktop.js";
+
+const Missions = lazy(() => import("./missions.js"));
 
 /** 外壳发来的指令（`you-brain:deck-part` 事件的 detail）。 */
 export type DeckPartCommand = "muse-settings" | "muse-reconnect" | "reload";
@@ -33,6 +36,7 @@ export function DeckPartPage() {
   const { href } = useRoute();
   const part = readQuery(href, "part");
   const { setChoice } = useTheme();
+  const [active, setActive] = useState(true);
   const [mission, setMission] = useState(() => deckMission(readQuery(href, "mission")));
   const [museSettingsOpen, setMuseSettingsOpen] = useState(false);
   const [museReconnect, setMuseReconnect] = useState(0);
@@ -40,7 +44,9 @@ export function DeckPartPage() {
 
   useEffect(() => {
     const onCommand = (event: Event): void => {
-      const target = deckMission((event as CustomEvent<{ mission?: unknown }>).detail?.mission);
+      const detail = (event as CustomEvent<{ mission?: unknown; active?: unknown }>).detail;
+      if (typeof detail?.active === "boolean") setActive(detail.active);
+      const target = deckMission(detail?.mission);
       if (target) setMission(target);
       const command = parseDeckPartCommand((event as CustomEvent<unknown>).detail);
       if (command === "muse-settings") setMuseSettingsOpen(true);
@@ -59,10 +65,16 @@ export function DeckPartPage() {
     };
   }, [setChoice]);
 
+  if (part === "missions") {
+    return <PageActiveContext.Provider value={active}>
+      <Suspense fallback={null}><Missions target={mission} reloadVersion={reloadCount}/></Suspense>
+    </PageActiveContext.Provider>;
+  }
   if (part === "agents") {
     const pane = readQuery(href, "pane");
     const device = readQuery(href, "device");
     const workspace = <AgentWorkspace tasks={mission ?? (readQuery(href, "view") === "missions")} {...(pane && /^\d+$/.test(pane) ? { initial: { pane: Number(pane), device } } : {})}
+      {...(EMBEDDED && readQuery(href, "docked") === "1" ? { onOpenMissions: () => postToShell({ type: "missions-open" }) } : {})}
       onClose={() => postToShell({ type: "ref-close" })} />;
     // This picker covers the native title bar, unlike the other embedded deck panes.
     return EMBEDDED && /Mac/.test(navigator.platform) ? <div className="agent-mac-window">{workspace}</div> : workspace;

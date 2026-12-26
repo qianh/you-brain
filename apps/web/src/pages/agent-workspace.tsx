@@ -22,11 +22,17 @@ const statusLabel = (s: string | null, en: boolean) => ({
   settled: en ? "Settled" : "已完成与空闲", done: en ? "Done" : "已完成",
 }[s ?? ""] ?? (en ? "Idle" : "空闲"));
 
-export function AgentWorkspace({ initial, tasks = false, onClose }: { initial?: Target; tasks?: boolean | { id: string }; onClose: () => void }) {
+export function AgentWorkspace({ initial, tasks = false, onClose, onOpenMissions }: {
+  initial?: Target;
+  tasks?: boolean | { id: string };
+  onClose: () => void;
+  onOpenMissions?: () => void;
+}) {
   const { client, language } = useDaemon();
   const en = language === "en";
   const active = usePageActive();
   const [missions, showMissions] = useState(!!tasks);
+  const openMissions = onOpenMissions ?? (() => showMissions(true));
   useEffect(() => { if (tasks) showMissions(true); }, [tasks]);
   const [rows, setRows] = useState<Row[]>([]);
   const [failures, setFailures] = useState<string[]>([]);
@@ -67,7 +73,7 @@ export function AgentWorkspace({ initial, tasks = false, onClose }: { initial?: 
   return <section className="agent-room" data-open={!!target} role="dialog" aria-label={en ? "Agent conversations" : "跨设备会话"}>
     <aside>
       <header><BrandMark size={23}/><strong>{en ? "Conversations" : "全部会话"}</strong><button onClick={onClose}>{en ? "Close" : "关闭"}</button></header>
-      <button className="agent-missions" onClick={() => showMissions(true)}><Icon name="sparkles"/>{en ? "Autonomous tasks" : "自主任务"}<Icon name="chevron-right" size={15}/></button>
+      <button className="agent-missions" onClick={openMissions}><Icon name="sparkles"/>{en ? "Autonomous tasks" : "自主任务"}<Icon name="chevron-right" size={15}/></button>
       <label className="ub-search"><Icon name="search" size={15}/>
         <input type="search" aria-label={en ? "Search sessions" : "搜索会话"} placeholder={en ? "Project, device or agent" : "搜索项目、设备或助手"} value={query} onChange={e => search(e.target.value)} />
       </label>
@@ -87,7 +93,7 @@ export function AgentWorkspace({ initial, tasks = false, onClose }: { initial?: 
       <header>
         <button className="agent-back" onClick={() => { select(null); showTerminal(false); }}>‹ {en ? "All" : "全部"}</button>
         <strong>{current ? sessionTitle(current.item) : target ? "%" + target.pane : en ? "Agent workspace" : "跨设备会话"}</strong>
-        {target && <button className="agent-mobile-missions" onClick={() => showMissions(true)}>{en ? "Tasks" : "自主任务"}</button>}
+        {target && <button className="agent-mobile-missions" onClick={openMissions}>{en ? "Tasks" : "自主任务"}</button>}
         {target && <button onClick={() => original ? onClose() : showTerminal(!terminal)}><Icon name="terminal" size={14} />{terminal ? en ? "Chat" : "对话" : en ? "Terminal" : "原终端"}</button>}
         <button onClick={onClose} aria-label={en ? "Close" : "关闭"}><Icon name="x" size={16}/></button>
       </header>

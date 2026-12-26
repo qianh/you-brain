@@ -27,7 +27,12 @@ function state(m: MissionSummary, t: Translate) {
   }[m.status];
 }
 const empty: MissionStart = { brief: "", requirements: [], projectId: null, models: {}, maxAttempts: 5, reviewPlan: false, remote: false };
-export default function Missions({ target, onBack, onClose }: { target: { id: string } | null; onBack: () => void; onClose: () => void }) {
+export default function Missions({ target, onBack, onClose, reloadVersion = 0 }: {
+  target: { id: string } | null;
+  onBack?: () => void;
+  onClose?: () => void;
+  reloadVersion?: number;
+}) {
   const { client } = useDaemon();
   const active = usePageActive();
   const t = useText();
@@ -58,7 +63,7 @@ export default function Missions({ target, onBack, onClose }: { target: { id: st
       if (!dead && client.dispatchSend) discover(r.devices.filter(d => d.online && !d.self && d.enrolled && d.dispatch?.enabled));
     }).catch(() => {});
     return () => { dead = true; };
-  }, [active, client, tick]);
+  }, [active, client, tick, reloadVersion]);
 
   useEffect(() => {
     if (!active || busy) return;
@@ -89,7 +94,7 @@ export default function Missions({ target, onBack, onClose }: { target: { id: st
     }
     void poll();
     return () => { dead = true; clearTimeout(timer); };
-  }, [active, client, device, id, busy, tick]);
+  }, [active, client, device, id, busy, tick, reloadVersion]);
 
   function open(next: string, value?: Mission) {
     select(next);
@@ -136,14 +141,14 @@ export default function Missions({ target, onBack, onClose }: { target: { id: st
   }
   const project = options?.projects.find(p => p.id === draft.projectId);
   const missingProject = !!draft.projectId && !project;
-  return <section className="missions" data-sidebar={sidebar && !device} role="dialog" aria-label={t("自主任务", "Autonomous tasks")}>
+  return <section className="missions" data-sidebar={sidebar && !device} role={onClose ? "dialog" : "region"} aria-label={t("自主任务", "Autonomous tasks")}>
     <header className="ms-header">
       <div className="ms-wordmark"><BrandMark size={25}/><span>U-Brain</span>
         {!device && <button className="ms-collapse" aria-expanded={sidebar} aria-label={t("切换任务列表", "Toggle task list")}
           title={t("切换任务列表", "Toggle task list")} onClick={() => toggleSidebar(!sidebar)}><Icon name="panel-left" size={17}/></button>}
       </div>
-      <button onClick={onBack}><Icon name="chevron-left"/>{t("会话", "Chats")}</button>
-      <span className="ms-slash">/</span><b>{t("自主任务", "Autonomous tasks")}</b>
+      {onBack && <><button onClick={onBack}><Icon name="chevron-left"/>{t("会话", "Chats")}</button>
+        <span className="ms-slash">/</span></>}<b>{t("自主任务", "Autonomous tasks")}</b>
       <label className="ms-pick"><Icon name="laptop"/>
         <select aria-label={t("设备", "Device")} disabled={busy} value={device}
           onChange={e => { connect(e.target.value); list([]); open(""); }}>
@@ -154,7 +159,7 @@ export default function Missions({ target, onBack, onClose }: { target: { id: st
       </label>
       <button disabled={busy} title={t("刷新", "Refresh")} aria-label={t("刷新", "Refresh")}
         onClick={() => { report(""); refresh(tick + 1); }}><Icon name="refresh"/></button>
-      <button onClick={onClose} aria-label={t("关闭", "Close")}><Icon name="x" size={18}/></button>
+      {onClose && <button onClick={onClose} aria-label={t("关闭", "Close")}><Icon name="x" size={18}/></button>}
     </header>
     {problem && <div role="alert">{problem}</div>}
     <div className="ms-body">
@@ -243,7 +248,7 @@ export default function Missions({ target, onBack, onClose }: { target: { id: st
               {options && !options.ready && <p role="alert">{t("请先在设置中配置模型，再刷新此页。", "Configure a model in Settings, then refresh.")}</p>}
               <p className="ms-context">{draft.projectId ? t("项目文本可能发送给模型。变更先暂存，确认后写入。", "Project text may be sent to your model. Changes are staged until confirmed.")
                 : options?.projectError ? t("无法连接 T3，仍可创建独立任务。", "T3 unavailable. Standalone tasks still work.") :
-                t("独立任务不读取项目文件。关闭面板后仍会继续执行。", "No project files are read. Work continues after closing this panel.")}</p>
+                t("独立任务不读取项目文件。离开此页后，任务会在后台继续执行。", "No project files are read. Work continues in the background when you leave this page.")}</p>
               <AccessSummary draft={draft}/>
               <div className="ms-addons">
                 <Recall brief={draft.brief} insert={brief => change({ ...draft, brief })}/>

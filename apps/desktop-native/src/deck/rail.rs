@@ -54,7 +54,7 @@ impl State {
         if !deck.prefs_loaded { return None; }
         let pages = deck.enabled_pages();
         let active = if deck_web { self.web_current.unwrap_or(deck.page) } else { deck.page };
-        let active = if pages.contains(&active) { active } else { Page::T3 };
+        let active = if pages.contains(&active) { active } else { Page::Missions };
         let focused = self.web_focus.filter(|page| pages.contains(page));
         let ratio = self.moved_to.or(self.ratio).unwrap_or_else(|| stored_top(deck.pref(TOP_PREF)));
         let available = (f32::from(viewport.height) - HEIGHT).max(1.0);
@@ -86,7 +86,9 @@ impl State {
                     .when(selected, |item| item.bg(color(palette.accent_soft)))
                     .when(focused == Some(page), |item| item.border_1().border_color(color(palette.accent)))
                     .hover(move |item| item.bg(color(palette.hover)))
-                    .child(page.label())
+                    .child(if page == Page::Missions {
+                        if deck.language == crate::topbar::Language::Zh { "任务" } else { "Tasks" }
+                    } else { page.label(deck.language) })
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.navigate(&format!("/deck?view={}", page.id()), window, cx);
                     })));

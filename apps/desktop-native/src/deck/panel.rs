@@ -96,8 +96,9 @@ impl Deck {
             .child(head)
             .child(
                 div().flex_none().flex().items_center().gap(px(8.0))
-                    .child(ui::button("deck-missions", if self.language == crate::topbar::Language::Zh { "自主任务" } else { "Agent tasks" }, ui::Variant::Secondary, true, palette)
-                        .on_click(cx.listener(|this, _, window, cx| this.show_agent_workspace(None, true, window, cx))))
+                    .when(self.page != super::Page::Missions, |row| row.child(
+                        ui::button("deck-missions", super::Page::Missions.label(self.language), ui::Variant::Secondary, true, palette)
+                            .on_click(cx.listener(|this, _, window, cx| this.switch_page(super::Page::Missions, window, cx)))))
                     .child(ui::button("deck-conversations", if self.language == crate::topbar::Language::Zh { "跨设备会话" } else { "Conversations" }, ui::Variant::Ghost, true, palette)
                         .on_click(cx.listener(|this, _, window, cx| this.show_conversations(None, window, cx))))
             );

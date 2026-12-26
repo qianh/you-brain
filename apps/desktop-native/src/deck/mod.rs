@@ -1,4 +1,4 @@
-//! 原生指挥台（对应 `apps/web/src/pages/dsh-deck.tsx`）：左边 T3 / DSH / Muse 切换，右边 tty7 会话面板，
+//! 原生指挥台（对应 `apps/web/src/pages/dsh-deck.tsx`）：左边自主任务 / T3 / DSH / Muse 切换，右边 tty7 会话面板，
 //! 点会话打开盖满整个窗口的原生终端。T3、DSH 是外部页面，嵌在各自的 webview 里。
 //!
 //! 偏好（当前页面、面板开合、排序、分组展开和颜色、只看活跃、字号）和网页用同一批 ui-prefs 键，两边互通。
@@ -84,6 +84,7 @@ struct DeviceTerminals {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Missions,
     T3,
     Dsh,
     Muse,
@@ -92,23 +93,26 @@ pub enum Page {
 impl Page {
     fn id(self) -> &'static str {
         match self {
+            Self::Missions => "missions",
             Self::T3 => "t3",
             Self::Dsh => "dsh",
             Self::Muse => "muse",
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> &'static str {
         match self {
+            Self::Missions if language == Language::Zh => "自主任务",
+            Self::Missions => "Agent tasks",
             Self::T3 => "T3",
             Self::Dsh => "DSH",
             Self::Muse => "Muse",
         }
     }
 
-    /// 首次使用默认 T3；明确记着 dsh 或 muse 时回到上次停留页（网页 `initialDeckView`）。
     pub(crate) fn from_id(value: &str) -> Option<Self> {
         match value {
+            "missions" => Some(Self::Missions),
             "t3" => Some(Self::T3),
             "dsh" => Some(Self::Dsh),
             "muse" => Some(Self::Muse),
@@ -117,11 +121,7 @@ impl Page {
     }
 
     fn parse(value: Option<&str>) -> Self {
-        match value {
-            Some("dsh") => Self::Dsh,
-            Some("muse") => Self::Muse,
-            _ => Self::T3,
-        }
+        value.and_then(Self::from_id).unwrap_or(Self::Missions)
     }
 }
 
@@ -218,12 +218,13 @@ impl Endpoint {
 
 pub struct Deck {
     endpoint: Endpoint,
-    /// 我们自己网页的源（Muse、远程桌面暂时嵌它的 `/deck-part`）。
+    /// 自主任务、Muse、远程桌面等内嵌页面的源。
     web_origin: String,
     language: Language,
     palette: Palette,
     prefs: HashMap<String, String>,
     prefs_loaded: bool,
+    pending_link: Option<String>,
     page: Page,
     /// 指挥台是当前页面（不在别的菜单上）。
     visible: bool,
@@ -339,7 +340,8 @@ impl Deck {
             palette,
             prefs: HashMap::new(),
             prefs_loaded: false,
-            page: Page::T3,
+            pending_link: None,
+            page: Page::Missions,
             visible: false,
             panel_open: true,
             view: None,
@@ -504,6 +506,9 @@ impl Deck {
                     }
                 };
                 this.apply_prefs(prefs);
+                if let Some(path) = this.pending_link.take() {
+                    this.open_link(&path, window, cx);
+                }
                 if this.devices_loaded {
                     this.resolve_startup_device(window, cx);
                 }
@@ -521,7 +526,7 @@ impl Deck {
         self.prefs_loaded = true;
         self.page = Page::parse(self.pref(keys::VIEW));
         if !self.page_enabled(self.page) {
-            self.page = Page::T3;
+            self.page = Page::Missions;
         }
         self.panel_open = self.pref(keys::PANEL_OPEN) != Some("0");
         self.active_only = self.pref(keys::ACTIVE_ONLY) != Some("0");
@@ -546,17 +551,17 @@ impl Deck {
         self.init_t3();
     }
 
-    /// 设置里能关掉 DSH、Muse（记为 "0"）；T3 总是开着。
+    /// 设置里能关掉 DSH、Muse（记为 "0"）；自主任务和 T3 始终可用。
     fn page_enabled(&self, page: Page) -> bool {
         match page {
-            Page::T3 => true,
+            Page::Missions | Page::T3 => true,
             Page::Dsh => self.pref(keys::DSH_ENABLED) != Some("0"),
             Page::Muse => self.pref(keys::MUSE_ENABLED) != Some("0"),
         }
     }
 
     fn enabled_pages(&self) -> Vec<Page> {
-        [Page::T3, Page::Dsh, Page::Muse].into_iter().filter(|page| self.page_enabled(*page)).collect()
+        [Page::Missions, Page::T3, Page::Dsh, Page::Muse].into_iter().filter(|page| self.page_enabled(*page)).collect()
     }
 
     pub fn update_view_pref(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,7 +570,7 @@ impl Deck {
         }
         self.prefs.insert(key.to_string(), value.to_string());
         if !self.page_enabled(self.page) {
-            self.page = Page::T3;
+            self.page = Page::Missions;
             self.after_t3_change(window, cx);
         } else {
             cx.notify();
@@ -843,6 +848,7 @@ impl Deck {
             return;
         }
         match self.page {
+            Page::Missions => self.ensure_part("missions", "part=missions", window, cx),
             Page::T3 => self.ensure_t3(window, cx),
             Page::Dsh if matches!(self.dsh, Pane::Idle) => self.load_dsh(true, window, cx),
             Page::Dsh => {}
@@ -961,6 +967,7 @@ impl Deck {
                 self.reload_t3(window, cx);
                 self.reload_sessions(cx);
             }
+            Page::Missions => self.part_command("missions", "reload", cx),
             Page::Dsh => self.load_dsh(true, window, cx),
             Page::Muse => self.part_command("muse", "muse-reconnect", cx),
         }
@@ -974,8 +981,13 @@ impl Deck {
         let shown = if base { self.shown_webview() } else { None };
         for webview in self.all_webviews() {
             let show = shown.as_ref() == Some(&webview);
+            let missions = self.parts.get("missions") == Some(&webview);
             webview.update(cx, |webview, _| {
                 if webview.visible() != show {
+                    if missions {
+                        let event = crate::app::page_event("you-brain:deck-part", &json!({ "active": show }));
+                        let _ = webview.raw().evaluate_script(&event);
+                    }
                     if show { webview.show() } else { webview.hide() }
                 }
             });
@@ -993,18 +1005,23 @@ impl Deck {
         self.view.as_ref().map(|view| sessions::waiting_count(&view.sessions)).unwrap_or(0)
     }
 
-    /// 标题栏左边（页面名之后）：T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
+    // T3 的设备下拉和引用快捷键也在标题栏，窗口变窄时先收起图标和快捷键。
+    fn compact_title(&self, window: &Window) -> bool {
+        f32::from(window.viewport_size().width) < if self.page == Page::T3 { 1300.0 } else { 1160.0 }
+    }
+
+    /// 标题栏左边（页面名之后）：自主任务 / T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
     pub fn title_left(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let compact = f32::from(window.viewport_size().width) < 1160.0;
+        let compact = self.compact_title(window);
         let pages = self.enabled_pages();
         let mut row = div().flex().flex_row().items_center().gap(px(8.0));
         if pages.len() > 1 {
             let mut tabs = div().flex().flex_row().items_center().gap(px(2.0));
             for page in pages {
                 let selected = page == self.page;
-                let glyph = match page { Page::T3 => "code", Page::Dsh => "terminal", Page::Muse => "sparkles" };
-                let tint = if selected { palette.accent } else { palette.text_2 };
+                let glyph = match page { Page::Missions => "send", Page::T3 => "code", Page::Dsh => "terminal", Page::Muse => "sparkles" };
+                let tint = if selected || page == Page::Missions { palette.accent } else { palette.text_2 };
                 let item = div()
                     .id(("deck-page", page as usize))
                     .flex()
@@ -1021,7 +1038,7 @@ impl Deck {
                     .when(selected, |item| item.child(div().absolute().bottom_0().left(px(5.0)).right(px(5.0)).h(px(3.0)).bg(color(palette.accent))))
                     .when(!selected, |item| item.hover(|item| item.text_color(color(palette.text)).bg(color(palette.hover))))
                     .when(!compact, |item| item.child(ui::icon(glyph, 16.0, tint)))
-                    .child(page.label())
+                    .child(page.label(self.language))
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
                 tabs = tabs.child(item);
             }
@@ -1036,7 +1053,7 @@ impl Deck {
     /// 标题栏右边（搜索框之前）：当前页面的操作，最后是终端会话面板开关（带等你回复的角标）。
     pub fn title_right(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let compact = f32::from(window.viewport_size().width) < 1160.0;
+        let compact = self.compact_title(window);
         let texts = self.texts();
         let mut actions = div().flex().flex_row().items_center().gap(px(4.0));
         let reload_tip = if self.page == Page::Muse { self.t3_texts().muse_reconnect } else { if self.language == Language::Zh { "刷新当前页面" } else { "Reload this page" } };
@@ -1175,7 +1192,7 @@ impl Deck {
                 };
                 view.child(body)
             }
-            Page::Muse => match self.parts.get("muse") {
+            Page::Missions | Page::Muse => match self.parts.get(self.page.id()) {
                 Some(webview) => view.child(div().flex_1().min_h_0().child(webview.clone())),
                 None => view.child(self.state(vec![(texts.loading.to_string(), palette.text_3, 13.0)], cx)),
             },
@@ -1298,7 +1315,10 @@ mod tests {
 
     #[test]
     fn pages_parse_like_the_web() {
-        assert_eq!(Page::parse(None), Page::T3);
+        assert_eq!(Page::parse(None), Page::Missions);
+        assert_eq!(Page::parse(Some("invalid")), Page::Missions);
+        assert_eq!(Page::parse(Some("missions")), Page::Missions);
+        assert_eq!(Page::parse(Some("dsh")), Page::Dsh);
         assert_eq!(Page::parse(Some("muse")), Page::Muse);
         assert_eq!(Page::parse(Some("t3")), Page::T3);
     }

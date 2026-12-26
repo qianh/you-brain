@@ -3,6 +3,7 @@ import type { DeckTty7SessionsResponse } from "@you-brain/core/http/types.js";
 
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
+import { isDeckView, type DeckView } from "../lib/deck-view.js";
 import { usePageActive } from "../page-active.js";
 import { prefs } from "../lib/prefs.js";
 import type { TerminalReference } from "../lib/terminal-reference.js";
@@ -130,12 +131,11 @@ export function sessionTitle(session: Session): string {
   return sessionLabel(session);
 }
 
-export type DeckViewId = "dsh" | "t3" | "muse";
+export type DeckViewId = DeckView;
 
-/** 指挥台首次使用默认 T3；明确记着 dsh 或 muse 时回到上次停留页。 */
+/** 首次使用打开自主任务，已有选择则保留。 */
 export function initialDeckView(stored: string | null): DeckViewId {
-  if (stored === "dsh" || stored === "muse") return stored;
-  return "t3";
+  return isDeckView(stored) ? stored : "missions";
 }
 
 /**

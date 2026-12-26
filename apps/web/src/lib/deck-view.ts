@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { postToShell } from "./embedded.js";
 import { prefs } from "./prefs.js";
 
-/** 指挥台里的三个页面；指挥台页和别的页面左侧的快捷栏共用。 */
+/** 指挥台里的页面；指挥台页和别的页面左侧的快捷栏共用。 */
 export const DECK_VIEWS = [
+  { value: "missions", label: "自主任务" },
   { value: "t3", label: "T3" },
   { value: "dsh", label: "DSH" },
   { value: "muse", label: "Muse" },
@@ -15,8 +16,8 @@ export type DeckView = (typeof DECK_VIEWS)[number]["value"];
 /** 上次停在指挥台哪个页面。 */
 export const DECK_VIEW_KEY = "you-brain.deck.view";
 
-/** 可以在设置里关掉的页面；T3 始终开着。 */
-export type ToggleableDeckView = Exclude<DeckView, "t3">;
+/** 可以在设置里关掉的页面；自主任务和 T3 始终开着。 */
+export type ToggleableDeckView = Exclude<DeckView, "missions" | "t3">;
 
 /** 各页面「是否启用」的偏好键；没记过算启用，记为 "0" 算禁用。 */
 export const DECK_VIEW_ENABLED_KEYS: Record<ToggleableDeckView, string> = {
@@ -37,7 +38,7 @@ export function deckViewHref(view: DeckView): string {
 }
 
 export function deckViewEnabledIn(view: DeckView, read: (key: string) => string | null): boolean {
-  if (view === "t3") return true;
+  if (view === "missions" || view === "t3") return true;
   return read(DECK_VIEW_ENABLED_KEYS[view]) !== "0";
 }
 
@@ -59,9 +60,9 @@ export function setDeckViewEnabled(view: ToggleableDeckView, enabled: boolean): 
   window.dispatchEvent(new CustomEvent(DECK_VIEWS_CHANGED));
 }
 
-/** 停留页被禁用时回到 T3。 */
+/** 停留页被禁用时回到自主任务。 */
 export function visibleDeckView(view: DeckView, enabled: (view: DeckView) => boolean): DeckView {
-  return enabled(view) ? view : "t3";
+  return enabled(view) ? view : "missions";
 }
 
 /** 当前启用的指挥台页面，设置里切换后立即更新。 */

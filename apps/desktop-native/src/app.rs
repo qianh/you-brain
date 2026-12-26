@@ -987,6 +987,11 @@ impl Shell {
             }
         })
         .detach();
+        // 冷启动时没有后续的路由事件，先把指挥台深链交给它，避免被上次的页签覆盖。
+        if !self.deck_web && nav::is_deck(&self.path) && self.path.contains('?') {
+            let path = std::mem::replace(&mut self.path, nav::HOME.to_string());
+            deck.update(cx, |deck, cx| deck.open_link(&path, window, cx));
+        }
         self.deck = Some(deck);
     }
 
