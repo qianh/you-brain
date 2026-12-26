@@ -33,6 +33,34 @@
 .ub-state:is([data-kind=paused],[data-kind=failed]) {background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
 .ub-state[data-kind=passed] {background:var(--success)}
 .ub-signal {display:block;width:clamp(132px,20vw,242px);height:auto;color:var(--accent);overflow:visible}
+
+/* The macOS controls occupy the top left even as the session list scrolls. */
+:is(.agent-mac-window,.shell-overlay) :is(.agent-room,.missions) {
+  --window-controls: 96px;
+  --ub-rail: clamp(260px,22vw,302px);
+}
+:is(.agent-mac-window,.shell-overlay) .agent-room > aside > header {
+  position:sticky;top:0;z-index:1;background:inherit;
+  margin-inline:-12px;padding-inline:var(--window-controls) 16px;
+}
+@media(min-width:661px) {
+  :is(.agent-mac-window,.shell-overlay) .agent-room > aside {width:var(--ub-rail)}
+  /* The main pane already has a close button when both columns are visible. */
+  :is(.agent-mac-window,.shell-overlay) .agent-room > aside > header button {display:none}
+}
+@media(min-width:721px) {
+  :is(.agent-mac-window,.shell-overlay) .missions .ms-wordmark {padding-left:var(--window-controls)}
+}
+@media(max-width:720px) {
+  :is(.agent-mac-window,.shell-overlay) .missions .ms-header {padding-left:var(--window-controls)}
+}
+@media(max-width:660px) {
+  :is(.agent-mac-window,.shell-overlay) .agent-room main header {padding-left:var(--window-controls)}
+}
+@media(max-width:540px) {
+  :is(.agent-mac-window,.shell-overlay) .agent-room main header,
+  :is(.agent-mac-window,.shell-overlay) .missions .ms-header {padding:40px 10px 6px}
+}
 @media(prefers-reduced-motion:no-preference) {
   @keyframes ub-enter {from{opacity:0;transform:translateY(5px)}}
   @keyframes ub-ink {from{stroke-dashoffset:350}}

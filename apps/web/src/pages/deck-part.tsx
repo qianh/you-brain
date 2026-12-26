@@ -1,7 +1,7 @@
 import { AgentWorkspace } from "./agent-workspace.js";
 import { useEffect, useState } from "react";
 
-import { postToShell } from "../lib/embedded.js";
+import { EMBEDDED, postToShell } from "../lib/embedded.js";
 import { deckMission, readQuery } from "../lib/route.js";
 import { parseThemeChoice } from "../lib/theme.js";
 import { useRoute } from "../router.js";
@@ -62,8 +62,10 @@ export function DeckPartPage() {
   if (part === "agents") {
     const pane = readQuery(href, "pane");
     const device = readQuery(href, "device");
-    return <AgentWorkspace tasks={mission ?? (readQuery(href, "view") === "missions")} {...(pane && /^\d+$/.test(pane) ? { initial: { pane: Number(pane), device } } : {})}
+    const workspace = <AgentWorkspace tasks={mission ?? (readQuery(href, "view") === "missions")} {...(pane && /^\d+$/.test(pane) ? { initial: { pane: Number(pane), device } } : {})}
       onClose={() => postToShell({ type: "ref-close" })} />;
+    // This picker covers the native title bar, unlike the other embedded deck panes.
+    return EMBEDDED && /Mac/.test(navigator.platform) ? <div className="agent-mac-window">{workspace}</div> : workspace;
   }
   if (part === "ref") {
     return <DeckPartReference mode={parseReferenceMode(readQuery(href, "mode"))} fromAt={readQuery(href, "from") === "1"} />;
