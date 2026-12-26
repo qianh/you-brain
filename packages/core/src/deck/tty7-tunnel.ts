@@ -1,3 +1,4 @@
+import { ConversationRequestSchema, type ConversationRequest, type ConversationResult } from "./conversation.js";
 import { z } from "zod";
 
 import {
@@ -31,6 +32,7 @@ const TERMINAL_OPEN_TIMEOUT_MS = 20_000;
 
 /** 目标端提供给隧道的最小 tty7 能力集合（与 DeckService 对齐）。 */
 export interface Tty7HostPort {
+  conversation?(body: ConversationRequest): Promise<ConversationResult>;
   tty7Sessions(): Promise<DeckTty7SessionsResponse>;
   tty7Delete(pane: number): Promise<{ ok: true }>;
   tty7Rename(body: DeckTty7RenameBody): Promise<{ ok: true }>;
@@ -81,6 +83,10 @@ export function createTty7TunnelHostHandler(getPort: () => Tty7HostPort | null):
       }
       const path = url.pathname;
       try {
+        if (path === "/api/deck/tty7/conversation" && port.conversation) {
+          if (method !== "POST") return errorJson(405, "METHOD_NOT_ALLOWED", "只支持 POST");
+          return jsonResponse(await port.conversation(ConversationRequestSchema.parse(parseJsonBody(body))));
+        }
         if (path === "/api/deck/tty7/sessions") {
           if (method !== "GET") return errorJson(405, "METHOD_NOT_ALLOWED", "只支持 GET");
           return jsonResponse(await port.tty7Sessions());

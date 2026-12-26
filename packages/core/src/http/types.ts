@@ -1512,6 +1512,11 @@ export type DeckDshLoginBody = z.infer<typeof DeckDshLoginBodySchema>;
 
 // ---- tty7 会话桥（ADR-0004）：指挥台直接指挥 tty7 里的终端会话 ----
 
+export type { ConversationRequest, ConversationResult, ConversationView } from "../deck/conversation.js";
+export type { AvailableTool, IntegrationRequest, MissionServer, Mission, MissionOptions, MissionStart, MissionAction, MissionSummary, Proposal as MissionProposal, Role as MissionRole } from "../harness/types.js";
+export type { ReviewPair, ReviewRequest, ReviewResult } from "../memory/review.js";
+export type MemoryView = import("../memory/fold.js").MemoryItemView & { source?: string; topic?: string };
+export interface MemoryList { items: MemoryView[]; total: number; gate: MemoryGateView }
 export type DeckTty7SessionsResponse = import("../deck/tty7.js").Tty7SessionsView;
 export type DeckTty7ScreenResponse = import("../deck/tty7.js").Tty7ScreenView;
 export type DeckTty7StartResponse = import("../deck/tty7.js").Tty7StartResult;

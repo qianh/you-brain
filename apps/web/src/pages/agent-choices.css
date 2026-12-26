@@ -1,0 +1,6 @@
+.agent-choices {display:grid;gap:5px;margin:8px 0;overflow-wrap:anywhere;font-size:13px}
+.agent-choices pre {margin:0;white-space:pre-wrap;font:12px/1.5 var(--mono)}
+.agent-choices button {display:flex;align-items:baseline;gap:8px;padding:7px 10px;width:100%;background:var(--surface-2);border:1px solid transparent;border-radius:8px;color:var(--text);font:inherit;text-align:left;white-space:normal}
+.agent-choices button:enabled:hover,.agent-choices button[aria-pressed=true] {background:var(--accent-soft);border-color:var(--accent);cursor:pointer}
+.agent-choices button:disabled {opacity:.55}
+.agent-choices button span {color:var(--accent);font:12px var(--mono)}

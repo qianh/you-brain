@@ -1,0 +1,80 @@
+.agent-room {position:fixed;inset:0;z-index:1250;display:flex;color:var(--text);background:var(--surface);font-size:14px;line-height:1.55;isolation:isolate}
+.agent-room aside {width:clamp(234px,25%,316px);padding:0 12px 24px;background:var(--bg);overflow:auto;border-right:1px solid var(--border)}
+.agent-room header {min-height:54px;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border)}
+.agent-room aside header {padding-inline:4px;border:none}
+.agent-room header strong {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-room input,.agent-room textarea {min-width:0;border-radius:10px;border:1px solid var(--border);width:100%;padding:10px 12px;background:var(--surface);color:inherit;font:inherit}
+.agent-room h4 {margin:20px 8px 6px;color:var(--text-3);font-size:12px;font-weight:550}
+.agent-room button:not(.agent-choices button) {cursor:pointer;border:none;display:inline-flex;align-items:center;gap:6px;background:transparent;color:var(--text-2);padding:6px 10px;font-size:13px;border-radius:8px}
+.agent-room button:disabled {opacity:.5;cursor:default}
+.agent-room button:not(:disabled):hover {background:var(--hover)}
+.agent-room .agent-row {width:100%;text-align:left;line-height:1.6}
+.agent-row span {min-width:0}
+.agent-row b,.agent-row small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.agent-row i,.agent-meta i {flex:none;width:7px;height:7px;border-radius:50%;background:var(--text-3);margin-right:5px}
+.agent-room [data-state=waiting] i {background:var(--warn-text)}
+.agent-room [data-state=working] i {background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.agent-room small,.agent-meta,.agent-next,.agent-room aside p,.agent-blank {font-size:12px;color:var(--text-3)}
+.agent-meta {display:flex;align-items:center;gap:6px;margin-bottom:18px}
+.agent-blank {margin:auto}
+.agent-room main {position:relative;min-width:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
+.agent-history,.agent-compose {padding:18px max(18px, calc((100% - 800px)/2));overflow:auto;overflow-wrap:anywhere}
+.agent-history {flex:1;min-height:0;user-select:text;line-height:1.72}
+.agent-room article {margin:0 0 22px;font-size:15px}
+.agent-room article[data-role=user] {background:var(--accent-soft);white-space:pre-wrap;max-width:86%;margin-left:auto;width:fit-content;border-radius:16px 16px 3px 16px;padding:10px 15px}
+.agent-room article .markdown {font-size:inherit;line-height:inherit}
+.agent-recap {background:var(--surface-2);border-left:3px solid var(--accent);padding:12px 16px;border-radius:3px 12px 12px 3px}
+.agent-recap p {margin:4px 0 0}
+.agent-room .agent-code {border:1px solid var(--border);background:var(--bg);padding:9px 12px;margin-block:10px;border-radius:9px}
+.agent-code pre {overflow:auto;font:13px/1.6 var(--mono)}
+.agent-code summary {cursor:pointer;color:var(--text-2);line-height:32px}
+.agent-code button {float:right}
+.agent-preview {position:absolute;z-index:1;inset:0;background:var(--surface);display:flex;flex-direction:column}
+.agent-preview iframe {width:100%;flex:1;background:white;border:0}
+.agent-compose {max-height:48%;padding-top:8px;flex-shrink:0}
+.agent-compose form {display:flex;align-items:flex-end;gap:8px;padding:8px;border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 3px 16px #00000007}
+.agent-compose form:focus-within {border-color:var(--accent)}
+.agent-compose textarea {resize:vertical;flex:1;padding:5px;border:0;outline:none}
+.agent-room .agent-queue,.agent-compose [role=alert] {font-size:13px;color:var(--warn-text);margin-bottom:6px}
+.agent-room button:is(.agent-back,.agent-mobile-missions):not(.agent-choices button) {display:none}
+@media(max-width:660px){
+  .agent-room[data-open=true] aside,.agent-room[data-open=false] main {display:none}
+  .agent-room aside {width:100%}
+  .agent-room button:is(.agent-back,.agent-mobile-missions):not(.agent-choices button) {display:inline-flex}
+}
+.agent-lesson {margin-block:12px;padding:14px;border:1px solid var(--border);border-radius:12px}
+.agent-lesson small {margin-left:10px}
+.agent-lesson textarea {margin-block:8px}
+.agent-lesson details {color:var(--text-2);font-size:13px}
+.agent-lesson summary {cursor:pointer}
+.agent-room .agent-compose button.agent-submit {background:var(--accent-solid);color:white}
+.agent-room .agent-compose button.agent-submit:enabled:hover {filter:brightness(.95);background:var(--accent-solid)}
+.agent-room .agent-row[aria-pressed=true]:not(.agent-choices button) {background:var(--accent-soft);color:var(--accent)}
+.agent-room .deck-term-body {min-height:0;flex:1}
+.agent-room aside button.agent-missions:not(.agent-choices button) {width:100%;justify-content:space-between;color:var(--accent);background:var(--accent-soft);padding:9px 12px;margin-bottom:10px;font-weight:600}
+
+.agent-room aside header {min-height:59px;margin-bottom:8px}
+.agent-room aside header svg {color:var(--accent)}
+.agent-room aside button.agent-missions:not(.agent-choices button) {justify-content:flex-start;gap:9px;padding:10px 12px;margin-bottom:13px;background:var(--text);color:var(--surface);border-radius:11px}
+.agent-room aside button.agent-missions svg:last-child {margin-left:auto}
+.agent-room aside .agent-row:not(.agent-choices button) {border-radius:12px;padding:10px 13px;margin-bottom:3px}
+.agent-room aside .agent-row[aria-pressed=true]:not(.agent-choices button) {background:var(--surface);color:var(--text);box-shadow:var(--shadow-slider),inset 0 0 0 1px var(--ub-line)}
+.agent-room .agent-row b {font-size:14px;font-weight:550}
+.agent-room .agent-row small {margin-top:3px}
+.agent-history,.agent-compose {padding-inline:max(20px,calc((100% - 744px)/2))}
+.agent-history {padding-top:27px}
+.agent-room article[data-role=user] {border-radius:18px 18px 5px 18px;padding:11px 16px}
+.agent-recap {background:var(--ub-paper);border:1px solid var(--ub-line);padding:15px 18px;border-radius:15px}
+.agent-recap b {font-weight:580;display:flex;align-items:center;gap:7px;font-size:13px;color:var(--accent)}
+.agent-recap p {margin-top:8px}
+.agent-next {margin:8px 10px}
+.agent-compose {padding-block:13px 22px}
+.agent-compose form {padding:10px 12px;box-shadow:var(--ub-lift);border-radius:19px;transition:box-shadow .16s}
+.agent-compose form:focus-within {box-shadow:var(--ub-ring),var(--ub-lift)}
+.agent-room .agent-compose textarea {outline:none;resize:none;font-size:15px;padding:5px 6px;max-height:22vh;field-sizing:content;min-height:54px}
+.agent-room .agent-compose button.agent-submit {min-height:36px;border-radius:11px;padding:8px 13px;color:var(--on-accent)}
+.agent-room .agent-compose button.agent-submit:disabled {background:var(--surface-2);color:var(--text-3);opacity:1}
+@media(max-width:660px){
+  .agent-room aside {width:100%}
+  .agent-history,.agent-compose {padding-inline:14px}
+}

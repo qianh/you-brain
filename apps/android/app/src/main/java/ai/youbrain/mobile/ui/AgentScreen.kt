@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,11 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +82,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun AgentScreen(
+    onMissions: () -> Unit,
     state: AppUiState,
     repository: UBrainRepository,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
@@ -331,6 +328,7 @@ fun AgentScreen(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                HeaderPillButton(label = "自主任务", icon = IosIcons.Sparkles, tinted = true, onClick = onMissions)
                 Box {
                     val sessionStarted = activeSession?.threadId != null
                     val shownModel = (if (sessionStarted) activeSession?.model else null)
@@ -536,7 +534,7 @@ fun AgentScreen(
             }
         }
 
-        // 持续对话区域（iMessage 气泡）
+        // 持续对话区域
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val chatWidth = (maxWidth - 24.dp).coerceAtLeast(240.dp)
             val userMaxWidth = (chatWidth * 0.80f).coerceAtMost(360.dp)
@@ -567,62 +565,20 @@ fun AgentScreen(
                     }
                 }
                 agent.messages.isEmpty() && !agent.loading && !isBusy -> {
-                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize().padding(horizontal = 26.dp), contentAlignment = Alignment.Center) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(c.cardBg)
-                                .padding(22.dp),
+                            Modifier.verticalScroll(rememberScrollState()).padding(vertical = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        Brush.linearGradient(listOf(c.accentSolid, c.indigo)),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = IosIcons.BubbleSparkle,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                            Text(
-                                text = "主控编排会话已就绪",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.label,
-                            )
-                            Text(
-                                text = "直接对话让主控统筹调度各设备任务；如只看在线设备列表或派活状态，点上方「设备快查」可零等待出结果。",
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                color = c.secondaryLabel,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.blue.copy(alpha = 0.12f))
-                                    .clickable {
-                                        input = "帮我梳理各在线设备当前可派活的项目与状态"
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = "填入示例：让主控梳理各设备任务",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = c.blue,
-                                )
-                            }
+                            AgentSignal(Modifier.width(155.dp))
+                            Text("今天想完成什么？", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = c.label)
+                            Text("直接发消息，或新建自主任务让电脑持续执行。",
+                                fontSize = 14.sp, lineHeight = 21.sp, color = c.secondaryLabel, textAlign = TextAlign.Center)
+                            MButton("打开自主任务", primary = true, click = onMissions)
+                            androidx.compose.material3.TextButton(onClick = {
+                                input = "帮我梳理各在线设备当前可派活的项目与状态"
+                            }) { Text("填入示例 · 梳理各设备任务") }
                         }
                     }
                 }
@@ -653,72 +609,17 @@ fun AgentScreen(
             }
         }
 
-        // 底部 iMessage 风格胶囊输入条
-        Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
+        Column(Modifier.fillMaxWidth().background(c.chromeBg)) {
             IosHairline()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(c.cardBg)
-                        .border(0.5.dp, c.separator.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                ) {
-                    if (input.isEmpty()) {
-                        Text(
-                            text = if (isBusy) "执行中可继续排队发指令…" else "向主控发送指令…",
-                            fontSize = 15.sp,
-                            color = c.secondaryLabel,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        maxLines = 5,
-                        textStyle = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, color = c.label),
-                        cursorBrush = SolidColor(c.blue),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                val canSend = input.isNotBlank() && agent.masterDeviceId != null && !agent.sending
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (canSend) c.accentSolid else c.tertiaryFill)
-                        .clickable(enabled = canSend) {
-                            val text = input.trim()
-                            if (text.isEmpty()) return@clickable
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                AgentInput(input, if (isBusy) "执行中，可继续排队…" else "向主控发送指令…",
+                    enabled = true, edit = { input = it }) {
+                    AgentSend(input.isNotBlank() && agent.masterDeviceId != null && !agent.sending, isBusy, agent.sending) {
+                        val text = input.trim()
+                        if (text.isNotEmpty()) {
                             input = ""
-                            scope.launch {
-                                repository.sendAgentMessage(text)
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (agent.sending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = IosIcons.ArrowUp,
-                            contentDescription = "发送",
-                            tint = if (canSend) Color.White else c.secondaryLabel,
-                            modifier = Modifier.size(18.dp),
-                        )
+                            scope.launch { repository.sendAgentMessage(text) }
+                        }
                     }
                 }
             }
@@ -912,25 +813,21 @@ private fun IosChatBubble(
             modifier = Modifier
                 .widthIn(max = if (isUser) userMaxWidth else assistantMaxWidth)
                 .clip(bubbleShape)
-                .background(if (isUser) c.sentBubble else c.receivedBubble)
-                .then(
-                    if (isUser) Modifier
-                    else Modifier.border(0.5.dp, c.receivedBubbleBorder, bubbleShape),
-                )
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .then(if (isUser) Modifier.background(c.accentSoft).padding(horizontal = 14.dp, vertical = 10.dp)
+                    else Modifier.padding(horizontal = 4.dp, vertical = 8.dp)),
         ) {
             SelectionContainer {
                 if (isUser) {
                     Text(
                         text = message.text,
-                        color = Color.White,
+                        color = c.label,
                         fontSize = 15.sp,
                         lineHeight = 21.sp,
                     )
                 } else {
                     MarkdownContent(
                         markdown = message.text,
-                        maxContentWidth = (assistantMaxWidth - 28.dp).coerceAtLeast(180.dp),
+                        maxContentWidth = (assistantMaxWidth - 8.dp).coerceAtLeast(180.dp),
                     )
                 }
             }

@@ -162,6 +162,8 @@ impl Deck {
             .child(tabs)
             .child(trigger)
             .child(div().flex_1())
+            .child(font_button("term-chat", if self.language == crate::topbar::Language::Zh { "对话" } else { "Chat" }.into(), true)
+                .on_click(cx.listener(|this, _, window, cx| this.show_conversations(this.tabs.active, window, cx))))
             .children(reference)
             .child(fonts)
     }

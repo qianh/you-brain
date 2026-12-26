@@ -24,6 +24,7 @@ use futures::channel::mpsc::UnboundedSender;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum RefTarget {
     Terminal(u32),
+    Conversations,
     /// T3 标签的 id。
     T3(String),
 }
@@ -224,6 +225,7 @@ pub(super) fn build_dsh_webview(
 pub(super) struct Link {
     pub pane: Option<u32>,
     pub view: Option<Page>,
+    pub mission: Option<String>,
     /// T3 会话地址和所在设备（None 为本机）。
     pub thread: Option<(String, Option<String>)>,
 }
@@ -238,6 +240,9 @@ pub(super) fn parse_link(path: &str) -> Link {
         let value = decode_query(value);
         match key {
             "pane" if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => link.pane = value.parse().ok(),
+            "mission" if value.len() == 36 && value.bytes().enumerate().all(|(i, byte)| {
+                if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+            }) => link.mission = Some(value),
             "view" => link.view = Page::from_id(&value),
             "t3Thread" if !value.is_empty() => thread = Some(value),
             "device" if !value.is_empty() && value != LOCAL_ID => device = Some(value),
@@ -328,6 +333,7 @@ impl Deck {
             return;
         }
         let mode = match &target {
+            RefTarget::Conversations => return,
             RefTarget::Terminal(_) => "terminal",
             RefTarget::T3(tab) if self.t3_ready.contains(tab) => "t3-insert",
             RefTarget::T3(_) => "t3",
@@ -344,6 +350,49 @@ impl Deck {
         cx.notify();
     }
 
+    pub(super) fn show_conversations(&mut self, pane: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_agent_workspace(pane, false, window, cx);
+    }
+
+    pub(super) fn show_agent_workspace(&mut self, pane: Option<u32>, missions: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace(pane, missions, None, window, cx);
+    }
+
+    fn open_workspace(&mut self, pane: Option<u32>, missions: bool, mission: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.picker {
+            if let Some(id) = mission {
+                let request = json!({ "mission": id });
+                let script = format!("window.dispatchEvent(new CustomEvent('you-brain:deck-part', {{detail:{request}}}))");
+                picker.webview.update(cx, |webview, _| {
+                    let _ = webview.raw().evaluate_script(&script);
+                });
+            }
+            return;
+        }
+        let mut query = "part=agents".to_string();
+        if let Some(id) = mission {
+            query.push_str(&format!("&mission={}", super::encode_query(id)));
+        }
+        if missions {
+            query.push_str("&view=missions");
+        }
+        if let Some(id) = pane {
+            query.push_str(&format!("&pane={id}"));
+            if let Some(device) = self.session_device() {
+                query.push_str(&format!("&device={}", super::encode_query(device)));
+            }
+        }
+        let url = self.part_url(&query);
+        match super::t3::build_part_webview(&url, &self.web_origin, self.part_sender.clone(), false, window, cx) {
+            Ok(webview) => {
+                webview.focus_handle(cx).focus(window, cx);
+                self.picker = Some(Picker { target: pane.map(RefTarget::Terminal).unwrap_or(RefTarget::Conversations), typed: None, text: None, webview });
+            }
+            Err(error) => self.show_toast(error, true, cx),
+        }
+        cx.notify();
+    }
+
     /// 选择器关掉：焦点回到终端或 T3，再写入选中的引用。分号只是唤起手势，没选就什么都不写；
     /// `literal` 表示是真要打分号，这时把敲的两个写回去。
     fn close_reference(&mut self, literal: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,6 +402,7 @@ impl Deck {
             None => picker.typed.filter(|_| literal).map(|typed| (typed, true)),
         };
         match picker.target {
+            RefTarget::Conversations => self.focus.focus(window, cx),
             RefTarget::Terminal(pane) => {
                 if let Some((terminal, _)) = self.terminals.get(&pane) {
                     terminal.focus_handle(cx).focus(window, cx);
@@ -533,6 +583,10 @@ impl Deck {
     /// 网页跳到 `/deck?pane=…`、`?t3Thread=…&device=…`、`?view=…`（提醒、TODO「在 T3 中打开」、快捷栏）。
     pub fn open_link(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         let link = parse_link(path);
+        if let Some(id) = link.mission {
+            self.open_workspace(None, true, Some(&id), window, cx);
+            return;
+        }
         if let Some(page) = link.view {
             self.switch_page(page, window, cx);
         }
@@ -635,6 +689,9 @@ mod tests {
     #[test]
     fn parses_deep_links() {
         assert_eq!(parse_link("/deck"), Link::default());
+        let id = "fa216bda-7ef0-4409-a2c5-7f9aea78df76";
+        assert_eq!(parse_link(&format!("/deck?mission={id}")).mission.as_deref(), Some(id));
+        assert_eq!(parse_link("/deck?mission=foo%26x=b").mission, None);
         assert_eq!(parse_link("/deck?pane=12").pane, Some(12));
         assert_eq!(parse_link("/deck?pane=1x").pane, None);
         assert_eq!(parse_link("/deck?view=dsh").view, Some(Page::Dsh));

@@ -9,12 +9,13 @@ import type { Tty7Session, Tty7SessionsView } from "./tty7.js";
  * daemon 负责产生、收口过时条目并提供确认关闭接口；桌面壳弹系统通知并拉起置顶弹框。
  */
 export interface ExternalNoticeTarget {
-  appId: "grok-bot";
+  appId: "grok-bot" | "mission";
   agentId: string;
   taskId: string;
 }
 
 export interface SessionNotice {
+  stamp?: string;
   /** 从 1 递增；取的一方记住最大的 seq，只处理比它大的。 */
   seq: number;
   pane: number;
@@ -22,7 +23,7 @@ export interface SessionNotice {
   /** open = 待处理（在置顶弹框队列里展示）；closed = 已确认、已跳转或会话状态已推进。 */
   status: "open" | "closed";
   /** 缺省为 tty7 终端会话；外部来源（如 grok-bot）不参与 tty7 pane 存活对账。 */
-  source?: "tty7" | "grok-bot";
+  source?: "tty7" | "grok-bot" | "mission";
   externalTarget?: ExternalNoticeTarget;
   sessionName: string;
   /** 这一轮在做的事（模型从屏幕概括，每轮都变）；没有时界面退回 sessionName。 */
@@ -35,7 +36,7 @@ export interface SessionNotice {
 }
 
 export interface ExternalNoticeDraft {
-  source: "grok-bot";
+  source: "grok-bot" | "mission";
   externalTarget: ExternalNoticeTarget;
   kind: "waiting" | "done";
   sessionName: string;
@@ -86,7 +87,7 @@ export function sessionTitle(session: Pick<Tty7Session, "pane" | "tabLabel" | "c
 
 export type SessionNoticeDraft = Pick<
   SessionNotice,
-  "pane" | "kind" | "sessionName" | "agent" | "cwd" | "title" | "body"
+  "stamp" | "pane" | "kind" | "sessionName" | "agent" | "cwd" | "title" | "body"
 >;
 
 /**
@@ -158,6 +159,7 @@ export interface SessionNoticeWatcherOptions {
   /** 总开关；为假时照常更新快照，但不产生条目（重新打开后也不补发关闭期间的变化）。 */
   enabled(): Promise<boolean>;
   /** 产生了新条目。 */
+  stamp?(session: Tty7Session): Promise<string>;
   onNotice(): void;
   /**
    * 把提醒正文写成分析后的结论和建议（读屏幕交给模型）。返回 null 或抛错时用会话自报的状态兜底。
@@ -244,7 +246,7 @@ export class SessionNoticeWatcher {
       if (input.pane !== undefined) this.#muted.add(input.pane);
       const bySeq = input.seq === undefined ? undefined : this.#notices.find((notice) => notice.seq === input.seq);
       if (bySeq !== undefined) {
-        if (bySeq.source === "grok-bot" && bySeq.externalTarget) {
+        if (bySeq.externalTarget) {
           this.#mutedExternal.add(bySeq.externalTarget.taskId);
         } else {
           this.#muted.add(bySeq.pane);
@@ -362,7 +364,9 @@ export class SessionNoticeWatcher {
     return this.#tasks.get(pane) ?? null;
   }
 
-  async #summarizeThenPush(item: SessionNoticeDraft): Promise<void> {
+  async #summarizeThenPush(item: SessionNoticeDraft, session: Tty7Session): Promise<void> {
+    const stamp = await this.#options.stamp?.(session).catch(() => undefined);
+    if (stamp) item.stamp = stamp;
     const summarize = this.#options.summarize;
     let summary: NoticeSummary | null = null;
     if (summarize !== undefined) {
@@ -455,7 +459,7 @@ export class SessionNoticeWatcher {
         }
         return;
       }
-      if (this.#options.summarize === undefined) {
+      if (this.#options.summarize === undefined && this.#options.stamp === undefined) {
         this.#push(found);
         return;
       }
@@ -469,7 +473,8 @@ export class SessionNoticeWatcher {
       for (const item of found) {
         if (this.#summarizing.has(item.pane)) continue;
         this.#summarizing.add(item.pane);
-        void this.#summarizeThenPush(item).finally(() => this.#summarizing.delete(item.pane));
+        const session = view.sessions.find(s => s.pane === item.pane)!;
+        void this.#summarizeThenPush(item, session).finally(() => this.#summarizing.delete(item.pane));
       }
     } finally {
       this.#reading = false;

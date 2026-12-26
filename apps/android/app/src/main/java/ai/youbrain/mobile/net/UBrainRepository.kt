@@ -16,6 +16,7 @@ import ai.youbrain.mobile.data.AgentSessionSummary
 import ai.youbrain.mobile.data.AppStore
 import ai.youbrain.mobile.data.CachedAgentSnapshot
 import ai.youbrain.mobile.data.ConnectionState
+import ai.youbrain.mobile.data.ConversationResponse
 import ai.youbrain.mobile.data.DeckMode
 import ai.youbrain.mobile.data.DeviceIdentityStore
 import ai.youbrain.mobile.data.DeviceTty7State
@@ -138,6 +139,7 @@ data class NavigationTarget(
     val terminalPane: Int? = null,
     /** 打开邮箱时直接打开这封信（编号是 [deviceId] 那台设备上的）。 */
     val mailId: Long? = null,
+    val missionId: String? = null,
     val seq: Long = 0L,
 )
 
@@ -631,6 +633,7 @@ class UBrainRepository(context: Context) {
         deckMode: DeckMode? = null,
         terminalPane: Int? = null,
         mailId: Long? = null,
+        missionId: String? = null,
     ) {
         _uiState.update {
             it.copy(
@@ -642,6 +645,7 @@ class UBrainRepository(context: Context) {
                     deckMode = deckMode,
                     terminalPane = terminalPane,
                     mailId = mailId,
+                    missionId = missionId,
                     seq = System.nanoTime(),
                 ),
             )
@@ -2078,6 +2082,13 @@ class UBrainRepository(context: Context) {
         }
     }
 
+    internal suspend fun mission(deviceId: String, route: String, input: JsonObject? = null): JsonObject {
+        require(deviceId.isNotBlank() && route.matches(Regex("[a-z0-9/-]+")))
+        check(_uiState.value.enrolled) { "请先在设置中完成入网" }
+        check(relayClient.awaitConnected(6000L)) { "无法连接中转，请检查网络" }
+        return missionRequest(tunnelClient, deviceId, route, input)
+    }
+
     // ── 邮箱：经端到端加密隧道向对端要，授权码留在对端（daemon `mail/phone.ts`）──
 
     /**
@@ -2316,6 +2327,34 @@ class UBrainRepository(context: Context) {
                 if (pane != null) put("pane", pane) else put("pane", JsonNull)
             }
             runCatching { fetchTty7Json(deviceId, "POST", "/api/deck/tty7/viewing", body) }
+        }
+    }
+
+    suspend fun conversation(
+        deviceId: String,
+        pane: Int,
+        action: String = "read",
+        brief: Boolean = false,
+        stamp: String? = null,
+        index: Int? = null,
+        text: String? = null,
+        session: String? = null,
+        id: String? = null,
+    ): Result<ConversationResponse> {
+        val body = buildJsonObject {
+            put("pane", pane)
+            put("action", action)
+            if (brief) put("brief", true)
+            stamp?.let { put("stamp", it) }
+            index?.let { put("index", it) }
+            text?.let { put("text", it) }
+            session?.let { put("session", it) }
+            id?.let { put("id", it) }
+        }
+        return fetchTty7Json(deviceId, "POST", "/api/deck/tty7/conversation", body).mapCatching {
+            val response = json.decodeFromString(ConversationResponse.serializer(), it)
+            if (!response.ok) error(response.error ?: "会话操作失败")
+            response
         }
     }
 

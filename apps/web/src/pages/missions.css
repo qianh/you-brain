@@ -1,0 +1,209 @@
+.missions {position:fixed;inset:0;z-index:1250;display:flex;flex-direction:column;background:var(--surface);color:var(--text);font-size:14px;line-height:1.6;isolation:isolate;overflow-wrap:anywhere}
+.ms-row {display:flex;align-items:center;gap:10px}
+.ms-row>:first-child:not(button) {flex:1;min-width:0}
+.missions button,.missions select,.missions textarea,.missions input {font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:9px;min-width:0;padding:8px 11px;max-width:100%}
+.missions button,.missions select,.missions summary {cursor:pointer;font-size:13px}
+.missions button {padding:6px 12px;font-weight:520}
+.missions button:hover:enabled,.missions summary:hover {background:var(--hover)}
+.missions button:disabled {cursor:default;opacity:.53}
+.missions button.ms-primary {background:var(--accent-solid);color:var(--on-accent);border-color:transparent;font-weight:600}
+.missions button.ms-primary:enabled:hover {background:var(--accent-solid);filter:brightness(.93)}
+.ms-body {min-height:0;flex:1;display:flex}
+.missions aside {overflow:auto;border-right:1px solid var(--border);padding:18px 14px}
+.missions aside>select {display:none}
+.missions main {display:block;min-width:0;overflow:auto;flex:1}
+.ms-page {max-width:840px;margin:0 auto;padding:clamp(24px,4vw,56px) clamp(20px,4vw,48px) 80px}
+.missions h2 {margin:8px 0;font-size:23px;line-height:1.35;letter-spacing:-.025em}
+.missions h3 {font-size:16px;margin:24px 0 10px}
+.missions p {font-size:14px;color:var(--text-2);margin:6px 0 10px}
+.missions small {font-size:12px;color:var(--text-2)}
+.missions em[data-kind] {font-size:13px;font-weight:560;font-style:normal}
+.missions [data-kind=running] {color:var(--accent)}
+.missions [data-kind=passed] {color:var(--success-text)}
+.missions [data-kind=failed],.missions [data-kind=paused],.missions [role=alert] {color:var(--warn-text)}
+.missions [role=alert] {padding:8px 16px;background:var(--surface-2)}
+.missions fieldset {padding:0;border:0;margin:0;min-width:0}
+.missions label:not(.ms-check,.ms-pick,.ub-search) {display:flex;flex-direction:column;gap:6px;margin:14px 0 4px;font-weight:550;font-size:13px}
+.missions textarea,.missions input:not([type=checkbox]) {width:100%;resize:vertical;font-size:14px;font-weight:400}
+.ms-check {display:flex;gap:8px;margin:10px 0;cursor:pointer;align-items:center}
+.ms-check input {accent-color:var(--accent-solid)}
+.ms-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.ms-row {flex-wrap:wrap;margin:12px 0}
+.missions form .ms-row {border-top:1px solid var(--border);margin-top:18px;padding-top:18px}
+.missions details {margin:12px 0;border-top:1px solid var(--border);padding-block:5px}
+.missions summary {display:flex;align-items:center;flex-wrap:wrap;gap:5px;list-style:none;font-weight:550;padding:7px 0;color:var(--text-2)}
+.missions summary::-webkit-details-marker {display:none}
+.missions summary:not(.ms-option,.ms-requirements summary)::before {content:"";width:6px;height:6px;flex:none;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin:0 6px 0 3px}
+.missions details[open]>summary::before {transform:rotate(135deg)}
+.ms-plain {white-space:pre-wrap}
+.missions [role=status] {color:var(--text-2);margin:12px 0 20px}
+.ms-card {padding:14px 18px;border:1px solid var(--border);border-radius:14px;margin:12px 0}
+.ms-card[data-current=true] {border-color:var(--accent)}
+.ms-card .ms-row,.ms-card details {margin:0}
+.ms-criterion {margin:12px 0;border-left:2px solid var(--border);padding-left:10px}
+.ms-event {padding:4px 0}
+.missions pre {font-size:12px;max-height:48vh;background:var(--bg);border-radius:9px;padding:12px;overflow:auto}
+.missions button.ms-memory {display:block;width:100%;margin-top:6px;text-align:left;white-space:pre-wrap}
+.missions fieldset details .ms-row input:not([type=checkbox]) {width:0;min-width:95px;flex:2}
+.missions fieldset details .ms-row select {min-width:105px}
+.ms-fields {margin:12px 0;background:var(--bg);border-radius:9px;padding:4px 12px;font-size:13px}
+.ms-fields>div {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px;padding-block:7px}
+.ms-fields>div+div {border-top:1px solid var(--border)}
+.ms-fields dt {color:var(--text-2)}
+.ms-fields dd {margin:0;white-space:pre-wrap}
+.missions .ms-card pre {white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Workspace navigation */
+.missions .ms-header {display:flex;align-items:center;gap:6px;padding-right:16px;border-bottom:1px solid var(--ub-line);min-height:58px}
+.ms-wordmark {display:flex;align-items:center;gap:9px;width:var(--ub-rail);background:var(--ub-paper);align-self:stretch;border-right:1px solid var(--border);margin-right:12px;padding:0 23px;font-size:18px;letter-spacing:-.6px;font-weight:680}
+.ms-wordmark .brand-mark {color:var(--accent)}
+.ms-header b {margin-right:auto;font-size:14px;font-weight:600}
+.ms-slash {color:var(--border-strong);margin:0 6px 0 0}
+.missions button {display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.missions .ms-header button {background:transparent;border:0;color:var(--text-2);padding:9px;gap:3px}
+.missions .ms-new {width:100%;background:var(--text);color:var(--surface);font-weight:600;padding-block:9px;border:0;border-radius:11px;margin-bottom:14px}
+.missions .ms-new:enabled:hover {background:color-mix(in srgb,var(--text) 90%,var(--surface))}
+.missions .ms-task {display:flex;width:100%;text-align:left;justify-content:start;gap:12px;border:0;background:none;padding:11px 13px;margin-bottom:3px;border-radius:12px}
+.missions .ms-task[aria-pressed=true]:not(:hover) {background:var(--surface);box-shadow:var(--shadow-slider),inset 0 0 0 1px var(--ub-line)}
+.ms-task span {min-width:0}
+.ms-task b,.ms-task small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.ms-task b {font-weight:550;font-size:14px}
+.missions .ms-task small {font-weight:400;color:var(--text-3);margin-top:2px}
+.missions .ms-empty {margin:24px 10px;color:var(--text-3);font-size:13px;line-height:1.8}
+.ms-pick {display:inline-flex;align-items:center;min-width:0;gap:4px;color:var(--text-2);max-width:35%;position:relative;border-radius:9px;padding:0 8px}
+.ms-pick:hover {background:var(--hover)}
+.missions .ms-pick select {appearance:none;background:none;field-sizing:content;text-overflow:ellipsis;border:none;font-weight:500;min-width:48px;max-width:100%;padding:7px 0}
+.ms-pick .ub-icon {pointer-events:none}
+.ms-pick option {color:var(--text);background:var(--surface)}
+@media(min-width:721px) {
+  .ms-wordmark .ms-collapse {margin-left:auto;margin-right:-9px}
+  .missions[data-sidebar=false] .ms-wordmark {width:auto;border:0;background:transparent;padding-right:0}
+  .missions[data-sidebar=false] .ms-wordmark span,.missions[data-sidebar=false] .ms-body>aside {display:none}
+}
+/* Composer */
+.ms-intro {display:flex;align-items:center;justify-content:space-between;gap:24px;margin:clamp(4px,4vh,52px) 0 28px}
+.missions .ms-intro h2 {font-size:clamp(26px,2.5vw,34px);font-weight:650;letter-spacing:-.04em;margin:0 0 9px}
+.missions .ms-intro p {font-size:15px;margin:0;color:var(--text-3)}
+.ms-composer {border:1px solid var(--border-strong);background:var(--surface);border-radius:21px;padding:17px 14px 13px;box-shadow:var(--ub-lift);transition:border-color .2s,box-shadow .2s}
+.ms-composer:focus-within {border-color:color-mix(in srgb,var(--accent) 60%,transparent);box-shadow:var(--ub-ring),var(--ub-lift)}
+.missions .ms-composer textarea {display:block;background:none;font-size:17px;line-height:1.65;resize:none;padding:2px 7px;border:0;outline:0;max-height:34vh;min-height:94px;field-sizing:content}
+.missions :is(textarea,input)::placeholder {color:var(--text-3);opacity:.85}
+.ms-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.ms-toolbar .ms-pick {background:var(--ub-paper);border:1px solid var(--border);padding-inline:10px;flex-shrink:1}
+.missions .ms-plan {font-size:13px;color:var(--text-2);margin:0;cursor:pointer;min-height:36px;padding-inline:6px}
+.missions .ms-plan input {appearance:none;position:relative;cursor:pointer;margin:0;flex:none;width:29px;height:18px;border:0;border-radius:12px;padding:0;background:var(--border-strong)}
+.ms-plan input::after {content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--surface);box-shadow:var(--shadow-slider)}
+.missions .ms-plan input:checked {background:var(--accent-solid)}
+.ms-plan input:checked::after {transform:translateX(11px);background:var(--on-accent)}
+@media(prefers-reduced-motion:no-preference) {.ms-plan input::after {transition:transform .16s var(--ub-ease)}}
+@media(forced-colors:active) {.missions .ms-plan input {appearance:auto}.ms-plan input::after {display:none}}
+.missions .ms-toolbar .ms-primary {margin-left:auto;border-radius:12px;min-height:40px;padding:8px 15px;font-size:14px}
+.missions .ms-toolbar .ms-primary:disabled {opacity:1;background:var(--surface-2);color:var(--text-3)}
+.missions .ms-context {margin:13px 4px 0;font-size:12px;color:var(--text-3)}
+.ms-access {display:flex;align-items:flex-start;gap:7px;color:var(--warn-text);font-size:13px;padding:7px 4px 0}
+.ms-access svg {margin-top:3px}
+.ms-addons {display:flex;align-items:center;gap:6px 9px;flex-wrap:wrap;margin-top:14px}
+.ms-addons>.ms-card,.ms-addons>.ms-requirements[open] {width:100%;margin:0}
+.missions .ms-requirements {border:none;margin:0;padding:0}
+.missions .ms-recall,.missions .ms-requirements summary {width:fit-content;display:inline-flex;align-items:center;gap:6px;padding:6px 11px;color:var(--text-2);font-size:13px;font-weight:500;border:1px solid var(--border);border-radius:20px;background:transparent}
+.missions .ms-requirements[open] summary {background:var(--accent-soft);color:var(--accent);margin-bottom:8px}
+.ms-settings-title {margin:34px 2px 9px;color:var(--text-3);display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:12px;font-weight:550}
+.ms-settings-title span {font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ms-options {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:34px}
+.missions .ms-options>details {margin:0;min-width:0;border-color:var(--ub-line);padding:3px 0}
+.missions .ms-option {padding:12px 5px;gap:11px;color:var(--text-2);font-size:14px;border-radius:9px;font-weight:500;flex-wrap:nowrap}
+.ms-option span {flex:1}
+.ms-option svg:first-child {color:var(--text-3)}
+.ms-option svg:last-child {color:var(--text-3)}
+.missions .ms-option small {color:var(--text-3);font-size:12px;font-weight:400}
+.ms-options>details[open] {grid-column:1/-1;background:var(--ub-paper);border-radius:15px}
+.missions .ms-options>details[open] {padding:6px 18px 20px;margin:6px 0 12px;border:1px solid var(--border)}
+.ms-options>details[open]>.ms-option svg:last-child {transform:rotate(90deg)}
+.ms-options>details[open]>.ms-option,.ms-option[data-active=true] :is(svg:first-child,small,span) {color:var(--accent)}
+.missions .ms-return {display:none}
+.ms-options:has(>details[open])+.ms-return {display:inline-flex;margin-top:20px}
+@media(max-width:950px){
+  .ms-options {grid-template-columns:1fr}
+  .ms-intro .ub-signal {width:120px}
+  .ms-toolbar .ms-pick {max-width:48%}
+}
+@media(max-width:720px){
+  .missions .ms-header {min-height:48px;padding:3px 9px;gap:3px}
+  .missions .ms-header button {padding:8px 5px}
+  .ms-wordmark,.missions aside>div {display:none}
+  .ms-body {flex-direction:column}
+  .missions .ms-body aside {width:100%;padding:10px 16px;display:flex;gap:10px;border:none;overflow:visible}
+  .missions aside>select {display:block;flex:1}
+  .missions aside .ms-new {width:auto;margin:0;padding:8px 12px}
+  .ms-page {padding:20px 16px 60px}
+  .ms-intro {margin:8px 0 23px;gap:6px;position:relative}
+  .ms-intro .ub-signal {position:absolute;right:0;top:0;width:24%;max-width:110px;pointer-events:none}
+  .ms-intro>div {width:100%}
+  .ms-intro h2 {max-width:75%;text-wrap:balance}
+  .missions .ms-intro p {font-size:13px}
+  .ms-card {padding:12px}
+  .ms-options {column-gap:10px}
+  .ms-grid {grid-template-columns:1fr}
+}
+@media(max-width:540px){
+  .missions .ms-intro h2 {font-size:clamp(21px,6.6vw,26px)}
+  .ms-toolbar {gap:7px}
+  .ms-composer {padding:12px}
+  .ms-toolbar .ms-pick {padding-inline:7px;gap:4px}
+  .missions .ms-plan {margin-left:auto;padding:0}
+  .missions .ms-toolbar .ms-primary {width:100%;margin-top:4px}
+  .missions input:not([type=checkbox]),.missions textarea {font-size:16px}
+  .ms-header .ms-pick {padding:0;max-width:30%}
+  .ms-slash {display:none}
+}
+
+/* Task focus, permissions and delivery */
+.missions .ms-run .ms-row {margin-top:0}
+.missions .ms-run h2 {font-size:clamp(23px,2.2vw,30px);font-weight:650}
+.ms-run em {display:flex;align-items:center;gap:9px;padding-left:3px}
+.ms-phases {display:flex;gap:5px;margin:21px 0 16px}
+.ms-phases i {border-radius:8px;background:var(--surface-2);flex:1;height:5px}
+.ms-phases [data-complete=true] {background:var(--success)}
+.ms-phases [data-current=true] {background:var(--accent)}
+.ms-run:is([data-state=paused],[data-state=failed]) [data-current=true] {background:var(--warn)}
+.ms-run[data-state=cancelled] [data-current=true] {background:var(--text-3)}
+.ms-run[data-state=paused]~.ms-stage[data-current=true] .ms-number {background:var(--warn-soft);color:var(--warn-text)}
+.missions .ms-permission {border-color:color-mix(in srgb, var(--warn) 32%, var(--border));padding:20px;background:color-mix(in srgb,var(--warn-soft) 27%,var(--surface));margin:20px 0 30px}
+.ms-authorize,.ms-delivery h3 {display:flex;align-items:center;gap:8px;font-size:16px;letter-spacing:-.02em;margin-bottom:10px}
+.ms-authorize svg {color:var(--warn-text)}
+.missions .ms-permission pre,.missions .ms-permission .ms-fields {background:var(--surface);border:1px solid var(--border);font:13px/1.7 var(--mono)}
+.missions .ms-permission .ms-row {margin-top:18px;gap:8px}
+.missions .ms-permission button {padding:8px 14px}
+.missions button.ms-danger {color:var(--danger-text);background:none;border:0;margin-left:auto}
+.missions button.ms-danger:hover:enabled {background:var(--danger-soft)}
+.ms-delivery h3 svg {color:var(--success-text)}
+.ms-delivery {margin:20px 0;padding-block:0 12px;line-height:1.75;font-size:15px}
+.missions .ms-delivery .markdown p {color:var(--text);font-size:15px}
+.ms-file summary small {margin-left:auto}
+.ms-file button {margin:0 8px 12px 0}
+.ms-file pre {white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--ub-line);min-height:54px}
+.ms-file .ms-grid>div:last-child pre {background:color-mix(in srgb, var(--success-soft) 48%,var(--surface))}
+.missions .ms-stage {margin:0;border-radius:0;border:none;position:relative;padding:13px 6px 12px 39px}
+.ms-number {display:grid;place-items:center;position:absolute;left:0;top:11px;background:var(--surface-2);border-radius:50%;width:25px;height:25px;font-size:13px;font-weight:550;color:var(--text-2)}
+.ms-stage[data-current=true] .ms-number {color:var(--accent);background:var(--accent-soft)}
+.ms-stage .ms-number[data-passed=true] {color:var(--success-text);background:var(--success-soft)}
+.ms-stage:has(+.ms-stage)::before,.ms-event:not(:last-child)::before {content:"";position:absolute;left:12px;top:40px;bottom:-6px;width:1px;background:var(--border)}
+.missions .ms-stage details {border-color:var(--ub-line)}
+.missions .ms-activity {margin-top:28px}
+.ms-event {position:relative;padding:7px 0 12px 27px;color:var(--text-2)}
+.ms-event::after {content:"";position:absolute;top:16px;left:9px;border-radius:50%;width:7px;height:7px;background:var(--text-3)}
+.ms-event:not(:last-child)::before {top:24px;bottom:-15px}
+.ms-event:first-of-type::after {background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.missions .ms-event small {color:var(--text-3)}
+.ms-tools summary em {display:inline-flex;align-items:center;gap:7px}
+.missions .ms-tools details {background:var(--ub-paper);padding:6px 12px;border:1px solid var(--ub-line);border-radius:12px}
+.ms-tools img,.ms-stage img {border-radius:9px}
+.missions .ms-pick:has(select:focus-visible) {box-shadow:var(--ub-ring)}
+.missions .ms-pick select {margin-inline:-29px;padding-inline:29px;max-width:calc(100% + 58px)}
+
+@media(max-width:540px){
+  .missions .ms-permission {padding:14px}
+  .missions .ms-permission button {padding:9px 10px}
+  .missions button.ms-danger {margin-left:0}
+  .missions .ms-stage {padding-left:34px}
+}

@@ -1,0 +1,209 @@
+package ai.youbrain.mobile.ui
+
+import ai.youbrain.mobile.data.*
+import ai.youbrain.mobile.ui.theme.IosTheme
+import ai.youbrain.mobile.ui.components.IosIcons
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import kotlinx.serialization.json.*
+
+@Composable
+internal fun NewMission(s: MissionSession) {
+    val options = s.options ?: return
+    val draft = s.draft
+    val c = IosTheme.colors
+    var tools by remember { mutableStateOf<Map<String, List<Obj>>>(emptyMap()) }
+    var workspace by remember { mutableStateOf(false) }
+    val skills = options.rows("skills").filter { it.str("projectId") == draft.project }
+    val selected = options.rows("projects").find { it.str("id") == draft.project }
+    AgentHeading("今天想完成什么？")
+    AgentInput(draft.brief, "描述你想要的结果…", !s.busy, { s.draft = s.draft.copy(brief = it) }, lines = 3)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box {
+            OutlinedButton(onClick = { workspace = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp)) {
+                Icon(IosIcons.Folder, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(selected?.str("name") ?: if (draft.project.isEmpty()) "独立任务" else "请选择工作区",
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(IosIcons.ChevronDown, null, Modifier.size(15.dp))
+            }
+            DropdownMenu(workspace, { workspace = false }) {
+                DropdownMenuItem(text = { Text("独立任务") }, onClick = { workspace = false; s.draft = draft.workspace("") })
+                options.rows("projects").forEach { project ->
+                    DropdownMenuItem(text = { Text(project.str("name")) }, onClick = {
+                        workspace = false
+                        s.draft = draft.workspace(project.str("id"))
+                    })
+                }
+            }
+        }
+        if (options.yes("projectError")) MHint("项目列表暂不可用，仍可创建独立任务。")
+        else if (options.rows("projects").isEmpty()) MHint("如需操作项目，请在执行设备的派活设置中开放对应项目。")
+        if (selected != null) MHint("项目文本可能发送给模型。变更先暂存，确认后写入。")
+        MCheck("先确认计划，再执行", draft.review) { s.draft = draft.copy(review = it) }
+    }
+    MHint("有相应权限的已授权手机可以管理此任务。离开此页后电脑会继续执行。")
+    val access = buildList {
+        if (draft.library) add("检索记忆与会话")
+        if (draft.learning == "auto") add("自动保存技能")
+        if (draft.interactive && draft.origins.isNotBlank()) add("可申请提交表单和执行网页脚本")
+    }
+    if (access.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Icon(IosIcons.Shield, null, Modifier.size(16.dp), tint = c.warnText)
+        Text(access.joinToString(" · "), color = c.warnText, fontSize = 13.sp, lineHeight = 19.sp)
+    }
+    Text("任务设置", color = c.secondaryLabel, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+    MFold("验收标准" + if (draft.requirements.isBlank()) "" else " · 已填写", icon = IosIcons.Checklist) {
+        MField("每行一条，需逐条通过", draft.requirements, true) { s.draft = draft.copy(requirements = it) }
+    }
+    MFold("协作与资料" + if (draft.team || draft.library) " · 已开启" else "", icon = IosIcons.Layers) {
+        MCheck("允许 2–4 位成员并行协作", draft.team) { s.draft = draft.copy(team = it) }
+        if (options.yes("memory")) MCheck("允许检索执行设备上的记忆和会话", draft.library) { s.draft = draft.copy(library = it) }
+    }
+    val toolCount = listOf(draft.shell, draft.origins).count { it.isNotBlank() } + draft.tools.size
+    MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", icon = IosIcons.Shield) {
+        MHint("手机新建的任务每次使用工具都要确认。命令在断网快照中执行，网页不共享登录状态。")
+        if (options.obj("capabilities").yes("commands")) MCheck("隔离 Shell", draft.shell.isNotEmpty()) {
+            s.draft = draft.copy(shell = if (it) "ask" else "")
+        }
+        if (options.obj("capabilities").yes("browser")) {
+            MField("允许的网站，每行一个 HTTPS 来源", draft.origins, true) { s.draft = draft.copy(origins = it) }
+            if (draft.origins.isNotBlank()) MCheck("允许申请提交同源表单和执行网页表达式", draft.interactive) {
+                s.draft = draft.copy(interactive = it)
+            }
+        }
+        MHint("MCP 仅列出执行设备已登记的服务。加载时会连接服务或运行登记的程序。")
+        options.rows("servers").forEach { server ->
+            val id = server.str("id")
+            MButton("加载 " + id + " · " + server.str("transport"), !s.busy) {
+                s.perform {
+                    val rows = s.call("tools", buildJsonObject { put("id", id) }).rows("tools")
+                    tools = tools + (id to rows)
+                    s.draft = s.draft.copy(tools = s.draft.tools.filter { g ->
+                        g.str("server") != id || rows.any { it.str("digest") == g.str("digest") }
+                    })
+                }
+            }
+            tools[id]?.forEach { tool ->
+                val digest = tool.str("digest")
+                val active = draft.tools.any { it.str("digest") == digest }
+                MCheck(tool.str("name"), active) { checked ->
+                    val next = draft.tools.filterNot { it.str("digest") == digest }
+                    val grant = buildJsonObject {
+                        put("name", tool.str("name")); put("server", id); put("digest", digest); put("mode", "ask")
+                    }
+                    s.draft = draft.copy(tools = if (checked) next + grant else next)
+                }
+                MHint(tool.str("description"))
+            }
+        }
+        draft.tools.forEach { g ->
+            if (g.str("server") !in tools) MCheck(g.str("server") + " / " + g.str("name"), true) {
+                s.draft = draft.copy(tools = draft.tools - g)
+            }
+        }
+    }
+    MFold("执行检查与页面验收", icon = IosIcons.CheckCircle) {
+        if (options.obj("capabilities").yes("commands")) {
+            MRow {
+                listOf("" to "不运行", "test" to "bun test", "typecheck" to "类型检查", "build" to "构建", "run" to "运行").forEach { (value, title) ->
+                    MButton(title, primary = draft.check == value) { s.draft = draft.copy(check = value) }
+                }
+            }
+            if (draft.check !in listOf("", "typecheck")) MField("相对文件路径，测试可留空", draft.testPath) { s.draft = draft.copy(testPath = it) }
+        }
+        if (options.obj("capabilities").yes("browser")) {
+            MField("待验收的 HTML 相对路径", draft.html) { s.draft = draft.copy(html = it) }
+            if (draft.html.isNotBlank()) MField("页面应包含的文字", draft.expected) { s.draft = draft.copy(expected = it) }
+        }
+        MHint("每轮检查都先请求确认，失败后重新修订。")
+    }
+    MFold("持续目标" + if (draft.goal.isBlank()) "" else " · 已开启", icon = IosIcons.Bolt) {
+        MField("达到什么条件才停止，留空关闭", draft.goal, true) { s.draft = draft.copy(goal = it) }
+        if (draft.goal.isNotBlank()) {
+            MField("复查间隔（分钟）", draft.interval) { s.draft = draft.copy(interval = it) }
+            MField("最大轮数", draft.rounds) { s.draft = draft.copy(rounds = it) }
+            MField("到期时间（小时）", draft.hours) { s.draft = draft.copy(hours = it) }
+        }
+    }
+    MFold("复用技能与验收后学习", icon = IosIcons.Sparkles) {
+        MCheck("自动匹配同工作区技能", draft.autoMatch) { s.draft = draft.copy(autoMatch = it) }
+        skills.forEach { skill ->
+            val id = skill.str("id")
+            MCheck(skill.str("name") + " · v" + skill.num("revision"), id in draft.skills) { checked ->
+                if (checked && draft.skills.size >= 3) s.error = "最多选择三项技能"
+                else s.draft = draft.copy(skills = if (checked) draft.skills + id else draft.skills - id,
+                    target = if (!checked && draft.target == id) "" else draft.target)
+            }
+            MHint(skill.str("description"))
+        }
+        MRow {
+            listOf("" to "关闭", "review" to "先审阅", "auto" to "自动保存").forEach { (value, title) ->
+                MButton(title, primary = draft.learning == value) { s.draft = draft.copy(learning = value) }
+            }
+        }
+        if (draft.learning.isNotEmpty()) {
+            MHint("通过验收后提炼流程。未选改进目标时创建新技能。")
+            skills.filter { it.str("id") in draft.skills }.forEach { skill ->
+                val id = skill.str("id")
+                MCheck("改进 " + skill.str("name"), draft.target == id) { s.draft = draft.copy(target = if (it) id else "") }
+            }
+        }
+    }
+    MFold("模型与预算  ·  " + options.str("model"), icon = IosIcons.Gear) {
+        listOf("planner", "generator", "researcher", "evaluator").forEach { role ->
+            MField(stageLabel(role) + "模型，留空沿用默认", draft.models[role].orEmpty()) {
+                s.draft = draft.copy(models = draft.models + (role to it))
+            }
+        }
+        MField("同服务商备用模型（可选）", draft.fallback) { s.draft = draft.copy(fallback = it) }
+        MField("全任务模型调用上限", draft.budget) { s.draft = draft.copy(budget = it) }
+        MField("每阶段最多尝试次数", draft.attempts) { s.draft = draft.copy(attempts = it) }
+        MField("总输入字符上限（可选）", draft.maxInput) { s.draft = draft.copy(maxInput = it) }
+        MField("单次上下文字数（可选）", draft.contextChars) { s.draft = draft.copy(contextChars = it) }
+    }
+}
+
+@Composable
+internal fun MissionDock(s: MissionSession) {
+    val options = s.options ?: return
+    val c = IosTheme.colors
+    val draft = s.draft
+    val creating = s.route == "new"
+    val validProject = draft.project.isBlank() || options.rows("projects").any { it.str("id") == draft.project }
+    val enabled = !s.busy && s.connection.isBlank() &&
+        (!creating || (draft.brief.isNotBlank() && options.yes("ready") && validProject))
+    Surface(color = c.chromeBg) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = c.border)
+            if (creating && !options.yes("ready")) Text("请先在执行设备配置模型", color = c.warnText,
+                fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!creating) TextButton(enabled = !s.busy, onClick = { s.navigate("memory") }) { Text("整理记忆") }
+                Button(onClick = {
+                    if (!creating) s.navigate("new")
+                    else s.perform {
+                        val result = s.call("start", draft.payload())
+                        s.draft = MissionDraft()
+                        s.navigate(result.str("id"), result)
+                    }
+                }, enabled = enabled, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Icon(if (creating) IosIcons.ArrowUp else IosIcons.Pencil, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (creating) "开始任务" else if (draft.brief.isBlank()) "新任务" else "继续草稿",
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}

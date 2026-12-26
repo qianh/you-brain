@@ -117,6 +117,7 @@ export interface TelegramBridgeOptions {
   routeJudge?: TelegramRouteJudge;
   notices(): SessionNoticeList;
   sessions(): Promise<Tty7SessionsView>;
+  guardedReply?(pane: number, stamp: string, text: string): Promise<void>;
   send(input: Tty7SendInput): Promise<void>;
   dismiss(input: SessionNoticeDismissInput): void;
   /** 状态变了（连接、绑定），daemon 借此通知网页刷新。 */
@@ -184,13 +185,13 @@ export const RECENT_TARGET_TTL_MS = 2 * 60 * 60_000;
 
 /** 推送过的提醒对应的会话：tty7 终端会话或 T3 会话。 */
 type SentNotice =
-  | { kind: "tty7"; pane: number; cwd: string; name: string }
+  | { kind: "tty7"; pane: number; cwd: string; name: string; stamp?: string | undefined }
   | { kind: "t3"; threadId: string; name: string }
   /** 跨设备派活出去的会话：回复经派活中枢追加给目标设备上的那个会话。 */
   | { kind: "dispatch"; dispatchId: string; name: string };
 
 const SentNoticeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("tty7"), pane: z.number().int(), cwd: z.string(), name: z.string() }),
+  z.object({ kind: z.literal("tty7"), stamp: z.string().optional(), pane: z.number().int(), cwd: z.string(), name: z.string() }),
   z.object({ kind: z.literal("t3"), threadId: z.string(), name: z.string() }),
   z.object({ kind: z.literal("dispatch"), dispatchId: z.string(), name: z.string() }),
 ]);
@@ -1050,11 +1051,14 @@ export class TelegramBridge {
       return { ok: false, error: `「${target.name}」正在执行，没有在等输入；为免打断它，这条没有发送。` };
     }
     try {
-      await this.#options.send({ pane: target.pane, text, enter: true });
+      if (this.#options.guardedReply) {
+        if (!target.stamp) return { ok: false, error: "这条提醒无法核对，请在原终端回复。" };
+        await this.#options.guardedReply(target.pane, target.stamp, text);
+      } else await this.#options.send({ pane: target.pane, text, enter: true });
     } catch (error) {
       return { ok: false, error: `发送失败：${error instanceof Error ? error.message : String(error)}` };
     }
-    this.#options.dismiss({ pane: target.pane });
+    if (!this.#options.guardedReply) this.#options.dismiss({ pane: target.pane });
     this.#recent = { target, at: this.#now() };
     return { ok: true, targetName: target.name, message: `✓ 已发送到「${target.name}」` };
   }
@@ -1283,6 +1287,17 @@ export class TelegramBridge {
     });
   }
 
+  // A notification is only a pointer. Approval always requires a fresh, authorized
+  // view of the current version over the encrypted channel.
+  pushMission(id: string, done: boolean): void {
+    if (!this.mobileConnected() || !this.#relay) return;
+    void this.#relay.notify({
+      kind: "notice", status: done ? "done" : "waiting",
+      title: done ? "自主任务已完成" : "自主任务需要处理",
+      body: "打开自主任务查看最新状态", link: "/missions/" + id,
+    }).catch(() => {});
+  }
+
   /** 重要邮件推到手机。没发出去要让调用方知道，好稍后重推。 */
   async pushMail(input: { title: string; body: string; id?: number }): Promise<void> {
     if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");
@@ -1323,7 +1338,7 @@ export class TelegramBridge {
         const sendMobile = this.mobileConnected();
         if (!sendTg && !sendMobile) return;
         try {
-          const target: SentNotice = { kind: "tty7", pane: notice.pane, cwd: notice.cwd, name: notice.task ?? notice.sessionName };
+          const target: SentNotice = { kind: "tty7", stamp: notice.stamp, pane: notice.pane, cwd: notice.cwd, name: notice.task ?? notice.sessionName };
           if (sendMobile && this.#relay) {
             const replyToken = this.#registerMobileReply(target);
             const title = notice.kind === "waiting" ? `⏳ ${notice.title}` : `✅ ${notice.title}`;
@@ -1333,6 +1348,7 @@ export class TelegramBridge {
               title,
               body: notice.body.trim().slice(0, BODY_MAX),
               threadId: `pane:${notice.pane}`,
+              ...(notice.stamp ? { link: "/deck?pane=" + notice.pane + "&stamp=" + notice.stamp } : {}),
               replyToken,
               ...(sendTg ? { telegramText: noticeText(notice.kind, notice.title, notice.body) } : {}),
             });

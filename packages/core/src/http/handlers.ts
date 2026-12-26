@@ -1,3 +1,5 @@
+import { IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
+import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import {
@@ -55,6 +57,7 @@ import type { QuotaView } from "../quota/types.js";
 import { acceptActivityAt } from "../reminders/activity.js";
 import { planReminderAction } from "../reminders/action.js";
 import { ChangeHub } from "./hub.js";
+import { ReviewSchema, reviewMemories, resolveReview, suggestMerge } from "../memory/review.js";
 import { memoryGate, memoryGateMessage, memorySensitiveKinds } from "../memory/index.js";
 import { assertPortraitVariant } from "./portrait-files.js";
 import { lookupProjectPortrait } from "../portrait/projects-split.js";
@@ -236,6 +239,7 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof TaskError) return apiError(error.status, "TASK_REJECTED", error.message);
   if (error instanceof MuseError) return apiError(400, "MUSE_ERROR", error.message);
   if (error instanceof TelegramApiError) return apiError(502, "TELEGRAM_ERROR", error.message);
+  if (error instanceof MissionError) return apiError(409, "MISSION_REJECTED", error.message);
   if (error instanceof HttpError) return apiError(error.status, error.code, error.message);
   if (error instanceof z.ZodError) {
     return apiError(400, "INVALID_INPUT", error.message);
@@ -279,6 +283,28 @@ export async function handleApi(
   context: ApiContext,
 ): Promise<Response> {
   const path = url.pathname;
+  if (path === "/api/missions" || path.startsWith("/api/missions/")) {
+    const missions = context.deps.missions;
+    if (!missions) notSupported();
+    if (path === "/api/missions") {
+      if (request.method === "GET") return json({ items: missions.list() });
+      if (request.method !== "POST") return methodNotAllowed("GET, POST");
+      return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/integrations") {
+      if (!missions.integrations) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.integrations(IntegrationSchema.parse(await readJson(request)), request.signal));
+    }
+    if (path === "/api/missions/options") return method(request, "GET", async () => json(await missions.options()));
+    const route = /^\/api\/missions\/([0-9a-f-]{36})(?:\/revisions\/(\d{1,3})\/(\d{1,3}))?$/u.exec(path);
+    if (!route?.[1]) return apiError(404, "NOT_FOUND", "找不到该任务");
+    const id = route[1];
+    if (route[2]) return method(request, "GET", async () => json(missions.revision(id, Number(route[2]), Number(route[3]))));
+    if (request.method === "GET") return json(missions.get(id));
+    if (request.method !== "POST") return methodNotAllowed("GET, POST");
+    return json(await missions.act(id, MissionActionSchema.parse(await readJson(request))));
+  }
   if (path.startsWith("/api/proxy")) {
     const proxy = context.deps.proxy;
     if (!proxy) notSupported();
@@ -834,6 +860,13 @@ export async function handleApi(
       return json(found);
     });
   }
+  if (path === "/api/deck/tty7/conversation") {
+    return method(request, "POST", async () => {
+      const port = deck(context);
+      if (!port.conversation) return apiError(503, "SOURCE_UNAVAILABLE", "当前设备不支持会话视图");
+      return json(await port.conversation(ConversationRequestSchema.parse(await readJson(request)), url.searchParams.get("deviceId")?.trim() || undefined));
+    });
+  }
   if (path === "/api/deck/tty7/sessions") {
     return method(request, "GET", async () => {
       const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
@@ -1334,6 +1367,20 @@ export async function handleApi(
   if (path === "/api/actions/conclusion") {
     return method(request, "POST", () => conclusion(request, context));
   }
+  if (path === "/api/memory/items") return method(request, "GET", async () => {
+    const filter = url.searchParams.get("filter") ?? "recent";
+    const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+    const offset = z.coerce.number().int().nonnegative().parse(url.searchParams.get("offset") ?? 0);
+    const items = (context.deps.memoryItems?.() ?? []).filter(item =>
+      (filter === "lessons" ? item.kind === "lesson" && item.status === "active" && !item.disputedWith.length && item.sensitivity !== "sensitive" :
+        filter === "pinned" ? item.pinned && item.status === "active" :
+        filter === "disputed" ? item.status === "disputed" :
+        filter === "history" ? item.status === "retired" || item.status === "superseded" : item.status === "active")
+      && (!q || [item.text, item.topic, item.kind].some(t => t?.toLowerCase().includes(q)))
+    ).sort((a,b) => b.validFrom.localeCompare(a.validFrom));
+    return json({ items: items.slice(offset, offset + 50), total: items.length, gate: await currentMemoryGate(context) });
+  });
+  if (path === "/api/memory/review") return method(request, "POST", () => memoryReview(request, context));
   if (path === "/api/memory/gate") return method(request, "GET", () => memoryGateRoute(context));
   if (path === "/api/memory") return method(request, "POST", () => memoryRemember(request, context));
   if (path === "/api/memory/action") return method(request, "POST", () => memoryAction(request, context));
@@ -2428,6 +2475,51 @@ async function memoryRemember(request: Request, context: ApiContext): Promise<Re
   publish(context.hub, ["topics"]);
   const response: MemoryWriteResponse = { ok: true, events, memoryId };
   return json(response);
+}
+
+async function memoryReview(request: Request, context: ApiContext): Promise<Response> {
+  const input = ReviewSchema.parse(await readJson(request));
+  const deps = context.deps;
+  if (!deps.memoryItems) notSupported();
+  if (input.action === "settings") {
+    if (!deps.memorySleep) notSupported();
+    if (input.mode === "safe") await requireMemoryGate(context);
+    return json({ schedule: deps.memorySleep(input.mode) });
+  }
+  if (input.action === "scan") {
+    return json(await reviewMemories(deps.memoryItems(), deps.now().getTime(), input.semantic ? deps.memoryVectors : undefined));
+  }
+  if (input.action === "apply") await requireMemoryGate(context);
+  const chosen = resolveReview(deps.memoryItems(), input, deps.now().getTime());
+  if (!chosen) throw new HttpError(409, "MEMORY_CHANGED", "记忆状态已变化，请重新扫描");
+  const { first, second } = chosen;
+  if (input.action === "suggest") {
+    const model = deps.memoryModel?.();
+    if (!model || !second) throw new HttpError(409, "NO_MODEL", "请先配置模型");
+    return json(await suggestMerge(model, first.text, second.text, request.signal));
+  }
+  const events: UserEvent[] = [];
+  if (!second) {
+    events.push({ type: "memory.retired", data: { memoryId: first.memoryId, actor: "user", reason: "已过有效期" } });
+  } else {
+    if (!input.text) throw new HttpError(400, "NO_MERGE_TEXT", "请确认合并后的内容");
+    refuseSensitive(input.text);
+    const memoryId = context.createId();
+    const evidence = [...first.evidence, ...second.evidence].flatMap(({ sessionKey, quote, ts }) =>
+      quote ? [{ sessionKey, quote, ts }] : []).slice(0, 10);
+    refuseSensitive(...evidence.map(e => e.quote));
+    events.push({ type: "memory.added", data: {
+      memoryId, kind: first.kind, scope: first.scope, text: input.text, evidence,
+      validFrom: deps.now().toISOString(), ...(first.validUntil ? { validUntil: first.validUntil } : {}),
+      confidence: "high", origin: "user",
+    } });
+    for (const old of [first, second]) events.push({ type: "memory.superseded", data: {
+      memoryId: old.memoryId, by: memoryId, actor: "user", reason: "用户确认合并，原始条目保留在历史中",
+    } });
+  }
+  await emitAll(deps.events, events);
+  publish(context.hub, ["topics"]);
+  return json({ applied: true });
 }
 
 async function memoryAction(request: Request, context: ApiContext): Promise<Response> {

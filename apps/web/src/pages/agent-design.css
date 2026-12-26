@@ -1,0 +1,46 @@
+/* The conversation and task surfaces share the app's active palette. */
+:is(.agent-room,.missions) {
+  --ub-rail: clamp(244px, 22vw, 302px);
+  --ub-line: color-mix(in srgb, var(--border) 76%, transparent);
+  --ub-paper: color-mix(in srgb, var(--bg) 68%, var(--surface));
+  --ub-lift: 0 2px 5px var(--hover), 0 12px 36px color-mix(in srgb, var(--border) 38%, transparent);
+  --ub-ring: 0 0 0 3px var(--accent-soft);
+  --ub-ease: cubic-bezier(.2,.75,.25,1);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+:is(.agent-room,.missions) :where(button,input,textarea,summary,select) {
+  transition: color .14s, background-color .14s, border-color .16s, box-shadow .16s, transform .14s;
+}
+:is(.agent-room,.missions) :where(button,summary,select,input,textarea):focus-visible {
+  outline:2px solid var(--accent); outline-offset:2px;
+}
+:is(.agent-room,.missions) button:enabled:active {transform:translateY(1px)}
+:is(.agent-room,.missions) .ub-icon {flex:none}
+:is(.agent-room,.missions) .ub-search {
+  display:flex;align-items:center;gap:8px;border-radius:10px;padding:0 10px;
+  color:var(--text-3);background:var(--hover);border:1px solid transparent;
+}
+:is(.agent-room,.missions) .ub-search:focus-within {border-color:var(--border-strong);background:var(--surface);box-shadow:var(--ub-ring)}
+:is(.agent-room,.missions) .ub-search input {
+  border:0;outline:0;background:none;font-size:13px;padding:8px 0;color:var(--text);width:100%;
+}
+:is(.agent-room,.missions) aside h4 {display:flex;align-items:center;gap:7px;margin:24px 10px 6px;font-size:12px;font-weight:550;color:var(--text-3)}
+:is(.agent-room,.missions) aside h4 span {font-size:11px;font-weight:500}
+:is(.agent-room,.missions) aside {background:var(--ub-paper);width:var(--ub-rail);flex:none}
+.ub-state {display:inline-block;flex:none;border-radius:50%;width:8px;height:8px;background:var(--text-3)}
+.ub-state[data-kind=running] {background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.ub-state:is([data-kind=paused],[data-kind=failed]) {background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
+.ub-state[data-kind=passed] {background:var(--success)}
+.ub-signal {display:block;width:clamp(132px,20vw,242px);height:auto;color:var(--accent);overflow:visible}
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes ub-enter {from{opacity:0;transform:translateY(5px)}}
+  @keyframes ub-ink {from{stroke-dashoffset:350}}
+  @keyframes ub-beat {50%{opacity:.48;transform:scale(.88)}}
+  .ub-signal path {stroke-dasharray:350;animation:ub-ink .95s var(--ub-ease) backwards}
+  .ub-state[data-kind=running],.agent-meta[data-state=working] i {animation:ub-beat 1.7s ease-in-out infinite}
+  .missions .ms-page,.agent-room .agent-recap,.ms-permission,.agent-preview {animation:ub-enter .25s var(--ub-ease)}
+}
+@media(prefers-reduced-motion:reduce) {
+  :is(.agent-room,.missions) :where(button,input,textarea,summary,select) {transition:none}
+}

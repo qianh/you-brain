@@ -101,6 +101,7 @@ interface HarnessOptions {
   projects?: string[];
   senders?: DispatchSender[];
   withNotify?: boolean;
+  missions?: import("../../src/dispatch/executor.js").DispatchExecutorOptions["missions"];
 }
 
 interface Harness {
@@ -134,6 +135,7 @@ async function make(options: HarnessOptions = {}): Promise<Harness> {
     deviceId: DEVICE_ID,
     now: () => now,
     t3,
+    ...(options.missions ? { missions: options.missions } : {}),
     emitEvent: (to, frame) => events.push({ to, frame }),
     ...(options.withNotify === false ? {} : { notify: (info) => notifies.push(info) }),
   });
@@ -189,6 +191,43 @@ function track(harness: Harness): Harness {
 }
 
 describe("目标端执行器", () => {
+  test("自主任务复用验签和项目授权，控制指令幂等，不允许下发写入", async () => {
+    const received: unknown[] = [];
+    const h = track(await make({ missions: { remote: async (cmd, allowed) => {
+      received.push([cmd, allowed("p1"), allowed("p2")]);
+      return [];
+    } } }));
+    const list = { kind: "missions.list", args: {} } as const;
+    expect((await h.executor.handle(h.frame({ cmd: list, privateKey: h.other.privateKey }))).ok).toBe(false);
+    expect((await h.executor.handle(h.frame({ cmd: list }))).ok).toBe(true);
+    const args = { action: "pause", id: "fa216bda-7ef0-4409-a2c5-7f9aea78df76", version: 2 } as const;
+    const control = { kind: "missions.control", args } as const;
+    for (let i = 0; i < 2; i++) {
+      expect((await h.executor.handle(h.frame({ cmdId: "pause", cmd: control }))).ok).toBe(true);
+    }
+    const invalid = { ...control, args: { ...args, action: "apply" } } as unknown as CommandSigningFields["cmd"];
+    expect((await h.executor.handle(h.frame({ cmdId: "apply", cmd: invalid }))).ok).toBe(false);
+    expect(received).toEqual([[{ action: "list" }, true, false], [args, true, false]]);
+  });
+
+  test("协作邀请绑定签名设备，拒绝重放和冒用来源，独立轮询读取最新结果", async () => {
+    const received: unknown[] = [];
+    const h = track(await make({ missions: { remote: async (cmd, allowed) => {
+      received.push([cmd, allowed("p1")]);
+      return { state: "paused", answer: "" };
+    } } }));
+    const args = { id: "fa216bda-7ef0-4409-a2c5-7f9aea78df76", assignment: "独立复核" };
+    const cmd = { kind: "missions.assist", args } as const;
+    const invite = h.frame({ cmdId: "invite", cmd });
+    expect((await h.executor.handle(invite)).ok).toBe(true);
+    expect((await h.executor.handle(invite)).ok).toBe(false);
+    expect((await h.executor.handle(h.frame({ cmdId: "poll", cmd }))).ok).toBe(true);
+    const forged = { ...cmd, args: { ...args, sender: "other" } } as unknown as CommandSigningFields["cmd"];
+    expect((await h.executor.handle(h.frame({ cmdId: "bad", cmd: forged }))).ok).toBe(false);
+    const bound = [{ ...args, action: "assist", sender: SENDER_ID }, false];
+    expect(received).toEqual([bound, bound]);
+  });
+
   test("策略关闭时全部拒绝，审计有记录，不调用 T3", async () => {
     const h = track(await make({ enabled: false }));
     const start = await h.executor.handle(h.frame());

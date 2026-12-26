@@ -498,15 +498,17 @@ impl Topics {
 
     fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook"))];
+        let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook")),
+            ("items".to_string(), if self.language == Language::Zh { "记忆条目".into() } else { "Remembered".into() })];
         let entity = cx.entity();
         let switcher = segmented("topics-memory", &tabs, &"topics".to_string(), p, move |value: String, _, cx| {
-            if value == "today" {
+            if value == "items" || value == "today" {
+                let tab = if value == "items" { "items" } else { "today" };
                 entity.update(cx, |this, cx| {
-                    cx.emit(TopicsEvent::Pref { key: MEMORY_TAB_PREF.into(), value: "today".into() });
+                    cx.emit(TopicsEvent::Pref { key: MEMORY_TAB_PREF.into(), value: tab.into() });
                     let client = this.endpoint.client();
-                    cx.background_executor().spawn(async move { client.send_json("PUT", "/api/ui-prefs", &serde_json::json!({ "set": { MEMORY_TAB_PREF: "today" } })) }).detach();
-                    this.navigate("/today".into(), cx);
+                    cx.background_executor().spawn(async move { client.send_json("PUT", "/api/ui-prefs", &serde_json::json!({ "set": { MEMORY_TAB_PREF: tab } })) }).detach();
+                    this.navigate(if tab == "items" { "/memory-items" } else { "/today" }.into(), cx);
                 });
             }
         });

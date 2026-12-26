@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DeckSessionNotice, ReminderView } from "@you-brain/core/http/types.js";
+import { ChoiceList } from "./agent-choices.js";
+import type { DeckSessionNotice, ReminderView, ConversationView } from "@you-brain/core/http/types.js";
 
 import { createBrowserDaemon, type BrowserDaemon } from "../api/client.js";
 import { Button, IconButton } from "../components/button.js";
@@ -7,7 +8,7 @@ import { Icon } from "../components/icons.js";
 import { Spinner } from "../components/spinner.js";
 import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
-import { deckPaneHref, topicHref } from "../lib/route.js";
+import { deckMission, deckPaneHref, topicHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
 import { buildPopupQueue, popupSelection, type PopupItem } from "./popup-queue.js";
 import { reminderToTaskInput } from "./reminders/model.js";
@@ -249,10 +250,16 @@ export function ReminderPopupPage() {
       setBusy("reply");
       setError(null);
       try {
-        if (notice.source === "grok-bot" && notice.externalTarget?.taskId) {
+        if (notice.source === "mission" && notice.externalTarget?.agentId.startsWith("question:")) {
+          await client.missionAction(notice.externalTarget.taskId.slice("mission:".length), {
+            action: "resume", version: Number(notice.externalTarget.agentId.split(":")[1]), note: reply.trim(),
+          });
+        } else if (notice.source === "grok-bot" && notice.externalTarget?.taskId) {
           await client.deckGrokBotFollowup(notice.externalTarget.taskId, { message: reply.trim() });
         } else {
-          await client.deckTty7Send({ pane: notice.pane, text: reply.trim(), enter: true });
+          if (!notice.stamp) throw new Error("无法核实此提醒，请在原终端回复");
+          const result = await client.conversation({ action: "send", stamp: notice.stamp, pane: notice.pane, text: reply.trim() });
+          if (!result.ok) throw new Error(result.error);
         }
         await client.deckNoticeDismiss({ seq: notice.seq });
         await settle("terminal_sent");
@@ -289,7 +296,10 @@ export function ReminderPopupPage() {
       setBusy("open");
       setError(null);
       try {
-        if (notice.source === "grok-bot") {
+        if (notice.source === "mission") {
+          const target = deckMission(notice.externalTarget?.taskId.replace(/^mission:/, ""));
+          openMainAt(target ? "/deck?mission=" + target.id : "/deck");
+        } else if (notice.source === "grok-bot") {
           await client.deckGrokBotOpen();
         } else {
           openMainAt(deckPaneHref(notice.pane));
@@ -319,6 +329,39 @@ export function ReminderPopupPage() {
 
   const notice = current?.type === "terminal" ? current.notice : null;
   const reminder = current?.type === "reminder" ? current.reminder : null;
+  const [loaded, setQuestion] = useState<{ origin: string; view: ConversationView }>();
+  const canReply = notice?.source !== "mission" || notice.externalTarget?.agentId.startsWith("question:");
+  const ask = notice?.kind === "waiting" && notice.source !== "mission" && notice.source !== "grok-bot" ? notice : null;
+  const question = loaded && loaded.origin === ask?.stamp ? loaded.view : undefined;
+  const hasChoices = !!question?.choices.length;
+  useEffect(() => {
+    if (!ask?.stamp) { setQuestion(undefined); return; }
+    let ignore = false;
+    void client.conversation({ action: "read", pane: ask.pane, brief: true }).then(r => {
+      if (!ignore) setQuestion(r.ok && r.view && ask.stamp && r.view.stamp === ask.stamp ? { origin: ask.stamp, view: r.view } : undefined);
+    }).catch(() => { if (!ignore) setQuestion(undefined); });
+    return () => { ignore = true; };
+  }, [client, ask?.pane, ask?.stamp]);
+  async function choose(index: number) {
+    if (!ask?.stamp || !question || busy) return;
+    setBusy("reply"); setError(null);
+    try {
+      const r = await client.conversation({ pane: ask.pane, action: "choose", index, stamp: question.stamp });
+      if (!r.ok) throw new Error(r.error);
+      if (question.choices[index]?.checked != null) {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const next = await client.conversation({ pane: ask.pane, action: "read", brief: true });
+        if (!next.ok || !next.view || !question.questionId || next.view.questionId !== question.questionId) {
+          setQuestion(undefined);
+          throw new Error("题目已经变化，请查看原终端");
+        }
+        setQuestion({ origin: ask.stamp, view: next.view });
+      } else {
+        await client.deckNoticeDismiss({ seq: ask.seq }).catch(() => undefined);
+        await settle("terminal_sent");
+      }
+    } catch (e) { setError(String(e)); } finally { setBusy(null); }
+  }
   const issuedClock = current ? formatIssuedTime(current.at) : "";
   const placeholder = notice
     ? t(notice.kind === "waiting" ? "popupTerminalWaitingPlaceholder" : "popupTerminalDonePlaceholder")
@@ -361,12 +404,12 @@ export function ReminderPopupPage() {
                 disabled={busy !== null}
                 onClick={() => void openTerminalSession(notice)}
                 title={
-                  notice.source === "grok-bot"
+                  notice.source === "mission" ? notice.sessionName : notice.source === "grok-bot"
                     ? ["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")
                     : [notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")
                 }
               >
-                {notice.source === "grok-bot" ? (
+                {notice.source === "mission" ? <span>{language === "en" ? "Agent tasks" : "自主任务"} · {notice.sessionName}</span> : notice.source === "grok-bot" ? (
                   <>
                     <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
                     <Icon name="external-link" size={12} />
@@ -396,7 +439,9 @@ export function ReminderPopupPage() {
             {issuedClock ? <time dateTime={current.at}>{issuedClock}</time> : null}
           </div>
           <div className="popup-content" key={current.key}>
-            <p className="popup-text"><PopupText current={current} /></p>
+            {hasChoices && question && !settled ?
+              <ChoiceList view={question} disabled={!!busy || offline} choose={index => void choose(index)}/> :
+              <p className="popup-text"><PopupText current={current} /></p>}
           </div>
           {error ? (
             <p className="popup-error" role="alert">
@@ -424,7 +469,7 @@ export function ReminderPopupPage() {
             </div>
           ) : (
             <>
-              <textarea
+              {canReply && !hasChoices && <textarea
                 ref={input}
                 key={current.key}
                 className="popup-input"
@@ -440,9 +485,9 @@ export function ReminderPopupPage() {
                     submitReply();
                   }
                 }}
-              />
+              />}
               <footer className="popup-actions">
-                <Button
+                {canReply && !hasChoices && <Button
                   variant="primary"
                   loading={busy === "reply"}
                   disabled={busy !== null}
@@ -450,27 +495,27 @@ export function ReminderPopupPage() {
                   onClick={submitReply}
                 >
                   {t("popupReplySend")}
-                </Button>
+                </Button>}
                 <Button
                   loading={busy === "todo" || busy === "open"}
                   disabled={busy !== null}
                   onClick={() => current.type === "terminal" ? void openTerminalSession(current.notice) : void addToTodo(current.reminder)}
                 >
-                  {t(notice ? "popupOpenTerminal" : "popupAddTodo")}
+                  {notice?.source === "mission" ? (language === "en" ? "Open task" : "打开任务") : t(notice ? "popupOpenTerminal" : "popupAddTodo")}
                 </Button>
                 <Button
                   loading={busy === "done"}
                   disabled={busy !== null}
                   onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "done") : void acknowledgeReminder(current.reminder)}
                 >
-                  {t("popupDone")}
+                  {hasChoices ? language === "zh" ? "仅关闭" : "Dismiss" : t("popupDone")}
                 </Button>
                 <Button
                   loading={busy === "ignore"}
                   disabled={busy !== null}
                   onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "ignore") : void ignoreReminder(current.reminder)}
                 >
-                  {t("popupIgnore")}
+                  {hasChoices ? language === "zh" ? "不再提醒" : "Mute" : t("popupIgnore")}
                 </Button>
                 {queue && queue.length > 1 ? (
                   <span className="popup-navigation">

@@ -103,6 +103,30 @@ describe("consolidation daemon", () => {
     unsubscribe();
   });
 
+  it("仅在主机开启记忆整理后加入沉淀步骤，关闭后保留上次记录", async () => {
+    const dirs = await trackDirs();
+    const clock = testClock();
+    const drive = new MemoryDrive({ now: () => clock.now() });
+    const daemon = await startTracked(dirs, clock, drive, fakeBackend(async () => refineJson("概要")));
+    const settings = async (mode?: "preview" | "off") => (await postJson<{
+      schedule: import("../../src/memory/sleep.js").SleepStatus;
+    }>(daemon, "/api/memory/review", { action: "settings", mode })).schedule;
+    expect((await settings()).mode).toBe("off");
+    const id = (await readStatus(daemon)).deviceId;
+    expect((await putRoles(daemon, { mainDevice: id, consolidation: { enabled: true, time: "23:00" } })).status).toBe(200);
+    await daemon.settleConfigPush();
+    expect(await settings("preview")).toMatchObject({ mode: "preview", eligible: true });
+    const consolidate = daemonClient(daemon).consolidate!;
+    const run = await consolidate({ force: true });
+    expect(run.steps.at(-1)).toMatchObject({ id: "memory_review", ok: true });
+    const last = { day: run.day, applied: 0, deferred: 0, status: "preview" };
+    expect((await settings()).last).toEqual(last);
+    expect((await settings("off")).mode).toBe("off");
+    const next = await consolidate({ force: true });
+    expect(next.steps.map(s => s.id)).not.toContain("memory_review");
+    expect((await settings()).last).toEqual(last);
+  });
+
   it("rejects a manual run when the model or the drive is missing", async () => {
     const noModelDirs = await trackDirs();
     const noModelClock = testClock();

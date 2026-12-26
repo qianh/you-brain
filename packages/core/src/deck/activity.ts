@@ -1,3 +1,4 @@
+import { inputBoxShows, parsePrompt } from "./alma/prompt.js";
 import type { Tty7AgentStatus, Tty7SessionsView } from "./tty7.js";
 
 /**
@@ -61,6 +62,11 @@ function clipPrompt(line: string): string {
  */
 export function extractWaitingPrompt(screenText: string): string | null {
   const cleaned = screenText.replace(ANSI_ESCAPE, "");
+  // Only called after observing an idle foreground process. A numbered list without a
+  // selection cursor is not enough to turn a finished answer into an approval request.
+  const menu = parsePrompt(cleaned.slice(-24000));
+  if (menu?.question && menu.cursor !== null) return clipPrompt(menu.question);
+  if (inputBoxShows(cleaned)) return null;
   const lines = cleaned
     .split(/\r?\n/u)
     .map((line) => line.trim())

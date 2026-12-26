@@ -1,0 +1,122 @@
+package ai.youbrain.mobile.data
+
+import kotlinx.serialization.json.*
+
+internal fun JsonObject.str(key: String): String = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+internal fun JsonObject.yes(key: String): Boolean = (get(key) as? JsonPrimitive)?.booleanOrNull == true
+internal fun JsonObject.num(key: String): Int = str(key).toIntOrNull() ?: 0
+internal fun JsonObject.obj(key: String): JsonObject = get(key) as? JsonObject ?: JsonObject(emptyMap())
+internal fun JsonObject.rows(key: String): List<JsonObject> = (get(key) as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+internal fun JsonObject.lines(key: String): List<String> = (get(key) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+internal class MissionFailure(val code: String, message: String) : Exception(message)
+internal data class MissionLink(val device: String, val id: String, val seq: Long = 0) {
+    companion object {
+        private val missionPath = Regex("/missions/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})")
+        fun validId(id: String) = missionPath.matches("/missions/" + id)
+        fun parse(item: MobilePushItem): MissionLink? {
+            if (item.kind != "notice" || item.deviceId.isBlank()) return null
+            val id = missionPath.matchEntire(item.link.orEmpty())?.groupValues?.get(1) ?: return null
+            return MissionLink(item.deviceId, id, item.seq)
+        }
+    }
+}
+
+// A button always captures the displayed revision. Never substitute a newer
+// version after an approval dialog, retry a POST or accept an action from a push.
+internal fun decision(task: JsonObject, action: String, extra: JsonObject = buildJsonObject {}): JsonObject =
+    buildJsonObject {
+        require(task.num("version") > 0)
+        require("version" !in extra && "action" !in extra)
+        put("action", action)
+        put("version", task.num("version"))
+        extra.forEach { (k, v) -> put(k, v) }
+    }
+
+internal data class MissionDraft(
+    val brief: String = "", val requirements: String = "", val project: String = "",
+    val team: Boolean = false, val review: Boolean = true,
+    val shell: String = "", val origins: String = "", val interactive: Boolean = false,
+    val tools: List<JsonObject> = emptyList(), val skills: List<String> = emptyList(),
+    val learning: String = "", val target: String = "", val autoMatch: Boolean = false,
+    val library: Boolean = false, val goal: String = "", val interval: String = "30",
+    val rounds: String = "5", val hours: String = "24", val attempts: String = "5",
+    val budget: String = "60", val models: Map<String, String> = emptyMap(),
+    val fallback: String = "", val maxInput: String = "", val contextChars: String = "",
+    val check: String = "", val testPath: String = "", val html: String = "", val expected: String = "",
+) {
+    fun workspace(id: String) = copy(project = id, skills = emptyList(), target = "", check = "", testPath = "", html = "", expected = "")
+    fun payload(): JsonObject = buildJsonObject {
+        fun number(text: String, range: IntRange, label: String): Int =
+            text.toIntOrNull()?.takeIf { it in range } ?: error(label + "应为 " + range.first + "–" + range.last)
+        fun lines(text: String) = text.lines().map(String::trim).filter(String::isNotEmpty)
+        require(brief.trim().length in 1..12000) { "请输入任务目标，最多 12000 字" }
+        val criteria = lines(requirements)
+        require(criteria.size <= 12 && criteria.all { it.length <= 500 }) { "验收标准最多 12 条，每条 500 字" }
+        put("brief", brief.trim())
+        put("requirements", JsonArray(criteria.map(::JsonPrimitive)))
+        if (project.isNotBlank()) put("projectId", project)
+        put("reviewPlan", review)
+        put("team", team)
+        put("maxCalls", number(budget, 3..600, "调用次数"))
+        put("maxAttempts", number(attempts, 1..20, "每阶段尝试次数"))
+        if (fallback.isNotBlank()) put("fallback", fallback.trim())
+        if (maxInput.isNotBlank()) put("maxInput", number(maxInput, 10000..50000000, "总输入字符上限"))
+        if (contextChars.isNotBlank()) put("contextChars", number(contextChars, 32000..500000, "单次上下文字符数"))
+        putJsonObject("models") {
+            models.filterValues { it.isNotBlank() }.forEach { (role, model) -> put(role, model.trim()) }
+        }
+        if (shell.isNotEmpty()) put("shell", "ask")
+        val sites = lines(origins).distinct()
+        if (sites.isNotEmpty()) {
+            require(sites.size <= 12 && sites.all {
+                runCatching { java.net.URI(it) }.getOrNull()?.let { u ->
+                    u.scheme == "https" && u.host?.contains(".") == true && u.userInfo == null &&
+                        u.path in listOf("", "/") && u.query == null && u.fragment == null
+                } == true
+            }) { "每行填写一个 HTTPS 网站来源，不含路径或登录信息" }
+            putJsonObject("web") {
+                put("mode", "ask")
+                put("origins", JsonArray(sites.map(::JsonPrimitive)))
+                put("interactive", interactive)
+            }
+        }
+        if (tools.isNotEmpty()) put("mcp", JsonArray(tools))
+        if (skills.isNotEmpty()) put("skillIds", JsonArray(skills.map(::JsonPrimitive)))
+        if (autoMatch) put("matchSkills", true)
+        if (library) put("accessLibrary", true)
+        if (learning.isNotEmpty()) putJsonObject("learning") {
+            put("mode", learning)
+            if (target in skills) put("target", target)
+        }
+        if (goal.isNotBlank()) putJsonObject("goal") {
+            put("condition", goal.trim())
+            put("intervalMinutes", number(interval, 1..1440, "间隔分钟"))
+            put("maxRounds", number(rounds, 1..100, "最大轮数"))
+            put("expiresHours", number(hours, 1..168, "到期小时"))
+        }
+        if (check.isNotEmpty() || html.isNotBlank()) putJsonObject("verification") {
+            require(check !in listOf("run", "build") || testPath.trim().matches(Regex("""(?i).+\.[cm]?[jt]sx?"""))) {
+                "构建或运行需要填写 JS 或 TS 文件的相对路径"
+            }
+            require(html.isBlank() || html.trim().matches(Regex("""(?i).+\.html?"""))) { "页面验收需要 HTML 文件的相对路径" }
+            put("mode", "ask")
+            putJsonArray("commands") {
+                if (check.isNotEmpty()) addJsonObject {
+                    put("kind", check)
+                    put("path", if (check == "typecheck") "" else testPath.trim())
+                }
+            }
+            if (html.isNotBlank()) putJsonObject("browser") {
+                put("path", html.trim())
+                putJsonArray("steps") {
+                    if (expected.isNotBlank()) addJsonObject {
+                        put("action", "expect")
+                        put("selector", "body")
+                        put("value", expected.trim())
+                    }
+                }
+            }
+        }
+    }
+}

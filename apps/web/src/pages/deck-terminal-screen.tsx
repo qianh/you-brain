@@ -1,3 +1,4 @@
+import { AgentWorkspace } from "./agent-workspace.js";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { touchRecent } from "../lib/recent.js";
 import { EMBEDDED } from "../lib/embedded.js";
@@ -49,7 +50,8 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
   /** false 时整屏隐藏但已打开的标签保持挂载，切回时不再重连。 */
   shown: boolean;
 }) {
-  const { t, client } = useDaemon();
+  const { t, client, language } = useDaemon();
+  const [chat, setChat] = useState(false);
   const pageActive = usePageActive();
   const deviceId = device?.id ?? null;
   const { view, reload } = shared;
@@ -339,6 +341,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
         </Popover>
         {/* 按下时不抢焦点（preventDefault），点完仍可直接在终端里打字。 */}
         <div className="deck-term-bar-right">
+          <button className="deck-term-ref-btn" onClick={() => setChat(true)}>{language === "en" ? "Chat" : "对话"}</button>
           {deviceId === null && (
             <button
               type="button"
@@ -380,6 +383,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
           </div>
         </div>
       </div>
+      {shown && chat && tabs.active !== null && <AgentWorkspace key={tabs.active} initial={{pane: tabs.active, device: deviceId}} onClose={() => setChat(false)} />}
       <div className="deck-term-body">
         <Suspense fallback={null}>
           {tabs.open.filter((pane) => pane === tabs.active || recentPanes.includes(pane)).map((pane) => (
@@ -388,7 +392,7 @@ export function DeckTerminalScreen({ tabs, sessions: shared, device = null, onTa
               pane={pane}
               deviceId={deviceId}
               appearance={appearance}
-              active={shown && pane === tabs.active}
+              active={shown && !chat && pane === tabs.active}
               pendingPaste={pendingPaste?.pane === pane ? pendingPaste : null}
               onPasteHandled={handlePasteHandled}
               onReferenceKey={deviceId === null && byPane.get(pane)?.agent ? openRefPicker : undefined}

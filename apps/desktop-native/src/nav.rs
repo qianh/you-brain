@@ -79,7 +79,7 @@ pub fn settings_active(path: &str) -> bool {
 /// 导航栏哪一项高亮：主入口和邮箱按路径名完全一致；今日、话题册、历史都算「记忆」。
 pub fn rail_active(path: &str) -> Option<usize> {
     active_tab(path).or_else(|| match pathname(path) {
-        "/today" | "/topics" | "/topics/history" => Some(3),
+        "/today" | "/topics" | "/topics/history" | "/memory-items" => Some(3),
         "/mail" => Some(4),
         _ => None,
     })
@@ -92,6 +92,7 @@ pub fn page_title(path: &str, zh: bool) -> &'static str {
         "/deck" => pick("指挥台", "Command Deck"),
         "/todos" => pick("TODO", "TODO"),
         "/today" => pick("今日", "Today"),
+        "/memory-items" => pick("记忆条目", "Remembered"),
         "/topics" => pick("话题册", "Topics"),
         "/topics/history" => pick("话题历史", "Topic history"),
         "/status" => pick("运行状态", "Status"),

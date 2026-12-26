@@ -1,3 +1,4 @@
+import { AgentWorkspace } from "./agent-workspace.js";
 import { prefs } from "../lib/prefs.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -8,7 +9,7 @@ import { Segmented } from "../components/segmented.js";
 import { Spinner } from "../components/spinner.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
-import { parseDeckPane, readQuery } from "../lib/route.js";
+import { deckMission, parseDeckPane, readQuery } from "../lib/route.js";
 import { DECK_VIEW_KEY, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView } from "../lib/deck-view.js";
 import { postToShell } from "../lib/embedded.js";
 import { isTextEntry, modLabel, shortcutMod } from "../lib/shortcuts.js";
@@ -43,10 +44,11 @@ const compactDeck = () => window.matchMedia("(max-width: 899px)").matches;
  * 指挥台：左边切换 T3 / DSH / Muse，右边共用可收起的 tty7 会话面板（ADR-0004）。
  */
 export function DshDeckPage() {
-  const { client, t } = useDaemon();
+  const { client, t, language } = useDaemon();
   const { href, navigate } = useRoute();
   const { push } = useToast();
   const pageActive = usePageActive();
+  const [agents, setAgents] = useState<"chats" | "missions" | { id: string } | null>(null);
   const [activePage, setActivePage] = useState<DeckViewId>(() => {
     let stored: string | null = null;
     try { stored = prefs.getItem(DECK_VIEW_KEY); } catch { /* 读不到就按没记过。 */ }
@@ -133,6 +135,13 @@ export function DshDeckPage() {
     }
     setTabsByDevice((all) => ({ ...all, local: openTab(all.local ?? EMPTY_TABS, pane) }));
   }, [activeTty7Device]);
+  const requestedMission = readQuery(href, "mission");
+  useEffect(() => {
+    const target = deckMission(requestedMission);
+    if (!target || !pageActive) return;
+    setAgents(target);
+    navigate("/deck", "replace");
+  }, [requestedMission, pageActive, navigate]);
   const requestedPane = parseDeckPane(href);
   const reloadSessions = sessions.reload;
   useEffect(() => {
@@ -442,6 +451,8 @@ export function DshDeckPage() {
               <Segmented label={t("dshDeckPageSwitch")} value={activePage} options={[...enabledViews]} onChange={switchPage} labelledBy="radiogroup" />
             ) : <span />}
             <div className="dsh-deck-actions">
+              <Button size="sm" variant="secondary" onClick={() => setAgents("missions")}>{language === "zh" ? "自主任务" : "Autonomous tasks"}</Button>
+              <Button size="sm" variant="secondary" onClick={() => setAgents("chats")}>{language === "zh" ? "全部会话" : "Agents"}</Button>
               {activePage === "t3" ? (
                 <>
                   <Button
@@ -521,6 +532,7 @@ export function DshDeckPage() {
           />
         ) : null}
       </div>
+      {agents && pageActive && <AgentWorkspace tasks={typeof agents === "string" ? agents === "missions" : agents} onClose={() => setAgents(null)}/>}
       {Object.entries(tabsByDevice).map(([deviceKey, deviceTabs]) => {
         if (deviceTabs.open.length === 0) return null;
         const isCurrentDevice = deviceKey === activeDeviceKey;

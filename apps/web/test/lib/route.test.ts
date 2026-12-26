@@ -8,6 +8,7 @@ import {
   isNavActive,
   isPrimaryNavActive,
   memoryHref,
+  deckMission,
   parseDeckPane,
   primaryNavTarget,
   parseAppLocation,
@@ -55,6 +56,13 @@ describe("routes", () => {
     expect(parseDeckPane("/deck?pane=-1")).toBeNull();
     expect(parseDeckPane("/deck?pane=abc")).toBeNull();
     expect(parseDeckPane("/deck")).toBeNull();
+  });
+
+  test("任务提醒只定位合法任务编号", () => {
+    const id = "fa216bda-7ef0-4409-a2c5-7f9aea78df76";
+    expect(deckMission(readQuery("/deck?mission=" + id, "mission"))).toEqual({ id });
+    expect(deckMission(null)).toBeNull();
+    expect(deckMission(id + "&pane=12")).toBeNull();
   });
 
   test("builds topic links and does not mark history as the active shelf", () => {
@@ -156,6 +164,7 @@ describe("memory entry", () => {
   test("memoryHref defaults to today and remembers the topics book", () => {
     expect(memoryHref(null)).toBe("/today");
     expect(memoryHref("topics")).toBe("/topics");
+    expect(memoryHref("items")).toBe("/memory-items");
     expect(memoryHref("x")).toBe("/today");
   });
 

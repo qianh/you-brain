@@ -368,10 +368,16 @@ impl Today {
     /// 记忆入口下的今日 / 话题册分段（`MemoryTabs`）。
     fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook"))];
+        let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook")),
+            ("items".to_string(), if self.language == Language::Zh { "记忆条目".into() } else { "Remembered".into() })];
         let entity = cx.entity();
         let switcher = segmented("today-memory", &tabs, &"today".to_string(), p, move |value: String, _, cx| {
-            if value == "topics" {
+            if value == "items" {
+                entity.update(cx, |this, cx| {
+                    this.set_pref(MEMORY_TAB_PREF, "items", cx);
+                    this.open("/memory-items".into(), cx);
+                });
+            } else if value == "topics" {
                 entity.update(cx, |this, cx| {
                     this.set_pref(MEMORY_TAB_PREF, "topics", cx);
                     this.open("/topics".into(), cx);

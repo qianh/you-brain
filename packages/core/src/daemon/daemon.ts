@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { planSleep, prepareSleep, type SleepMode, type SleepStatus } from "../memory/sleep.js";
 import { watch, type FSWatcher } from "node:fs";
 import { foldEventsCached } from "../topics/book-cache.js";
 import { access, chmod, readFile, unlink } from "node:fs/promises";
@@ -8,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import { Database } from "bun:sqlite";
 import {
   DRIVE_PATHS,
+  ulid,
   DEFAULT_UPLOAD_ACTIVE_INTERVAL_MINUTES,
   PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
@@ -64,11 +66,12 @@ import {
 import type { DriveEntry, DrivePort } from "../drive/drive-port.js";
 import { isInboxSessionFile } from "../drive/inbox-file.js";
 import { readInboxSession } from "../mcp/local.js";
-import { createDispatchHttpPort, HttpError, referencePortsFromDeps } from "../http/handlers.js";
+import { createDispatchHttpPort, HttpError, referencePortsFromDeps, handleApi, errorResponse } from "../http/handlers.js";
 import { acpgwEnv, createAcpgwService, locateAcpgw, type AcpgwService } from "../acpgw/service.js";
 import {
   RemoteTaskQueue,
   RemoteWebhookDispatcher,
+  createToolHandlers,
   createLocalMcpServices,
   startRemoteMcpServer,
   type RemoteMcpServerHandle,
@@ -129,6 +132,7 @@ import {
   ConsolidationRejected,
   createDrivePortrait,
   emptyConsolidationState,
+  consolidationSteps,
   executeConsolidation,
   mergeSuggestionLines,
   parseMergeSuggestions,
@@ -319,6 +323,12 @@ import { moveStateAside, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
 import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
+import { libraryExcerpts } from "../harness/catalog.js";
+import { isDispatchConnectionError } from "../dispatch/hub.js";
+import { phoneMission } from "../harness/phone.js";
+import { MissionHarness } from "../harness/service.js";
+import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
+import { redactText } from "../capture/redact.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -973,6 +983,7 @@ class ConfigPush<T> {
 }
 
 export class YouBrainDaemon {
+  #missions: MissionHarness | null = null;
   readonly changes = new ChangeHub();
   readonly closed: Promise<void>;
   port = 0;
@@ -1010,6 +1021,7 @@ export class YouBrainDaemon {
   #search: SearchService | null = null;
   #searchDb: Database | null = null;
   #searchSemantic: boolean | null = null;
+  #memoryEmbedder: Embedder | null = null;
   #embedderClose: (() => Promise<void>) | null = null;
   #notion: NotionService | null = null;
   #mail: MailService | null = null;
@@ -1569,6 +1581,8 @@ export class YouBrainDaemon {
     this.#stopped = true;
     this.#abort.abort();
     this.#abortConsolidation();
+    this.#missions?.stop();
+    this.#missions = null;
     this.#t3Watch?.stop();
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
@@ -3697,6 +3711,7 @@ export class YouBrainDaemon {
         return lazy;
       },
     });
+    this.#memoryEmbedder = embedder;
     this.#searchSemantic = semantic;
     this.#search = new SearchService({
       soleWriter: true,
@@ -4217,6 +4232,7 @@ export class YouBrainDaemon {
       if (this.#taskAutomation) this.#startT3Watch(this.#taskAutomation);
     }
     const deps: HttpDeps = {
+      ...(this.#paths ? { missions: this.#ensureMissions() } : {}),
       today: () => readers.today(),
       topics: async (query) => {
         const response = await readers.topics(query);
@@ -4406,6 +4422,21 @@ export class YouBrainDaemon {
       },
       searchWarm: () => {
         void this.#search?.warm().catch(() => undefined);
+      },
+      memorySleep: mode => this.#memorySleep(mode),
+      memoryVectors: async texts => this.#shared.search.semantic && this.#memoryEmbedder ? this.#memoryEmbedder.embedPassages(texts) : null,
+      memoryModel: () => this.#llm,
+      memoryItems: () => {
+        const store = this.#store;
+        if (!store) return [];
+        const book = foldEventsCached(store.listEvents());
+        const sources = new Map(store.listSessions().map(row => [row.sessionKey, row.source]));
+        return [...foldMemoryItems(store.listEventsByType(MEMORY_FOLD_EVENT_TYPES)).values()].map(item => {
+          const topic = item.scope.type === "topic" && item.scope.id ? book.memory.topics.get(item.scope.id)?.name : undefined;
+          const key = item.evidence[0]?.sessionKey;
+          const source = key ? sources.get(key) ?? this.#live.get(key)?.source : undefined;
+          return { ...item, ...(topic ? { topic } : {}), ...(source ? { source } : {}) };
+        });
       },
       sessionContent: async (input) => {
         const key = input.sessionKey ?? conversationKey(input.source, input.conversationId ?? "");
@@ -4764,6 +4795,83 @@ export class YouBrainDaemon {
     watch.start();
   }
 
+  #ensureMissions(): MissionHarness {
+    this.#missions ??= new MissionHarness({
+      dataDir: this.#paths.dataDir,
+      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
+      projects: () => this.#ensureTaskAutomation().projects(),
+      finishTodo: async todo => {
+        const tasks = this.#ensureTasks();
+        if (!tasks) throw new Error("TODO unavailable");
+        await tasks.action({ action: "complete", id: todo.id }, task => {
+          if (task.status !== "queued" || task.updatedAt !== todo.updatedAt || task.title !== todo.title) {
+            throw new Error("TODO 已变化，请在看板核对");
+          }
+        });
+      },
+      notify: (m, message, waiting) => {
+        const notices = this.#deck?.notices;
+        if (!notices) return;
+        const taskId = "mission:" + m.id;
+        notices.closeExternal(taskId);
+        if (!m.needsInput && m.status !== "failed" && m.status !== "passed") return;
+        if (this.#missions?.canNotifyPhone(m.id)) this.#deck?.telegram?.pushMission(m.id, m.status === "passed");
+        notices.pushExternal({
+          source: "mission", externalTarget: { appId: "mission", agentId: (waiting ?? "result") + ":" + m.version, taskId },
+          kind: m.status === "passed" ? "done" : "waiting", agent: "U-Brain", sessionName: m.title,
+          title: m.status === "passed" ? "自主任务已完成" : "自主任务需要处理",
+          body: m.title + " · " + message.slice(0, 300) + "（" + m.current + "/" + m.total + "）",
+        });
+      },
+      dispatch: async (to, id, assignment) => {
+        const offline = { state: "offline", answer: "" };
+        if (!this.#dispatchHub) return offline;
+        const reply = await this.#dispatchHttpPort().send({ to, kind: "missions.assist", args: { id, assignment } });
+        if (!reply.ok) {
+          if (isDispatchConnectionError(reply.error)) return offline;
+          throw new Error("remote task unavailable");
+        }
+        const value = reply.result as { state: string; answer: string };
+        if (typeof value?.state !== "string" || typeof value.answer !== "string") throw new Error("invalid reply");
+        return value;
+      },
+      lookup: async (tool, query) => {
+        const store = this.#store;
+        const deps = this.#cachedHttpDeps;
+        if (!store || !deps) throw new Error("local index unavailable");
+        // Only the two read handlers below can be selected, never remote file access.
+        const { MemoryDrive } = await import("../drive/memory-drive.js");
+        const search = (q: { query: string; limit: number }) => deps.search(q);
+        const handlers = createToolHandlers(createLocalMcpServices({
+          store, dataDir: this.#paths.dataDir, portraitDir: this.#paths.portraitDir, zone: this.#zone,
+          wikiDir: join(this.#paths.outputDir, WIKI_TOPICS_DIR),
+          drive: new MemoryDrive(), search: { search, query: search },
+        }));
+        const result = await handlers[tool]({ query, limit: 4 });
+        if (result.isError) throw new Error("index lookup failed");
+        const excluded = new Set<string>();
+        if (tool === "memory_search") {
+          for (const item of foldMemoryItems(store.listEventsByType(MEMORY_FOLD_EVENT_TYPES)).values()) {
+            if (item.sensitivity === "sensitive" || item.disputedWith.length || item.status !== "active") excluded.add(item.memoryId);
+          }
+        }
+        return libraryExcerpts(result.structuredContent.results, excluded);
+      },
+      backend: async model => {
+        const current = this.#llm;
+        if (!current || !model || model === current.descriptor.model) return current;
+        // A role may select another model on this device's configured provider.
+        if (current.descriptor.provider !== this.#shared.llm.provider) return null;
+        return createLlmBackend({
+          config: { ...this.#shared.llm, model },
+          getApiKey: provider => getLlmApiKey(provider, { platform: this.#platform, backend: this.#secretBackend }),
+          dataDir: this.#paths.dataDir, env: this.#env, homeDir: this.#homeDir,
+        });
+      },
+    });
+    return this.#missions;
+  }
+
   #ensureTaskAutomation(): T3Automation {
     this.#taskAutomation ??= new T3Automation({
       getUrl: async () => normalizeT3Url((await this.#uiPrefsStore().read())["you-brain.deck.t3-url"] ?? "") ?? DEFAULT_T3_URL,
@@ -4846,6 +4954,7 @@ export class YouBrainDaemon {
           deviceId,
           now: () => this.#clock.nowMs(),
           t3: automation,
+          missions: this.#ensureMissions(),
           ...(tasks ? { tasksPort: tasks } : {}),
           remoteDesktopPort,
           ...(this.#platform === "darwin"
@@ -4908,6 +5017,15 @@ export class YouBrainDaemon {
             return this.#deck.telegram.deliverMobileReply(replyToken, text);
           },
           mailSecretPort: async (accountId) => (this.#mailShare ? this.#mailShare.offer(accountId) : null),
+          phoneMissionPort: (sender, allowed, method, path, bytes) =>
+            phoneMission(this.#ensureMissions(), sender, allowed, method, path, bytes, async body => {
+              const deps = this.#cachedHttpDeps;
+              if (!deps) throw new Error("daemon unavailable");
+              // Fixed route and method. Never proxy arbitrary phone URLs to the daemon.
+              const url = new URL("http://localhost/api/memory/review");
+              return handleApi(new Request(url.href, { method: "POST", headers: { "content-type": "application/json" }, body }),
+                url, { deps, hub: this.changes, createId: () => ulid() }).catch(errorResponse);
+            }),
           phoneMailPort: async (method, path, body) => {
             const mail = this.#mail;
             if (!mail) return Response.json({ error: { code: "NOT_FOUND", message: "这台设备没有邮箱服务" } }, { status: 404 });
@@ -4976,6 +5094,7 @@ export class YouBrainDaemon {
           const deck = this.#deck;
           if (!deck) return null;
           return {
+            conversation: (input) => deck.conversation(input),
             tty7Sessions: () => deck.tty7Sessions(),
             tty7Delete: async (pane) => {
               await deck.tty7.delete(pane);
@@ -5106,6 +5225,7 @@ export class YouBrainDaemon {
   }
 
   #deckOptions(): DeckServiceOptions {
+    const transcripts = new Map<string, { live: LiveSession; hash: string; at: number; value: import("../deck/conversation.js").ConversationTranscript }>();
     const paths = this.#paths;
     if (!paths) throw new YouBrainError("INVALID_INPUT", "paths is not open");
     return {
@@ -5125,6 +5245,32 @@ export class YouBrainDaemon {
       noticesEnabled: async () => (await this.#uiPrefsStore().read())[TERMINAL_NOTIFY_PREF_KEY] !== "0",
       onNotices: () => this.changes.publish("deck", this.#clock.now().toISOString()),
       noticeLlm: async () => this.#llm,
+      transcript: async (source, id) => {
+        const key = conversationKey(source, id);
+        const live = this.#live.get(key);
+        if (!live || !this.#canReadLocal(live, this.#roots())) return null;
+        const cached = transcripts.get(key);
+        if (cached?.live === live && cached.hash === live.hash && this.#clock.nowMs() - cached.at < 30000) return cached.value;
+        const session = await this.#readLocal(live);
+        if (!session || this.#live.get(key) !== live || !this.#canReadLocal(live, this.#roots())) return null;
+        let budget = 160000;
+        const turns = [];
+        for (const turn of session.turns.slice(-80).reverse()) {
+          if (budget <= 0) break;
+          const body = turn.text || (turn.images.length ? "［图片］" : "");
+          turns.push({ role: turn.role, text: redactText(body.slice(-budget)).text });
+          budget -= body.length;
+        }
+        const store = this.#store;
+        const topicId = store?.getSession(key)?.topicId;
+        const topic = store && topicId ? foldEventsCached(store.listEvents()).memory.topics.get(topicId) : null;
+        const next = store?.listTodos().find(todo => todo.sessionKey === key && todo.status === "open")?.text ?? topic?.nextStep;
+        const value = { sessionKey: key, ...(topicId ? { topicId } : {}), turns: turns.reverse(), updatedAt: session.updatedAt, truncated: budget < 0 || turns.length < session.turns.length,
+          ...(topic ? { topic: redactText(topic.name).text } : {}), ...(next ? { next: redactText(next).text } : {}) };
+        transcripts.set(key, { live, hash: live.hash, at: this.#clock.nowMs(), value });
+        if (transcripts.size > 8) transcripts.delete(transcripts.keys().next().value!);
+        return value;
+      },
       resolveContextRef: async (uri: string) => {
         const deps = this.#cachedHttpDeps;
         if (!deps) return null;
@@ -5343,6 +5489,7 @@ export class YouBrainDaemon {
         await deck.grokBot.openApp();
         return { ok: true };
       },
+      conversation: (input, deviceId) => deck.conversation(input, deviceId),
       tty7Sessions: (deviceId) => deck.tty7Sessions(deviceId),
       tty7Delete: async (pane, deviceId) => {
         await deck.tty7Delete(pane, deviceId);
@@ -5916,6 +6063,25 @@ export class YouBrainDaemon {
     }
   }
 
+  #sleepOwner() {
+    const account = this.#local.account.permissionId || this.#local.account.email || "local";
+    return createHash("sha256").update(account).digest("hex");
+  }
+
+  #memorySleep(mode?: SleepMode): SleepStatus {
+    const key = "memory.review." + this.#sleepOwner();
+    const store = this.#store;
+    if (!store) throw new HttpError(503, "STORE_OFFLINE", "本机索引不可用");
+    const eligible = this.#roles.consolidation.enabled && this.#roles.mainDevice === this.#local.deviceId;
+    if (mode) store.setCursor(key + ".mode", mode);
+    const selected = store.getCursor(key + ".mode");
+    const last = store.getCursor(key + ".last");
+    return {
+      mode: selected === "preview" || selected === "safe" ? selected : "off", eligible,
+      ...(last ? { last: JSON.parse(last) } : {}),
+    };
+  }
+
   async #consolidateBody(options: { manual: boolean; force: boolean; signal: AbortSignal }) {
     const { signal } = options;
     const drive = this.#drive;
@@ -5933,8 +6099,41 @@ export class YouBrainDaemon {
       this.#store === store &&
       this.#drive === drive;
 
+    const steps = consolidationSteps();
+    if (store && this.#memorySleep().mode !== "off") {
+      steps.push({
+        id: "memory_review", advisory: true, finalDayOnly: true,
+        run: async ctx => {
+          if (!isAlive() || !store || this.#memorySleep().mode === "off") return;
+          const account = this.#sleepOwner();
+          const window = () => {
+            const status = this.#memorySleep();
+            return {
+              account: this.#sleepOwner(), device: this.#local.deviceId, main: this.#roles.mainDevice,
+              enabled: status.eligible, mode: status.mode, day: ctx.day, timeZone: this.#roles.timezone,
+              now: this.#clock.nowMs(), cancelled: !isAlive() || !!ctx.signal?.aborted, finishedDay: status.last?.day ?? null,
+            };
+          };
+          const events = () => store.listEventsByType(MEMORY_FOLD_EVENT_TYPES);
+          const plan = await planSleep(events(), window(), this.#cachedHttpDeps?.memoryVectors);
+          if (!plan || !isAlive()) return;
+          await this.#run(async () => {
+            if (!isAlive() || account !== this.#sleepOwner()) return;
+            const result = prepareSleep(plan, events(), window(), store.listDevices());
+            if (result.status === "skipped") return;
+            if (result.events.length) await this.#emitUserBatch(result.events);
+            if (!isAlive() || account !== this.#sleepOwner()) return;
+            store.setCursor("memory.review." + account + ".last", JSON.stringify({
+              day: ctx.day, applied: result.events.length, deferred: result.deferred, status: result.status,
+            }));
+          });
+        },
+      });
+    }
+
     const outcome = await executeConsolidation(
       {
+        steps,
         deviceId,
         mainDevice,
         enabled,

@@ -1,3 +1,5 @@
+import type { AvailableTool, IntegrationRequest, ReviewRequest, ReviewResult, Mission, MissionOptions, MissionStart, MissionAction, MissionSummary, MissionProposal } from "@you-brain/core/http/types.js";
+import type { ConversationRequest, ConversationResult, MemoryList, MemoryActionBody, MemoryRememberBody, SessionContentView } from "@you-brain/core/http/types.js";
 import type {
   MailAccountInput,
   MailAccountPatch,
@@ -294,6 +296,19 @@ export interface BrowserDaemon
     options?: { signal?: AbortSignal },
   ): Promise<void>;
   /** tty7 会话桥：列会话、看屏幕、发指令、新开会话；粘贴图片落盘换路径。传 deviceId 时经隧道操作对端设备。 */
+  conversation(body: ConversationRequest, deviceId?: string | null): Promise<ConversationResult>;
+  missions(): Promise<{ items: MissionSummary[] }>;
+  missionIntegration(input: IntegrationRequest): Promise<{ tools?: AvailableTool[] }>;
+  missionOptions(): Promise<MissionOptions>;
+  mission(id: string): Promise<Mission>;
+  startMission(body: MissionStart): Promise<Mission>;
+  missionAction(id: string, body: MissionAction): Promise<Mission>;
+  missionRevision(id: string, sprint: number, attempt: number): Promise<MissionProposal[]>;
+  rememberLesson(body: MemoryRememberBody): Promise<unknown>;
+  reviewMemories(input: ReviewRequest): Promise<ReviewResult>;
+  memoryItems(filter: string, q: string, offset: number): Promise<MemoryList>;
+  memoryAction(body: MemoryActionBody): Promise<unknown>;
+  memorySource(source: string, sessionKey: string): Promise<SessionContentView>;
   deckTty7Sessions(deviceId?: string | null): Promise<DeckTty7SessionsResponse>;
   deckTty7Delete(pane: number, deviceId?: string | null): Promise<{ ok: true }>;
   deckTty7Rename(pane: number, name: string, deviceId?: string | null): Promise<{ ok: true }>;
@@ -597,6 +612,19 @@ export function createBrowserDaemon(options?: {
       request<DeckMuseSendResponse>("POST", "/api/deck/muse/send", body),
     deckMuseStream: (listener, streamOptions) =>
       readMuseEvents(fetchImpl, token, listener, streamOptions?.signal),
+    conversation: (body, deviceId) => request<ConversationResult>("POST", withDeviceId("/api/deck/tty7/conversation", deviceId), body),
+    missions: () => request("GET", "/api/missions"),
+    missionIntegration: input => request("POST", "/api/missions/integrations", input),
+    missionOptions: () => request("GET", "/api/missions/options"),
+    mission: id => request("GET", "/api/missions/" + encodeURIComponent(id)),
+    startMission: body => request("POST", "/api/missions", body),
+    missionAction: (id, body) => request("POST", "/api/missions/" + encodeURIComponent(id), body),
+    missionRevision: (id, sprint, attempt) => request("GET", "/api/missions/" + encodeURIComponent(id) + "/revisions/" + sprint + "/" + attempt),
+    rememberLesson: body => request("POST", "/api/memory", body),
+    reviewMemories: input => request("POST", "/api/memory/review", input),
+    memoryItems: (filter, q, offset) => request<MemoryList>("GET", "/api/memory/items?" + new URLSearchParams({filter, q, offset: String(offset)})),
+    memoryAction: (body) => request("POST", "/api/memory/action", body),
+    memorySource: (source, sessionKey) => request<SessionContentView>("GET", "/api/session-content?" + new URLSearchParams({source, sessionKey})),
     deckTty7Sessions: (deviceId) =>
       request<DeckTty7SessionsResponse>("GET", withDeviceId("/api/deck/tty7/sessions", deviceId)),
     deckTty7Delete: (pane: number, deviceId) =>

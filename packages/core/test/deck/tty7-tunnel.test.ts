@@ -58,6 +58,10 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
     let hostEvents: Tty7TerminalEvents | null = null;
 
     const port: Tty7HostPort = {
+      async conversation(body) {
+        calls.push({ op: "conversation", args: body });
+        return { ok: true };
+      },
       async tty7Sessions() {
         calls.push({ op: "sessions", args: null });
         return {
@@ -193,6 +197,19 @@ describe("跨设备 tty7 隧道（HTTP 白名单 + 实时终端 + 旧版本兼�
     });
     return { client, host, calls, terminalInputs, terminalSizes, flow, hostFrames, hostEvents: () => hostEvents };
   }
+
+  it("会话经终端专用隧道传递，不能指定按键或要求对端二次转发", async () => {
+    const { client, calls } = await setup();
+    const getSession = () => client.session(B);
+    const path = "/api/deck/tty7/conversation";
+    const request = { pane: 3, action: "choose", index: 0, stamp: "a".repeat(64) };
+    expect(await remoteTty7Json(getSession, "POST", path, request)).toEqual({ ok: true });
+    for (const extra of [{ keys: ["enter"] }, { deviceId: A }]) {
+      await expect(remoteTty7Json(getSession, "POST", path, { ...request, ...extra })).rejects.toThrow();
+    }
+    await expect(remoteTty7Json(getSession, "GET", path)).rejects.toThrow();
+    expect(calls).toEqual([{ op: "conversation", args: request }]);
+  });
 
   it("所有 tty7 HTTP 接口按白名单路由并附带标识头；非白名单路径一律返回 404", async () => {
     const { client, calls } = await setup();

@@ -37,6 +37,7 @@ const SearchPage = lazy(() => loadChunk(loadSearch).then((m) => ({ default: m.Se
 const StatusPage = lazy(() => loadChunk(loadStatus).then((m) => ({ default: m.StatusPage })));
 const SettingsPage = lazy(() => loadChunk(loadSettings).then((m) => ({ default: m.SettingsPage })));
 const DesignPage = lazy(() => loadChunk(() => import("./pages/design.js")).then((m) => ({ default: m.DesignPage })));
+const MemoryItemsPage = lazy(() => loadChunk(() => import("./pages/memory-items.js")).then(m => ({default: m.MemoryItemsPage})));
 const DeckPartPage = lazy(() => loadChunk(() => import("./pages/deck-part.js")).then((m) => ({ default: m.DeckPartPage })));
 const PanelPage = lazy(() => loadChunk(() => import("./pages/panel.js")).then((m) => ({ default: m.PanelPage })));
 const ReminderPopupPage = lazy(() =>
@@ -155,6 +156,7 @@ function Frame() {
 
   let page = <Missing />;
   if (location.pathname === "/" || location.pathname === "/deck") page = <KeepAlive active="/deck" />;
+  else if (location.pathname === "/memory-items") page = <Suspense fallback={<PageLoading />}><MemoryItemsPage /></Suspense>;
   else if (location.pathname === "/today") page = <KeepAlive active="/today" />;
   else if (location.pathname === "/topics") page = <KeepAlive active="/topics" />;
   else if (location.pathname === "/topics/history") page = <KeepAlive active="/topics/history" />;

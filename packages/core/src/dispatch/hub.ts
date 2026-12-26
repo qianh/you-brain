@@ -36,6 +36,12 @@ const OUTBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const WAIT_TIMEOUT_ERROR = "等待目标设备结果超时";
 const DISCONNECTED_ERROR = "和中转的连接断开了";
 const NOT_CONNECTED_ERROR = "还没连上中转";
+// Only use for idempotent operations. Permission denials and execution failures
+// are final responses, not evidence of a lost connection.
+export function isDispatchConnectionError(message: string) {
+  return message === WAIT_TIMEOUT_ERROR || message === DISCONNECTED_ERROR || message === NOT_CONNECTED_ERROR;
+}
+
 const DEFAULT_VERSION = "0.0.0";
 /** 同一条不认识的隧道会话，回 reset 的最小间隔。 */
 const TUNNEL_RESET_INTERVAL_MS = 5_000;
@@ -361,6 +367,7 @@ export class DispatchHub {
             deviceInfo: (sender, resource) => this.#executor!.deviceInfo(sender, resource),
             deviceFile: (sender, path) => this.#executor!.deviceFile(sender, path),
             deviceMail: (sender, path) => this.#executor!.deviceMail(sender, path),
+            phoneMission: (sender, method, path, body) => this.#executor!.phoneMission(sender, method, path, body),
             phoneMail: (sender, method, path, body) => this.#executor!.phoneMail(sender, method, path, body),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,

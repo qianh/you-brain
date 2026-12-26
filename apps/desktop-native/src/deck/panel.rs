@@ -93,7 +93,14 @@ impl Deck {
             .bg(color(palette.surface))
             .text_size(px(11.0))
             .text_color(color(palette.text))
-            .child(head);
+            .child(head)
+            .child(
+                div().flex_none().flex().items_center().gap(px(8.0))
+                    .child(ui::button("deck-missions", if self.language == crate::topbar::Language::Zh { "自主任务" } else { "Agent tasks" }, ui::Variant::Secondary, true, palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.show_agent_workspace(None, true, window, cx))))
+                    .child(ui::button("deck-conversations", if self.language == crate::topbar::Language::Zh { "跨设备会话" } else { "Conversations" }, ui::Variant::Ghost, true, palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.show_conversations(None, window, cx))))
+            );
         if let Some(notice) = &self.notice {
             aside = aside.child(div().text_color(color(palette.danger_text)).child(notice.clone()));
         }

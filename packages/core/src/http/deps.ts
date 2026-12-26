@@ -175,6 +175,7 @@ export type MailHttpPort = Pick<
 
 /** Read and write ports for the local API. The daemon supplies the implementations. */
 export interface HttpDeps {
+  missions?: import("../harness/types.js").MissionHttpPort;
   tasks?: TaskHttpPort;
   meetingImport?: MeetingImportHttpPort;
   today(): Promise<TodayResponse>;
@@ -203,6 +204,10 @@ export interface HttpDeps {
   /** Load the vector cache and the query model ahead of a likely search. Returns at once. */
   searchWarm?(): void;
   /** 会话原文（Drive inbox，markdown）；Drive 未就绪时缺省。conversationId 与 sessionKey 任给一个。指挥台 @ 引用展开用。 */
+  memorySleep?(mode?: import("../memory/sleep.js").SleepMode): import("../memory/sleep.js").SleepStatus;
+  memoryVectors?(texts: string[]): Promise<number[][] | null>;
+  memoryModel?(): import("../llm/types.js").LlmBackend | null;
+  memoryItems?(): import("./types.js").MemoryView[];
   sessionContent?(input: { source: string; conversationId?: string; sessionKey?: string }): Promise<SessionContentView>;
   /** 供应商的可用模型（现在只有 magpie）；网关不可达时缺省或抛错，设置页退回手动填写。 */
   llmModels?(input: { provider: string; baseUrl?: string }): Promise<LlmModelsView>;
@@ -335,6 +340,7 @@ export interface DeckHttpPort {
   grokBotFollowup?(id: string, body: DeckGrokBotFollowupBody): Promise<DeckGrokBotTaskResponse>;
   grokBotOpen?(): Promise<{ ok: true }>;
   /** tty7 会话桥：列会话、看屏幕、发指令、新开会话；粘贴图片落盘换路径。传 deviceId 时经加密隧道操作对端设备。 */
+  conversation?(body: import("../deck/conversation.js").ConversationRequest, deviceId?: string): Promise<import("../deck/conversation.js").ConversationResult>;
   tty7Sessions(deviceId?: string): Promise<DeckTty7SessionsResponse>;
   tty7Delete(pane: number, deviceId?: string): Promise<{ ok: true }>;
   tty7Rename(body: DeckTty7RenameBody, deviceId?: string): Promise<{ ok: true }>;

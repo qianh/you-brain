@@ -60,6 +60,9 @@ export interface Tty7Session {
   status: Tty7AgentStatus | null;
   /** 状态附带的一句话（例如在等什么确认）。 */
   statusMessage: string | null;
+  /** 只由 tty7 上报。目录和标题不能作为转录的身份。 */
+  agentSessionId?: string;
+  agentTurn?: number;
   /** agent 当前用的模型，上报了才有。 */
   model: string | null;
 }
@@ -291,7 +294,7 @@ interface RawPane { pane: number; workspace: string; tab: string; cwd: string | 
 interface RawAgent {
   pane_id: number;
   agent: string | null;
-  state?: { status?: string; message?: string | null; readout?: { model?: string | null } | null } | null;
+  state?: { session_id?: string; turns?: number; status?: string; message?: string | null; readout?: { model?: string | null } | null } | null;
 }
 interface RawTab { id: string; name: string | null; label: string | null; agent: string | null; panes: number[] }
 
@@ -538,7 +541,8 @@ export class Tty7 {
    * 全部会话。tty7 没装或服务没起时 available=false，不抛错（面板要能显示原因）。
    * `withActivity: false` 只给 hooks 上报的状态（活动监视自己用，避免自己读自己）。
    */
-  async sessions(options: { withActivity?: boolean } = {}): Promise<Tty7SessionsView> {
+  async sessions(options: { withActivity?: boolean; fresh?: boolean } = {}): Promise<Tty7SessionsView> {
+    if (options.fresh) this.#invalidateSessions();
     const activity = options.withActivity === false ? null : this.#activity;
     const harnesses = TTY7_HARNESSES.map(({ id, label }) => ({ id, label }));
     const appearanceTask = this.#appearance();
@@ -569,6 +573,8 @@ export class Tty7 {
             cwd: pane.cwd ?? "",
             hibernated: pane.hibernated,
             status: hasHookStatus ? (status as Tty7AgentStatus) : derivedStatus,
+            ...(agent?.state?.session_id ? { agentSessionId: agent.state.session_id } : {}),
+            ...(typeof agent?.state?.turns === "number" ? { agentTurn: agent.state.turns } : {}),
             statusMessage: agent?.state?.message ?? derivedMessage,
             model: agent?.state?.readout?.model ?? null,
           };

@@ -46,7 +46,7 @@ describe("Tty7.sessions", () => {
       },
       agents: {
         agents: [
-          { pane_id: 7, agent: "Claude", state: { status: "waiting", message: "要不要执行 rm？", readout: { model: "opus" } } },
+          { pane_id: 7, agent: "Claude", state: { session_id: "sample", turns: 4, status: "waiting", message: "要不要执行 rm？", readout: { model: "opus" } } },
           { pane_id: 9, agent: "Codex", state: { status: "bogus" } },
         ],
       },
@@ -61,7 +61,7 @@ describe("Tty7.sessions", () => {
       { id: "ws-b", name: "ws-b", attached: false },
     ]);
     expect(view.sessions).toEqual([
-      { pane: 7, workspaceId: "ws-a", workspaceName: "John", tabId: "t1", tabLabel: "修登录", tabNamed: false, agent: "Claude", cwd: "/repo/a", hibernated: false, status: "waiting", statusMessage: "要不要执行 rm？", model: "opus" },
+      { pane: 7, workspaceId: "ws-a", workspaceName: "John", tabId: "t1", tabLabel: "修登录", tabNamed: false, agent: "Claude", cwd: "/repo/a", hibernated: false, status: "waiting", agentSessionId: "sample", agentTurn: 4, statusMessage: "要不要执行 rm？", model: "opus" },
       { pane: 9, workspaceId: "ws-b", workspaceName: "ws-b", tabId: "t2", tabLabel: "手动命名", tabNamed: true, agent: "Codex", cwd: "", hibernated: true, status: null, statusMessage: null, model: null },
     ]);
     expect(view.harnesses.map((item) => item.id)).toContain("claude");

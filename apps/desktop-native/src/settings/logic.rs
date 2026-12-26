@@ -114,6 +114,7 @@ pub fn section_href(section: Section) -> String {
 /// 点导航项去哪：记忆不是设置里的页面，按上次停留的页签去今日或话题册（`settingsSectionTarget`）。
 pub fn section_target(section: Section, stored_memory_tab: Option<&str>) -> String {
     match section {
+        Section::Memory if stored_memory_tab == Some("items") => "/memory-items".to_string(),
         Section::Memory if stored_memory_tab == Some("topics") => "/topics".to_string(),
         Section::Memory => "/today".to_string(),
         other => section_href(other),
@@ -492,6 +493,7 @@ mod tests {
         assert_eq!(section_of("/todos?section=model"), None);
         assert_eq!(section_href(Section::Portrait), "/settings?section=portrait");
         assert_eq!(section_target(Section::Memory, Some("topics")), "/topics");
+        assert_eq!(section_target(Section::Memory, Some("items")), "/memory-items");
         assert_eq!(section_target(Section::Memory, None), "/today");
         assert_eq!(section_target(Section::Memory, Some("today")), "/today");
         assert_eq!(section_target(Section::Capture, Some("topics")), "/settings?section=capture");

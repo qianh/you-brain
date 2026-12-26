@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -335,7 +334,10 @@ private fun NeedCard(
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val mail = remember(item.link) { MailLogic.parseLink(item) }
-                if (mail != null) {
+                val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
+                if (mission != null) {
+                    SoftButton(label = "打开自主任务", onClick = { repository.navigateTo(AppTab.AGENT, mission.device, missionId = mission.id) })
+                } else if (mail != null) {
                     SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
                 } else if (device?.dispatch?.viewT3 == true) {
                     SoftButton(label = "打开 T3 处理", onClick = { onOpenDeviceT3(item.deviceId, item.link) })
@@ -370,10 +372,7 @@ private data class SnapshotState(
     val loading: Boolean = false,
 )
 
-/**
- * 终端待回复：能拿到终端末尾快照时显示快照和识别出的选项按钮，点一下发对应数字（走推送快捷回复）；
- * 拿不到快照就只保留文字回复。
- */
+/** 通过提醒中的版本核对题目。旧版设备仍可查看快照和文字回复。 */
 @Composable
 private fun TerminalReplyBlock(
     item: MobilePushItem,
@@ -382,40 +381,26 @@ private fun TerminalReplyBlock(
     deviceName: String,
 ) {
     val c = IosTheme.colors
-    val scope = rememberCoroutineScope()
     val pane = remember(item.seq) { TerminalLogic.parsePaneFromPush(item) }
     var snapshot by remember(item.seq) { mutableStateOf(SnapshotState()) }
     var reloadNonce by remember(item.seq) { mutableIntStateOf(0) }
     var sentLabel by remember(item.seq) { mutableStateOf<String?>(null) }
-    var sending by remember(item.seq) { mutableStateOf(false) }
-    var error by remember(item.seq) { mutableStateOf<String?>(null) }
+    val stamp = remember(item.link) {
+        item.link?.let { link ->
+            runCatching { android.net.Uri.parse(link).getQueryParameter("stamp") }.getOrNull()
+        }?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    }
 
-    LaunchedEffect(item.seq, canFetchSnapshot, pane, reloadNonce) {
-        if (!canFetchSnapshot || pane == null) return@LaunchedEffect
+    LaunchedEffect(item.seq, canFetchSnapshot, pane, reloadNonce, stamp) {
+        if (!canFetchSnapshot || pane == null || stamp != null && item.status == "waiting") {
+            snapshot = SnapshotState(text = null, loading = false)
+            return@LaunchedEffect
+        }
         if (reloadNonce > 0) delay(1_500L)
         snapshot = snapshot.copy(loading = true)
         val res = repository.fetchTty7Screen(item.deviceId, pane, 40)
         snapshot = SnapshotState(text = res.getOrNull()?.trimEnd()?.takeIf { it.isNotBlank() }, loading = false)
     }
-    val prompt = remember(snapshot.text) { snapshot.text?.let { TerminalChoiceLogic.detect(it) } }
-
-    fun send(text: String, label: String) {
-        if (sending) return
-        sending = true
-        error = null
-        scope.launch {
-            val res = repository.replyToPush(item, text)
-            sending = false
-            res.fold(
-                onSuccess = {
-                    sentLabel = label
-                    reloadNonce += 1
-                },
-                onFailure = { error = "发送失败：${it.message}" },
-            )
-        }
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val snapText = snapshot.text
         if (snapText != null) {
@@ -454,7 +439,7 @@ private fun TerminalReplyBlock(
             Text("正在读取终端末尾…", fontSize = 12.sp, color = c.secondaryLabel)
         }
 
-        if (sentLabel != null && (prompt == null || snapshot.loading)) {
+        if (sentLabel != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -466,12 +451,8 @@ private fun TerminalReplyBlock(
             }
         }
 
-        if (prompt != null && !item.replyToken.isNullOrBlank()) {
-            ChoiceButtonsRow(
-                prompt = prompt,
-                enabled = !sending,
-                onPick = { opt -> send(opt.key, "${opt.number}. ${opt.label}") },
-            )
+        if (canFetchSnapshot && pane != null && stamp != null && item.status == "waiting") {
+            AgentConversation(repository, item.deviceId, pane, brief = true, expectedStamp = stamp)
         }
 
         if (!item.replyToken.isNullOrBlank()) {
@@ -485,53 +466,6 @@ private fun TerminalReplyBlock(
                     reloadNonce += 1
                 },
             )
-        }
-        error?.let { Text(it, fontSize = 12.5.sp, color = c.red) }
-    }
-}
-
-/** 选择题的大按钮：每项一个，标签过长时按比例分宽。 */
-@Composable
-internal fun ChoiceButtonsRow(
-    prompt: TerminalChoicePrompt,
-    enabled: Boolean,
-    onPick: (TerminalChoiceOption) -> Unit,
-) {
-    val c = IosTheme.colors
-    val vertical = prompt.options.size > 3 || prompt.options.any { it.label.length > 14 }
-    val content: @Composable (TerminalChoiceOption, Modifier) -> Unit = { opt, mod ->
-        Box(
-            modifier = mod
-                .defaultMinSize(minHeight = 44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(c.cardBg)
-                .border(1.dp, if (opt.selected) c.accent.copy(alpha = 0.45f) else c.border, RoundedCornerShape(12.dp))
-                .clickable(enabled = enabled) { onPick(opt) }
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            contentAlignment = if (vertical) Alignment.CenterStart else Alignment.Center,
-        ) {
-            Text(
-                text = "${opt.number} ${opt.label}",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 18.sp,
-                color = if (enabled) c.label else c.secondaryLabel,
-                textAlign = if (vertical) TextAlign.Start else TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-    if (vertical) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            prompt.options.forEach { opt -> content(opt, Modifier.fillMaxWidth()) }
-        }
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            prompt.options.forEach { opt ->
-                val weight = (opt.label.length.coerceIn(2, 12) / 4f).coerceAtLeast(1f)
-                content(opt, Modifier.weight(weight))
-            }
         }
     }
 }
@@ -739,7 +673,10 @@ private fun RecentRow(
                 if (offer != null) IncomingFileRow(item, offer, state.incomingFiles[offer.id], repository)
                 val mail = remember(item.link) { MailLogic.parseLink(item) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (mail != null) {
+                    val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
+                    if (mission != null) {
+                        SoftButton(label = "打开自主任务", onClick = { repository.navigateTo(AppTab.AGENT, mission.device, missionId = mission.id) })
+                    } else if (mail != null) {
                         SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
                     } else if (canViewT3 && offer == null) {
                         val isTty7 = item.kind == "tty7"

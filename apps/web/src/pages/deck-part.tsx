@@ -1,7 +1,8 @@
+import { AgentWorkspace } from "./agent-workspace.js";
 import { useEffect, useState } from "react";
 
 import { postToShell } from "../lib/embedded.js";
-import { readQuery } from "../lib/route.js";
+import { deckMission, readQuery } from "../lib/route.js";
 import { parseThemeChoice } from "../lib/theme.js";
 import { useRoute } from "../router.js";
 import { useTheme } from "../theme-context.js";
@@ -32,12 +33,15 @@ export function DeckPartPage() {
   const { href } = useRoute();
   const part = readQuery(href, "part");
   const { setChoice } = useTheme();
+  const [mission, setMission] = useState(() => deckMission(readQuery(href, "mission")));
   const [museSettingsOpen, setMuseSettingsOpen] = useState(false);
   const [museReconnect, setMuseReconnect] = useState(0);
   const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
     const onCommand = (event: Event): void => {
+      const target = deckMission((event as CustomEvent<{ mission?: unknown }>).detail?.mission);
+      if (target) setMission(target);
       const command = parseDeckPartCommand((event as CustomEvent<unknown>).detail);
       if (command === "muse-settings") setMuseSettingsOpen(true);
       else if (command === "muse-reconnect") setMuseReconnect((value) => value + 1);
@@ -55,6 +59,12 @@ export function DeckPartPage() {
     };
   }, [setChoice]);
 
+  if (part === "agents") {
+    const pane = readQuery(href, "pane");
+    const device = readQuery(href, "device");
+    return <AgentWorkspace tasks={mission ?? (readQuery(href, "view") === "missions")} {...(pane && /^\d+$/.test(pane) ? { initial: { pane: Number(pane), device } } : {})}
+      onClose={() => postToShell({ type: "ref-close" })} />;
+  }
   if (part === "ref") {
     return <DeckPartReference mode={parseReferenceMode(readQuery(href, "mode"))} fromAt={readQuery(href, "from") === "1"} />;
   }

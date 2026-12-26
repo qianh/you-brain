@@ -54,6 +54,8 @@ const SUMMARY_LIMIT = 32_000;
 /** 中转对单条 result 帧上限为 256 KB，这里预留外层封装与转义空间。 */
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
 const UNLEDGERED_READ_KINDS = new Set<string>([
+  "missions.assist",
+  "missions.list",
   "agent.models",
   "tasks.board",
   "tasks.review",
@@ -202,6 +204,7 @@ export interface DispatchExecutorOptions {
   now?: () => number;
   t3: DispatchT3Port;
   tasksPort?: DispatchTasksPort;
+  missions?: Pick<import("../harness/service.js").MissionHarness, "remote">;
   remoteDesktopPort?: RemoteDesktopPort;
   grokBotPort?: DispatchGrokBotPort;
   remoteTasksPort?: () => RemoteTaskQueue | null;
@@ -214,6 +217,7 @@ export interface DispatchExecutorOptions {
   /** 同账号设备来要邮箱授权码：本机有这个邮箱时给出版本和授权码。 */
   mailSecretPort?: (accountId: string) => Promise<MailSecretOffer | null>;
   /** 手机看邮箱（`/mailbox/...`）：本机有邮箱服务时提供；授权由执行器先查。 */
+  phoneMissionPort?: (sender: DispatchSender, allowed: (project: string) => boolean, method: string, path: string, body: Uint8Array) => Promise<Response>;
   phoneMailPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
@@ -265,6 +269,7 @@ export class DispatchExecutor {
   readonly #now: () => number;
   readonly #t3: DispatchT3Port;
   readonly #tasks: DispatchTasksPort | undefined;
+  readonly #missions: DispatchExecutorOptions["missions"];
   readonly #remoteDesktop: RemoteDesktopPort | undefined;
   readonly #grokBot: DispatchGrokBotPort | undefined;
   readonly #remoteTasks: (() => RemoteTaskQueue | null) | undefined;
@@ -274,6 +279,7 @@ export class DispatchExecutor {
   readonly #reply: DispatchExecutorOptions["replyPort"];
   readonly #phoneFile: DispatchExecutorOptions["phoneFilePort"];
   readonly #mailSecret: DispatchExecutorOptions["mailSecretPort"];
+  readonly #phoneMission: DispatchExecutorOptions["phoneMissionPort"];
   readonly #phoneMail: DispatchExecutorOptions["phoneMailPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
@@ -296,6 +302,7 @@ export class DispatchExecutor {
     this.#now = options.now ?? Date.now;
     this.#t3 = options.t3;
     this.#tasks = options.tasksPort;
+    this.#missions = options.missions;
     this.#remoteDesktop = options.remoteDesktopPort;
     this.#grokBot = options.grokBotPort;
     this.#remoteTasks = options.remoteTasksPort;
@@ -305,6 +312,7 @@ export class DispatchExecutor {
     this.#reply = options.replyPort;
     this.#phoneFile = options.phoneFilePort;
     this.#mailSecret = options.mailSecretPort;
+    this.#phoneMission = options.phoneMissionPort;
     this.#phoneMail = options.phoneMailPort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
@@ -504,6 +512,21 @@ export class DispatchExecutor {
     return Response.json(offer, { headers: { "cache-control": "no-store" } });
   }
 
+  // A tunnel may outlive a policy change. Check sender and current project grants
+  // for every request. The task service also requires a separate per-phone grant.
+  async phoneMission(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response> {
+    const policy = await this.#policy.read();
+    const current = sender.deviceId.startsWith(PHONE_ID_PREFIX) && await this.#sender(policy, sender.deviceId);
+    if (!this.#phoneMission || !policy.viewT3 || !current || current.publicKey !== sender.publicKey) {
+      return Response.json({ error: { code: "TRUST_REQUIRED", message: "请在电脑开启远程查看并信任这台手机" } }, { status: 403 });
+    }
+    const result = await this.#phoneMission(current, project => policy.allProjects || policy.allowedProjects.includes(project), method, path, body);
+    if (method === "POST") await this.#audit.write({
+      ts: this.#now(), from: sender.deviceId, kind: "mission.phone", outcome: result.ok ? "ok" : "error",
+    });
+    return result;
+  }
+
   /**
    * 手机看邮箱：授权码留在本机，手机只拿到列表和正文，能标记已读和回复。
    * 只给手机（电脑和服务器各自接入邮箱，不经这里代发）；要本机开了「允许远程查看我的 T3」并信任这台手机。
@@ -672,6 +695,16 @@ export class DispatchExecutor {
 
   async #run(command: DispatchCommand, frame: CmdFrame, policy: DispatchPolicy, sender: DispatchSender, now: number): Promise<unknown> {
     switch (command.kind) {
+      case "missions.assist": {
+        if (!this.#missions) throw new DispatchFailure("此设备没有启用自主任务");
+        return this.#missions.remote({ ...command.args, action: "assist", sender: frameFrom(frame) }, () => false);
+      }
+      case "missions.list":
+      case "missions.control": {
+        if (!this.#missions) throw new DispatchFailure("此设备没有启用自主任务");
+        const args = command.kind === "missions.list" ? { action: "list" as const } : command.args;
+        return this.#missions.remote(args, id => policy.allProjects || policy.allowedProjects.includes(id));
+      }
       case "t3.projects":
         return { projects: await this.#visibleProjects(policy) };
       case "t3.start":

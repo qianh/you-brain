@@ -92,7 +92,6 @@ import ai.youbrain.mobile.ui.terminal.TerminalWidthMode
 import ai.youbrain.mobile.ui.theme.IosTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -169,10 +168,7 @@ fun TerminalLiveScreen(
     var copyToast by remember { mutableStateOf<String?>(null) }
     var uploadingImages by remember { mutableStateOf(false) }
     var inputDraft by remember(target.deviceId, target.pane) { mutableStateOf("") }
-    var choicePrompt by remember(target.deviceId, target.pane) { mutableStateOf<TerminalChoicePrompt?>(null) }
-    // 点了选项后短暂不再识别，避免画面还没刷新时按钮又冒出来被连点
-    val suppressChoiceUntil = remember(target.deviceId, target.pane) { longArrayOf(0L) }
-
+    var chat by remember(target.deviceId, target.pane) { mutableStateOf(false) }
     var snapshot by remember(target.deviceId, target.pane) {
         mutableStateOf(TerminalSessionSnapshot(isDark = terminal.isDark))
     }
@@ -268,20 +264,6 @@ fun TerminalLiveScreen(
             canvasViewRef?.session = null
             sessionRef?.close()
             sessionRef = null
-        }
-    }
-
-    // 定时读一次当前屏幕，识别末尾的编号选择题（❯ 1. … / 2. …），识别到就显示大按钮。
-    LaunchedEffect(sessionRef, snapshot.revealed) {
-        val session = sessionRef ?: return@LaunchedEffect
-        if (!snapshot.revealed) return@LaunchedEffect
-        while (isActive) {
-            // 读屏幕要等解析线程放锁，不能在主线程等
-            val detected = withContext(Dispatchers.Default) {
-                TerminalChoiceLogic.detect(runCatching { session.copyVisibleScreen() }.getOrDefault(""))
-            }
-            choicePrompt = detected.takeIf { System.currentTimeMillis() >= suppressChoiceUntil[0] }
-            delay(700L)
         }
     }
 
@@ -519,6 +501,12 @@ fun TerminalLiveScreen(
                         )
                     }
                 }
+                Text(
+                    if (chat) "原终端" else "对话",
+                    color = c.accentText,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { chat = !chat }.padding(10.dp),
+                )
                 Box {
                     Box(
                         modifier = Modifier
@@ -583,6 +571,12 @@ fun TerminalLiveScreen(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = c.border)
+        }
+
+        if (chat) {
+            BackHandler { chat = false }
+            AgentConversation(repository, target.deviceId, target.pane)
+            return@Column
         }
 
         if (snapshot.warning.isNotBlank()) {
@@ -779,36 +773,8 @@ fun TerminalLiveScreen(
             }
         }
 
-        // 识别到选择题时出现：点一下就发送对应数字键
-        val prompt = choicePrompt
-        if (prompt != null && snapshot.revealed) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.warnSoft)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = prompt.question?.let { "在等你选择：$it" } ?: "在等你选择",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = c.warnText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                ChoiceButtonsRow(
-                    prompt = prompt,
-                    enabled = true,
-                    onPick = { opt ->
-                        // 发完先收起按钮，下一轮识别时若选择题还在会重新出现
-                        choicePrompt = null
-                        suppressChoiceUntil[0] = System.currentTimeMillis() + 1_500L
-                        sessionRef?.sendBytes(opt.key.toByteArray())
-                        canvasViewRef?.scrollToBottom()
-                    },
-                )
-            }
+        if (snapshot.revealed) {
+            AgentConversation(repository, target.deviceId, target.pane, brief = true)
         }
 
         // 快捷键条：Ctrl（单次修饰）+ 常用按键
