@@ -1017,35 +1017,26 @@ impl Deck {
         let pages = self.enabled_pages();
         let mut row = div().flex().flex_row().items_center().gap(px(8.0));
         if pages.len() > 1 {
-            let mut tabs = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
-                .p(px(2.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(color(palette.border))
-                .bg(color(palette.surface_2));
+            let mut tabs = div().flex().flex_row().items_center().gap(px(2.0));
             for page in pages {
                 let selected = page == self.page;
                 let glyph = match page { Page::Missions => "send", Page::T3 => "code", Page::Dsh => "terminal", Page::Muse => "sparkles" };
-                let tint = if selected { palette.text } else { palette.text_2 };
+                let tint = if selected { palette.text } else { palette.text_3 };
                 let item = div()
                     .id(("deck-page", page as usize))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(24.0))
-                    .px(px(if compact { 7.0 } else { 10.0 }))
+                    .h(px(26.0))
+                    .px(px(if compact { 7.0 } else { 9.0 }))
                     .gap(px(5.0))
-                    .rounded(px(6.0))
+                    .rounded(px(7.0))
                     .text_size(px(12.5))
                     .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                     .cursor_pointer()
                     .text_color(color(tint))
-                    .when(selected, |item| item.bg(color(palette.surface)).border_1().border_color(color(palette.border)))
-                    .when(!selected, |item| item.hover(|item| item.text_color(color(palette.text))))
+                    .when(selected, |item| item.bg(color(palette.surface_2)))
+                    .when(!selected, |item| item.hover(move |item| item.bg(color(palette.hover)).text_color(color(palette.text))))
                     .when(!compact, |item| item.child(ui::icon(glyph, 13.5, tint)))
                     .child(page.label(self.language))
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
@@ -1116,20 +1107,19 @@ impl Deck {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .ml(px(4.0))
+            .gap(px(5.0))
+            .h(px(26.0))
+            .px(px(8.0))
+            .ml(px(2.0))
             .rounded(px(7.0))
-            .border_1()
-            .border_color(color(if open { ui::alpha(palette.accent, 0x52) } else { palette.border }))
-            .bg(color(if open { palette.accent_solid } else { palette.surface }))
+            .when(open, |button| button.bg(color(palette.surface_2)))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(color(if open { palette.on_accent } else { palette.text_2 }))
+            .text_color(color(if open { palette.text } else { palette.text_2 }))
             .cursor_pointer()
-            .hover(|button| button.border_color(color(palette.border_strong)))
-            .child(ui::icon("terminal", 16.0, if open { palette.on_accent } else { palette.text_2 }))
+            .hover(move |button| button.bg(color(palette.surface_2)).text_color(color(palette.text)))
+            .active(move |button| button.bg(color(palette.surface_3)))
+            .child(ui::icon("terminal", 14.5, if open { palette.text } else { palette.text_2 }))
             .when(!compact, |button| button.child(texts.terminal))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(texts.terminal).build(window, cx))
             .when(waiting > 0, |button| {
@@ -1239,13 +1229,14 @@ impl Render for Deck {
         }
         // 页面切换、设备、引用、终端开关都在外壳的标题栏里（`title_left`、`title_right`），这里只画内容。
         let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.content(cx));
+        let canvas_bg = if self.palette.theme.is_dark() { self.palette.bg } else { self.palette.surface };
         div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_row()
-            .bg(color(self.palette.bg))
-            .child(main.p(px(6.0)))
+            .bg(color(canvas_bg))
+            .child(main.px(px(6.0)).pb(px(6.0)))
             .when(self.panel_open, |row| row.child(self.panel(window, cx)))
             .children(overlays)
             .into_any_element()

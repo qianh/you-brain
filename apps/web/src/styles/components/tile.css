@@ -15,12 +15,6 @@
   transition: background var(--ease-color), border-color var(--ease-color);
 }
 
-:where([data-theme]:not([data-theme="light"], [data-theme="dark"])) .tile {
-  border-color: color-mix(in srgb, var(--tile-color) 24%, transparent);
-  background: color-mix(in srgb, var(--tile-color) 12%, transparent);
-  color: var(--tile-ink);
-}
-
 .tile[class*="source-"] {
   border-color: color-mix(in srgb, var(--tile-color) 20%, var(--border));
   background: color-mix(in srgb, var(--tile-color) 9%, var(--surface-2));

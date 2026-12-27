@@ -108,7 +108,7 @@
 .icon-btn:not(:disabled):hover, .icon-btn.is-hover { background: var(--surface-2); color: var(--text); }
 .icon-btn:not(:disabled):active, .icon-btn.is-active { background: var(--surface-3); transform: scale(0.96); }
 .icon-btn:disabled, .icon-btn.is-disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-.icon-btn[aria-current="page"], .icon-btn.is-active-pop { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
+.icon-btn[aria-current="page"], .icon-btn.is-active-pop { background: var(--surface-2); color: var(--text); }
 .icon-btn.sm { width: 24px; height: 24px; border-radius: var(--r-chip); }
 .icon-btn.is-spinning svg { animation: spin var(--dur-spin) linear infinite; }
 

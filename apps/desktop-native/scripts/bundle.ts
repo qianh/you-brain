@@ -5,7 +5,7 @@
  *
  *   Contents/MacOS/you-brain-desktop   原生壳
  *   Contents/MacOS/you-brain           daemon sidecar（`locate_sidecar` 在可执行文件旁边找它）
- *   Contents/Resources/{web,vendor,dsh} 网页、依赖、dsh（daemon 按 YOU_BRAIN_WEB_DIR 等读取）
+ *   Contents/Resources/{web,vendor,dsh,Alma.app,herdr-core} 网页、依赖、dsh、Alma 运行组件（daemon 按 YOU_BRAIN_WEB_DIR 等读取）
  *   Contents/Resources/icon.icns
  *
  * 资源来自 `bun run build:daemon` 的产物（dist/daemon/<triple>），原生壳用 cargo 现编。
@@ -126,6 +126,11 @@ for (const name of ["web", "vendor", "dsh"]) {
 }
 if (await exists(join(built, "proxy"))) {
   await cp(join(built, "proxy"), join(resources, "proxy"), { recursive: true, verbatimSymlinks: true });
+}
+for (const name of ["Alma.app", "herdr-core"]) {
+  if (await exists(join(built, name))) {
+    await run(["ditto", join(built, name), join(resources, name)]);
+  }
 }
 await cp(icon, join(resources, "icon.icns"));
 

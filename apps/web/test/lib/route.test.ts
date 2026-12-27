@@ -168,10 +168,9 @@ describe("memory entry", () => {
     expect(memoryHref("x")).toBe("/today");
   });
 
-  test("memory lives in settings: its section opens today / topics, other sections stay in settings", () => {
-    expect(parseAppLocation("/settings?section=memory").section).toBe("memory");
-    expect(settingsSectionTarget("memory", null)).toBe("/today");
-    expect(settingsSectionTarget("memory", "topics")).toBe("/topics");
+  test("settings sections stay inside settings and legacy section=memory falls back to account", () => {
+    expect(parseAppLocation("/settings?section=memory").section).toBe("account");
+    expect(settingsSectionTarget("account", null)).toBe(settingsHref("account"));
     expect(settingsSectionTarget("model", "topics")).toBe(settingsHref("model"));
   });
 

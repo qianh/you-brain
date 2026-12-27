@@ -117,6 +117,7 @@ pub struct Overlay<'a> {
     pub language: Language,
     pub now_ms: i64,
     pub window_height: f32,
+    pub expanded: bool,
     /// 运行状态的说明（状态按钮的提示）。
     pub status_label: String,
 }
@@ -219,8 +220,14 @@ pub fn render(view: Overlay<'_>, cx: &mut Context<Shell>) -> Option<AnyElement> 
         Float::Status => (tooltip(view.status_label.clone(), None, palette).into_any_element(), false),
     };
     let measured = view.measured.clone();
-    // 导航栏里的控件：浮层开在右边（面板顶端或底端对齐，提示竖直居中）；标题栏里的：提示在正下方居中。
-    let position = if view.float.in_rail() {
+    // 展开态底部图标行：面板和提示向上展开；收起态竖排侧栏：浮层开在右边；顶栏控件：提示在正下方居中。
+    let position = if view.float.in_rail() && view.expanded {
+        if panel {
+            (point(anchor.left(), anchor.top() - px(GAP)), Anchor::BottomLeft)
+        } else {
+            (point(anchor.center().x, anchor.top() - px(GAP)), Anchor::BottomCenter)
+        }
+    } else if view.float.in_rail() {
         let x = anchor.right() + px(GAP);
         if view.float == Float::Theme {
             (point(x, anchor.bottom()), Anchor::BottomLeft)

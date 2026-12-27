@@ -1082,7 +1082,7 @@ impl Render for Topics {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .size_full()
-            .bg(color(p.bg))
+            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .flex()

@@ -294,7 +294,30 @@ export function Shell({ children }: { children: ReactNode }) {
           style={glide.height > 0 ? { transform: `translateY(${glide.top}px)`, height: `${glide.height}px`, opacity: 1 } : { opacity: 0 }}
         />
         <div className="workspace-logo" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
-          {compact ? <BrandMark size={24} /> : <BrandMark size={overlayTitlebar ? 21 : 23} label={t("brand")} />}
+          <button
+            type="button"
+            className="workspace-rail-btn"
+            aria-label={t(compact ? "expandNav" : "collapseNav")}
+            title={t(compact ? "expandNav" : "collapseNav")}
+            aria-expanded={!compact}
+            aria-controls="workspace-rail"
+            onClick={() => {
+              prefs.setItem("you-brain.nav.expanded", String(compact));
+              setCompact(!compact);
+            }}
+          >
+            <Icon name="panel-left" size={15} />
+          </button>
+          <button
+            type="button"
+            className="workspace-rail-btn"
+            aria-label={t("openPalette")}
+            title={`${t("searchTrigger")}  ${chord("K")}`}
+            aria-current={onSearch ? "page" : undefined}
+            onClick={() => setPalette(true)}
+          >
+            <Icon name="search" size={15} />
+          </button>
         </div>
         <nav aria-label={t("workspaceNav")}>
           <strong>{t("workspaceNav")}</strong>
@@ -328,6 +351,22 @@ export function Shell({ children }: { children: ReactNode }) {
             </a>
           ))}
         </nav>
+        <div className="workspace-rail-foot">
+          <a
+            className="workspace-rail-btn"
+            href="/settings"
+            aria-label={t("navSettings")}
+            title={`${t("navSettings")}  ${chord(",")}`}
+            aria-current={settings ? "page" : undefined}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              navigate(settingsHref("account"));
+            }}
+          >
+            <Icon name="settings" size={15} />
+          </a>
+        </div>
       </aside>}
       {EMBEDDED ? null : <header className={scrolled ? "topbar is-scrolled" : "topbar"} {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <div className="top-left" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>

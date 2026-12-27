@@ -1,5 +1,4 @@
 export const SETTINGS_SECTIONS = [
-  "memory",
   "account",
   "model",
   "capture",
@@ -131,9 +130,9 @@ export function memoryHref(stored: string | null): "/today" | "/topics" | "/memo
   return stored === "topics" ? "/topics" : "/today";
 }
 
-/** 设置导航某一项要去的地址：「记忆」就是今日 / 话题册页面（按记住的分段），其余是设置分区。 */
-export function settingsSectionTarget(section: SettingsSection, storedMemoryTab: string | null): string {
-  return section === "memory" ? memoryHref(storedMemoryTab) : settingsHref(section);
+/** 设置导航某一项要去的地址。 */
+export function settingsSectionTarget(section: SettingsSection, _storedMemoryTab?: string | null): string {
+  return settingsHref(section);
 }
 
 /** 记忆入口下的三个页面地址。 */

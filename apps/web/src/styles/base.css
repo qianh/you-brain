@@ -5,7 +5,7 @@ html, body, #root {
   max-width: 100%;
 }
 
-html { background-color: var(--bg); }
+html { background-color: var(--canvas, var(--bg)); }
 html[data-theme] body { background: transparent; }
 
 /* The menu-bar panel is a transparent window; its frame draws the rounded corners. */
@@ -21,7 +21,7 @@ body {
   font-size: var(--fs-base);
   line-height: var(--lh-base);
   color: var(--text);
-  background: var(--bg);
+  background: var(--canvas, var(--bg));
   font-variant-numeric: tabular-nums;
   overflow-x: hidden;
   overflow-wrap: anywhere;

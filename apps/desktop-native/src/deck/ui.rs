@@ -29,11 +29,11 @@ pub fn mono_icon(name: &str, size: f32, tint: u32) -> Svg {
     svg().path(assets::icon(name)).size(px(size)).flex_none().text_color(color(tint))
 }
 
-/// `.icon-btn`：28 见方（`small` 时 24），悬停换底色和字色。
+/// `.icon-btn`：26 见方（Alma mgIconBtn，`small` 时 24），悬停换底色和字色。
 pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small: bool) -> Stateful<Div> {
     let id = id.into();
     let group: SharedString = format!("{id:?}").into();
-    let size = if small { 24.0 } else { 28.0 };
+    let size = if small { 24.0 } else { 26.0 };
     div()
         .id(id)
         .group(group.clone())
@@ -42,11 +42,11 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(if small { 6.0 } else { 8.0 }))
+        .rounded(px(if small { 6.0 } else { 7.0 }))
         .cursor_pointer()
-        .hover(|button| button.bg(color(palette.hover)))
-        .active(|button| button.bg(color(palette.pressed)))
-        .child(mono_icon(name, 16.0, palette.text_2).group_hover(group, |icon| icon.text_color(color(palette.text))))
+        .hover(move |button| button.bg(color(palette.surface_2)))
+        .active(move |button| button.bg(color(palette.surface_3)))
+        .child(mono_icon(name, 15.0, palette.text_2).group_hover(group, move |icon| icon.text_color(color(palette.text))))
 }
 
 /// 列表行尾的小图标按钮（`.deck-tty7-rename` / `-delete` / `-group-new`）：平时 text-3，悬停换成 `hover_fg` 字色、`hover_bg` 底。

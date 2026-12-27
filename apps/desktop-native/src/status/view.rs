@@ -808,7 +808,7 @@ impl Render for StatusPage {
         div()
             .relative()
             .size_full()
-            .bg(color(p.bg))
+            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .flex().flex_col()

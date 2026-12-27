@@ -50,6 +50,7 @@ pub struct Settings {
     pub(super) theme_choice: ThemeChoice,
     visible: bool,
     pub(super) section: Section,
+    pub(crate) web_panel: Option<Entity<gpui_webview::WebView>>,
     /// 上次保存的配置（`/api/config`）；读到之前是 None。
     pub(super) config: Option<Value>,
     pub(super) loading: bool,
@@ -108,6 +109,7 @@ impl Settings {
             theme_choice,
             visible: false,
             section: Section::Appearance,
+            web_panel: None,
             config: None,
             loading: true,
             load_error: None,
@@ -141,6 +143,13 @@ impl Settings {
             self.tick(cx);
         }
         cx.notify();
+    }
+
+    pub fn set_web_panel(&mut self, panel: Option<Entity<gpui_webview::WebView>>, cx: &mut Context<Self>) {
+        if self.web_panel != panel {
+            self.web_panel = panel;
+            cx.notify();
+        }
     }
 
     /// 路由换分区（网页的 `?section=`）。
