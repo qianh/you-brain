@@ -113,7 +113,7 @@ private fun ThemeSwatch(mode: ThemeMode, systemDark: Boolean, selected: Boolean,
             .padding(14.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_brand), contentDescription = null, tint = preview.brand, modifier = Modifier.size(28.dp))
+            Icon(painterResource(R.drawable.ic_ubrain_brand), contentDescription = null, tint = preview.brand, modifier = Modifier.size(28.dp))
             if (selected) {
                 Icon(IosIcons.CheckCircle, contentDescription = null, tint = preview.brand, modifier = Modifier.size(20.dp))
             }

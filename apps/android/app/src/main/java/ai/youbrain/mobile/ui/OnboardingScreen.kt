@@ -118,7 +118,7 @@ fun OnboardingScreen(
             ) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_brand),
+                        painter = painterResource(R.drawable.ic_ubrain_brand),
                         contentDescription = null,
                         tint = c.brand,
                         modifier = Modifier.size(68.dp),
