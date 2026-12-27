@@ -1,0 +1,38 @@
+/* Alma artifacts_dock / artifacts_rail use the same sizing as the files pane. */
+.ms-agent .ms-header :is(.ms-worktree-label,.ms-pr) {display:inline-flex;width:auto;max-width:26%;padding:0 6.5px;gap:4px;font-size:11px;white-space:nowrap;overflow:hidden;color:var(--text-3)}
+.ms-agent .ms-header .ms-worktree-label svg {flex:none}
+.ms-agent .ms-header .ms-pr {border:1px solid var(--border);border-radius:12px;height:20px;color:#18804d}
+.ms-agent .ms-header .ms-pr:is([data-state=failure],[data-state=CLOSED]) {color:#d0483b}
+.ms-agent .ms-header .ms-pr[data-state=MERGED] {color:#9463cb}
+.ms-agent .ms-header .ms-pr[data-state=pending] {color:#bc8018}
+.ms-agent .ms-header .ms-pr[data-state=draft] {color:var(--text-3)}
+.ms-agent .ms-tree-setting label {display:flex;align-items:center;font-size:13px;gap:6.5px}
+.ms-agent .ms-tree-setting input:not([type=checkbox]) {min-width:0;flex:1}
+.ms-agent .ms-tree-setting input[type=checkbox] {width:15px;height:15px}
+.ms-agent .ms-tree-setting strong {display:flex;align-items:center;gap:6.5px}
+.ms-agent .ms-dock {font-size:12px;overflow:visible}
+.ms-dock-bar,.ms-dock-tabs {display:flex;min-width:0;align-items:center;gap:3.25px}
+.ms-dock-bar {flex:none;border-bottom:1px solid var(--border);padding:5px 6.5px}
+.ms-dock-tabs {flex:1;overflow:auto;scrollbar-width:thin}
+.ms-agent .ms-dock .ms-dock-bar :is(button,select) {min-width:22px;width:auto;max-width:220px;height:24px;padding:0 4px;color:var(--text-2);font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ms-agent .ms-dock .ms-dock-bar select {width:26px;border:0;background:transparent;appearance:none}
+.ms-dock-bar b,.ms-agent .ms-dock .ms-dock-bar input {flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ms-agent .ms-dock .ms-dock-bar input {height:26px;border:none;background:var(--surface-2);border-radius:6.5px;padding:0 8px;font-size:12px}
+.ms-dock-terminal,.ms-dock-browser,.ms-git {position:relative;flex:1;min-height:0;overflow:auto}
+.ms-dock-browser {display:flex;align-items:safe center;justify-content:center;background:var(--surface-2)}
+.ms-dock-browser img {display:block;width:100%;height:auto;cursor:crosshair}
+.ms-dock-terminal .deck-tty7-terminal {position:absolute;inset:0}
+.ms-git section,.ms-git details {border-bottom:1px solid var(--border);padding:6.5px}
+.ms-git summary {cursor:pointer;padding:4px 0;font-weight:500}
+.ms-agent .ms-git :is(section,details)>button {width:100%;justify-content:flex-start;gap:6.5px;padding:0 6.5px;height:27px;white-space:nowrap;overflow:hidden;font-size:12px}
+.ms-agent .ms-git code {font-size:11px;color:var(--text-3)}
+.ms-agent .ms-git p {margin:3.25px 0;overflow-wrap:anywhere;font-size:12px}
+.ms-agent .ms-git pre {margin:0;padding:6.5px;font:11.375px/1.6 ui-monospace,monospace;overflow:auto}
+.ms-git pre [data-sign="+"] {background:#26936322}
+.ms-git pre [data-sign="-"] {background:#d0483b22}
+.ms-agent .ms-dock small[role=alert] {color:var(--danger,#d0483b)}
+
+.ms-agent .ms-dock .ms-git .ms-git-name {display:flex;align-items:center;justify-content:flex-start;flex:1;gap:8px;min-width:0;max-width:none}
+.ms-agent .ms-dock .ms-git textarea {display:block;width:100%;resize:vertical;min-height:52px;font-size:12px}
+.ms-agent .ms-dock .ms-git .ms-dock-bar button:hover {background:var(--surface-2)}
+.ms-agent .ms-dock .ms-git details .ms-dock-bar {border:0;padding:0}

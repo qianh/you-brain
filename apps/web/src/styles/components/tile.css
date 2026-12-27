@@ -7,23 +7,19 @@
   width: var(--tile);
   height: var(--tile);
   border-radius: var(--r-tile);
-  border: 1px solid color-mix(in srgb, var(--tile-color) 24%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--tile-color) 18%, transparent),
-    color-mix(in srgb, var(--tile-color) 11%, transparent)
-  );
-  box-shadow: inset 0 1px 0 var(--border-highlight);
-  color: var(--tile-ink);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
   flex: none;
   user-select: none;
+  transition: background var(--ease-color), border-color var(--ease-color);
 }
 
-[data-theme="light"] .tile,
-:is([data-theme="porcelain"], [data-theme="titanium"], [data-theme="bamboo"], [data-theme="iris"], [data-theme="glacier"], [data-theme="vermilion"]) .tile,
-[data-theme="dopamine"] .tile,
-[data-theme="celadon"] .tile,
-[data-theme="sandstone"] .tile { background: color-mix(in srgb, var(--tile-color) 12%, transparent); }
+.tile[class*="source-"] {
+  border-color: color-mix(in srgb, var(--tile-color) 20%, var(--border));
+  background: color-mix(in srgb, var(--tile-color) 9%, var(--surface-2));
+  color: var(--tile-ink);
+}
 
 .tile.sm { width: var(--tile-sm); height: var(--tile-sm); border-radius: 6px; }
 .tile svg { display: block; }

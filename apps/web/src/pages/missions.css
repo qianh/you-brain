@@ -13,10 +13,6 @@
 .missions button.ms-primary {background:var(--accent-solid);color:var(--on-accent);border-color:transparent;font-weight:600}
 .missions button.ms-primary:enabled:hover {background:var(--accent-solid);filter:brightness(.93)}
 .ms-body {min-height:0;flex:1;display:flex}
-.missions aside {overflow:auto;border-right:1px solid var(--border);padding:18px 14px}
-.missions aside>select {display:none}
-.missions main {display:block;min-width:0;overflow:auto;flex:1}
-.ms-page {max-width:840px;margin:0 auto;padding:clamp(24px,4cqw,56px) clamp(20px,4cqw,48px) 80px}
 .missions h2 {margin:8px 0;font-size:23px;line-height:1.35;letter-spacing:-.025em}
 .missions h3 {font-size:16px;margin:24px 0 10px}
 .missions p {font-size:14px;color:var(--text-2);margin:6px 0 10px}
@@ -57,43 +53,12 @@
 .ms-fields dd {margin:0;white-space:pre-wrap}
 .missions .ms-card pre {white-space:pre-wrap;overflow-wrap:anywhere}
 
-/* Workspace navigation */
-.missions .ms-header {display:flex;align-items:center;gap:6px;padding-right:16px;border-bottom:1px solid var(--ub-line);min-height:58px}
-.ms-wordmark {display:flex;align-items:center;gap:9px;width:var(--ub-rail);background:var(--ub-paper);align-self:stretch;border-right:1px solid var(--border);margin-right:12px;padding:0 23px;font-size:18px;letter-spacing:-.6px;font-weight:680}
-.ms-wordmark .brand-mark {color:var(--accent)}
-.ms-header b {margin-right:auto;font-size:14px;font-weight:600}
-.ms-slash {color:var(--border-strong);margin:0 6px 0 0}
 .missions button {display:inline-flex;align-items:center;justify-content:center;gap:7px}
-.missions .ms-header button {background:transparent;border:0;color:var(--text-2);padding:9px;gap:3px}
-.missions .ms-new {width:100%;background:var(--text);color:var(--surface);font-weight:600;padding-block:9px;border:0;border-radius:11px;margin-bottom:14px}
-.missions .ms-new:enabled:hover {background:color-mix(in srgb,var(--text) 90%,var(--surface))}
-.missions .ms-task {display:flex;width:100%;text-align:left;justify-content:start;gap:12px;border:0;background:none;padding:11px 13px;margin-bottom:3px;border-radius:12px}
-.missions .ms-task[aria-pressed=true]:not(:hover) {background:var(--surface);box-shadow:var(--shadow-slider),inset 0 0 0 1px var(--ub-line)}
-.ms-task span {min-width:0}
-.ms-task b,.ms-task small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.ms-task b {font-weight:550;font-size:14px}
-.missions .ms-task small {font-weight:400;color:var(--text-3);margin-top:2px}
-.missions .ms-empty {margin:24px 10px;color:var(--text-3);font-size:13px;line-height:1.8}
-.ms-pick {display:inline-flex;align-items:center;min-width:0;gap:4px;color:var(--text-2);max-width:35%;position:relative;border-radius:9px;padding:0 8px}
+.ms-pick {display:inline-flex;align-items:center;min-width:0;gap:4px;color:var(--text-2);position:relative;border-radius:7px;padding:0 6.5px}
 .ms-pick:hover {background:var(--hover)}
-.missions .ms-pick select {appearance:none;background:none;field-sizing:content;text-overflow:ellipsis;border:none;font-weight:500;min-width:48px;max-width:100%;padding:7px 0}
+.missions .ms-pick select {appearance:none;background:none;field-sizing:content;text-overflow:ellipsis;border:none;min-width:42px;max-width:100%;padding:0}
 .ms-pick .ub-icon {pointer-events:none}
 .ms-pick option {color:var(--text);background:var(--surface)}
-@container mission-pane (min-width:721px) {
-  .ms-wordmark .ms-collapse {margin-left:auto;margin-right:-9px}
-  .missions[data-sidebar=false] .ms-wordmark {width:auto;border:0;background:transparent;padding-right:0}
-  .missions[data-sidebar=false] .ms-wordmark span,.missions[data-sidebar=false] .ms-body>aside {display:none}
-}
-/* Composer */
-.ms-intro {display:flex;align-items:center;justify-content:space-between;gap:24px;margin:clamp(4px,4vh,52px) 0 28px}
-.missions .ms-intro h2 {font-size:clamp(26px,2.5cqw,34px);font-weight:650;letter-spacing:-.04em;margin:0 0 9px}
-.missions .ms-intro p {font-size:15px;margin:0;color:var(--text-3)}
-.ms-composer {border:1px solid var(--border-strong);background:var(--surface);border-radius:21px;padding:17px 14px 13px;box-shadow:var(--ub-lift);transition:border-color .2s,box-shadow .2s}
-.ms-composer:focus-within {border-color:color-mix(in srgb,var(--accent) 60%,transparent);box-shadow:var(--ub-ring),var(--ub-lift)}
-.missions .ms-composer textarea {display:block;background:none;font-size:17px;line-height:1.65;resize:none;padding:2px 7px;border:0;outline:0;max-height:34vh;min-height:94px;field-sizing:content}
-.missions :is(textarea,input)::placeholder {color:var(--text-3);opacity:.85}
-.ms-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
-.ms-toolbar .ms-pick {background:var(--ub-paper);border:1px solid var(--border);padding-inline:10px;flex-shrink:1}
 .missions .ms-plan {font-size:13px;color:var(--text-2);margin:0;cursor:pointer;min-height:36px;padding-inline:6px}
 .missions .ms-plan input {appearance:none;position:relative;cursor:pointer;margin:0;flex:none;width:29px;height:18px;border:0;border-radius:12px;padding:0;background:var(--border-strong)}
 .ms-plan input::after {content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--surface);box-shadow:var(--shadow-slider)}
@@ -101,8 +66,6 @@
 .ms-plan input:checked::after {transform:translateX(11px);background:var(--on-accent)}
 @media(prefers-reduced-motion:no-preference) {.ms-plan input::after {transition:transform .16s var(--ub-ease)}}
 @media(forced-colors:active) {.missions .ms-plan input {appearance:auto}.ms-plan input::after {display:none}}
-.missions .ms-toolbar .ms-primary {margin-left:auto;border-radius:12px;min-height:40px;padding:8px 15px;font-size:14px}
-.missions .ms-toolbar .ms-primary:disabled {opacity:1;background:var(--surface-2);color:var(--text-3)}
 .missions .ms-context {margin:13px 4px 0;font-size:12px;color:var(--text-3)}
 .ms-access {display:flex;align-items:flex-start;gap:7px;color:var(--warn-text);font-size:13px;padding:7px 4px 0}
 .ms-access svg {margin-top:3px}
@@ -124,43 +87,14 @@
 .missions .ms-options>details[open] {padding:6px 18px 20px;margin:6px 0 12px;border:1px solid var(--border)}
 .ms-options>details[open]>.ms-option svg:last-child {transform:rotate(90deg)}
 .ms-options>details[open]>.ms-option,.ms-option[data-active=true] :is(svg:first-child,small,span) {color:var(--accent)}
-.missions .ms-return {display:none}
-.ms-options:has(>details[open])+.ms-return {display:inline-flex;margin-top:20px}
-@container mission-pane (max-width:950px){
+@container mission-pane (max-width:950px) {
   .ms-options {grid-template-columns:1fr}
-  .ms-intro .ub-signal {width:120px}
-  .ms-toolbar .ms-pick {max-width:48%}
 }
-@container mission-pane (max-width:720px){
-  .missions .ms-header {min-height:48px;padding:3px 9px;gap:3px}
-  .missions .ms-header button {padding:8px 5px}
-  .ms-wordmark,.missions aside>div {display:none}
-  .ms-body {flex-direction:column}
-  .missions .ms-body aside {width:100%;padding:10px 16px;display:flex;gap:10px;border:none;overflow:visible}
-  .missions aside>select {display:block;flex:1}
-  .missions aside .ms-new {width:auto;margin:0;padding:8px 12px}
-  .ms-page {padding:20px 16px 60px}
-  .ms-intro {margin:8px 0 23px;gap:6px;position:relative}
-  .ms-intro .ub-signal {position:absolute;right:0;top:0;width:24%;max-width:110px;pointer-events:none}
-  .ms-intro>div {width:100%}
-  .ms-intro h2 {max-width:75%;text-wrap:balance}
-  .missions .ms-intro p {font-size:13px}
+@container mission-pane (max-width:720px) {
   .ms-card {padding:12px}
   .ms-options {column-gap:10px}
   .ms-grid {grid-template-columns:1fr}
 }
-@container mission-pane (max-width:540px){
-  .missions .ms-intro h2 {font-size:clamp(21px,6.6cqw,26px)}
-  .ms-toolbar {gap:7px}
-  .ms-composer {padding:12px}
-  .ms-toolbar .ms-pick {padding-inline:7px;gap:4px}
-  .missions .ms-plan {margin-left:auto;padding:0}
-  .missions .ms-toolbar .ms-primary {width:100%;margin-top:4px}
-  .missions input:not([type=checkbox]),.missions textarea {font-size:16px}
-  .ms-header .ms-pick {padding:0;max-width:30%}
-  .ms-slash {display:none}
-}
-
 /* Task focus, permissions and delivery */
 .missions .ms-run .ms-row {margin-top:0}
 .missions .ms-run h2 {font-size:clamp(23px,2.2vw,30px);font-weight:650}
@@ -194,16 +128,13 @@
 .ms-recover select {max-width:100%}
 .ms-run[data-state=paused]~.ms-stage[data-current=true] .ms-number {background:var(--warn-soft);color:var(--warn-text)}
 .missions .ms-permission {border-color:color-mix(in srgb, var(--warn) 32%, var(--border));padding:20px;background:color-mix(in srgb,var(--warn-soft) 27%,var(--surface));margin:20px 0 30px}
-.ms-authorize,.ms-delivery h3 {display:flex;align-items:center;gap:8px;font-size:16px;letter-spacing:-.02em;margin-bottom:10px}
+.ms-authorize {display:flex;align-items:center;gap:8px;font-size:16px;letter-spacing:-.02em;margin-bottom:10px}
 .ms-authorize svg {color:var(--warn-text)}
 .missions .ms-permission pre,.missions .ms-permission .ms-fields {background:var(--surface);border:1px solid var(--border);font:13px/1.7 var(--mono)}
 .missions .ms-permission .ms-row {margin-top:18px;gap:8px}
 .missions .ms-permission button {padding:8px 14px}
 .missions button.ms-danger {color:var(--danger-text);background:none;border:0;margin-left:auto}
 .missions button.ms-danger:hover:enabled {background:var(--danger-soft)}
-.ms-delivery h3 svg {color:var(--success-text)}
-.ms-delivery {margin:20px 0;padding-block:0 12px;line-height:1.75;font-size:15px}
-.missions .ms-delivery .markdown p {color:var(--text);font-size:15px}
 .missions .markdown-table {margin-block:14px;overflow-x:auto;border:1px solid var(--border);border-radius:10px}
 .missions .markdown-table table {width:100%;border-collapse:collapse;font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums}
 .missions .markdown-table :is(td,th) {text-align:left;vertical-align:top;padding:9px 12px;overflow-wrap:break-word}
@@ -246,3 +177,22 @@
   .missions button.ms-danger {margin-left:0}
   .missions .ms-stage {padding-left:34px}
 }
+
+.ms-alma-shell { position:fixed; inset:0; z-index:1250; background:var(--canvas, var(--surface)); color:var(--text); display:flex; flex-direction:column; height:100%; width:100%; min-height:0; min-width:0; overflow:hidden; }
+.deck-missions > .ms-alma-shell { position:absolute; z-index:auto; border-radius:10px; }
+.ms-alma-shell > .missions { position:relative; inset:auto; flex:1; min-height:0; }
+.ms-alma-shell > nav { display:flex; align-items:center; gap:6px; min-height:36px; padding:4px 10px; background:var(--canvas, var(--surface)); border-bottom:0; flex:none; overflow:auto; }
+.ms-alma-seg { display:inline-flex; align-items:center; gap:2px; padding:0; border-radius:7px; background:transparent; border:0; }
+.ms-alma-shell > nav button { display:inline-flex; align-items:center; gap:5px; padding:4px 9px; min-height:26px; font:inherit; font-size:12.5px; color:var(--text-3); border-radius:7px; white-space:nowrap; cursor:pointer; transition:background var(--ease-color), color var(--ease-color), transform 110ms ease; }
+.ms-alma-shell > nav button:hover { background:var(--hover); color:var(--text); }
+.ms-alma-shell > nav button:active { transform:scale(0.97); }
+.ms-alma-seg button:hover { background:var(--hover); color:var(--text); }
+.ms-alma-seg [aria-pressed=true] { background:var(--surface-2); color:var(--text); font-weight:500; box-shadow:none; }
+.ms-alma-seg [aria-pressed=true]:hover { background:var(--surface-2); }
+.ms-alma-spacer { flex:1; min-width:8px; }
+.ms-alma-action { color:var(--text-3); }
+.ms-alma-shell > iframe { flex:1; width:100%; min-height:0; border:0; }
+.ms-alma-shell > [role=status], .ms-alma-shell > [role=alert], .ms-alma-shell-phones { padding:20px; }
+.ms-alma-shell-phones { overflow:auto; max-width:790px; align-self:center; }
+.ms-alma-shell-phones button { border:1px solid currentColor; padding:6px 10px; border-radius:6px; }
+.ms-alma-shell-phones p { margin:12px 0; line-height:1.6; }

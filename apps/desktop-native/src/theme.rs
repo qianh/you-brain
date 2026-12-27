@@ -136,7 +136,7 @@ pub enum Resolved {
 
 impl Resolved {
     pub fn light_rail(self) -> bool {
-        matches!(self, Self::Atelier(preset) if !preset.is_dark() && preset.0 != "vermilion")
+        matches!(self, Self::Light) || matches!(self, Self::Atelier(preset) if !preset.is_dark() && preset.0 != "vermilion")
     }
 
     #[cfg(test)]
@@ -226,6 +226,8 @@ pub struct Palette {
     pub warn_soft: u32,
     /// 开关打开时的底色（`--accent-solid`）。
     pub accent_solid: u32,
+    /// 实心强调色上的文字/图标色（`--on-accent`）：深色石墨主题上是深墨色 `#17181b`，其余为白色。
+    pub on_accent: u32,
     /// 分段控件选中项的底：浅色系是白底加描边和浅阴影，深色系是 `surface-3`（`segmented.css`）。
     pub raised: bool,
     /// 弹框背后的遮罩（`--scrim`）。
@@ -247,35 +249,36 @@ pub fn palette(theme: Resolved) -> Palette {
         }
         Resolved::Light => Palette {
             theme,
-            chrome: 0xe7ebf1ff,
-            rail: 0x202940ff,
-            highlight: 0xc1d5ffff,
-            bg: 0xf5f7faff,
+            chrome: 0xececf0ff,
+            rail: 0xf4f4f6ff,
+            highlight: 0x45474eff,
+            bg: 0xf4f4f6ff,
             surface: 0xffffffff,
-            surface_2: 0xeef1f6ff,
-            surface_3: 0xe0e6efff,
-            hover: 0x23406c0e,
-            pressed: 0x23406c1a,
-            border: 0x1d32531c,
-            border_strong: 0x1d325338,
-            text: 0x182132ff,
-            text_2: 0x48566bff,
-            text_3: 0x606e82ff,
-            accent: 0x334fc1ff,
-            accent_soft: 0x3857ce1a,
-            success: 0x16a34aff,
-            warn: 0xd97706ff,
-            danger: 0xdc2626ff,
-            danger_text: 0xb91c1cff,
-            danger_soft: 0xdc26261a,
-            success_text: 0x116c3cff,
-            success_soft: 0x16a34a1f,
-            warn_text: 0x94500aff,
-            warn_soft: 0xd9770621,
-            accent_solid: 0x3857ceff,
+            surface_2: 0xf1f1f4ff,
+            surface_3: 0xe9e9eeff,
+            hover: 0x1c1c210c,
+            pressed: 0x1c1c2116,
+            border: 0xe3e3e8ff,
+            border_strong: 0xc8c8d0ff,
+            text: 0x1c1c21ff,
+            text_2: 0x4b4b53ff,
+            text_3: 0x63636bff,
+            accent: 0x45474eff,
+            accent_soft: 0x45474e17,
+            success: 0x5b8a74ff,
+            warn: 0xae7d53ff,
+            danger: 0xd64545ff,
+            danger_text: 0xb33232ff,
+            danger_soft: 0xd645451a,
+            success_text: 0x3a6b54ff,
+            success_soft: 0x5b8a741f,
+            warn_text: 0x82552cff,
+            warn_soft: 0xae7d5321,
+            accent_solid: 0x45474eff,
+            on_accent: 0xffffffff,
             raised: true,
-            scrim: 0x14141c61,
-            shadow_pop: 0x0f0f1c24,
+            scrim: 0x14141857,
+            shadow_pop: 0x1010201c,
         },
         Resolved::Dopamine => Palette {
             theme,
@@ -305,6 +308,7 @@ pub fn palette(theme: Resolved) -> Palette {
             warn_text: 0x904e00ff,
             warn_soft: 0xff9a1f26,
             accent_solid: 0xcc2f69ff,
+            on_accent: 0xffffffff,
             raised: true,
             scrim: 0x2b1a3361,
             shadow_pop: 0x6e285026,
@@ -337,6 +341,7 @@ pub fn palette(theme: Resolved) -> Palette {
             warn_text: 0x925706ff,
             warn_soft: 0xc2780e21,
             accent_solid: 0x00745bff,
+            on_accent: 0xffffffff,
             raised: true,
             scrim: 0x12241f61,
             shadow_pop: 0x12342c24,
@@ -369,41 +374,43 @@ pub fn palette(theme: Resolved) -> Palette {
             warn_text: 0x965405ff,
             warn_soft: 0xc4710c21,
             accent_solid: 0xab3f1fff,
+            on_accent: 0xffffffff,
             raised: true,
             scrim: 0x241c1661,
             shadow_pop: 0x422a1626,
         },
         Resolved::Dark => Palette {
             theme,
-            chrome: 0x101114ff,
-            rail: 0x101115ff,
-            highlight: 0xcbc6ffff,
-            bg: 0x17181cff,
-            surface: 0x202126ff,
-            surface_2: 0x292b32ff,
-            surface_3: 0x343740ff,
-            hover: 0xe4e9ff11,
-            pressed: 0xe4e9ff1c,
-            border: 0xe4e9ff1a,
-            border_strong: 0xe4e9ff33,
-            text: 0xeff0f5ff,
-            text_2: 0xbec2ceff,
-            text_3: 0x989fafff,
-            accent: 0xb1acffff,
-            accent_soft: 0xb1acff26,
-            success: 0x4ade80ff,
-            warn: 0xfbbf24ff,
-            danger: 0xf87171ff,
-            danger_text: 0xf87171ff,
-            danger_soft: 0xf8717124,
-            success_text: 0x4ade80ff,
-            success_soft: 0x4ade8024,
-            warn_text: 0xfbbf24ff,
-            warn_soft: 0xfbbf2424,
-            accent_solid: 0x6152ceff,
+            chrome: 0x161619ff,
+            rail: 0x1a1a1eff,
+            highlight: 0xc6c8ceff,
+            bg: 0x1a1a1eff,
+            surface: 0x232327ff,
+            surface_2: 0x2d2d33ff,
+            surface_3: 0x36363dff,
+            hover: 0xededf10e,
+            pressed: 0xededf11a,
+            border: 0x333339ff,
+            border_strong: 0x47474fff,
+            text: 0xededf1ff,
+            text_2: 0xb9b9c1ff,
+            text_3: 0x96969fff,
+            accent: 0xc6c8ceff,
+            accent_soft: 0xc6c8ce1f,
+            success: 0x7ba791ff,
+            warn: 0xcba887ff,
+            danger: 0xf28b82ff,
+            danger_text: 0xf28b82ff,
+            danger_soft: 0xf28b8224,
+            success_text: 0x7ba791ff,
+            success_soft: 0x7ba79124,
+            warn_text: 0xcba887ff,
+            warn_soft: 0xcba88724,
+            accent_solid: 0xc6c8ceff,
+            on_accent: 0x17181bff,
             raised: false,
-            scrim: 0x0000008c,
-            shadow_pop: 0x0000007a,
+            scrim: 0x00000085,
+            shadow_pop: 0x0000008c,
         },
         Resolved::Aurora => Palette {
             theme,
@@ -433,6 +440,7 @@ pub fn palette(theme: Resolved) -> Palette {
             warn_text: 0xfbbf24ff,
             warn_soft: 0xfbbf2426,
             accent_solid: 0x0b8075ff,
+            on_accent: 0xffffffff,
             raised: false,
             scrim: 0x0408129e,
             shadow_pop: 0x0206108f,
@@ -465,6 +473,7 @@ pub fn palette(theme: Resolved) -> Palette {
             warn_text: 0xfbbf24ff,
             warn_soft: 0xf59e0b26,
             accent_solid: 0x9c6812ff,
+            on_accent: 0xffffffff,
             raised: false,
             scrim: 0x060504a3,
             shadow_pop: 0x00000094,
@@ -482,7 +491,7 @@ fn atelier_palette(preset: Atelier) -> Palette {
         chrome: color("chrome"), rail: color("rail"), highlight: color("highlight"),
         bg: color("bg"), surface: color("surface"), surface_2: color("surface2"), surface_3: color("surface3"),
         text: color("text"), text_2: color("secondary"), text_3: color("muted"),
-        accent: color("accent"), accent_solid: color("solid"), accent_soft: tint("accent", 26),
+        accent: color("accent"), accent_solid: color("solid"), on_accent: 0xffffffff, accent_soft: tint("accent", 26),
         hover: tint("text", 15), pressed: tint("text", 26), border: tint("text", 30), border_strong: tint("text", 58),
         success: color("success"), success_text: color("success"), success_soft: tint("success", 22),
         danger: color("danger"), danger_text: color("danger"), danger_soft: tint("danger", 22),
@@ -536,14 +545,15 @@ mod tests {
 
     #[test]
     fn palettes_match_the_web_tokens() {
-        assert_eq!(palette(Resolved::Dark).bg, 0x17181cff);
-        assert_eq!(palette(Resolved::Light).accent, 0x334fc1ff);
+        assert_eq!(palette(Resolved::Dark).bg, 0x1a1a1eff);
+        assert_eq!(palette(Resolved::Light).accent, 0x45474eff);
+        assert_eq!(palette(Resolved::Dark).on_accent, 0x17181bff);
         assert_eq!(palette(Resolved::Dopamine).surface, 0xfff9f4ff);
         assert_eq!(palette(Resolved::Aurora).accent, 0x2dd4bfff);
         assert_eq!(palette(Resolved::Obsidian).accent, 0xe8b04bff);
         assert_eq!(palette(Resolved::Celadon).accent, 0x006653ff);
         assert_eq!(palette(Resolved::Sandstone).accent, 0xab3f1fff);
-        assert_eq!(palette(Resolved::Light).danger, 0xdc2626ff);
+        assert_eq!(palette(Resolved::Light).danger, 0xd64545ff);
         assert_eq!(ATELIER.as_object().unwrap().len(), 12);
         let groups = ThemeChoice::groups(false);
         for (index, (_, choices)) in groups.iter().enumerate() {

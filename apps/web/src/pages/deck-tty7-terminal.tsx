@@ -52,7 +52,18 @@ interface LiveTerminal {
  * 同一真实 pane 的终端客户端；xterm 负责终端协议、输入法和按键编码，组件不编辑指令。
  * `appearance` 只改 xterm 的选项并重新排版，不重建终端和连接。
  */
+export interface TerminalTransport {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: string | Uint8Array): void;
+  close(): void;
+  onmessage: ((event: MessageEvent<string | ArrayBuffer>) => void) | null;
+  onclose: (() => void) | null;
+  onerror: (() => void) | null;
+}
+
 export function DeckTty7Terminal({
+  connect,
   pane,
   deviceId = null,
   appearance,
@@ -61,6 +72,7 @@ export function DeckTty7Terminal({
   onPasteHandled,
   onReferenceKey,
 }: {
+  connect?: ((size: DeckTerminalSize) => TerminalTransport) | undefined;
   pane: number;
   deviceId?: string | null;
   appearance: TerminalAppearance;
@@ -171,7 +183,7 @@ export function DeckTty7Terminal({
         cell_h: Math.round((screen?.clientHeight ?? 0) / Math.max(1, terminal.rows)),
       };
     };
-    const socket = client.deckTty7Terminal(pane, measure(), deviceId);
+    const socket = connect ? connect(measure()) : client.deckTty7Terminal(pane, measure(), deviceId);
     const control = (body: unknown): void => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body));
     };
@@ -495,7 +507,7 @@ export function DeckTty7Terminal({
       replies.dispose();
       terminal.dispose();
     };
-  }, [client, pane, deviceId, revision]);
+  }, [client, pane, deviceId, revision, connect]);
 
   useEffect(() => {
     const live = liveRef.current;

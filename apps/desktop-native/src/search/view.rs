@@ -691,7 +691,7 @@ impl Render for SearchPage {
             .id("search-page")
             .relative()
             .size_full()
-            .bg(color(p.bg))
+            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .track_focus(&self.list_focus)

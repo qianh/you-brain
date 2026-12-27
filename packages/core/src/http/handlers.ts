@@ -1,5 +1,14 @@
 import { ModelCommandSchema } from "../harness/models.js";
-import { IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
+import {
+  AddProviderBodySchema,
+  LlmRequestError,
+  ProviderIdSchema,
+  TestProviderBodySchema,
+  UpdateProviderBodySchema,
+  UpdateRolesBodySchema,
+} from "../llm/index.js";
+import { BoardCommandSchema } from "../harness/mission-boards.js";
+import { DockSchema, IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
 import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -242,6 +251,10 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof MuseError) return apiError(400, "MUSE_ERROR", error.message);
   if (error instanceof TelegramApiError) return apiError(502, "TELEGRAM_ERROR", error.message);
   if (error instanceof MissionError) return apiError(409, "MISSION_REJECTED", error.message);
+  if (error instanceof LlmRequestError) {
+    const status = error.kind === "client" ? 400 : error.kind === "auth" ? 401 : error.kind === "rate_limit" ? 429 : 502;
+    return apiError(status, "LLM_ERROR", error.message);
+  }
   if (error instanceof HttpError) return apiError(error.status, error.code, error.message);
   if (error instanceof z.ZodError) {
     return apiError(400, "INVALID_INPUT", error.message);
@@ -285,6 +298,46 @@ export async function handleApi(
   context: ApiContext,
 ): Promise<Response> {
   const path = url.pathname;
+  if (path === "/api/models" || path.startsWith("/api/models/")) {
+    const models = context.deps.models;
+    if (!models) notSupported();
+    if (path === "/api/models") {
+      return method(request, "GET", async () => json(await models.view()));
+    }
+    if (path === "/api/models/providers") {
+      return method(request, "POST", async () =>
+        json(await models.addProvider(AddProviderBodySchema.parse(await readJson(request)))),
+      );
+    }
+    if (path === "/api/models/roles") {
+      return method(request, "PUT", async () =>
+        json(await models.updateRoles(UpdateRolesBodySchema.parse(await readJson(request)))),
+      );
+    }
+    const providerAction = /^\/api\/models\/providers\/([^/]+)(?:\/(refresh|test))?$/u.exec(path);
+    if (providerAction?.[1]) {
+      const id = ProviderIdSchema.parse(decodeURIComponent(providerAction[1]));
+      const action = providerAction[2];
+      if (action === "refresh") {
+        return method(request, "POST", async () => json(await models.refreshProvider(id)));
+      }
+      if (action === "test") {
+        return method(request, "POST", async () => {
+          const raw = await request.text();
+          const parsed = raw.trim() ? TestProviderBodySchema.parse(JSON.parse(raw)) : {};
+          return json(await models.testProvider(id, parsed.model));
+        });
+      }
+      if (request.method === "PUT") {
+        return json(await models.updateProvider(id, UpdateProviderBodySchema.parse(await readJson(request))));
+      }
+      if (request.method === "DELETE") {
+        return json(await models.deleteProvider(id));
+      }
+      return methodNotAllowed("PUT, DELETE");
+    }
+    return apiError(404, "NOT_FOUND", "找不到该模型接口");
+  }
   if (path === "/api/missions" || path.startsWith("/api/missions/")) {
     const missions = context.deps.missions;
     if (!missions) notSupported();
@@ -292,6 +345,44 @@ export async function handleApi(
       if (request.method === "GET") return json({ items: missions.list() });
       if (request.method !== "POST") return methodNotAllowed("GET, POST");
       return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/alma") {
+      if (!missions.openAlma) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const input = await readJson(request) as {native?: boolean};
+      return json({ origin: await missions.openAlma(input?.native === true) });
+    }
+    if (path === "/api/missions/search") {
+      if (!missions.search) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const { query } = z.strictObject({ query: z.string().trim().max(256) }).parse(await readJson(request));
+      return json({ items: missions.search(query) });
+    }
+    if (path === "/api/missions/boards") {
+      if (!missions.boards) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.boards(BoardCommandSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/dock") {
+      if (!missions.dock) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.dock(DockSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/workspace") {
+      if (!missions.workspace) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.workspace(await readJson(request)));
+    }
+    if (path === "/api/missions/attachments") {
+      if (!missions.upload) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(missions.upload(await readJson(request)));
+    }
+    const attachment = /^\/api\/missions\/([0-9a-f-]{36})\/attachment\/([0-9a-f-]{36})\/(\d{1,9})$/u.exec(path);
+    if (attachment) {
+      if (!missions.attachment) notSupported();
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return json(missions.attachment(attachment[1]!, attachment[2]!, Number(attachment[3])));
     }
     if (path === "/api/missions/providers") {
       return method(request, "POST", async () => {

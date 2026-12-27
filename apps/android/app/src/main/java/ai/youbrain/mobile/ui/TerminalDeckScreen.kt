@@ -243,7 +243,7 @@ fun TerminalDeckScreen(
                             text = if (totalSessionsCount > 0) "全部 ($totalSessionsCount)" else "全部",
                             fontSize = 12.5.sp,
                             fontWeight = if (isAllMode) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isAllMode) Color.White else c.label,
+                            color = if (isAllMode) c.onAccent else c.label,
                             softWrap = false,
                         )
                         if (totalWaiting > 0) {
@@ -269,10 +269,10 @@ fun TerminalDeckScreen(
                         val devBoard = state.tty7Boards[dev.id]
                         val devWaiting = devBoard?.data?.sessions.orEmpty().count { !it.hibernated && it.status == "waiting" }
                         val pillBg = if (isSelected) c.accentSolid else c.tertiaryFill
-                        val textColor = if (isSelected) Color.White else c.label
+                        val textColor = if (isSelected) c.onAccent else c.label
                         val dotColor = when {
-                            isSelected && dev.online -> Color(0xFF9DF7B2)
-                            isSelected -> Color.White.copy(alpha = 0.65f)
+                            isSelected && dev.online -> if (c.isDark) c.green else Color(0xFF9DF7B2)
+                            isSelected -> c.onAccent.copy(alpha = 0.65f)
                             dev.online -> c.green
                             else -> c.secondaryLabel
                         }
@@ -433,7 +433,7 @@ fun TerminalDeckScreen(
                         text = "只看活跃",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (activeOnly) Color.White else c.label,
+                        color = if (activeOnly) c.onAccent else c.label,
                         softWrap = false,
                     )
                 }
@@ -1077,7 +1077,7 @@ private fun TerminalEmptyCard(
                         .clickable(onClick = onAction)
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                 ) {
-                    Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.onAccent)
                 }
             }
         }
@@ -1149,7 +1149,7 @@ private fun CreateTerminalSessionDialog(
                             text = state.displayName(dev),
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.White else c.label,
+                            color = if (selected) c.onAccent else c.label,
                             softWrap = false,
                         )
                     }
@@ -1207,7 +1207,7 @@ private fun CreateTerminalSessionDialog(
                             text = h.label,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (selected) Color.White else c.label,
+                            color = if (selected) c.onAccent else c.label,
                             softWrap = false,
                         )
                     }

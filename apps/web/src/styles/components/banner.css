@@ -5,8 +5,8 @@
   min-height: var(--h-banner);
   padding: 0 var(--sp-3);
   border-radius: var(--r-banner);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
-  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
   color: var(--text);
   font-size: var(--fs-base);
   line-height: var(--lh-base);
@@ -115,7 +115,7 @@
   overflow-wrap: anywhere;
 }
 
-.banner.info, .banner-info { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 20%, transparent); }
+.banner.info, .banner-info { background: var(--surface-2); border-color: var(--border); }
 .banner.info .banner-icon { color: var(--accent); }
 .banner.success, .banner-ok {
   background: var(--success-soft);

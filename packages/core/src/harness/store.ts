@@ -1,3 +1,5 @@
+import type { StoredBoard } from "./mission-boards.js";
+import { MissionAttachments } from "./attachments.js";
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -41,22 +43,34 @@ export function finishInterruptedLearning(run: MissionRecord) {
 
 export function summary(run: MissionRecord): MissionSummary {
   const { id, title, project, status, phase, createdAt, updatedAt, current, total, version, calls, applied, needsInput } = run;
-  return { id, title, project, status, phase, createdAt, updatedAt, current, total, version, calls, applied, needsInput };
+  return { ...(run.worktree && { worktree: run.worktree }), ...(run.previousId && { previousId: run.previousId }),
+    ...(run.laterUntil && run.laterUntil > Date.now() && { laterUntil: run.laterUntil }),
+    ...(run.pinned && { pinned: true }), ...(run.archived && { archived: true }),
+    id, title, project, status, phase, createdAt, updatedAt, current, total, version, calls, applied, needsInput };
 }
 
 // Local to the executing device. Keep proposals out of the synced memory event log.
 export class MissionStore {
+  readonly attachments: MissionAttachments;
   readonly #db: Database;
   constructor(dataDir: string) {
     const folder = join(dataDir, "missions");
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.#db = new Database(join(folder, "missions.sqlite"), { create: true });
+    this.attachments = new MissionAttachments(dataDir, this.#db);
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, updated TEXT NOT NULL,
         summary TEXT NOT NULL, record TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS by_owner ON runs(owner, updated DESC);
+      CREATE TABLE IF NOT EXISTS mission_worktrees (
+        owner TEXT NOT NULL, project TEXT NOT NULL, enabled INTEGER NOT NULL, base TEXT NOT NULL,
+        PRIMARY KEY(owner, project)
+      );
+      CREATE TABLE IF NOT EXISTS mission_boards (
+        owner TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(owner,id)
+      );
       CREATE TABLE IF NOT EXISTS mission_phones (
         owner TEXT NOT NULL, id TEXT NOT NULL, grant_json TEXT NOT NULL, PRIMARY KEY(owner, id)
       );
@@ -89,32 +103,121 @@ export class MissionStore {
   save(run: MissionRecord, revision?: { sprint: number; attempt: number }) {
     run.updatedAt = new Date().toISOString();
     this.#db.transaction(() => {
+      this.attachments.retain(run);
       if (run.skill?.revision) this.#db.query("INSERT OR REPLACE INTO skills VALUES (?, ?, ?, ?)").run(
         run.id, run.owner, run.updatedAt, JSON.stringify(run.skill));
       if (revision) this.#db.query("INSERT INTO revisions VALUES (?, ?, ?, ?)").run(
         run.id, revision.sprint, revision.attempt, JSON.stringify(run.files));
       this.#db.query("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?, ?)").run(
         run.id, run.owner, run.status, run.updatedAt, JSON.stringify({
-          ...summary(run), remote: run.request.remote, mobile: !run.localOnly && run.request.mobile,
+          ...summary(run), forkedFrom: run.forkedFrom, cancelledSend: !!run.previousId && !!run.request.sendAt && !run.calls && run.status === "cancelled",
+          provider: run.provider, waiting: run.waiting, remote: run.request.remote, mobile: !run.localOnly && run.request.mobile,
           library: run.requiresLibrary || run.request.accessLibrary, projectId: run.request.projectId,
-          realExecution: run.request.workspace === "project" || !!run.request.devices,
+          realExecution: !!run.worktree || run.request.workspace === "project" || !!run.request.devices,
         }), JSON.stringify(run));
     })();
   }
 
-  list(owner: string, allowed?: (id: string) => boolean, phone = false, library = false, execute = false): MissionSummary[] {
+  list(owner: string, options: {
+    allowed?: (id: string) => boolean; phone?: boolean; library?: boolean; execute?: boolean;
+    query?: string; conversations?: boolean;
+  } = {}): MissionSummary[] {
+    const { allowed, phone, library, execute, query, conversations } = options;
     // Do not load all the project sources and revisions to answer a remote progress poll.
-    const rows = this.#db.query<{ summary: string }, [string]>(
-      "SELECT summary FROM runs WHERE owner=? " + (phone ? "AND json_extract(summary, '$.mobile') = 1 " : "") +
-        "ORDER BY updated DESC LIMIT 100",
+    // Scope results before searching. A hidden task can neither produce a hit nor
+    // consume a result slot. Keep queries literal and out of the activity log.
+    const rows = this.#db.query<{ id: string; summary: string }, [string]>(
+      "SELECT id,summary FROM runs WHERE owner=? " + (phone ? "AND json_extract(summary, '$.mobile') = 1 " : "") +
+      "ORDER BY updated DESC",
+    );
+    const needle = query?.trim().toLowerCase();
+    const items: MissionSummary[] = [];
+    const previous = new Set<string>();
+    for (const row of rows.iterate(owner)) {
+      const { forkedFrom: _forkedFrom, remote, mobile, library: requiresLibrary, realExecution, projectId, cancelledSend, ...item } = JSON.parse(row.summary) as MissionSummary & { forkedFrom?: string; remote: boolean; mobile?: boolean; library?: boolean; realExecution?: boolean; projectId: string | null; cancelledSend?: boolean };
+      if (cancelledSend && conversations) continue;
+      if (phone && (realExecution && !execute || requiresLibrary && !library)) continue;
+      if (allowed && (!(phone ? mobile : remote) || (projectId && !allowed(projectId)))) continue;
+      if (conversations && item.previousId) previous.add(item.previousId);
+      if (allowed && !phone) {
+        delete item.worktree;
+        delete item.provider;
+        delete item.waiting;
+        delete item.previousId;
+      }
+      if (item.laterUntil && item.laterUntil <= Date.now()) delete item.laterUntil;
+      if (needle && ![item.title, item.project].some(text => text?.toLowerCase().includes(needle))) {
+        const run = this.get(row.id, owner);
+        const messages = [
+          run.request.brief, ...run.notes, run.answer, run.sprints.at(-1)?.attempts.at(-1)?.answer,
+          ...run.request.attachments?.map(f => f.name) ?? [],
+          ...run.history?.flatMap(h => [h.user, h.answer, ...h.attachments?.map(f => f.name) ?? []]) ?? [],
+        ];
+        if (!messages.some(text => text?.toLowerCase().includes(needle))) continue;
+      }
+      items.push(item);
+      if (!conversations && items.length === 100) break;
+    }
+    // Search keeps all matching turns. The normal sidebar shows each branch once.
+    return conversations ? items.filter(item => !previous.has(item.id)).slice(0, 100) : items;
+  }
+
+  worktree(owner: string, project: string, enabled?: boolean, base = "") {
+    if (enabled !== undefined) this.#db.query("INSERT OR REPLACE INTO mission_worktrees VALUES(?,?,?,?)").run(owner, project, +enabled, base);
+    const row = this.#db.query<{ enabled: number; base: string }, [string,string]>(
+      "SELECT enabled,base FROM mission_worktrees WHERE owner=? AND project=?").get(owner, project);
+    return { enabled: !!row?.enabled, base: row?.base ?? "" };
+  }
+
+  sharedConversation(owner: string, id: string) {
+    const rows = this.#db.query<{ id: string; parent: string | null; mobile: number }, [string]>(
+      "SELECT id,coalesce(json_extract(summary,'$.forkedFrom'),json_extract(summary,'$.previousId')) parent,json_extract(summary,'$.mobile') mobile FROM runs WHERE owner=?",
     ).all(owner);
-    return rows.flatMap(row => {
-      const { remote, mobile, library: requiresLibrary, realExecution, projectId, ...item } = JSON.parse(row.summary) as MissionSummary & { remote: boolean; mobile?: boolean; library?: boolean; realExecution?: boolean; projectId: string | null };
-      if (phone && realExecution && !execute) return [];
-      if (phone && requiresLibrary && !library) return [];
-      if (allowed && (!(phone ? mobile : remote) || (projectId && !allowed(projectId)))) return [];
-      return [item];
-    });
+    const links = new Map<string, string[]>();
+    for (const row of rows) {
+      if (!row.parent) continue;
+      for (const [a, b] of [[row.id, row.parent], [row.parent, row.id]] as const) {
+        if (!links.has(a)) links.set(a, []);
+        links.get(a)!.push(b);
+      }
+    }
+    const connected = new Set([id]);
+    for (const key of connected) for (const next of links.get(key) ?? []) connected.add(next);
+    return rows.filter(row => row.mobile && connected.has(row.id)).map(row => row.id);
+  }
+
+  saveConversation(turns: MissionRecord[]) {
+    this.#db.transaction(() => { for (const turn of turns) this.save(turn); })();
+  }
+
+  boardContinuations(owner: string) {
+    const next = new Map<string, string>();
+    const cancelled = new Map<string, string>();
+    for (const row of this.#db.query<{ id: string; parent: string; cancelled: number }, [string]>(
+      "SELECT id, json_extract(summary,'$.previousId') parent, json_extract(summary,'$.cancelledSend') cancelled " +
+      "FROM runs WHERE owner=? AND json_extract(summary,'$.previousId') IS NOT NULL " +
+      "AND json_extract(summary,'$.forkedFrom') IS NULL ORDER BY json_extract(summary,'$.createdAt')",
+    ).iterate(owner)) {
+      if (row.cancelled) cancelled.set(row.id, row.parent);
+      else next.set(row.parent, row.id);
+    }
+    return (id: string) => {
+      let last = cancelled.get(id) ?? id;
+      const seen = new Set<string>();
+      while (next.has(last) && !seen.has(last)) { seen.add(last); last = next.get(last)!; }
+      return last;
+    };
+  }
+  boards(owner: string): StoredBoard[] {
+    return this.#db.query<{ state: string }, [string]>("SELECT state FROM mission_boards WHERE owner=? ORDER BY rowid DESC")
+      .all(owner).map(r => JSON.parse(r.state) as StoredBoard);
+  }
+  saveBoard(owner: string, board: StoredBoard) {
+    this.#db.query("INSERT INTO mission_boards VALUES(?,?,?) ON CONFLICT(owner,id) DO UPDATE SET state=excluded.state")
+      .run(owner, board.id, JSON.stringify(board));
+  }
+  removeBoard(owner: string, id: string) {
+    this.#db.query("DELETE FROM mission_boards WHERE owner=? AND id=?").run(owner, id);
   }
 
   phones(owner: string): PhoneAccess[] {

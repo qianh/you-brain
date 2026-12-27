@@ -7,6 +7,7 @@ import type { LlmProvider } from "@you-brain/protocol";
 
 import type { SearchProvider } from "../../auth/search-secrets.js";
 import { LLM_PRESETS } from "../../llm/presets.js";
+import type { DshProviderRoute } from "../../llm/registry-types.js";
 import { SEARCH_KEY_ENV, readSearchActive } from "./search-config.js";
 import { bundledDsh, type BundledDsh } from "./bundled.js";
 import { DSH_LOGIN_PROVIDERS, DshLogin, type DshLoginProviderId, type DshLoginView } from "./login.js";
@@ -27,6 +28,8 @@ export interface DshRuntimeOptions {
   getApiKey?: ((provider: LlmProvider) => string | null | undefined | Promise<string | null | undefined>) | undefined;
   /** 设置里的 LLM 选择（provider + 地址）；选了 magpie 时指挥台照它挂网关路由。取的是活值，设置改了下次生成补丁就生效。 */
   getLlmConfig?: (() => { provider: LlmProvider; baseUrl: string } | Promise<{ provider: LlmProvider; baseUrl: string }>) | undefined;
+  /** 统一模型池里全部已启用的 HTTP API / Magpie 路由。提供后替代仅限 magpie 的旧逻辑。 */
+  getDshProviders?: (() => Promise<DshProviderRoute[]>) | undefined;
   /** 第三方搜索服务（Exa）的 Key；有 Key 才给 dsh 挂对应的搜索 MCP。 */
   getSearchKey?: ((provider: SearchProvider) => string | null | undefined | Promise<string | null | undefined>) | undefined;
   sidecarDir?: string | undefined;
@@ -58,6 +61,10 @@ const WEB_KEY_ENV: ReadonlyArray<readonly [LlmProvider, string]> = [
   ["openai", "OPENAI_API_KEY"],
   ["magpie", "MAGPIE_API_KEY"],
 ];
+
+function dshRouteKeyEnv(id: string): string {
+  return `UBRAIN_DSH_KEY_${id.replace(/[^a-zA-Z0-9]+/gu, "_").toUpperCase()}`;
+}
 const STATUS_TTL_MS = 60_000;
 /** 启用的第三方搜索记在 `<数据目录>/deck/dsh/` 下这个文件里。 */
 export const SEARCH_CONFIG_FILE = "search.json";
@@ -205,6 +212,14 @@ export class DshRuntime {
         if (llmConfig?.provider === "magpie" && env["MAGPIE_API_KEY"] === undefined) {
           env["MAGPIE_API_KEY"] = "local";
         }
+        // 统一模型池里所有已启用的 API 服务商凭据走独立环境变量，不写进补丁 YAML。
+        const unifiedRoutes = await this.#options.getDshProviders?.().catch(() => null);
+        if (unifiedRoutes) {
+          for (const route of unifiedRoutes) {
+            const envName = dshRouteKeyEnv(route.id);
+            env[envName] = route.apiKey || "local";
+          }
+        }
         // 启用的第三方搜索的 Key 只走环境变量，不写进补丁文件。
         const search = await this.#activeSearch();
         if (search !== null) env[SEARCH_KEY_ENV[search.provider]] = search.key;
@@ -217,9 +232,22 @@ export class DshRuntime {
         const piAiProviders: Record<string, unknown> = Object.fromEntries(
           signedIn.map((provider) => [provider.id, {}]),
         );
-        // 设置里选了 Magpie：把网关的模型目录挂成一条 pi-ai 路由，选择器里列出全部模型。
-        const magpie = await this.#magpieRoute();
-        if (magpie !== null) piAiProviders["magpie"] = magpie;
+        const unifiedRoutes = await this.#options.getDshProviders?.().catch(() => null);
+        if (unifiedRoutes && unifiedRoutes.length > 0) {
+          for (const route of unifiedRoutes) {
+            piAiProviders[route.id === "api-magpie" ? "magpie" : route.id] = {
+              displayName: route.name,
+              api: route.apiFormat === "anthropic" ? "anthropic-messages" : "openai-completions",
+              baseURL: route.baseUrl,
+              apiKeyEnv: dshRouteKeyEnv(route.id),
+              models: route.models.map((m) => ({ ...m })),
+            };
+          }
+        } else {
+          // 兼容未接统一模型池的旧测试：选了 Magpie 时挂载网关目录。
+          const magpie = await this.#magpieRoute();
+          if (magpie !== null) piAiProviders["magpie"] = magpie;
+        }
         // 随 App 带的本地插件（GUI App 桥）。文件不在就不挂（比如精简过的开发环境）。
         const bridge = join(this.sidecarDir, "plugins", "u-brain-bridge.mjs");
         const searchPlugin = join(this.sidecarDir, "plugins", "u-brain-search.mjs");

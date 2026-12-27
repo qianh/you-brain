@@ -68,14 +68,13 @@ internal data class MissionDraft(
 ) {
     val planSelected: Boolean get() = stagedPlan ?: planInstruction.containsMatchIn(brief.trim())
     fun workspace(id: String) = copy(project = id, skills = emptyList(), target = "", check = "", testPath = "", html = "", expected = "")
-    fun payload(capabilities: JsonObject = buildJsonObject {}): JsonObject = buildJsonObject {
+    fun payload(capabilities: JsonObject = buildJsonObject {}, attachments: List<MissionFile> = emptyList()): JsonObject = buildJsonObject {
         fun number(text: String, range: IntRange, label: String): Int =
             text.toIntOrNull()?.takeIf { it in range } ?: error(label + "应为 " + range.first + "–" + range.last)
         fun lines(text: String) = text.lines().map(String::trim).filter(String::isNotEmpty)
-        require(brief.trim().length in 1..12000) { "请输入任务目标，最多 12000 字" }
+        missionMessage(brief, attachments, capabilities, first = true).forEach { (key, value) -> put(key, value) }
         val criteria = lines(requirements)
         require(criteria.size <= 12 && criteria.all { it.length <= 500 }) { "验收标准最多 12 条，每条 500 字" }
-        put("brief", brief.trim())
         put("requirements", JsonArray(criteria.map(::JsonPrimitive)))
         if (project.isNotBlank()) put("projectId", project)
         val agent = capabilities.yes("agent")

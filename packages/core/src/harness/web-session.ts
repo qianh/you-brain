@@ -389,6 +389,20 @@ function openChrome(origins: Set<string>, load: Load, gone: () => void, profile?
       const url = checkedWebUrl(value, origins);
       const nav = await call("Page.navigate", { url: url.href });
       if (nav.errorText) return failure(docError || "页面无法打开");
+    } else if (action === "tap") {
+      const [x, y] = value.split(",").map(Number);
+      if (!(x! >= 0 && x! < 1152 && y! >= 0 && y! < 760)) return failure("位置无效");
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await call("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      }
+    } else if (action === "scroll") {
+      if (!Number.isFinite(Number(value))) return failure("滚动距离无效");
+      await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: 576, y: 380, deltaX: 0, deltaY: Math.max(-760, Math.min(760, Number(value))) });
+    } else if (action === "type") {
+      if (!await evaluate("document.activeElement.matches('input[type=text],input:not([type]),input[type=search],textarea,[contenteditable=true]')")) {
+        return failure("请先点选普通文本输入框");
+      }
+      await call("Input.insertText", { text: value });
     } else if (action === "reload") {
       await call("Page.reload", { ignoreCache: true });
     } else if (action === "back" || action === "forward") {

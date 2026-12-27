@@ -1,9 +1,15 @@
+// LazyPendingTabBody from Alma AgentPendingTab (MIT), copyright (c) 2025-2026 yetone.
+// See packages/core/src/harness/LICENSE.alma.
 package ai.youbrain.mobile.ui
 
 import ai.youbrain.mobile.data.*
 import ai.youbrain.mobile.ui.theme.IosTheme
 import ai.youbrain.mobile.ui.components.IosIcons
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -16,7 +22,48 @@ import androidx.compose.runtime.*
 import kotlinx.serialization.json.*
 
 @Composable
-internal fun NewMission(s: MissionSession) {
+internal fun ColumnScope.NewMission(s: MissionSession) {
+    val options = s.options ?: return
+    val draft = s.draft
+    val c = IosTheme.colors
+    val provider = options.rows("providers").find { it.str("id") == draft.choice?.str("profile") }
+    val raw = provider?.str("provider") ?: options.str("provider")
+    val title = when (raw) {
+        "codex-cli" -> "Codex"
+        "claude-cli" -> "Claude"
+        else -> provider?.str("name")?.ifBlank { null } ?: raw.ifEmpty { "U-Brain" }
+    }
+    Column(Modifier.weight(1f).fillMaxWidth()
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { s.focus++ }
+        .padding(horizontal = 24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (s.busy && !s.settings) {
+            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp)
+        } else MissionGlyph(raw, 26.dp)
+        Spacer(Modifier.height(10.dp))
+        Text(title, color = c.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    }
+    MissionComposer(s)
+    if (s.settings) MissionOptions(s)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MissionOptions(s: MissionSession) {
+    ModalBottomSheet(onDismissRequest = { s.section = ""; s.settings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("工具、技能和授权", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                TextButton({ s.section = ""; s.settings = false }) { Text("完成") }
+            }
+            MissionConfig(s)
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun MissionConfig(s: MissionSession) {
     val options = s.options ?: return
     val draft = s.draft
     val c = IosTheme.colors
@@ -24,9 +71,7 @@ internal fun NewMission(s: MissionSession) {
     var workspace by remember { mutableStateOf(false) }
     val skills = options.rows("skills").filter { it.str("projectId") == draft.project }
     val selected = options.rows("projects").find { it.str("id") == draft.project }
-    AgentHeading("今天想完成什么？")
     var suggestion by remember(draft.brief) { mutableStateOf("") }
-    AgentInput(draft.brief, "给 U-Brain 发消息…", !s.busy, { s.draft = s.draft.copy(brief = it) }, lines = 3)
     if (draft.brief.isNotBlank() && "providers" in options) {
         if (suggestion.isBlank()) TextButton(enabled = !s.busy, onClick = {
             s.perform {
@@ -40,14 +85,13 @@ internal fun NewMission(s: MissionSession) {
             Text(suggestion, color = c.label)
             MRow {
                 MButton("采用", !s.busy, true) {
-                    s.draft = s.draft.copy(brief = suggestion)
+                    s.edit(suggestion)
                     suggestion = ""
                 }
                 MButton("保留原文", !s.busy) { suggestion = "" }
             }
         }
     }
-    MissionModelPicker(options, draft.choice, !s.busy) { s.draft = s.draft.copy(choice = it, fallback = "") }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
             OutlinedButton(onClick = { workspace = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -59,11 +103,11 @@ internal fun NewMission(s: MissionSession) {
                 Icon(IosIcons.ChevronDown, null, Modifier.size(15.dp))
             }
             DropdownMenu(workspace, { workspace = false }) {
-                DropdownMenuItem(text = { Text("独立任务") }, onClick = { workspace = false; s.draft = draft.workspace("") })
+                DropdownMenuItem(text = { Text("独立任务") }, onClick = { workspace = false; s.workspace("") })
                 options.rows("projects").forEach { project ->
                     DropdownMenuItem(text = { Text(project.str("name")) }, onClick = {
                         workspace = false
-                        s.draft = draft.workspace(project.str("id"))
+                        s.workspace(project.str("id"))
                     })
                 }
             }
@@ -92,7 +136,7 @@ internal fun NewMission(s: MissionSession) {
         Icon(IosIcons.Shield, null, Modifier.size(16.dp), tint = c.warnText)
         Text(access.joinToString(" · "), color = c.warnText, fontSize = 13.sp, lineHeight = 19.sp)
     }
-    MFold("工具、技能和授权", icon = IosIcons.Gear) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MFold("验收标准" + if (draft.requirements.isBlank()) "" else " · 已填写", icon = IosIcons.Checklist) {
             MField("每行一条，需逐条通过", draft.requirements, true) { s.draft = draft.copy(requirements = it) }
         }
@@ -101,7 +145,7 @@ internal fun NewMission(s: MissionSession) {
             if (options.yes("memory")) MCheck("允许检索执行设备上的记忆和会话", draft.library) { s.draft = draft.copy(library = it) }
         }
         val toolCount = listOf(draft.shell, draft.origins).count { it.isNotBlank() } + draft.tools.size
-        MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", icon = IosIcons.Shield) {
+        MFold("工具与授权" + if (toolCount > 0) " · " + toolCount else "", expanded = s.section == "tools", icon = IosIcons.Shield) {
             MHint("隔离命令在断网快照中执行。真实命令和派活须逐次确认。")
             if (options.obj("capabilities").yes("devices")) MCheck("查询已入网设备，按需申请项目派活", draft.deviceTools) {
                 s.draft = draft.copy(deviceTools = it)
@@ -166,7 +210,7 @@ internal fun NewMission(s: MissionSession) {
             }
             MHint("每轮检查都先请求确认，失败后重新修订。")
         }
-        MFold("持续目标" + if (draft.goal.isBlank()) "" else " · 已开启", icon = IosIcons.Bolt) {
+        MFold("持续目标" + if (draft.goal.isBlank()) "" else " · 已开启", expanded = s.section == "goal", icon = IosIcons.Bolt) {
             MField("达到什么条件才停止，留空关闭", draft.goal, true) { s.draft = draft.copy(goal = it) }
             if (draft.goal.isNotBlank()) {
                 MField("复查间隔（分钟）", draft.interval) { s.draft = draft.copy(interval = it) }
@@ -174,7 +218,7 @@ internal fun NewMission(s: MissionSession) {
                 MField("到期时间（小时）", draft.hours) { s.draft = draft.copy(hours = it) }
             }
         }
-        MFold("复用技能与验收后学习", icon = IosIcons.Sparkles) {
+        MFold("复用技能与验收后学习", expanded = s.section == "skills", icon = IosIcons.Sparkles) {
             MCheck("自动匹配同工作区技能", draft.autoMatch) { s.draft = draft.copy(autoMatch = it) }
             skills.forEach { skill ->
                 val id = skill.str("id")
@@ -203,42 +247,6 @@ internal fun NewMission(s: MissionSession) {
             MField("每阶段最多尝试次数", draft.attempts) { s.draft = draft.copy(attempts = it) }
             MField("总输入字符上限（可选）", draft.maxInput) { s.draft = draft.copy(maxInput = it) }
             MField("单次上下文字数（可选）", draft.contextChars) { s.draft = draft.copy(contextChars = it) }
-        }
-    }
-}
-
-@Composable
-internal fun MissionDock(s: MissionSession) {
-    val options = s.options ?: return
-    val c = IosTheme.colors
-    val draft = s.draft
-    val creating = s.route == "new"
-    val validProject = draft.project.isBlank() || options.rows("projects").any { it.str("id") == draft.project }
-    val ready = options.canUseChoice(draft.choice)
-    val enabled = !s.busy && s.connection.isBlank() &&
-        (!creating || (draft.brief.isNotBlank() && ready && validProject))
-    Surface(color = c.chromeBg) {
-        Column(Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = c.border)
-            if (creating && !ready) Text("请选择可用模型，或在电脑上添加服务商", color = c.warnText,
-                fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!creating) TextButton(enabled = !s.busy, onClick = { s.navigate("memory") }) { Text("整理记忆") }
-                Button(onClick = {
-                    if (!creating) s.navigate("new")
-                    else s.perform {
-                        val result = s.call("start", draft.payload(options.obj("capabilities")))
-                        s.draft = MissionDraft(choice = draft.choice)
-                        s.navigate(result.str("id"), result)
-                    }
-                }, enabled = enabled, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                    Icon(if (creating) IosIcons.ArrowUp else IosIcons.Pencil, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (creating) "开始任务" else if (draft.brief.isBlank()) "新任务" else "继续草稿",
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
     }
 }

@@ -346,6 +346,7 @@ class TunnelSession(
     private val pairWaiters = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
     private class HttpStreamState(
+        val chunks: Channel<ByteArray>? = null,
         val headDeferred: CompletableDeferred<Unit> = CompletableDeferred(),
         val bodyDeferred: CompletableDeferred<TunnelHttpResponse> = CompletableDeferred(),
     ) {
@@ -522,16 +523,29 @@ class TunnelSession(
     }
 
     override suspend fun fetch(
+        path: String, method: String, headers: List<Pair<String, String>>, body: ByteArray?, target: String?,
+    ) = fetchResponse(path, method, headers, body, target)
+
+    // Alma streams responses while a turn is running. Do not wait for EOF or buffer an
+    // open event stream in the normal finite HTTP response collector.
+    internal suspend fun streamAlma(
+        path: String, method: String, headers: List<Pair<String, String>>, body: ByteArray?, chunks: Channel<ByteArray>, done: () -> Unit,
+    ) = fetchResponse(path, method, headers, body, "alma", chunks, done)
+
+    private suspend fun fetchResponse(
         path: String,
         method: String,
         headers: List<Pair<String, String>>,
         body: ByteArray?,
         target: String?,
+        receiver: Channel<ByteArray>? = null,
+        done: (() -> Unit)? = null,
     ): TunnelHttpResponse {
         if (closed) throw IllegalStateException("隧道已关闭")
         val id = nextId.getAndIncrement().toString()
-        val stream = HttpStreamState()
+        val stream = HttpStreamState(receiver)
         httpStreams[id] = stream
+        receiver?.invokeOnClose { httpStreams.remove(id, stream); done?.invoke() }
 
         val rawHeaders = buildJsonArray {
             for ((k, v) in headers) {
@@ -596,6 +610,7 @@ class TunnelSession(
                 )
             }
 
+            if (receiver != null) return TunnelHttpResponse(stream.status, stream.statusText, stream.headers, ByteArray(0))
             stream.lastChunkAt = System.currentTimeMillis()
             while (true) {
                 val completed = withTimeoutOrNull(2_000L) { stream.bodyDeferred.await() }
@@ -698,6 +713,7 @@ class TunnelSession(
                 stream.headDeferred.complete(Unit)
                 if (stream.status == 204 || stream.status == 205 || stream.status == 304 || stream.status in 100..199) {
                     httpStreams.remove(id)
+                    stream.chunks?.close()
                     stream.bodyDeferred.complete(
                         TunnelHttpResponse(stream.status, stream.statusText, stream.headers, ByteArray(0)),
                     )
@@ -707,6 +723,12 @@ class TunnelSession(
                 val stream = httpStreams[id] ?: return
                 stream.lastChunkAt = System.currentTimeMillis()
                 val bodyB64 = msg["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                stream.chunks?.let { out ->
+                    if (bodyB64.isNotEmpty() && !out.trySend(Base64Url.decodeStd(bodyB64)).isSuccess)
+                        out.close(IllegalStateException("接收过慢，请重新连接"))
+                    if (msg["end"]?.jsonPrimitive?.booleanOrNull == true) out.close()
+                    return
+                }
                 if (bodyB64.isNotEmpty()) {
                     stream.buffer.write(Base64Url.decodeStd(bodyB64))
                 }
@@ -736,6 +758,7 @@ class TunnelSession(
                 httpStreams.remove(id)?.let { s ->
                     val ex = IllegalStateException(errMsg)
                     s.headDeferred.completeExceptionally(ex)
+                    s.chunks?.close(ex)
                     s.bodyDeferred.completeExceptionally(ex)
                 }
                 wsStreams[id]?.failWs()
@@ -769,6 +792,7 @@ class TunnelSession(
         val closedEx = IllegalStateException("隧道已关闭")
         for ((_, s) in httpStreams) {
             s.headDeferred.completeExceptionally(closedEx)
+            s.chunks?.close(closedEx)
             s.bodyDeferred.completeExceptionally(closedEx)
         }
         httpStreams.clear()

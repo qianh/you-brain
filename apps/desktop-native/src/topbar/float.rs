@@ -71,7 +71,12 @@ impl Measured {
             return true;
         }
         let (Some(button), Some(panel)) = (self.anchor(float), self.popup) else { return false };
-        float.is_panel() && point.x >= button.right() && point.x <= panel.left() && point.y >= button.top() && point.y <= button.bottom()
+        if !float.is_panel() {
+            return false;
+        }
+        let horizontal = point.x >= button.right() && point.x <= panel.left() && point.y >= button.top() && point.y <= button.bottom();
+        let vertical = point.y >= panel.bottom() && point.y <= button.top() && point.x >= button.left() && point.x <= button.right();
+        horizontal || vertical
     }
 }
 

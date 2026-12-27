@@ -320,7 +320,7 @@ fun TodoScreen(
                             Icon(
                                 imageVector = IosIcons.Plus,
                                 contentDescription = "新建 TODO",
-                                tint = if (canWrite) Color.White else c.secondaryLabel,
+                                tint = if (canWrite) c.onAccent else c.secondaryLabel,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -730,10 +730,10 @@ private fun DeviceTodoPill(
 ) {
     val c = IosTheme.colors
     val pillBg = if (selected) c.accentSolid else c.tertiaryFill
-    val textColor = if (selected) Color.White else c.label
+    val textColor = if (selected) c.onAccent else c.label
     val dotColor = when {
-        selected && online -> Color(0xFF9DF7B2)
-        selected -> Color.White.copy(alpha = 0.65f)
+        selected && online -> if (c.isDark) c.green else Color(0xFF9DF7B2)
+        selected -> c.onAccent.copy(alpha = 0.65f)
         online -> c.green
         else -> c.secondaryLabel
     }
@@ -1146,7 +1146,7 @@ private fun TodoTaskCard(
                             label = if (launching) "启动中…" else "开始",
                             icon = IosIcons.Play,
                             bg = c.accentSolid,
-                            fg = Color.White,
+                            fg = c.onAccent,
                             enabled = canWrite && !launching,
                             loading = launching,
                             onClick = onStart,
@@ -1201,7 +1201,7 @@ private fun TodoTaskCard(
                             label = if (launching) "处理中…" else "重试",
                             icon = IosIcons.Refresh,
                             bg = c.accentSolid,
-                            fg = Color.White,
+                            fg = c.onAccent,
                             enabled = canWrite && !launching,
                             loading = launching,
                             onClick = onRetry,
@@ -1910,7 +1910,7 @@ private fun TodoReviewDialog(
                                 label = "重试",
                                 icon = IosIcons.Refresh,
                                 bg = c.accentSolid,
-                                fg = Color.White,
+                                fg = c.onAccent,
                                 enabled = true,
                                 onClick = { reloadNonce += 1 },
                             )
@@ -2043,7 +2043,7 @@ private fun TodoReviewDialog(
                                         Icon(
                                             imageVector = IosIcons.Check,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = c.onAccent,
                                             modifier = Modifier.size(13.dp),
                                         )
                                     }
@@ -2517,7 +2517,7 @@ private fun TodoEmptyCard(
                         text = actionLabel,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = c.onAccent,
                     )
                 }
             }
@@ -2577,7 +2577,7 @@ private fun TodoErrorCard(
                     text = if (loading) "重试中…" else "重新加载",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = c.onAccent,
                 )
             }
         }

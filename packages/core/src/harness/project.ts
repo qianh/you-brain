@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MissionError, type MissionRecord, type Operation } from "./types.js";
-import { applyFiles, containsSecrets, projectRoot, validateFiles } from "./workspace.js";
+import { applyFiles, recordWrites, containsSecrets, projectRoot, validateFiles } from "./workspace.js";
 
 export type ProjectAction = Extract<Operation, { tool: "project_shell" | "project_status" | "project_apply" }>;
 
@@ -84,6 +84,7 @@ export async function runInProject(run: MissionRecord, action: ProjectAction, si
     ensure();
     const paths = run.files.map(f => f.path);
     run.written = [...new Set([...(run.written ?? []), ...paths])];
+    recordWrites(run, run.files);
     run.files = [];
     return { ok: true, output: "已写入所选项目，仍需运行相关验证\n" + paths.join("\n") };
   }

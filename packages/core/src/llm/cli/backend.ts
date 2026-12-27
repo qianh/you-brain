@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import type { LlmProvider } from "@you-brain/protocol";
 
@@ -43,6 +43,27 @@ export interface CreateCliBackendOptions {
 
 class UnsupportedCodexSchema extends Error {}
 
+// Only the normalized images live here, for the lifetime of this one call.
+// Claude consumes blocks over stdin; other CLIs take files in the isolated cwd.
+async function prepareImages(
+  request: LlmCompleteRequest, driver: CliDriver, ctx: CliBuildContext, scratch: string, temps: string[],
+) {
+  if (!request.images?.length) return;
+  if (driver.provider === "grok-cli") throw new LlmRequestError("client", "当前 Grok CLI 不支持图片输入");
+  if (driver.provider === "claude-cli") {
+    ctx.images = request.images;
+    return;
+  }
+  ctx.imagePaths = [];
+  for (const image of request.images) {
+    request.signal?.throwIfAborted();
+    const path = join(scratch, randomUUID() + (image.mime === "image/png" ? ".png" : ".jpg"));
+    temps.push(path);
+    await writeFile(path, image.bytes, { flag: "wx", mode: 0o600 });
+    ctx.imagePaths.push(driver.provider === "gemini-cli" ? relative(ctx.cwd, path) : path);
+  }
+}
+
 async function execute(
   driver: CliDriver,
   bin: string,
@@ -77,6 +98,7 @@ async function execute(
     ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
   };
   try {
+    await prepareImages(request, driver, ctx, scratch, temps);
     if (driver.promptFile) {
       const promptFile = join(scratch, `prompt-${randomUUID()}.txt`);
       await writeFile(promptFile, user, "utf8");
@@ -185,6 +207,7 @@ async function executeStream(
   const extract = stream.extractor();
   let raw = "";
   try {
+    await prepareImages(request, driver, ctx, scratch, temps);
     if (driver.promptFile) {
       const promptFile = join(scratch, `prompt-${randomUUID()}.txt`);
       await writeFile(promptFile, user, "utf8");

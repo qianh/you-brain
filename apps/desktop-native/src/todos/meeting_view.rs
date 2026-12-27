@@ -979,7 +979,7 @@ impl Todos {
                     .justify_center()
                     .rounded_full()
                     .bg(color(if selected { p.accent_solid } else { p.accent_soft }))
-                    .text_color(color(if selected { 0xffffffff } else { p.accent }))
+                    .text_color(color(if selected { p.on_accent } else { p.accent }))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(count.to_string()),

@@ -26,11 +26,11 @@ function canonical(name: IconName): CanonicalIcon {
   return name as CanonicalIcon;
 }
 
-/** 图标越小线条略微加粗，常规尺寸统一 1.5px（Magpie / T3 Code 同款精细笔重）。 */
+/** 与 Alma (Lucide) 一致的精细笔重：小尺寸略微加粗保证清晰，常规尺寸 1.75px。 */
 function strokeFor(size: number): number {
-  if (size <= 13) return 1.65;
-  if (size <= 22) return 1.5;
-  return size < 34 ? 1.4 : 1.25;
+  if (size <= 13) return 1.9;
+  if (size <= 18) return 1.75;
+  return size < 28 ? 1.65 : 1.5;
 }
 
 function Artwork({ markup, size, stroke }: { markup: string; size: number; stroke: number }): ReactNode {
@@ -63,7 +63,7 @@ export function isSourceIcon(source: string): source is SourceIconName {
 
 /** 会话来源（Claude Code、Codex 等）的标志。 */
 export function SourceIcon({ source, size = 16 }: { source: SourceIconName; size?: number }): ReactNode {
-  return <Artwork markup={artwork.sources[source]} size={size} stroke={1.5} />;
+  return <Artwork markup={artwork.sources[source]} size={size} stroke={strokeFor(size)} />;
 }
 
 export function BrandMark({ size = 22, label }: { size?: number; label?: string }) {

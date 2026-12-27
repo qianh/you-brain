@@ -22,18 +22,21 @@ val repositoryPath = rootProject.rootDir.parentFile.parentFile.canonicalFile.toP
 
 android {
     namespace = "ai.youbrain.mobile"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "ai.youbrain.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "1.0.19"
+        versionCode = 44
+        versionName = "1.0.24"
         resourceConfigurations += listOf("zh", "en")
         val atelier = providers.fileContents(rootProject.layout.projectDirectory.file("../../packages/core/src/deck/atelier.json"))
         buildConfigField("String", "ATELIER_THEMES", JsonOutput.toJson(atelier.asText.get()))
     }
+
+    androidResources { noCompress += "ttf" }
+    packaging.resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**")
 
     signingConfigs {
         create("publication") {
@@ -125,6 +128,8 @@ tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRele
 }
 
 dependencies {
+    implementation(project(":alma"))
+    implementation(files("../alma/vendor/sherpa.aar"))
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
@@ -142,7 +147,7 @@ dependencies {
     // 仅直接使用纯轻量 Ed25519/X25519 原语类，绝不调用 Security.addProvider，方便 R8 彻底裁剪无用算法。
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     // 原生终端模拟引擎（仅使用纯 Java VT100/ANSI 状态机 TerminalEmulator + WcWidth，不启动本地 PTY 子进程）。
-    implementation("com.github.termux.termux-app:terminal-emulator:v0.118.1")
+    implementation("com.github.termux.termux-app:terminal-emulator:5dbc6ec29f:release@aar")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

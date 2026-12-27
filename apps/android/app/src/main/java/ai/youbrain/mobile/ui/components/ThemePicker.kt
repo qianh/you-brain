@@ -103,17 +103,17 @@ fun ThemePicker(
 @Composable
 private fun ThemeSwatch(mode: ThemeMode, systemDark: Boolean, selected: Boolean, onClick: () -> Unit) {
     val preview = resolveThemeColors(mode, systemDark)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
             .clip(shape)
             .background(preview.cardBg)
-            .border(if (selected) 2.dp else 1.dp, if (selected) preview.brand else preview.border, shape)
+            .border(if (selected) 1.5.dp else almaHairlineWidth, if (selected) preview.brand else preview.border, shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(14.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_brand), contentDescription = null, tint = preview.brand, modifier = Modifier.size(28.dp))
+            Icon(painterResource(R.drawable.ic_ubrain_brand), contentDescription = null, tint = preview.brand, modifier = Modifier.size(28.dp))
             if (selected) {
                 Icon(IosIcons.CheckCircle, contentDescription = null, tint = preview.brand, modifier = Modifier.size(20.dp))
             }

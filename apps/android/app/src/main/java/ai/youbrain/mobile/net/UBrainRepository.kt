@@ -2082,6 +2082,14 @@ class UBrainRepository(context: Context) {
         }
     }
 
+    internal suspend fun almaSession(deviceId: String): TunnelSession {
+        check(_uiState.value.enrolled && managedDevices().any {
+            it.id == deviceId && it.online && it.dispatch?.viewT3 == true
+        }) { "电脑离线或尚未开放设备连接" }
+        check(relayClient.awaitConnected(6000L)) { "无法连接中转，请检查网络" }
+        return tunnelClient.session(deviceId)
+    }
+
     internal suspend fun mission(deviceId: String, route: String, input: JsonObject? = null): JsonObject {
         require(deviceId.isNotBlank() && route.matches(Regex("[a-z0-9/-]+")))
         check(_uiState.value.enrolled) { "请先在设置中完成入网" }

@@ -308,23 +308,23 @@ export function ToolLog({ run, busy, stop }: {
   </>;
 }
 
-export function PhoneAccess({ options, draft, change, reload }: Form) {
+export function PhoneAccess({ options, draft, change, reload, standalone }: Form & {standalone?: boolean}) {
   const { client } = useDaemon();
   const t = useLabel();
   const [busy, working] = useState(false);
   const [error, report] = useState("");
   const phones = options?.phones ?? [];
-  async function decide(id: string, enabled: boolean, memory: boolean, execute?: boolean) {
+  async function decide(id: string, enabled: boolean, memory: boolean, execute?: boolean, interactive?: boolean, alma?: boolean) {
     working(true); report("");
     try {
-      await client.missionIntegration({ action: "phone", id, enabled, memory, ...(execute !== undefined ? { execute } : {}) });
+      await client.missionIntegration({ action: "phone", id, enabled, memory, ...(execute !== undefined ? { execute } : {}), ...(interactive !== undefined ? { interactive } : {}), ...(alma !== undefined ? { alma } : {}) });
       reload();
     } catch (e) { report(String(e)); } finally { working(false); }
   }
-  return <details>
+  return <details open={standalone}>
     <SettingTitle icon="shield" active={draft.mobile || phones.some(p => !p.enabled)} info={phones.some(p => !p.enabled) ?
       t("待确认", "Pending") : draft.mobile ? t("已开放", "Shared") : ""}>{t("手机授权", "Phone access")}</SettingTitle>
-    <p>{t("在手机「主控 → 自主任务」申请，刷新后核对两端的识别码。申请 5 分钟有效。", "Request access from the phone, refresh and match the codes within five minutes.")}</p>
+    <p>{t("在手机「自主任务」申请，刷新后核对两端的识别码。申请 5 分钟有效。", "Request access from the phone, refresh and match the codes within five minutes.")}</p>
     <button type="button" disabled={busy} onClick={reload}>{t("刷新手机申请", "Refresh requests")}</button>
     {!!phones.length && <p>{t("授权后，手机可创建任务、使用允许的项目与已登记的 MCP 服务、管理技能，并可对开放给手机的任务审批工具和写入文件。请只授权自己的手机。", "Trusted phones can create tasks, use permitted projects and registered MCP services, manage skills, approve tools and apply files for shared tasks.")}</p>}
     {phones.map(p => <section key={p.id} className="ms-card">
@@ -333,22 +333,33 @@ export function PhoneAccess({ options, draft, change, reload }: Form) {
       <div className="ms-row">
         {!p.enabled && <button type="button" disabled={busy} onClick={() => void decide(p.id, true, false)}>
           {t("识别码一致，授权任务管理", "Codes match, grant task access")}</button>}
-        {p.enabled && <button type="button" disabled={busy} onClick={() => void decide(p.id, true, !p.memory, p.execute)}>
+        {p.enabled && <button type="button" disabled={busy} onClick={() => void decide(p.id, true, !p.memory, p.execute, p.interactive)}>
           {p.memory ? t("关闭记忆权限", "Disable memory access") : t("允许检索资料和整理记忆", "Allow library search and memory cleanup")}</button>}
         {p.enabled && options?.capabilities.agent && <button type="button" disabled={busy} onClick={() => void decide(p.id, true, p.memory, !p.execute)}>
           {p.execute ? t("关闭真实命令与派活审批", "Disable host and dispatch access") :
             t("允许手机批准本机真实命令和跨设备派活", "Allow phone to approve host commands and remote tasks")}</button>}
+        {p.enabled && (p.alma || options?.capabilities.alma) && <>
+          <p>{t("完整 Alma 权限允许这台手机访问全部 Alma 工作区、模型、文件和 Herdr 终端，可直接在本机执行命令。此权限独立于下方的任务权限。", "Full Alma access includes all Alma workspaces, models, files and Herdr terminals. It allows commands on this computer independently of task permissions.")}</p>
+          <button type="button" disabled={busy} onClick={() => void decide(p.id, true, p.memory, p.execute, p.interactive, !p.alma)}>
+            {p.alma ? t("关闭完整 Alma 权限", "Revoke full Alma access") : t("允许这台手机使用完整 Alma", "Allow full Alma access")}</button>
+        </>}
+        {p.enabled && p.execute && options?.capabilities.dock && <>
+          <p>{t("开启后，这台手机可直接输入终端命令、操作 Git 与工作树、使用隔离浏览器。终端以本机用户运行，能访问项目外文件和网络，命令不会再逐条请求批准。", "Allows direct terminal, Git, worktree and isolated browser controls. The shell runs as your user, with network and filesystem access and no per-command approval.")}</p>
+          <button type="button" disabled={busy} onClick={() => void decide(p.id, true, p.memory, true, !p.interactive)}>
+            {p.interactive ? t("关闭终端与 Git 操作", "Disable terminal and Git controls") :
+              t("开启终端与 Git 操作", "Enable terminal and Git controls")}</button>
+        </>}
         <button type="button" disabled={busy} onClick={() => void decide(p.id, false, false)}>
           {p.enabled ? t("撤销手机授权", "Revoke access") : t("拒绝", "Decline")}</button>
       </div>
     </section>)}
     {error && <p role="alert">{error}</p>}
-    <label className="ms-check"><input type="checkbox" checked={!!draft.mobile}
+    {!standalone && <><label className="ms-check"><input type="checkbox" checked={!!draft.mobile}
       disabled={!!draft.web?.profile || !!draft.skillSources?.length || !!draft.mcpSources?.length ||
         options?.servers?.some(s => !!s.oauth && draft.mcp?.some(g => g.server === s.id))}
       onChange={e => change({ ...draft, mobile: e.target.checked })}/>
       {t("允许已授权手机查看和管理本任务，包括审批工具和应用文件", "Allow trusted phones to manage this task, approve tools and apply files")}</label>
     {draft.mobile && (deviceToolsEnabled(draft) || (draft.projectId && draft.workspace !== "staged")) &&
-      <p>{t("本任务开启了真实命令或设备派活，只有获准管理这些操作的手机能看到它。", "Only phones authorized for host commands and dispatch will see this task.")}</p>}
+      <p>{t("本任务开启了真实命令或设备派活，只有获准管理这些操作的手机能看到它。", "Only phones authorized for host commands and dispatch will see this task.")}</p>}</>}
   </details>;
 }

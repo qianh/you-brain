@@ -481,13 +481,14 @@ class NativeTerminalSession(
     }
 
     private val sessionClient = object : TerminalSessionClient {
-        override fun onTextChanged(changedSession: TerminalSession?) = Unit
-        override fun onTitleChanged(changedSession: TerminalSession?) = Unit
-        override fun onSessionFinished(finishedSession: TerminalSession?) = Unit
-        override fun onCopyTextToClipboard(session: TerminalSession?, text: String?) = Unit
+        override fun onTextChanged(changedSession: TerminalSession) = Unit
+        override fun onTitleChanged(changedSession: TerminalSession) = Unit
+        override fun onSessionFinished(finishedSession: TerminalSession) = Unit
+        override fun onCopyTextToClipboard(session: TerminalSession, text: String?) = Unit
         override fun onPasteTextFromClipboard(session: TerminalSession?) = Unit
-        override fun onBell(session: TerminalSession?) = Unit
-        override fun onColorsChanged(session: TerminalSession?) = Unit
+        override fun onBell(session: TerminalSession) = Unit
+        override fun onColorsChanged(session: TerminalSession) = Unit
+        override fun setTerminalShellPid(session: TerminalSession, pid: Int) = Unit
         override fun onTerminalCursorStateChange(state: Boolean) {
             onScreenDirty(false)
         }
@@ -501,13 +502,15 @@ class NativeTerminalSession(
         override fun logStackTrace(tag: String?, e: Exception?) = Unit
     }
 
-    private var emulator: TerminalEmulator = createEmulator(initialSize.cols, initialSize.rows)
+    private var emulator: TerminalEmulator = createEmulator(initialSize)
 
-    private fun createEmulator(cols: Int, rows: Int): TerminalEmulator {
+    private fun createEmulator(size: TerminalGridSize): TerminalEmulator {
+        val (cols, rows, cellW, cellH) = size
         val em = TerminalEmulator(
             terminalOutput,
             cols.coerceIn(20, 400),
             rows.coerceIn(6, 200),
+            cellW.coerceAtLeast(1), cellH.coerceAtLeast(1),
             TRANSCRIPT_ROWS,
             sessionClient,
         )
@@ -633,7 +636,7 @@ class NativeTerminalSession(
                 earlierHistoryLines = emptyList()
                 earlierHistoryLoaded = false
                 earlierHistoryLoading = false
-                emulator = createEmulator(currentTargetSize.cols, currentTargetSize.rows)
+                emulator = createEmulator(currentTargetSize)
                 reconnectAttempt = 0
             }
             snapshot = snapshot.copy(
@@ -990,7 +993,7 @@ class NativeTerminalSession(
                             // 若未收到显式 replaySize，仅保留首条尺寸作为回放提示，不被后续尺寸覆盖
                             if (replayHintSize == null) replayHintSize = srv
                         } else if (emulator.mColumns != srv.cols || emulator.mRows != srv.rows) {
-                            emulator.resize(srv.cols, srv.rows)
+                            emulator.resize(srv.cols, srv.rows, srv.cellW.coerceAtLeast(1), srv.cellH.coerceAtLeast(1))
                             screenDirty = true
                         }
                     }
@@ -1093,15 +1096,15 @@ class NativeTerminalSession(
 
         if (wasSwap) {
             csiSanitizer.reset()
-            emulator = createEmulator(replayAt.cols, replayAt.rows)
+            emulator = createEmulator(replayAt)
         } else if (emulator.mColumns != replayAt.cols || emulator.mRows != replayAt.rows) {
-            emulator.resize(replayAt.cols, replayAt.rows)
+            emulator.resize(replayAt.cols, replayAt.rows, replayAt.cellW.coerceAtLeast(1), replayAt.cellH.coerceAtLeast(1))
         }
 
         if (replayBytes.isNotEmpty()) appendSanitizedLocked(replayBytes)
 
         if (emulator.mColumns != server.cols || emulator.mRows != server.rows) {
-            emulator.resize(server.cols, server.rows)
+            emulator.resize(server.cols, server.rows, server.cellW.coerceAtLeast(1), server.cellH.coerceAtLeast(1))
         }
 
         if (liveBytes.isNotEmpty()) appendSanitizedLocked(liveBytes)

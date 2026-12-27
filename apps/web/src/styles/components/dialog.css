@@ -26,12 +26,12 @@
   flex-direction: column;
   width: min(440px, calc(100vw - 32px));
   border-radius: var(--r-dialog);
-  border: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
   color: var(--text);
-  box-shadow: inset 0 1px 0 var(--border-highlight), var(--shadow-pop);
+  box-shadow: var(--shadow-pop);
   animation: pop-in var(--ease-pop) both;
 }
 

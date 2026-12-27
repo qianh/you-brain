@@ -9,7 +9,7 @@ export function endpointId(url: string) {
 // Reserve on the shared run synchronously, before any worker starts its request.
 export async function complete(run: MissionRecord, role: Role, ports: MissionPorts,
   signal: AbortSignal, record: (role: Role, message: string) => void,
-  prompt: { system: string; user: string; jsonSchema: object }, attempt = 1, override?: string): Promise<string> {
+  prompt: { system: string; user: string; jsonSchema: object; images?: readonly import("../llm/types.js").LlmImage[] }, attempt = 1, override?: string): Promise<string> {
   const choice = run.request.choice;
   const selected = override ?? run.request.models[role] ?? run.model;
   const names = [...new Set([selected, ...(run.request.fallback ? [run.request.fallback] : [])])];
@@ -31,6 +31,9 @@ export async function complete(run: MissionRecord, role: Role, ports: MissionPor
     if (run.request.maxInput && run.usage.reduce((n, v) => n + v.input, 0) + input > run.request.maxInput) {
       throw new MissionError("任务达到输入字符预算，请拆分任务");
     }
+    if (prompt.images?.length && backend.descriptor.provider === "grok-cli") {
+      throw new MissionError("当前 Grok CLI 不支持图片，请切换到支持图片的模型");
+    }
     const model = backend.descriptor.model || run.provider;
     let charge = run.usage.find(u => u.role === role && u.model === model);
     if (!charge) { charge = { model, role, calls: 0, input: 0, output: 0 }; run.usage.push(charge); }
@@ -47,6 +50,9 @@ export async function complete(run: MissionRecord, role: Role, ports: MissionPor
       return output;
     } catch (e) {
       signal.throwIfAborted();
+      if (prompt.images?.length && e instanceof LlmRequestError && e.kind === "client") {
+        throw new MissionError("模型拒绝了含图片的请求，请检查图片或切换到支持看图的模型");
+      }
       if (name === names.at(-1) || !(e instanceof LlmRequestError && e.retryable)) throw e;
       record(role, "主模型暂时不可用，切换至指定备用模型");
     }

@@ -1,21 +1,21 @@
 package ai.youbrain.mobile.ui
 
 import ai.youbrain.mobile.data.*
-import ai.youbrain.mobile.ui.components.IosIcons
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.*
 
-private fun Obj.deviceChoice() = buildJsonObject {
+internal fun Obj.deviceChoice() = buildJsonObject {
     put("profile", "device-" + str("provider"))
     put("model", str("model"))
 }
@@ -29,10 +29,11 @@ internal fun Obj.canUseChoice(selection: Obj?): Boolean {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MissionModelPicker(options: Obj, choice: Obj?, enabled: Boolean, task: Obj? = null, pick: (Obj) -> Unit) {
+internal fun MissionModelPicker(options: Obj, choice: Obj?, enabled: Boolean, task: Obj? = null, modifier: Modifier = Modifier, request: Int = 0, pick: (Obj) -> Unit) {
     if ("providers" !in options) {
-        MHint("使用电脑当前模型 · " + options.str("model").ifBlank { options.str("provider") })
+        Text(options.str("model").ifBlank { options.str("provider") }, modifier, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
     val profiles = options.rows("providers").filter { it.yes("enabled") }.sortedBy { it.str("name").lowercase() }
@@ -40,16 +41,43 @@ internal fun MissionModelPicker(options: Obj, choice: Obj?, enabled: Boolean, ta
     val profile = profiles.find { it.str("id") == current.str("profile") }
     val label = current.str("model").ifBlank { profile?.str("name").orEmpty() }.ifBlank { "选择模型" }
     var open by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { open = true }, enabled = enabled, shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Icon(IosIcons.Sparkles, null, Modifier.size(17.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(IosIcons.ChevronDown, null, Modifier.size(15.dp))
+    var answered by remember { mutableIntStateOf(request) }
+    LaunchedEffect(request) {
+        if (answered != request) open = true
+        answered = request
     }
-    if (!open) return
+    val c = ai.youbrain.mobile.ui.theme.IosTheme.colors
+    val short = profiles.size == 1 && profiles.single().lines("models").size in 1..10
+    fun handle(entry: Obj, name: String) {
+        val selection = buildJsonObject {
+            put("profile", entry.str("id"))
+            put("model", name)
+            if (entry.str("provider") == "codex-cli" && current.str("effort").isNotEmpty()) put("effort", current.str("effort"))
+        }
+        if (enabled && options.canUseChoice(selection)) {
+            open = false
+            pick(selection)
+        }
+    }
+    Box(modifier) {
+        Row(Modifier.defaultMinSize(32.dp, 32.dp).clickable(enabled) { open = true }.padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            MissionGlyph(profile?.str("provider") ?: label, 14.dp)
+            Text(label, Modifier.weight(1f, fill = false), fontSize = 13.sp, lineHeight = 16.sp, color = c.label.copy(alpha = 0.75f),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(MissionIcons.ChevronDown, "选择模型", Modifier.size(8.dp), tint = c.label.copy(alpha = 0.4f))
+        }
+        if (short) DropdownMenu(open, { open = false }) {
+            val entry = profiles.single()
+            entry.lines("models").filterNot { it in entry.lines("hidden") }.forEach { name ->
+                DropdownMenuItem(text = { Text(name.ifBlank { "自动选择" }) }, trailingIcon = {
+                    if (current.str("model") == name) Icon(MissionIcons.Check, "当前", Modifier.size(16.dp))
+                }, onClick = { handle(entry, name) })
+            }
+        }
+    }
+    if (!open || short) return
     var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(current) }
     val matches = profiles.mapNotNull { entry ->
         val models = entry.lines("models").filter {
             it !in entry.lines("hidden") && (entry.str("name") + " " + it).contains(query.trim(), ignoreCase = true)
@@ -59,56 +87,35 @@ internal fun MissionModelPicker(options: Obj, choice: Obj?, enabled: Boolean, ta
     val favorites = matches.flatMap { (entry, models) ->
         entry.lines("favorites").filter { it in models }.map { entry to it }
     }
-    fun select(entry: Obj, model: String) {
-        if (selected.str("profile") != entry.str("id") || selected.str("model") != model)
-            selected = buildJsonObject { put("profile", entry.str("id")); put("model", model) }
-        if (entry.str("provider") != "codex-cli" && enabled) {
-            open = false
-            pick(selected)
+    @Composable
+    fun modelItem(entry: Obj, name: String) {
+        val selected = current.str("profile") == entry.str("id") && current.str("model") == name
+        Row(Modifier.fillMaxWidth().clickable(enabled) { handle(entry, name) }.heightIn(min = 46.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MissionGlyph(entry.str("provider"), 18.dp)
+            Text(name.ifBlank { "自动选择" }, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (selected) Icon(MissionIcons.Check, "当前", Modifier.size(16.dp))
         }
     }
-    AlertDialog(onDismissRequest = { open = false }, title = { Text("选择模型") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索模型或服务商") })
+    ModalBottomSheet(onDismissRequest = { open = false }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("选择模型", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                IconButton({ open = false }) { Icon(MissionIcons.X, "关闭", Modifier.size(16.dp)) }
+            }
+            if (profiles.sumOf { it.lines("models").size } > 12) MissionSearch(query, { query = it }, "搜索模型或服务商")
             if (matches.isEmpty()) MHint(if (query.isBlank()) "请在电脑的模型菜单里添加服务商。" else "没有匹配的模型")
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 320.dp)) {
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp)) {
                 if (favorites.isNotEmpty()) {
-                    item { Text("收藏", style = MaterialTheme.typography.labelLarge) }
-                    items(favorites) { (entry, model) ->
-                        Text((model.ifBlank { "自动选择" }) + " · " + entry.str("name"),
-                            modifier = Modifier.fillMaxWidth().clickable { select(entry, model) }.padding(vertical = 12.dp))
-                    }
+                    item { MHint("收藏") }
+                    items(favorites) { (entry, name) -> modelItem(entry, name) }
                 }
                 matches.forEach { (entry, models) ->
-                    item { Text(entry.str("name"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 6.dp)) }
-                    items(models) { model ->
-                        val checked = selected.str("profile") == entry.str("id") && selected.str("model") == model
-                        Row(Modifier.fillMaxWidth().clickable { select(entry, model) }.heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(checked, onClick = null)
-                            Spacer(Modifier.width(10.dp))
-                            Text(model.ifBlank { "自动选择" })
-                        }
-                    }
+                    item { MHint(entry.str("name")) }
+                    items(models) { name -> modelItem(entry, name) }
                 }
             }
-            if (profiles.find { it.str("id") == selected.str("profile") }?.str("provider") == "codex-cli") {
-                Text("推理强度", style = MaterialTheme.typography.labelLarge)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("" to "自动", "low" to "低", "medium" to "中", "high" to "高").forEach { (key, title) ->
-                        FilterChip(selected.str("effort") == key, onClick = {
-                            selected = buildJsonObject {
-                                put("profile", selected.str("profile"))
-                                put("model", selected.str("model"))
-                                if (key.isNotEmpty()) put("effort", key)
-                            }
-                        }, label = { Text(title, maxLines = 1) }, modifier = Modifier.weight(1f))
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
         }
-    }, confirmButton = {
-        TextButton(onClick = { open = false; pick(selected) }, enabled = enabled && options.canUseChoice(selected)) {
-            Text(if (task == null) "使用模型" else "在此会话使用")
-        }
-    }, dismissButton = { TextButton(onClick = { open = false }) { Text("取消") } })
+    }
 }

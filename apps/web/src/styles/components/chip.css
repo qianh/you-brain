@@ -16,9 +16,9 @@
   vertical-align: middle;
 }
 
-button.chip, button.pill { cursor: pointer; font: inherit; }
+button.chip, button.pill { cursor: pointer; font: inherit; transition: background var(--ease-color), border-color var(--ease-color), transform 110ms ease; }
 button.chip:hover, button.pill:hover, .chip.is-hover { background: var(--surface-3); }
-button.chip:active, button.pill:active { background: var(--pressed); }
+button.chip:active, button.pill:active { background: var(--pressed); transform: scale(0.97); }
 button.chip:focus-visible, button.pill:focus-visible { outline-offset: 2px; }
 button.chip:disabled, .chip.is-disabled { opacity: 0.45; cursor: not-allowed; }
 

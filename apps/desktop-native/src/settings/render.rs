@@ -10,8 +10,8 @@ use crate::theme::{self, Palette, Resolved, ThemeChoice};
 use crate::todos::widgets::segmented;
 use crate::topbar::Language;
 
-const PAGE_PAD: f32 = 20.0;
-pub(super) const NAV_WIDTH: f32 = 220.0;
+pub(super) const PAGE_PAD: f32 = 20.0;
+pub(super) const NAV_WIDTH: f32 = 184.0;
 
 pub(super) const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
 pub(super) const TODOS_RENDERER_PREF: &str = "you-brain.native.todos";
@@ -24,7 +24,7 @@ pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
 pub(super) fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(8.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(12.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
 /// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
@@ -159,16 +159,16 @@ impl Settings {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(42.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
+                    .h(px(30.0))
+                    .px(px(9.0))
+                    .rounded(px(7.0))
                     .cursor_pointer()
                     .text_size(px(13.0))
-                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(color(if selected { p.accent } else { p.text_2 }))
-                    .when(selected, |item| item.bg(color(p.accent_soft)))
+                    .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .text_color(color(if selected { p.text } else { p.text_2 }))
+                    .when(selected, |item| item.bg(color(p.surface_2)))
                     .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
-                    .child(icon(section.icon(), 16.0, if selected { p.accent } else { p.text_3 }))
+                    .child(icon(section.icon(), 14.5, if selected { p.text } else { p.text_3 }))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(self.text(section.label_key())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.nav_focus, cx);
@@ -418,7 +418,10 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let mut main = div().flex().flex_col().gap(px(16.0)).min_w_0().flex_1().child(self.section_head(self.section));
-        if self.config.is_none() && self.load_error.is_some() {
+        if let Some(panel) = &self.web_panel {
+            // WebView 自己滚动，边界从原生分区标题下方开始。
+            main = main.min_h_0().child(div().flex_1().min_h_0().min_w_0().child(panel.clone()));
+        } else if self.config.is_none() && self.load_error.is_some() {
             main = main.child(div().text_size(px(12.0)).text_color(color(p.danger_text)).child(format!("{}：{}", self.text("fieldError"), self.load_error.clone().unwrap_or_default())));
         } else {
             main = main.child(match self.section {
@@ -431,6 +434,7 @@ impl Render for Settings {
             });
         }
         let dirty = Self::section_has_draft(self.section) && self.is_dirty(cx);
+        let canvas_bg = if p.theme.is_dark() { p.bg } else { p.surface };
         div()
             .relative()
             .size_full()
@@ -442,7 +446,7 @@ impl Render for Settings {
                     cx.stop_propagation();
                 }
             }))
-            .bg(color(p.bg))
+            .bg(color(canvas_bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .child(if self.section == Section::Portrait {
@@ -461,12 +465,14 @@ impl Render for Settings {
             } else {
                 div().size_full().flex().flex_row().gap(px(24.0)).pl(px(PAGE_PAD))
                     .child(div().id("settings-sections").w(px(NAV_WIDTH)).h_full().flex_none().overflow_y_scroll().py(px(20.0)).child(self.nav(cx)))
-                    .child(div().id("settings-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll)
+                    .child(div().id("settings-scroll").flex_1().min_w_0().h_full()
+                        .when(self.web_panel.is_some(), |body| body.flex().flex_col())
+                        .when(self.web_panel.is_none(), |body| body.overflow_y_scroll().track_scroll(&self.scroll))
                         .pr(px(PAGE_PAD)).pt(px(20.0)).pb(px(if dirty { 96.0 } else { 20.0 })).child(main))
                     .into_any_element()
             })
             .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })
-            .children(if dirty { self.save_bar(window, cx) } else { None })
+            .children(if dirty { self.save_bar(cx) } else { None })
             .children(self.discard_dialog(window, cx))
             .children(self.toast_view(window, cx))
     }

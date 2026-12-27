@@ -365,7 +365,7 @@ private fun MarkdownList(
                             Icon(
                                 imageVector = IosIcons.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = c.onAccent,
                                 modifier = Modifier.size(11.dp),
                             )
                         }

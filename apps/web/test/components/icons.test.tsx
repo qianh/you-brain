@@ -29,7 +29,7 @@ describe("BrandMark", () => {
 
   test("keeps the Android vectors and browser favicon in sync with the shared artwork", () => {
     const apps = new URL("../../../", import.meta.url);
-    for (const [name, variant] of [["ic_brand", "symbol"], ["ic_notification", "small"]] as const) {
+    for (const [name, variant] of [["ic_ubrain_brand", "symbol"], ["ic_notification", "small"]] as const) {
       const drawable = new URL(`android/app/src/main/res/drawable/${name}.xml`, apps);
       expect(readFileSync(drawable, "utf8")).toContain(`android:pathData="${artwork.brand[variant]}"`);
     }
@@ -45,8 +45,16 @@ describe("BrandMark", () => {
     const launcher = manifest.match(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>/)?.[0];
     for (const attribute of ["icon", "roundIcon"]) {
       expect(application).toContain(`android:${attribute}="@mipmap/ic_ubrain"`);
-      expect(launcher).toContain(`android:${attribute}="@mipmap/ic_launcher"`);
+      expect(launcher).toContain(`android:${attribute}="@mipmap/ic_ubrain_launcher"`);
     }
+    // A library's drawable-nodpi can win over a same-named default drawable.
+    const adaptive = readFileSync(new URL("res/mipmap-anydpi-v26/ic_ubrain_launcher.xml", android), "utf8");
+    expect(adaptive).toContain('<background android:drawable="@color/ubrain_launcher_background"');
+    for (const layer of ["foreground", "monochrome"]) {
+      expect(adaptive).toContain(`<${layer} android:drawable="@drawable/ic_ubrain_launcher_foreground"`);
+    }
+    const foreground = readFileSync(new URL("res/drawable/ic_ubrain_launcher_foreground.xml", android), "utf8");
+    expect(foreground).toContain('android:drawable="@drawable/ic_ubrain_brand"');
     const systemIcon = readFileSync(new URL("res/mipmap-xxxhdpi/ic_ubrain.png", android));
     const artwork = readFileSync(new URL("desktop/src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png", apps));
     expect(systemIcon.equals(artwork)).toBe(true);

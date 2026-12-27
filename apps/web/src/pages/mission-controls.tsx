@@ -135,13 +135,13 @@ function MemberMessage({ id, send, busy }: Pick<BoardProps, "send" | "busy"> & {
     </div>
   </>;
 }
-export function Board({ run, busy, send }: BoardProps) {
+export function Board({ run, busy, send, selected }: BoardProps & { selected: string }) {
   const t = useText();
   if (!run.board?.length) return null;
   const name = (id: string) => run.board.find(m => m.id === id)?.job ??
     (id === "user" ? t("我", "Me") : id === "lead" ? t("主控", "Lead") : t("全组", "Group"));
-  return <section><h3>{t("协作看板", "Team board")}</h3>
-    {run.board.map(m => <details key={m.id}>
+  return <section>
+    {run.board.map(m => <details key={m.id} open={selected === m.id}>
       <summary><em data-kind={m.state === "done" ? "passed" : m.state === "blocked" ? "failed" : "running"}>
         {{ waiting: t("等待", "Pending"), working: t("执行中", "Working"), done: t("完成", "Done"), blocked: t("受阻", "Blocked") }[m.state]}
       </em> · {m.device || [m.path, ...m.additionalPaths ?? []].filter(Boolean).join(", ") || t("只读调查", "Research")} · {m.job}</summary>

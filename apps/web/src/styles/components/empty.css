@@ -15,14 +15,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 56px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--r-pill);
+  border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text-3);
 }
 
-.empty-state.sm .empty-icon { width: 40px; height: 40px; }
+.empty-state.sm .empty-icon { width: 36px; height: 36px; }
 
 .empty-state h2, .empty-state .empty-title {
   font-size: var(--fs-md);

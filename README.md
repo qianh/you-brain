@@ -57,6 +57,12 @@ bun run build:daemon              # daemon 与 sidecar（含 vendor）
 bun run --cwd apps/desktop bundle # macOS 打包；Linux 用 bundle:linux
 ```
 
+### 自主任务中的 Alma
+
+macOS 的「自主任务」直接加载 Alma 官方桌面界面。首次构建需要 Node.js、Corepack、Go 和 Xcode，运行 `bun run build:alma` 可单独准备该组件。桌面构建会自动执行同一流程，首次运行需下载固定版本源码、依赖和 Herdr Core。已有源码可用 `UBRAIN_ALMA_SOURCE` 指向 [官方提交 e41fc31](https://github.com/yetone/alma/commit/e41fc31d3562406bacd6344a3b66081da82242f7) 的本地检出。
+
+Alma 的后台随 U-Brain 按需启动。选择「打开原生窗口」才会打开独立窗口。两种界面共享同一后台，U-Brain 原任务留在「U-Brain 历史任务」。Alma 通过本机模型接口使用已启用的 U-Brain 模型。手机访问完整 Alma 需要[额外授权](apps/android/README.md#手机自主任务)。
+
 ## 部署到服务器
 
 服务器端不需要图形界面，也不采集本机会话，只负责网页会话提炼、每日沉淀和协议同步。详细步骤见 **[docs/部署.md](docs/部署.md)**，要点：

@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 
+import { anthropicUserContent } from "../anthropic.js";
 import { LlmRequestError } from "../errors.js";
+import type { LlmImage } from "../types.js";
 import type { CliRunResult } from "./exec.js";
 import { cliFailure, redactSecrets } from "./exec.js";
 import {
@@ -18,6 +20,8 @@ export interface CliBuildContext {
   model: string;
   system: string;
   user: string;
+  images?: readonly LlmImage[];
+  imagePaths?: string[];
   jsonSchema?: object;
   promptFile?: string;
   schemaFile?: string;
@@ -284,12 +288,17 @@ const grokDriver: CliDriver = {
 };
 
 function claudeArgs(ctx: CliBuildContext, streaming: boolean): CliBuilt {
+  // Claude requires verbose JSONL output for JSONL input even when the
+  // caller only wants the final message.
+  const jsonLines = streaming || !!ctx.images?.length;
   return {
     args: [
       "-p",
+      ...(ctx.images?.length ? ["--input-format", "stream-json"] : []),
       "--output-format",
-      streaming ? "stream-json" : "json",
-      ...(streaming ? ["--verbose", "--include-partial-messages"] : []),
+      jsonLines ? "stream-json" : "json",
+      ...(jsonLines ? ["--verbose"] : []),
+      ...(streaming ? ["--include-partial-messages"] : []),
       "--tools",
       "",
       "--system-prompt",
@@ -306,7 +315,9 @@ function claudeArgs(ctx: CliBuildContext, streaming: boolean): CliBuilt {
       ...modelArgs(ctx.model, "--model"),
       ...(ctx.jsonSchema ? ["--json-schema", JSON.stringify(ctx.jsonSchema)] : []),
     ],
-    stdin: ctx.user,
+    stdin: ctx.images?.length ? JSON.stringify({
+      type: "user", message: { role: "user", content: anthropicUserContent(ctx) },
+    }) + "\n" : ctx.user,
   };
 }
 
@@ -323,10 +334,16 @@ const claudeDriver: CliDriver = {
     return claudeArgs(ctx, false);
   },
   parse(result, ctx) {
+    let output = result.stdout;
+    if (ctx.images?.length) {
+      const final = output.split("\n").reverse().find(line => parseRecord(line)?.type === "result");
+      if (!final) throw cliFailure("server", "未收到最终答复", result.stderr, ctx.secrets);
+      output = final;
+    }
     return Promise.resolve(
       structuredOrText(
-        parseRecord(result.stdout),
-        result.stdout,
+        parseRecord(output),
+        output,
         ctx,
         result.stderr,
         ["structured_output", "structuredOutput"],
@@ -379,6 +396,7 @@ const codexDriver: CliDriver = {
         "-C",
         ctx.cwd,
         "--skip-git-repo-check",
+        ...(ctx.imagePaths ?? []).flatMap(path => ["--image", path]),
         "--color",
         "never",
         "--output-last-message",
@@ -426,7 +444,7 @@ const geminiDriver: CliDriver = {
         "default",
         ...modelArgs(ctx.model, "-m"),
       ],
-      stdin: prompt,
+      stdin: [...(ctx.imagePaths ?? []).map(path => "@" + path), prompt].join("\n"),
     };
   },
   parse(result, ctx) {
@@ -459,6 +477,7 @@ function opencodeArgs(ctx: CliBuildContext): CliBuilt {
       "--agent",
       "plan",
       "--standalone",
+      ...(ctx.imagePaths ?? []).flatMap(path => ["--file", path]),
       ...modelArgs(ctx.model, "-m"),
       "--",
       message,

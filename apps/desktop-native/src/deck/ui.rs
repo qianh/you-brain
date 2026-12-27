@@ -29,11 +29,11 @@ pub fn mono_icon(name: &str, size: f32, tint: u32) -> Svg {
     svg().path(assets::icon(name)).size(px(size)).flex_none().text_color(color(tint))
 }
 
-/// `.icon-btn`：28 见方（`small` 时 24），悬停换底色和字色。
+/// `.icon-btn`：26 见方（Alma mgIconBtn，`small` 时 24），悬停换底色和字色。
 pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small: bool) -> Stateful<Div> {
     let id = id.into();
     let group: SharedString = format!("{id:?}").into();
-    let size = if small { 24.0 } else { 28.0 };
+    let size = if small { 24.0 } else { 26.0 };
     div()
         .id(id)
         .group(group.clone())
@@ -42,11 +42,11 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, palette: Palette, small
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(if small { 6.0 } else { 8.0 }))
+        .rounded(px(if small { 6.0 } else { 7.0 }))
         .cursor_pointer()
-        .hover(|button| button.bg(color(palette.hover)))
-        .active(|button| button.bg(color(palette.pressed)))
-        .child(mono_icon(name, 16.0, palette.text_2).group_hover(group, |icon| icon.text_color(color(palette.text))))
+        .hover(move |button| button.bg(color(palette.surface_2)))
+        .active(move |button| button.bg(color(palette.surface_3)))
+        .child(mono_icon(name, 15.0, palette.text_2).group_hover(group, move |icon| icon.text_color(color(palette.text))))
 }
 
 /// 列表行尾的小图标按钮（`.deck-tty7-rename` / `-delete` / `-group-new`）：平时 text-3，悬停换成 `hover_fg` 字色、`hover_bg` 底。
@@ -196,10 +196,10 @@ fn button_base(id: impl Into<ElementId>, variant: Variant, small: bool, palette:
         Variant::Ghost => (0x00000000, palette.text, palette.hover, palette.pressed),
         Variant::Primary => {
             let shade = |percent: u32| {
-                let channel = |shift: u32| (((palette.accent_solid >> shift) & 0xff) * percent / 100) << shift;
+                let channel = |shift: u32| ((((palette.accent_solid >> shift) & 0xff) * percent / 100).min(0xff)) << shift;
                 channel(24) | channel(16) | channel(8) | 0xff
             };
-            (palette.accent_solid, 0xffffffff, shade(92), shade(84))
+            (palette.accent_solid, palette.on_accent, shade(92), shade(84))
         }
     };
     div()
@@ -212,7 +212,7 @@ fn button_base(id: impl Into<ElementId>, variant: Variant, small: bool, palette:
         .gap(px(6.0))
         .h(px(if small { 24.0 } else { 28.0 }))
         .px(px(if small { 10.0 } else { 12.0 }))
-        .rounded(px(8.0))
+        .rounded(px(7.0))
         .bg(color(bg))
         .when(variant == Variant::Secondary, |button| button.border_1().border_color(color(palette.border)))
         .text_color(color(fg))
@@ -233,7 +233,7 @@ pub fn button_with_icon(
     small: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let tint = if variant == Variant::Primary { 0xffffffff } else { palette.text };
+    let tint = if variant == Variant::Primary { palette.on_accent } else { palette.text };
     let label: SharedString = label.into();
     button_base(id, variant, small, palette).child(icon(icon_name, 14.0, tint)).child(label)
 }
@@ -241,13 +241,20 @@ pub fn button_with_icon(
 /// `.toggle` 缩到 0.8（`.deck-tty7-active .toggle`）：36×20 → 28.8×16。
 pub fn toggle(id: impl Into<ElementId>, on: bool, palette: Palette) -> Stateful<Div> {
     let scale = 0.8;
+    let knob_bg = if on {
+        palette.on_accent
+    } else if palette.theme.is_dark() {
+        palette.text
+    } else {
+        palette.surface
+    };
     let knob = div()
         .absolute()
         .top(px(2.0 * scale))
         .left(px(if on { 18.0 } else { 2.0 } * scale))
         .size(px(16.0 * scale))
         .rounded_full()
-        .bg(color(0xffffffff))
+        .bg(color(knob_bg))
         .shadow(vec![BoxShadow {
             color: hsla(0.0, 0.0, 0.0, 0.06),
             offset: point(px(0.0), px(1.0)),

@@ -465,4 +465,20 @@ describe("QuotaService", () => {
     service.snapshot().accounts.pop();
     expect(service.snapshot().accounts).toHaveLength(2);
   });
+
+  it("promotes the freshest window-bearing account when magpie marks no active account with windows", async () => {
+    const magpie = JSON.stringify([
+      { agent: "claude", user: "a@x.com", plan: "pro", active: false, windows: [{ name: "5 hours", used: 10 }] },
+      { agent: "codex", user: "b@x.com", plan: "plus", active: true, windows: [] },
+      { agent: "codex", user: "c@x.com", plan: "pro", active: false, windows: [{ name: "30 days", used: 5 }] },
+    ]);
+    const { service } = harness({ reads: [async () => magpie], claudeLives: [async () => LIVE] });
+    await service.refresh();
+    const accounts = service.snapshot().accounts;
+    const claude = accounts.find((a) => a.agent === "claude");
+    const codex = accounts.find((a) => a.agent === "codex");
+    expect(claude?.active).toBe(true);
+    expect(codex?.active).toBe(true);
+    expect(codex?.windows[0]?.used).toBe(5);
+  });
 });

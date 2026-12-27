@@ -5,7 +5,7 @@ html, body, #root {
   max-width: 100%;
 }
 
-html { background-color: var(--bg); }
+html { background-color: var(--canvas, var(--bg)); }
 html[data-theme] body { background: transparent; }
 
 /* The menu-bar panel is a transparent window; its frame draws the rounded corners. */
@@ -21,7 +21,7 @@ body {
   font-size: var(--fs-base);
   line-height: var(--lh-base);
   color: var(--text);
-  background: var(--bg);
+  background: var(--canvas, var(--bg));
   font-variant-numeric: tabular-nums;
   overflow-x: hidden;
   overflow-wrap: anywhere;
@@ -64,18 +64,18 @@ h3 {
 :focus { outline: none; }
 
 :focus-visible, .is-focus {
-  outline: 2px solid var(--accent);
+  outline: 1.5px solid var(--accent);
   outline-offset: 2px;
 }
 
-::selection { background: color-mix(in srgb, var(--accent) 23%, transparent); }
+::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar) transparent;
 }
 
-*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
   background: var(--scrollbar);

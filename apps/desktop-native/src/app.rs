@@ -532,8 +532,14 @@ impl Shell {
                         changed = true;
                         continue;
                     }
+                    let was_panel = self.settings_web_panel();
                     self.last_by_tab.remember(&path);
                     self.path = path;
+                    // 也覆盖网页内部跳转和首次加载。文档重建后需要重新标记正文模式。
+                    if was_panel || self.settings_web_panel() {
+                        self.sync_settings(cx);
+                        changed = true;
+                    }
                 }
                 PageMessage::Scrolled(scrolled) => {
                     changed |= self.page_scrolled != scrolled;
@@ -678,6 +684,31 @@ impl Shell {
     /// 这个地址是不是由原生设置页画：设置页里已做成原生的分区。
     fn native_settings_route(&self, path: &str) -> bool {
         self.native_settings().is_some() && settings::logic::section_of(path).is_some_and(settings::logic::is_native)
+    }
+
+    fn settings_web_panel(&self) -> bool {
+        self.native_settings().is_some() && self.webview.is_some()
+            && settings::logic::section_of(&self.path).is_some_and(settings::logic::is_web_panel)
+    }
+
+    fn sync_settings(&self, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings else { return };
+        let native = self.native_settings_route(&self.path);
+        let panel = self.settings_web_panel();
+        if panel || settings.read(cx).web_panel.is_some() {
+            self.run_script(if panel {
+                "document.documentElement?.classList.add('native-settings-panel')"
+            } else {
+                "document.documentElement?.classList.remove('native-settings-panel')"
+            }, cx);
+        }
+        settings.update(cx, |settings, cx| {
+            if let Some(section) = settings::logic::section_of(&self.path).filter(|_| native || panel) {
+                settings.set_section(section, cx);
+            }
+            settings.set_web_panel(self.webview.clone().filter(|_| panel), cx);
+            settings.set_visible(native, cx);
+        });
     }
 
     /// 兜底开关：设置页（已做好的分区）换成原生的或换回网页的。
@@ -1032,15 +1063,7 @@ impl Shell {
             });
         }
         let on_settings = self.native_settings_route(&self.path);
-        if let Some(settings) = &self.settings {
-            let section = settings::logic::section_of(&self.path);
-            settings.update(cx, |settings, cx| {
-                if let Some(section) = section.filter(|_| on_settings) {
-                    settings.set_section(section, cx);
-                }
-                settings.set_visible(on_settings, cx);
-            });
-        }
+        self.sync_settings(cx);
         let on_native = on_deck || on_todos || on_today || on_topics || on_status || on_search || on_settings;
         if on_native {
             self.deck_rail.web_focus = None;
@@ -1701,6 +1724,7 @@ impl Render for Shell {
         let bar = topbar::title_bar(&view, title_left, title_right, cx);
         let rail = topbar::rail(&view, cx);
         let theme_choice = self.theme_choice;
+        let canvas_bg = if palette.theme.is_dark() { palette.bg } else { palette.surface };
         let float = self.floats.open().and_then(|float| {
             popups::render(
                 popups::Overlay {
@@ -1712,6 +1736,7 @@ impl Render for Shell {
                     language: self.language,
                     now_ms: now_ms(),
                     window_height: f32::from(window.viewport_size().height),
+                    expanded: view.expanded,
                     status_label: capsule_label.clone(),
                 },
                 cx,
@@ -1724,10 +1749,10 @@ impl Render for Shell {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgba(palette.bg));
+            .bg(rgba(canvas_bg));
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
         let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
-        let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path));
+        let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path) || self.settings_web_panel());
         let today = self.native_today().filter(|_| nav::is_today(&self.path));
         let topics = self.native_topics().filter(|_| nav::is_topics(&self.path));
         let status = self.native_status().filter(|_| nav::is_status(&self.path));
@@ -1798,13 +1823,23 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenTab5, window, cx| this.native_shortcut(Shortcut::Tab(4), window, cx)))
             .size_full()
             .flex()
-            .flex_col()
+            .flex_row()
             .font_family(".SystemUIFont")
-            .bg(rgba(palette.chrome))
+            .bg(rgba(canvas_bg))
             .text_color(rgba(palette.text))
             .relative()
-            .child(bar)
-            .child(div().flex_1().min_h_0().flex().flex_row().child(rail).child(content))
+            .child(rail)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .bg(rgba(canvas_bg))
+                    .child(bar)
+                    .child(content),
+            )
             .children(shortcuts)
             .children(float)
             .when(self.palette_open, |root| {

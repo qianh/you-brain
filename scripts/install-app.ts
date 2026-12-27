@@ -41,7 +41,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-for (const name of ["you-brain", "web", "vendor", "dsh"]) {
+for (const name of ["you-brain", "web", "vendor", "dsh", "Alma.app", "herdr-core"]) {
   if (!(await exists(join(built, name)))) {
     console.error(`缺少 ${join(built, name)}，先运行 bun run build:daemon`);
     process.exit(2);
@@ -79,6 +79,10 @@ await cp(join(staging, "vendor"), join(resources, "vendor"), { recursive: true, 
 // 用 ditto 而不是 fs.cp：2026-11-17 一次安装里 Bun 的 cp 在这一步无声挂起（进程空等、没有子进程），
 // 只拷了 8 MB，留下一个不完整的 App。ditto 默认保留符号链接。
 await run(["ditto", join(built, "dsh"), join(resources, "dsh")]);
+for (const name of ["Alma.app", "herdr-core"]) {
+  await rm(join(resources, name), { recursive: true, force: true });
+  await run(["ditto", join(built, name), join(resources, name)]);
+}
 await rm(staging, { recursive: true, force: true });
 
 await cp(join(built, "you-brain"), join(binaries, "you-brain"));

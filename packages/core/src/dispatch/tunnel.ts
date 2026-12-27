@@ -429,6 +429,7 @@ export interface TunnelHostOptions {
   deviceMail?(sender: DispatchSender, path: string): Promise<Response>;
   /** 手机看邮箱（`/mailbox/...`，可带请求体）；给不给由实现方判断。 */
   phoneMission?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
+  phoneAlma?(sender: DispatchSender): Promise<{origin:string; authorized():boolean; trusted?():Promise<boolean>}>;
   phoneMail?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
@@ -494,6 +495,7 @@ interface HostTerminal {
 }
 
 interface HostSocket {
+  authorized?: () => boolean;
   socket: WebSocket;
   inbound: WsReassembler;
 }
@@ -741,7 +743,7 @@ export class TunnelHost {
           headers: message.headers,
           parts: [] as Buffer[],
           bytes: 0,
-          target: (message.target === "tty7" || message.target === "device" ? message.target : "t3") as TunnelTarget,
+          target: (message.target === "tty7" || message.target === "alma" || message.target === "device" ? message.target : "t3") as TunnelTarget,
         };
         if (message.body) this.#append(session, message.id, entry, message.body);
         session.requests.set(message.id, entry);
@@ -756,7 +758,7 @@ export class TunnelHost {
         return;
       }
       case "ws-open": {
-        const target: TunnelTarget = message.target === "tty7" || message.target === "net" ? message.target : "t3";
+        const target: TunnelTarget = message.target === "tty7" || message.target === "alma" || message.target === "net" ? message.target : "t3";
         if (!(target === "net" ? session.permits.browse : session.permits.view)) {
           const denied = target === "net" ? "本机没有开放设备浏览器" : "本机没有开放 T3 查看";
           await session.channel.post({ k: "err", id: message.id, message: denied }).catch(() => undefined);
@@ -780,6 +782,7 @@ export class TunnelHost {
         }
         const entry = session.sockets.get(message.id);
         if (!entry) return;
+        if (entry.authorized && !entry.authorized()) { entry.socket.close(); return; }
         const decoded = entry.inbound.push(message);
         if (!decoded) return;
         if (decoded.kind === "text") entry.socket.send(decoded.text);
@@ -915,6 +918,15 @@ export class TunnelHost {
     return out;
   }
 
+  async #alma(session: HostSession, path: string) {
+    if (!this.#options.phoneAlma || !session.permits.view || !/^\/(?:api|ws)(?:\/|\?|$)/u.test(path) ||
+      path.includes("\\") || /[\r\n#]/u.test(path) ||
+      !/^\/(?:api|ws)(?:\/|$)/u.test(new URL(path, "http://127.0.0.1").pathname)) throw new Error("不支持此 Alma 请求");
+    const access = await this.#options.phoneAlma(session.sender);
+    if (!access.authorized() || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(access.origin)) throw new Error("Alma 访问已关闭");
+    return {http:access.origin, ws:access.origin.replace(/^http/u,"ws"), authorized:access.authorized, trusted:access.trusted};
+  }
+
   async #run(session: HostSession, id: string): Promise<void> {
     const entry = session.requests.get(id);
     if (!entry) return;
@@ -924,7 +936,17 @@ export class TunnelHost {
       const body = Buffer.concat(entry.parts);
       let response: Response;
       let localOrigin: string | null = null;
-      if (entry.target === "device" && entry.path.startsWith(PHONE_MISSION_PATH)) {
+      let check: (() => boolean) | undefined;
+      if (entry.target === "alma") {
+        const local = await this.#alma(session, entry.path);
+        check = local.authorized;
+        const headers = this.#requestHeaders(entry.headers, null);
+        for (const name of [...headers.keys()]) if (!/^(accept|content-type|range|if-none-match|idempotency-key|x-alma-idempotency-key|x-alma-filename|x-alma-device|x-alma-mobile[a-z-]*)$/iu.test(name)) headers.delete(name);
+        response = await this.#fetch(local.http + entry.path, {
+          method:entry.method, headers, redirect:"manual", ...(body.length && !["GET","HEAD"].includes(entry.method) ? {body} : {}),
+        });
+        if (!check()) { await response.body?.cancel(); throw new Error("Alma 访问已关闭"); }
+      } else if (entry.target === "device" && entry.path.startsWith(PHONE_MISSION_PATH)) {
         if (!this.#options.phoneMission) throw new Error("对端未开启手机自主任务");
         response = await this.#options.phoneMission(session.sender, entry.method, entry.path, body);
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MAIL_PATH)) {
@@ -960,7 +982,7 @@ export class TunnelHost {
       });
       if (entry.target === "tty7") headers.push([TUNNEL_TTY7_HEADER, "1"]);
       for (const cookie of response.headers.getSetCookie()) headers.push(["set-cookie", cookie]);
-      const gzip = response.body !== null && isCompressible(response.headers.get("content-type"));
+      const gzip = entry.target !== "alma" && response.body !== null && isCompressible(response.headers.get("content-type"));
       await session.channel.post({ k: "head", id, status: response.status, statusText: response.statusText, headers, ...(gzip ? { enc: "gzip" as const } : {}) });
       if (response.body === null) {
         await session.channel.post({ k: "chunk", id, body: "", end: true });
@@ -972,6 +994,7 @@ export class TunnelHost {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (check && !check()) { await reader.cancel(); throw new Error("Alma 访问已关闭"); }
         for (const part of chunks(value)) await pipeline.post(() => session.channel.post({ k: "chunk", id, body: b64(part), end: false }));
       }
       await pipeline.post(() => session.channel.post({ k: "chunk", id, body: "", end: true }));
@@ -1191,16 +1214,26 @@ export class TunnelHost {
   async #openSocket(session: HostSession, message: Extract<TunnelMessage, { k: "ws-open" }>): Promise<void> {
     try {
       if (!/^\/(?!\/)/u.test(message.path)) throw new Error("路径不合法");
-      const local = await this.#local();
+      const alma = message.target === "alma" ? await this.#alma(session, message.path) : undefined;
+      const local = alma ?? await this.#local();
       const headers: Record<string, string> = {};
       this.#requestHeaders(message.headers, local.http).forEach((value, name) => {
-        headers[name] = value;
+        if (!alma) headers[name] = value;
       });
       const socket = new WebSocket(`${local.ws}${message.path}`, { headers } as unknown as string[]);
       socket.binaryType = "arraybuffer";
-      session.sockets.set(message.id, { socket, inbound: new WsReassembler() });
+      session.sockets.set(message.id, { socket, inbound: new WsReassembler(), ...(alma && { authorized:alma.authorized }) });
+      if (alma) {
+        const timer = setInterval(() => {
+          if (!alma.authorized()) socket.close();
+          else if (alma.trusted) void alma.trusted().then(ok => { if (!ok) socket.close(); }, () => socket.close());
+        }, 2000);
+        timer.unref();
+        socket.addEventListener("close", () => clearInterval(timer));
+      }
       socket.addEventListener("open", () => void session.channel.post({ k: "ws-ok", id: message.id }).catch(() => undefined));
       socket.addEventListener("message", (event) => {
+        if (alma && !alma.authorized()) { socket.close(); return; }
         const data = event.data as string | ArrayBuffer;
         const frames = encodeWsFrames(message.id, typeof data === "string" ? data : new Uint8Array(data), session.wsGzip);
         for (const frame of frames) void session.channel.post(frame).catch(() => undefined);

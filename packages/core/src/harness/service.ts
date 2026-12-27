@@ -1,5 +1,10 @@
 // Planner → Generator → Evaluator and evidence-based resume adapted from
 // yetone/alma e41fc31 electron/tools/missionHarness.ts (MIT, LICENSE.alma).
+import { MissionBoards, type BoardAccess, type BoardCommand } from "./mission-boards.js";
+import { MissionGit } from "./mission-git.js";
+import { AlmaRuntime } from "./alma.js";
+import { MissionDock } from "./mission-dock.js";
+import { DockSchema, type DockCommand, type DockResult } from "./types.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { assertClean, executeAgent } from "./agent.js";
@@ -18,14 +23,26 @@ import { ApprovalNeeded, Operations } from "./operations.js";
 import { activity, deliveryProblem, describeAction, direct, fleetRequest, needsApprovalId, progressKey } from "./progress.js";
 import { unresolved, updateJob } from "./devices.js";
 import { MissionStore, finishInterruptedLearning, interruptTools, summary } from "./store.js";
-import { applyFiles, projectLocation, validateFiles } from "./workspace.js";
+import { picture } from "./mission-media.js";
+import { applyFiles, recordWrites, rewindFiles, projectLocation, validateFiles, Workspace } from "./workspace.js";
 import {
-  IntegrationSchema, type IntegrationRequest, MissionError, MissionActionSchema, MissionStartSchema, type Mission, type MissionAction, type MissionHttpPort,
+  IntegrationSchema, type IntegrationRequest, MissionError, MissionActionSchema, MissionStartSchema, WorkspaceRequest, type Mission, type MissionAction, type MissionHttpPort,
   type MissionOptions, type PhoneAccess, type MissionPorts, type MissionRecord, type MissionStart, type Role, type Sprint,
 } from "./types.js";
 
-function view({ mcpBindings: _bindings, skillFiles: _files, owner: _owner, endpoint: _endpoint, root: _root, rootId: _rootId, research: _research, attemptBase: _base, approved: _approved, archive: _archive, catalog: _catalog, checkpoint: _checkpoint, requireReview: _review, refused: _refused, ...run }: MissionRecord): Mission {
+function view({ forkedFrom: _forkedFrom, beforeWrite, checkout: _checkout, scheduledBy: _scheduledBy, renamed: _renamed, mcpBindings: _bindings, skillFiles: _files, owner: _owner, endpoint: _endpoint, root: _root, rootId: _rootId, research: _research, attemptBase: _base, approved: _approved, archive: _archive, catalog: _catalog, checkpoint: _checkpoint, requireReview: _review, refused: _refused, ...run }: MissionRecord): Mission {
+  if (run.laterUntil && run.laterUntil <= Date.now()) delete run.laterUntil;
+  if (beforeWrite?.length) run.rewindPaths = beforeWrite.map(file => file.path);
   return structuredClone(run);
+}
+function addNote(run: MissionRecord, cmd: MissionAction) {
+  if (cmd.attachments?.length) {
+    (run.noteFiles ??= {})[run.notes.length] = cmd.attachments.map(f => f.id);
+    (run.request.attachments ??= []).push(...cmd.attachments);
+  }
+  if (run.waiting === "question") (run.questions ??= {})[run.notes.length] = run.message;
+  const text = cmd.note ?? "";
+  run.notes.push(run.waiting === "question" && text ? "问题「" + run.message + "」\n答复「" + text + "」" : text);
 }
 function event(run: MissionRecord, role: Role, message: string) {
   activity(run, message);
@@ -65,6 +82,9 @@ function verified(sprint: Sprint) {
 export class MissionHarness implements MissionHttpPort {
   readonly #store: MissionStore;
   readonly #operations: Operations;
+  readonly #git: MissionGit;
+  readonly #dock: MissionDock;
+  readonly #alma: AlmaRuntime;
   readonly #team = new Team();
   readonly #active = new Map<string, AbortController>();
   readonly #live = new Map<string, MissionRecord>();
@@ -72,9 +92,14 @@ export class MissionHarness implements MissionHttpPort {
   readonly #mutating = new Set<string>();
   #closed = false;
   #checking = false;
+  readonly #boards: MissionBoards;
   readonly #timer: ReturnType<typeof setInterval>;
   constructor(private readonly ports: MissionPorts) {
     this.#store = new MissionStore(ports.dataDir);
+    this.#alma = new AlmaRuntime(ports.dataDir, () => this.#owner(), ports.almaRoot ?? AlmaRuntime.locate(), ports);
+    this.#boards = new MissionBoards(this.#store);
+    this.#git = new MissionGit(ports.dataDir, ports.gitRunner, () => ports.backend());
+    this.#dock = new MissionDock(ports);
     this.#operations = new Operations(this.#store, () => this.#owner(), ports);
     this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 15000);
     this.#timer.unref();
@@ -91,21 +116,36 @@ export class MissionHarness implements MissionHttpPort {
       for (const { id } of this.#store.scheduled(this.#owner())) {
         if (this.#active.size >= 4 || this.#closed) break;
         const run = this.#load(id);
+        if (this.#mutating.has(id) || run.status !== "scheduled") continue;
         const now = this.#now();
-        if (run.nextAt && now < run.nextAt && now < (run.expiresAt ?? 0)) continue;
+        if (run.nextAt && now < run.nextAt && now < (run.expiresAt ?? Infinity)) continue;
+        const sending = !!run.request.sendAt && run.calls === 0;
         try {
-          if (now >= (run.expiresAt ?? 0)) throw new MissionError("持续目标已到期，停止自动执行");
-          const project = await this.#project(run.request.projectId, run.rootId);
-          if (this.#closed || this.#load(id).version !== run.version) continue;
+          if (!sending && now >= (run.expiresAt ?? 0)) throw new MissionError("持续目标已到期，停止自动执行");
+          const project = await this.#location(run);
           if (project?.cwd !== (run.root ?? undefined)) throw new MissionError("项目目录发生变化");
+          if (sending && run.scheduledBy) {
+            const sender = await this.ports.scheduledPhone?.(run.scheduledBy.device, run.request.projectId);
+            const phone = sender && this.phoneAccess(sender);
+            if (!run.request.mobile || !phone?.enabled || phone.id !== run.scheduledBy.grant || ((run.requiresLibrary || run.request.accessLibrary) && !phone.memory) ||
+                ((run.worktree || run.request.workspace === "project" || run.request.devices) && !phone.execute)) {
+              throw new MissionError("手机权限已变更，本次定时消息未发送");
+            }
+          }
+          if (this.#closed || this.#mutating.has(id) || run.owner !== this.#owner() || this.#load(id).version !== run.version || this.#active.size >= 4) continue;
+          if (sending) {
+            if (run.request.goal) run.expiresAt = now + run.request.goal.expiresHours * 3600000;
+            delete run.scheduledBy;
+            delete run.request.sendAt;
+          }
           delete run.nextAt;
           run.status = "running";
           run.message = "";
           run.version++;
-          event(run, "generator", "到达目标检查时间，继续执行");
+          event(run, run.phase, sending ? "已按定时发送消息" : "到达目标检查时间，继续执行");
           this.#launch(run);
         } catch (error) {
-          if (this.#closed || run.owner !== this.#owner() || this.#load(id).status !== "scheduled") continue;
+          if (this.#closed || this.#mutating.has(id) || run.owner !== this.#owner() || this.#load(id).version !== run.version) continue;
           run.status = "failed";
           run.version++;
           delete run.nextAt;
@@ -114,11 +154,13 @@ export class MissionHarness implements MissionHttpPort {
           this.#notice(run);
         }
       }
+      if (!this.#closed) await this.boards();
     } finally { this.#checking = false; }
   }
   #owner() { return createHash("sha256").update(this.ports.owner()).digest("hex"); }
   #load(id: string) { return this.#store.get(id, this.#owner()); }
-  list() { return this.#store.list(this.#owner()); }
+  list() { return this.#store.list(this.#owner(), { conversations: true }); }
+  search(query: string) { return this.#store.list(this.#owner(), { query }); }
   get(id: string) {
     const current = this.#live.get(id);
     const run = this.#load(id);
@@ -146,8 +188,8 @@ export class MissionHarness implements MissionHttpPort {
     this.#pendingPhones.set(id, { owner, ...entry });
     return entry;
   }
-  phoneList(allowed: (project: string) => boolean, library: boolean, execute = false) {
-    return this.#store.list(this.#owner(), allowed, true, library, execute);
+  phoneList(allowed: (project: string) => boolean, library: boolean, execute = false, options?: { query?: string; conversations?: boolean }) {
+    return this.#store.list(this.#owner(), { allowed, phone: true, library, execute, ...options });
   }
   phoneServer(id: string) {
     return this.#store.servers(this.#owner()).some(s => s.id === id && !s.oauth);
@@ -156,7 +198,7 @@ export class MissionHarness implements MissionHttpPort {
     const run = this.#load(id);
     return !run.localOnly && run.request.mobile === true && this.#store.phones(this.#owner()).some(phone =>
       phone.enabled && (!(run.requiresLibrary || run.request.accessLibrary) || phone.memory) &&
-      (!(run.request.workspace === "project" || run.request.devices) || phone.execute));
+      (!(run.worktree || run.request.workspace === "project" || run.request.devices) || phone.execute));
   }
   async integrations(input: IntegrationRequest, signal: AbortSignal) {
     const parsed = IntegrationSchema.parse(input);
@@ -164,8 +206,11 @@ export class MissionHarness implements MissionHttpPort {
     if (parsed.action === "phone") {
       const current = this.#phones().find(p => p.id === parsed.id);
       if (!current) throw new MissionError("手机申请已失效，请重新申请");
+      const interactive = parsed.enabled && parsed.execute && parsed.interactive;
+      if (!interactive) this.#dock.revoke(current.id);
       this.#store.setPhone(this.#owner(), { id: current.id, name: current.name, enabled: parsed.enabled, memory: parsed.memory,
-        ...(parsed.execute ? { execute: true } : {}) });
+        ...(parsed.execute ? { execute: true } : {}), ...(interactive ? { interactive: true } : {}),
+        ...(parsed.enabled && (parsed.alma ?? current.alma) ? {alma:true} : {}) });
       this.#pendingPhones.delete(current.id);
       return {};
     }
@@ -178,13 +223,30 @@ export class MissionHarness implements MissionHttpPort {
 
   async manageModels(input: import("./types.js").ModelCommand) {
     if (!this.ports.manageModels) throw new MissionError("当前执行设备不支持模型管理");
-    return this.ports.manageModels(input);
+    const result = await this.ports.manageModels(input);
+    if (["add","change","refresh","toolModel"].includes(input.action)) await this.#alma.refreshModels();
+    return result;
   }
 
   seen(id: string, version: number) {
     if (this.#load(id).version === version) this.ports.seen?.(id, version);
   }
 
+  async openAlma(native = false) {
+    if (this.#closed) throw new MissionError("服务已关闭");
+    return this.#alma.open(native);
+  }
+  async refreshAlmaModels() {
+    if (this.#closed) return;
+    await this.#alma.refreshModels().catch(() => {});
+  }
+  async phoneAlma(sender: {deviceId:string; publicKey:string; name:string}) {
+    const enabled = () => !this.#closed && this.phoneAccess(sender)?.alma === true;
+    if (!enabled()) throw new MissionError("请在电脑的自主任务里授权这台手机使用完整 Alma");
+    const origin = await this.openAlma();
+    if (!enabled()) throw new MissionError("手机授权已变化");
+    return { origin, authorized: enabled };
+  }
   async options(): Promise<MissionOptions> {
     const owner = this.#owner();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -201,7 +263,7 @@ export class MissionHarness implements MissionHttpPort {
       phones: this.#phones(),
       servers: this.#store.servers(owner),
       skills: this.#store.skills(owner).filter(s => s.enabled),
-      capabilities: { commands: canRunCommands(), browser: canBrowse(), agent: true, skillFiles: !!this.ports.skillHome,
+      capabilities: { alma:this.#alma.available, boards: true, dock: true, terminal: !!this.ports.terminal, files: true, schedule: true, attachments: true, organize: true, commands: canRunCommands(), browser: canBrowse(), agent: true, skillFiles: !!this.ports.skillHome,
         devices: !!this.ports.devices, adjustTools: true, profile: canBrowse(), mcpOAuth: !!this.ports.mcpSecrets,
         webFetch: true, ...(searchProvider && this.ports.webSearch ? { searchProvider } : {}) },
       ready: !!llm, provider: llm?.descriptor.provider ?? "", model: llm?.descriptor.model ?? "",
@@ -216,19 +278,177 @@ export class MissionHarness implements MissionHttpPort {
     return { ...project, ...await projectLocation(project.cwd, expected) };
   }
 
-  async start(input: MissionStart) {
-    return this.#launch(await this.#create(input));
+  async #location(run: MissionRecord) {
+    const host = await this.#project(run.request.projectId, run.checkout?.sourceId ?? run.rootId);
+    if (!run.checkout) return host;
+    if (!host) throw new MissionError("工作树缺少原项目");
+    return { ...host, ...await this.#git.resolve(run, host) };
   }
 
-  async #create(input: MissionStart) {
+  async #directory(projectId: string, missionId?: string) {
+    if (!missionId) return this.#project(projectId);
+    const run = this.#load(missionId);
+    if (run.request.projectId !== projectId || run.invitedBy) throw new MissionError("项目与任务不匹配");
+    return this.#location(run);
+  }
+
+  async boards(input?: BoardCommand, phone?: BoardAccess) {
+    const owner = this.#owner();
+    const current = () => !this.#closed && owner === this.#owner() && (!phone ||
+      this.#store.phones(owner).some(p => p.id === phone.grant && p.enabled && p.execute));
+    if (!current()) throw new MissionError("看板访问权限已变化");
+    if (input?.action === "create") {
+      if (!input.projectId || phone && !phone.allowed(input.projectId)) throw new MissionError("请选择已授权的项目");
+      await this.#project(input.projectId);
+      if (!current()) throw new MissionError("看板访问权限已变化");
+    }
+    return this.#boards.update(owner, {
+      current, get: id => this.#store.get(id, owner), ready: () => current() && this.#active.size < 4,
+      start: async (board, card, brief) => {
+        const source = board.creators[card.id];
+        const valid = async () => {
+          if (source) {
+            const identity = await this.ports.scheduledPhone?.(source.device, board.projectId);
+            const grant = identity && this.phoneAccess(identity);
+            if (!board.mobile || !grant?.enabled || !grant.execute || grant.id !== source.grant) throw new MissionError("手机授权已变化，请核对卡片");
+          }
+          if (!current()) throw new MissionError("看板访问权限已变化");
+        };
+        await valid();
+        const tree = this.#store.worktree(owner, board.projectId);
+        const run = await this.#create(MissionStartSchema.parse({ flow: "agent", workspace: "project",
+          projectId: board.projectId, mobile: board.mobile, brief: [card.title, card.body].filter(Boolean).join("\n\n"), choice: board.choice,
+          ...(tree.enabled ? { worktree: { base: tree.base } } : {}),
+        }), source?.grant);
+        run.title = card.title.slice(0, 70);
+        run.boardContext = brief;
+        await valid();
+        return this.#launch(run);
+      },
+    }, input, phone);
+  }
+
+  async dock(input: DockCommand, sender = "desktop"): Promise<DockResult> {
+    const cmd = DockSchema.parse(input);
+    const owner = this.#owner();
+    const valid = () => {
+      if (this.#closed || this.#owner() !== owner) throw new MissionError("执行设备或账户已变化");
+      if (sender !== "desktop") {
+        const phone = this.#store.phones(owner).find(p => p.id === sender && p.enabled);
+        if (!phone || !(phone.execute && phone.interactive) && !["git", "diff", "pr"].includes(cmd.action)) throw new MissionError("请在执行设备确认手机授权");
+        if (cmd.missionId) {
+          const task = this.#load(cmd.missionId);
+          if (!task.request.mobile || task.localOnly || task.invitedBy ||
+              (!phone.execute && (task.worktree || task.request.workspace === "project" || task.request.devices)) ||
+              (!phone.memory && (task.requiresLibrary || task.request.accessLibrary))) throw new MissionError("手机无权访问本任务");
+        }
+      }
+    };
+    valid();
+    const project = cmd.projectId ? await this.#directory(cmd.projectId, cmd.missionId) : null;
+    valid();
+    let result: DockResult;
+    try {
+      if (cmd.action === "browser") result = await this.#dock.browser(cmd, owner, sender);
+      else {
+        if (!project) throw new MissionError("请先选择工作区");
+        if (cmd.action === "editFile") {
+          if (!cmd.path || !cmd.edit || sender !== "desktop") throw new MissionError("请在电脑上编辑文件");
+          const state = {root: project.cwd, rootId:project.rootId, files:[] as MissionRecord["files"]};
+          const folder = new Workspace(state);
+          const before = await folder.read(cmd.path);
+          if (before !== cmd.edit.before) throw new MissionError("文件已被其他人修改，请保留草稿并刷新");
+          await folder.stage(cmd.path,cmd.edit.text,before);
+          await applyFiles(project.cwd,state.files,valid,project.rootId);
+          result = {};
+        } else if (cmd.action === "settings") {
+          if (cmd.missionId || cmd.enabled !== undefined && cmd.base === undefined) throw new MissionError("工作树设置不完整");
+          if (cmd.base) assertClean(cmd.base);
+          result = { worktree: this.#store.worktree(owner, project.id, cmd.enabled, cmd.base) };
+        } else if (cmd.action === "terminal") result = await this.#dock.terminal(project.cwd, cmd, owner, sender, valid);
+        else result = await this.#git.info(project.cwd, cmd, cmd.missionId ? this.#load(cmd.missionId).worktree?.base : undefined, valid);
+      }
+      valid();
+      return result;
+    } catch (error) {
+      if (error instanceof MissionError) throw error;
+      throw new MissionError("执行设备未完成操作，请刷新核对");
+    }
+  }
+
+  async workspace(input: unknown) {
+    const { projectId, missionId, path, query, read } = WorkspaceRequest.parse(input);
+    const owner = this.#owner();
+    const project = await this.#directory(projectId, missionId);
+    if (!project || this.#closed || owner !== this.#owner()) throw new MissionError("无法打开项目");
+    const folder = new Workspace({ root: project.cwd, rootId: project.rootId, files: [] });
+    try {
+      if (read && /\.(png|jpe?g|webp|gif|avif|heic|heif)$/i.test(path)) {
+        const raw = await folder.image(path);
+        for (const size of [1920,1280,800,512]) {
+          const preview = await picture(raw,size);
+          if (this.#closed || owner !== this.#owner()) throw new MissionError("项目或账号已变化");
+          if (preview.bytes.length < 540000) return { image: "data:image/jpeg;base64," + Buffer.from(preview.bytes).toString("base64") };
+        }
+        throw new MissionError("图片过大");
+      }
+      const result = read ? { text: await folder.read(path) } : await folder.browse(path, query);
+      if (this.#closed || owner !== this.#owner()) throw new MissionError("项目或账号已变化");
+      return result;
+    } catch (error) {
+      if (error instanceof MissionError) throw error;
+      throw new MissionError("无法打开该目录或文件，请选择可读的 UTF-8 文本");
+    }
+  }
+
+  upload(input: unknown, sender = "desktop") {
+    return this.#store.attachments.upload(this.#owner(), sender, input);
+  }
+
+  attachment(id: string, file: string, offset: number) {
+    return this.#store.attachments.read(this.#load(id), file, offset);
+  }
+
+  async start(input: MissionStart, sender = "desktop", device = "") {
+    return this.#send(await this.#create(input, sender), sender, device);
+  }
+
+  #send(run: MissionRecord, sender: string, device: string) {
+    // Creating a run awaits model and project lookups. Verify again immediately
+    // before claiming a draft so two requests cannot send it to different runs.
+    if (run.version === 1) this.#store.attachments.verify(run.owner, sender, run.request.attachments);
+    if (!run.request.sendAt) return this.#launch(run);
+    if (run.request.sendAt <= this.#now()) throw new MissionError("请选择未来的发送时间");
+    if (this.#closed || run.owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
+    run.status = "scheduled";
+    run.needsInput = false;
+    run.waiting = null;
+    run.nextAt = run.request.sendAt;
+    if (sender !== "desktop") run.scheduledBy = { grant: sender, device };
+    if (run.request.goal) run.expiresAt = run.nextAt + run.request.goal.expiresHours * 3600000;
+    run.message = "等待定时发送";
+    delete run.activity;
+    event(run, run.phase, run.message);
+    this.#store.save(run);
+    return view(run);
+  }
+
+  async #create(input: MissionStart, sender = "desktop", previous?: MissionRecord, retry = false) {
     const request = MissionStartSchema.parse(input);
     assertClean(request);
+    if (retry && previous) {
+      // A retry can only reuse files on the original opening message. Never
+      // accept a caller-provided upload id for a retained file.
+      const supplements = new Set(Object.values(previous.noteFiles ?? {}).flat());
+      const original = previous.request.attachments?.filter(f => !supplements.has(f.id)) ?? [];
+      if (JSON.stringify(request.attachments ?? []) !== JSON.stringify(original)) throw new MissionError("原消息附件已变化");
+    } else this.#store.attachments.verify(this.#owner(), sender, request.attachments);
     if (request.workspace === "project" && !request.projectId) throw new MissionError("请先选择要操作的项目");
     if (request.flow === "agent" && (request.reviewPlan || request.goal || request.requirements.length || request.learning || request.verification)) {
       request.flow = "sprint";
     }
     const owner = this.#owner();
-    const [backend, project] = await Promise.all([this.ports.backend(request.choice?.model || undefined, request.choice), this.#project(request.projectId)]);
+    const [backend, project] = await Promise.all([this.ports.backend(request.choice?.model || undefined, request.choice), previous ? this.#location(previous) : this.#project(request.projectId)]);
     if (!backend) throw new MissionError("请先在设置中配置模型");
     if (this.#closed || owner !== this.#owner()) throw new MissionError("当前账号或服务已变化");
     const now = new Date().toISOString();
@@ -246,11 +466,23 @@ export class MissionHarness implements MissionHttpPort {
     if (request.learning?.target && !run.skills.some(s => s.id === request.learning?.target)) {
       throw new MissionError("请先选择需要改进的技能");
     }
+    if (previous?.worktree && previous.checkout) {
+      run.worktree = previous.worktree;
+      run.checkout = previous.checkout;
+    } else if (request.worktree) {
+      if (request.sendAt && request.sendAt <= this.#now()) throw new MissionError("请选择未来的发送时间");
+      if (!request.sendAt && this.#active.size >= 4) throw new MissionError("已有四个任务在运行，请稍后再试");
+      if (sender !== "desktop" && !this.#store.phones(owner).some(p => p.id === sender && p.enabled && p.execute && p.interactive)) {
+        throw new MissionError("创建工作树需要手机终端与 Git 操作权限");
+      }
+      await this.#git.create(run, request.worktree.base);
+      event(run, run.phase, "已创建独立工作树 " + run.worktree!.branch + " · " + run.worktree!.base);
+    }
     this.#operations.bind(run);
     await indexSkillFiles(run, this.ports.skillHome);
     if (this.#closed || owner !== this.#owner()) throw new MissionError("账号已切换");
     if (direct(run)) {
-      run.title = request.brief.replace(/\s+/g, " ").slice(0, 70);
+      run.title = (request.brief || request.attachments!.map(f => f.name).join("、")).replace(/\s+/g, " ").slice(0, 70);
       run.phase = "generator";
       run.activity = "正在处理请求";
     }
@@ -313,25 +545,129 @@ export class MissionHarness implements MissionHttpPort {
     run.upgraded = original.skill.revision;
   }
 
-  async act(id: string, action: MissionAction) {
+  async act(id: string, action: MissionAction, sender = "desktop", device = "") {
     if (this.#mutating.has(id)) throw new MissionError("正在处理此任务的其他操作，请刷新后重试");
     this.#mutating.add(id);
-    try { return await this.#act(id, action); }
+    try { return await this.#act(id, action, sender, device); }
     finally { this.#mutating.delete(id); }
   }
 
-  async #act(id: string, action: MissionAction) {
+  async #act(id: string, action: MissionAction, sender: string, device: string) {
     const cmd = MissionActionSchema.parse(action);
     assertClean(cmd);
     const run = this.#load(id);
     if (this.#closed || run.version !== cmd.version) throw new MissionError("任务状态已变化，请刷新");
+    if (run.request.sendAt && !run.calls && !["organize", "sharePhone", "unsharePhone"].includes(cmd.action)) {
+      if (sender !== "desktop" && run.scheduledBy?.grant !== sender) {
+        throw new MissionError("只能在执行电脑或发送这条定时消息的手机上操作");
+      }
+      if (cmd.action !== "reschedule" && cmd.action !== "cancel") {
+        throw new MissionError("请使用修改定时、立即发送或取消");
+      }
+    }
+    if (cmd.attachments?.length) {
+      if (!["followup", "steer", "resume"].includes(cmd.action) || run.invitedBy) throw new MissionError("该操作不能附带文件");
+      if (cmd.action !== "followup") {
+        this.#store.attachments.verify(run.owner, sender, cmd.attachments, run.request.attachments);
+      }
+    }
+    const hasMessage = !!(cmd.note || cmd.attachments?.length);
+    if (cmd.sendAt !== undefined && cmd.action !== "reschedule" && cmd.action !== "followup") {
+      throw new MissionError("当前操作不支持定时发送");
+    }
+    if (cmd.action === "reschedule") {
+      if (!["scheduled", "failed"].includes(run.status) || !run.request.sendAt || run.calls || cmd.sendAt === undefined) {
+        throw new MissionError("无法修改这条定时消息");
+      }
+      if (cmd.note !== undefined) {
+        if (!cmd.note && !run.request.attachments?.length) throw new MissionError("请输入消息");
+        run.request.brief = cmd.note;
+        if (!run.renamed && cmd.note) run.title = cmd.note.slice(0, 70);
+      }
+      run.version++;
+      if (cmd.sendAt) {
+        run.request.sendAt = cmd.sendAt;
+        return this.#send(run, run.scheduledBy?.grant ?? "desktop", run.scheduledBy?.device ?? "");
+      }
+      const project = await this.#location(run);
+      if (project?.cwd !== (run.root ?? undefined) || this.#load(id).version !== cmd.version) throw new MissionError("项目或任务已变化");
+      delete run.request.sendAt;
+      delete run.scheduledBy;
+      delete run.nextAt;
+      run.status = "running";
+      run.message = "";
+      if (run.request.goal) run.expiresAt = this.#now() + run.request.goal.expiresHours * 3600000;
+      return this.#launch(run);
+    }
+    if (cmd.action === "organize") {
+      const current = this.#live.get(id) ?? run;
+      if (current.owner !== run.owner || current.version !== cmd.version) throw new MissionError("任务状态已变化，请刷新");
+      if (cmd.title) {
+        current.title = cmd.title;
+        current.renamed = true;
+      }
+      if (cmd.pinned !== undefined) current.pinned = cmd.pinned;
+      if (cmd.archived !== undefined) current.archived = cmd.archived;
+      if (cmd.laterUntil !== undefined) {
+        if (cmd.laterUntil > Date.now()) current.laterUntil = cmd.laterUntil;
+        else delete current.laterUntil;
+      }
+      if (current.status !== "running" || !current.total || current.current < current.total) current.version++;
+      this.#store.save(current);
+      return view(current);
+    }
+    if (cmd.action === "retryTurn" || cmd.action === "rewindFiles") {
+      if (run.invitedBy || this.#active.has(id) || !["passed","failed","cancelled"].includes(run.status)) {
+        throw new MissionError("请等待本轮结束后再操作");
+      }
+      const verify = () => {
+        if (this.#closed || run.owner !== this.#owner() || this.#load(id).version !== cmd.version) throw new MissionError("任务或账号已变化");
+        if (sender === "desktop") return;
+        const phone = this.#store.phones(run.owner).find(p => p.id === sender && p.enabled);
+        if (!phone || !run.request.mobile || run.localOnly ||
+          (cmd.action === "rewindFiles" || run.worktree || run.request.workspace === "project" || run.request.devices) && !phone.execute ||
+          (run.requiresLibrary || run.request.accessLibrary) && !phone.memory) throw new MissionError("当前手机授权已发生变化");
+      };
+      verify();
+      if (cmd.action === "rewindFiles") {
+        if (!run.beforeWrite?.length || !run.root || (await this.#location(run))?.cwd !== run.root) throw new MissionError("没有可恢复的文件");
+        if ([...this.#live.values()].some(m => m.root === run.root)) throw new MissionError("此工作区还有任务在运行");
+        await rewindFiles(run.root, run.beforeWrite, verify, run.rootId);
+        verify();
+        event(run, run.phase, "已恢复本轮写入的 " + run.beforeWrite.length + " 个文件。外部命令及部署不受影响。");
+        delete run.beforeWrite;
+        run.applied = false;
+        run.version++;
+        this.#store.save(run);
+        return view(run);
+      }
+      const supplements = new Set(Object.values(run.noteFiles ?? {}).flat());
+      const files = run.request.attachments?.filter(f => !supplements.has(f.id));
+      const { projectId, reviewPlan, mobile, accessLibrary, choice, flow, workspace, devices, team, network, requirements } = run.request;
+      const next = await this.#create(MissionStartSchema.parse({
+        brief: cmd.note ?? run.request.brief, attachments: files?.length ? files : undefined,
+        projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice, flow, workspace, devices, team, network, requirements,
+      }), sender, run, true);
+      verify();
+      if (!cmd.choice && (run.provider !== next.provider || run.endpoint !== next.endpoint || run.model !== next.model))
+        throw new MissionError("原模型配置已变化，请重新选择模型");
+      if (run.localOnly) next.localOnly = true;
+      if (run.requiresLibrary) next.requiresLibrary = true;
+      next.forkedFrom = id;
+      if (run.previousId) next.previousId = run.previousId;
+      if (run.boardContext) next.boardContext = run.boardContext;
+      if (run.history) next.history = run.history;
+      if (run.previousTurns) next.previousTurns = run.previousTurns;
+      // Keep both branches. No approvals, pending writes, or timers are reused.
+      return this.#launch(next);
+    }
     if (cmd.action === "followup") {
-      if (run.status !== "passed" || !cmd.note || run.invitedBy) throw new MissionError("请在任务完成后发送追问");
+      if (run.status !== "passed" || !hasMessage || run.invitedBy) throw new MissionError("请在任务完成后发送追问");
       // Continue the conversation, never replay file writes, grants or scheduled work.
       const { projectId, reviewPlan, mobile, accessLibrary, choice, flow, workspace, devices, team, network } = run.request;
       const next = await this.#create(MissionStartSchema.parse({
-        brief: cmd.note, projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice, flow, workspace, devices, team, network,
-      }));
+        brief: cmd.note, attachments: cmd.attachments, sendAt: cmd.sendAt, projectId, reviewPlan, mobile, accessLibrary, choice: cmd.choice ?? choice, flow, workspace, devices, team, network,
+      }), sender, run);
       if (next.owner !== run.owner || next.root !== run.root || (run.rootId && next.rootId !== run.rootId) || this.#load(id).version !== cmd.version) {
         throw new MissionError("会话或工作区已变化，请刷新");
       }
@@ -340,11 +676,22 @@ export class MissionHarness implements MissionHttpPort {
       }
       if (run.localOnly) next.localOnly = true;
       if (run.requiresLibrary || run.request.accessLibrary) next.requiresLibrary = true;
+      // A follow-up has its own execution and approvals but stays in the same conversation.
+      next.previousId = run.id;
+      if (run.boardContext) next.boardContext = run.boardContext;
+      next.previousTurns = [...(run.previousTurns ?? (run.history || []).map(() => "")), run.id].slice(-4);
+      next.title = run.title;
+      next.renamed = true;
+      if (run.pinned) next.pinned = true;
       next.history = [...(run.history ?? []), {
+        ...(run.request.attachments?.length && { attachments: run.request.attachments }),
+        ...(run.notes.length && { brief: run.request.brief, notes: run.notes }),
+        ...(run.noteFiles && { noteFiles: run.noteFiles }),
+        ...(run.questions && { questions: run.questions }),
         user: [run.request.brief, ...run.notes].join("\n").slice(0, 3000),
         answer: (run.answer ?? run.sprints.at(-1)?.attempts.at(-1)?.answer ?? "").slice(-7000),
       }].slice(-4);
-      return this.#launch(next);
+      return this.#send(next, sender, device);
     }
     if (cmd.action === "switchModel") {
       if (!cmd.choice || run.invitedBy || !["running", "paused", "failed", "scheduled"].includes(run.status)) {
@@ -372,12 +719,19 @@ export class MissionHarness implements MissionHttpPort {
       if (cmd.action === "sharePhone" && current.localOnly) throw new MissionError("包含本机专用内容的任务不能共享给手机");
       if (current.owner !== run.owner || current.version !== cmd.version) throw new MissionError("任务已变化");
       const share = cmd.action === "sharePhone";
-      if (share === !!current.request.mobile) return view(current);
-      current.request.mobile = share;
-      // Do not invalidate a goal assessment or learning request already in progress.
-      if (current.status !== "running" || !current.total || current.current < current.total) current.version++;
-      event(current, current.phase, share ? "已允许授权手机管理" : "已停止手机管理");
-      this.#store.save(current);
+      // A follow-up can contain its parent's messages and attachments. Revoking
+      // the conversation must also remove access through old turns and branches.
+      const ids = share ? [id] : this.#store.sharedConversation(run.owner, id);
+      if (ids.some(key => key !== id && this.#mutating.has(key))) throw new MissionError("会话正在更新，请刷新后重试");
+      const turns = ids.map(key => key === id ? current : this.#live.get(key) ?? this.#load(key));
+      for (const turn of turns) {
+        if (share === !!turn.request.mobile) continue;
+        turn.request.mobile = share;
+        // Do not invalidate a goal assessment or learning request already in progress.
+        if (turn.status !== "running" || !turn.total || turn.current < turn.total) turn.version++;
+        event(turn, turn.phase, share ? "已允许授权手机管理" : "已停止手机管理");
+      }
+      this.#store.saveConversation(turns);
       if (share && current.needsInput) this.#notice(current);
       return view(current);
     }
@@ -424,6 +778,22 @@ export class MissionHarness implements MissionHttpPort {
       event(run, run.phase, "已标记关联 TODO 完成");
       this.#store.save(run);
       return view(run);
+    }
+    if (cmd.action === "messageGroup" || cmd.action === "stopGroup") {
+      const live = this.#live.get(id);
+      const group = live?.board.find(m => m.id === cmd.memberId && !m.device)?.group;
+      const members = live?.board.filter(m => m.group === group && !m.device && m.state === "working");
+      if (!live || !group || !members?.length) throw new MissionError("协作组已结束或不可用");
+      if (cmd.action === "stopGroup") {
+        for (const member of members) this.#team.cancel(member.id);
+      } else {
+        if (!cmd.note?.trim()) throw new MissionError("请填写消息");
+        this.#team.post(live, group, "user", "all", cmd.note.trim());
+        for (const member of members) member.revision = (member.revision ?? 0) + 1;
+      }
+      live.version++;
+      this.#store.save(live);
+      return view(live);
     }
     if (cmd.action === "messageMember" || cmd.action === "stopMember") {
       const live = this.#live.get(id);
@@ -475,9 +845,9 @@ export class MissionHarness implements MissionHttpPort {
     if (cmd.action === "steer") {
       const live = this.#live.get(id);
       if (run.total && run.current === run.total) throw new MissionError("交付阶段已结束，无法追加指令");
-      if (!live || run.status !== "running" || !cmd.note) throw new MissionError("只能给执行中的任务追加指令");
+      if (!live || run.status !== "running" || !hasMessage) throw new MissionError("只能给执行中的任务追加指令");
       delete live.refused;
-      live.notes.push(cmd.note);
+      addNote(live, cmd);
       live.version++;
       event(live, live.phase, "收到新指令，下一个模型步骤生效");
       this.#store.save(live);
@@ -490,11 +860,12 @@ export class MissionHarness implements MissionHttpPort {
       if (this.#applying.has(run.root)) throw new MissionError("该项目正在写入其他变更，请稍后重试");
       this.#applying.add(run.root);
       try {
-        const project = await this.#project(run.request.projectId, run.rootId);
+        const project = await this.#location(run);
         if (project?.cwd !== run.root || this.#closed || run.owner !== this.#owner()) throw new MissionError("项目或账号已变化");
         await applyFiles(run.root, run.files, () => {
           if (this.#closed || run.owner !== this.#owner()) throw new MissionError("写入中断，已应用的文件将保留");
         }, run.rootId);
+        recordWrites(run, run.files);
         run.applied = true;
         run.version++;
         event(run, run.phase, "用户已应用项目变更");
@@ -536,7 +907,7 @@ export class MissionHarness implements MissionHttpPort {
       }
       if (cmd.models) run.request.models = cmd.models;
       if (run.calls >= (run.request.maxCalls ?? 600)) throw new MissionError("已达到模型调用上限，请拆分任务");
-      if (run.waiting === "question" && !cmd.note && !cmd.access) throw new MissionError("请先回答任务中的问题");
+      if (run.waiting === "question" && !hasMessage && !cmd.access) throw new MissionError("请先回答任务中的问题");
       if (cmd.access) {
         if (cmd.action !== "resume" || run.invitedBy || (run.waiting !== "blocked" && run.waiting !== "question")) {
           throw new MissionError("此时无法变更工作区或设备访问权限");
@@ -580,7 +951,7 @@ export class MissionHarness implements MissionHttpPort {
         event(run, run.phase, "已按你的选择更新本任务的可用工具");
       }
       if (run.waiting === "blocked") {
-        if (!cmd.note && !cmd.access && !run.jobs?.length && !run.request.devices) throw new MissionError("请先补充说明或提供所缺的操作权限");
+        if (!hasMessage && !cmd.access && !run.jobs?.length && !run.request.devices) throw new MissionError("请先补充说明或提供所缺的操作权限");
         const stage = run.sprints[run.current];
         if (stage) {
           stage.candidate = null;
@@ -590,11 +961,9 @@ export class MissionHarness implements MissionHttpPort {
           run.attemptBase = stage.attempts.length;
         }
       }
-      if (cmd.note || cmd.access) delete run.refused;
-      if (cmd.note) {
-        run.notes.push(run.waiting === "question" ? "问题「" + run.message + "」\n答复「" + cmd.note + "」" : cmd.note);
-      }
-      const project = await this.#project(run.request.projectId, run.rootId);
+      if (hasMessage || cmd.access) delete run.refused;
+      if (hasMessage) addNote(run, cmd);
+      const project = await this.#location(run);
       if (this.#closed || project?.cwd !== (run.root ?? undefined) || this.#load(id).version !== run.version) {
         throw new MissionError("项目或任务版本已变化");
       }
@@ -783,7 +1152,7 @@ export class MissionHarness implements MissionHttpPort {
       if (plan.tool === "blocked") return block(plan.reason);
       if (plan.tool !== "plan") throw new MissionError("没有生成有效计划");
       run.research = [];
-      run.title = plan.title;
+      if (!run.renamed) run.title = plan.title;
       run.sprints = plan.sprints.map((s, index) => {
         const criteria = s.criteria.map((c, i) => ({ ...c, id: "c" + (i + 1), user: false }));
         if (index === plan.sprints.length - 1) {
@@ -939,9 +1308,9 @@ export class MissionHarness implements MissionHttpPort {
       return { state: job.status, answer: job.status === "passed" ? job.sprints.at(-1)?.attempts.at(-1)?.answer.slice(0, 5000) ?? "" : "" };
     }
     const visible = (r: MissionRecord) => r.request.remote && (!r.request.projectId || allowed(r.request.projectId));
-    if (command.action === "list") return this.#store.list(this.#owner(), allowed);
+    if (command.action === "list") return this.#store.list(this.#owner(), { allowed });
     const run = this.#load(command.id);
-    if (!visible(run) || (command.action === "resume" && (run.waiting || run.status !== "paused"))) {
+    if (!visible(run) || (run.request.sendAt && !run.calls) || (command.action === "resume" && (run.waiting || run.status !== "paused"))) {
       throw new MissionError("任务需要在原设备上处理");
     }
     const result = await this.act(run.id, { action: command.action, version: command.version });
@@ -953,6 +1322,8 @@ export class MissionHarness implements MissionHttpPort {
     clearInterval(this.#timer);
     this.#operations.stop();
     this.#closed = true;
+    this.#dock.stop();
+    this.#alma.stop();
     for (const [id, controller] of this.#active) {
       controller.abort();
       try {

@@ -538,9 +538,9 @@ private fun ReplyInputRow(
                 contentAlignment = Alignment.Center,
             ) {
                 if (sending) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = c.onAccent)
                 } else {
-                    Icon(IosIcons.ArrowUp, contentDescription = "发送", tint = if (canSend) Color.White else c.secondaryLabel, modifier = Modifier.size(18.dp).rotate(90f))
+                    Icon(IosIcons.ArrowUp, contentDescription = "发送", tint = if (canSend) c.onAccent else c.secondaryLabel, modifier = Modifier.size(18.dp).rotate(90f))
                 }
             }
         }

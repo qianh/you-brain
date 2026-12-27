@@ -367,6 +367,7 @@ export class DispatchHub {
             deviceInfo: (sender, resource) => this.#executor!.deviceInfo(sender, resource),
             deviceFile: (sender, path) => this.#executor!.deviceFile(sender, path),
             deviceMail: (sender, path) => this.#executor!.deviceMail(sender, path),
+            phoneAlma: sender => this.#executor!.phoneAlma(sender),
             phoneMission: (sender, method, path, body) => this.#executor!.phoneMission(sender, method, path, body),
             phoneMail: (sender, method, path, body) => this.#executor!.phoneMail(sender, method, path, body),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),

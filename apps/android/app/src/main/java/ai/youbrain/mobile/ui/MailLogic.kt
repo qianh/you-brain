@@ -37,15 +37,23 @@ object MailLogic {
     /**
      * 向哪台要邮件。邮箱在各台电脑和服务器之间共享，哪台看到的都一样，所以不让用户选：
      * 正在用的那台还在线就接着用（换设备要重新加载，邮件编号也是各台自己的）；
-     * 否则用在线的服务器，再否则任意一台在线的；都不在线时留在原来那台，等它上线。
+     * 否则优先用在线的主控设备，再其次在线的服务器、任意一台在线的；
+     * 都不在线时留在原来那台，再其次主控、服务器、任意一台，等它上线。
      */
-    fun resolveDevice(preferred: String?, devices: List<RelayDevice>): String? {
+    fun resolveDevice(
+        preferred: String?,
+        devices: List<RelayDevice>,
+        masterDeviceId: String? = null,
+    ): String? {
         val list = candidates(devices)
         val current = list.firstOrNull { it.id == preferred }
         if (current?.online == true) return current.id
+        val master = masterDeviceId?.let { id -> list.firstOrNull { it.id == id } }
+        if (master?.online == true) return master.id
         return list.firstOrNull { it.online && it.dispatch?.role == "server" }?.id
             ?: list.firstOrNull { it.online }?.id
             ?: current?.id
+            ?: master?.id
             ?: list.firstOrNull { it.dispatch?.role == "server" }?.id
             ?: list.firstOrNull()?.id
     }

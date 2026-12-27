@@ -8,7 +8,6 @@ use crate::topbar::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    Memory,
     Account,
     Model,
     Capture,
@@ -20,12 +19,11 @@ pub enum Section {
 }
 
 /// 左侧导航的顺序（`SETTINGS_NAV`）。
-pub const SECTIONS: [Section; 9] = [Section::Memory, Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Agents, Section::Network, Section::Appearance];
+pub const SECTIONS: [Section; 8] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Agents, Section::Network, Section::Appearance];
 
 impl Section {
     pub fn id(self) -> &'static str {
         match self {
-            Self::Memory => "memory",
             Self::Account => "account",
             Self::Model => "model",
             Self::Capture => "capture",
@@ -44,7 +42,6 @@ impl Section {
     /// 导航项和分区标题的文案键。
     pub fn label_key(self) -> &'static str {
         match self {
-            Self::Memory => "navMemory",
             Self::Account => "navAccountDevices",
             Self::Model => "groupModel",
             Self::Capture => "navCapture",
@@ -58,7 +55,6 @@ impl Section {
 
     pub fn hint_key(self) -> &'static str {
         match self {
-            Self::Memory => "memorySettingsHint",
             Self::Account => "accountDevicesHint",
             Self::Model => "modelHint",
             Self::Capture => "captureMemoryHint",
@@ -72,7 +68,6 @@ impl Section {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Memory => "book",
             Self::Account => "user",
             Self::Model => "cpu",
             Self::Capture => "inbox",
@@ -85,11 +80,16 @@ impl Section {
     }
 }
 
-/// 已经做成原生的分区；其余分区仍由网页设置页显示（路由到网页）。
-pub const NATIVE_SECTIONS: [Section; 6] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Appearance];
+/// 正文也由原生绘制的分区。
+pub const NATIVE_SECTIONS: [Section; 5] = [Section::Account, Section::Capture, Section::Portrait, Section::Integrations, Section::Appearance];
 
 pub fn is_native(section: Section) -> bool {
     NATIVE_SECTIONS.contains(&section)
+}
+
+/// 复用原生导航和标题，只有正文需要 WebView。
+pub fn is_web_panel(section: Section) -> bool {
+    matches!(section, Section::Model | Section::Agents | Section::Network)
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -111,14 +111,9 @@ pub fn section_href(section: Section) -> String {
     format!("/settings?section={}", encode_query(section.id()))
 }
 
-/// 点导航项去哪：记忆不是设置里的页面，按上次停留的页签去今日或话题册（`settingsSectionTarget`）。
-pub fn section_target(section: Section, stored_memory_tab: Option<&str>) -> String {
-    match section {
-        Section::Memory if stored_memory_tab == Some("items") => "/memory-items".to_string(),
-        Section::Memory if stored_memory_tab == Some("topics") => "/topics".to_string(),
-        Section::Memory => "/today".to_string(),
-        other => section_href(other),
-    }
+/// 点导航项去哪：全部留在设置页对应分区（`settingsSectionTarget`）。
+pub fn section_target(section: Section, _stored_memory_tab: Option<&str>) -> String {
+    section_href(section)
 }
 
 /// 键盘上下切换分区（`nextSection`），首尾相接。
@@ -492,18 +487,25 @@ mod tests {
         assert_eq!(section_of("/settings?section=nope"), Some(Section::Account));
         assert_eq!(section_of("/todos?section=model"), None);
         assert_eq!(section_href(Section::Portrait), "/settings?section=portrait");
-        assert_eq!(section_target(Section::Memory, Some("topics")), "/topics");
-        assert_eq!(section_target(Section::Memory, Some("items")), "/memory-items");
-        assert_eq!(section_target(Section::Memory, None), "/today");
-        assert_eq!(section_target(Section::Memory, Some("today")), "/today");
+        assert_eq!(section_of("/settings?section=memory"), Some(Section::Account));
         assert_eq!(section_target(Section::Capture, Some("topics")), "/settings?section=capture");
-        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && is_native(Section::Portrait) && !is_native(Section::Memory));
+        assert!(is_native(Section::Appearance) && is_native(Section::Account) && !is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && is_native(Section::Portrait) && !is_native(Section::Agents) && !is_native(Section::Network));
+    }
+
+    #[test]
+    fn only_model_agents_and_network_use_web_content_inside_native_settings() {
+        for section in SECTIONS {
+            let routed = section_of(&section_href(section)).unwrap();
+            assert_eq!(is_web_panel(routed), matches!(section, Section::Model | Section::Agents | Section::Network));
+            assert!(is_native(routed) || is_web_panel(routed));
+            assert!(!(is_native(routed) && is_web_panel(routed)));
+        }
     }
 
     #[test]
     fn keyboard_moves_wrap_around() {
-        assert_eq!(next_section(Section::Appearance, 1), Section::Memory);
-        assert_eq!(next_section(Section::Memory, -1), Section::Appearance);
+        assert_eq!(next_section(Section::Appearance, 1), Section::Account);
+        assert_eq!(next_section(Section::Account, -1), Section::Appearance);
         assert_eq!(next_section(Section::Account, 1), Section::Model);
     }
 

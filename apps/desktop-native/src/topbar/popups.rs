@@ -36,11 +36,11 @@ fn tooltip(label: impl Into<SharedString>, shortcut: Option<&'static str>, palet
         .items_center()
         .gap(px(6.0))
         .px(px(8.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
+        .py(px(4.5))
+        .rounded(px(6.5))
         .border_1()
-        .border_color(color(palette.border_strong))
-        .bg(color(palette.surface_3))
+        .border_color(color(palette.border))
+        .bg(color(palette.surface))
         .text_color(color(palette.text))
         .text_size(px(11.0))
         .whitespace_nowrap()
@@ -117,6 +117,7 @@ pub struct Overlay<'a> {
     pub language: Language,
     pub now_ms: i64,
     pub window_height: f32,
+    pub expanded: bool,
     /// 运行状态的说明（状态按钮的提示）。
     pub status_label: String,
 }
@@ -132,9 +133,9 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
         .flex_col()
         .gap(px(6.0))
         .p(px(12.0))
-        .rounded(px(12.0))
+        .rounded(px(11.0))
         .border_1()
-        .border_color(color(palette.border_strong))
+        .border_color(color(palette.border))
         .bg(color(palette.surface))
         .text_color(color(palette.text))
         .text_size(px(12.0))
@@ -196,9 +197,9 @@ pub fn render(view: Overlay<'_>, cx: &mut Context<Shell>) -> Option<AnyElement> 
                 .flex()
                 .flex_col()
                 .p(px(4.0))
-                .rounded(px(12.0))
+                .rounded(px(11.0))
                 .border_1()
-                .border_color(color(palette.border_strong))
+                .border_color(color(palette.border))
                 .bg(color(palette.surface))
                 .text_color(color(palette.text))
                 .text_size(px(12.0))
@@ -219,8 +220,14 @@ pub fn render(view: Overlay<'_>, cx: &mut Context<Shell>) -> Option<AnyElement> 
         Float::Status => (tooltip(view.status_label.clone(), None, palette).into_any_element(), false),
     };
     let measured = view.measured.clone();
-    // 导航栏里的控件：浮层开在右边（面板顶端或底端对齐，提示竖直居中）；标题栏里的：提示在正下方居中。
-    let position = if view.float.in_rail() {
+    // 展开态底部图标行：面板和提示向上展开；收起态竖排侧栏：浮层开在右边；顶栏控件：提示在正下方居中。
+    let position = if view.float.in_rail() && view.expanded {
+        if panel {
+            (point(anchor.left(), anchor.top() - px(GAP)), Anchor::BottomLeft)
+        } else {
+            (point(anchor.center().x, anchor.top() - px(GAP)), Anchor::BottomCenter)
+        }
+    } else if view.float.in_rail() {
         let x = anchor.right() + px(GAP);
         if view.float == Float::Theme {
             (point(x, anchor.bottom()), Anchor::BottomLeft)

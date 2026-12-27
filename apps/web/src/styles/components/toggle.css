@@ -18,16 +18,21 @@
   width: 16px;
   height: 16px;
   border-radius: var(--r-pill);
-  background: var(--on-accent);
+  background: var(--surface);
   box-shadow: var(--shadow-slider);
-  transition: transform var(--ease-spring), width 120ms ease;
+  transition: transform var(--ease-spring), width 120ms ease, background var(--ease-color);
 }
+
+[data-theme="dark"] .toggle-knob { background: var(--text); }
 
 .toggle.on, .toggle[aria-checked="true"] {
   background: var(--accent-solid);
   border-color: transparent;
 }
-.toggle.on .toggle-knob, .toggle[aria-checked="true"] .toggle-knob { transform: translateX(16px); }
+.toggle.on .toggle-knob, .toggle[aria-checked="true"] .toggle-knob {
+  transform: translateX(16px);
+  background: var(--on-accent);
+}
 .toggle:active:not(:disabled) .toggle-knob { width: 19px; }
 .toggle.on:active:not(:disabled) .toggle-knob,
 .toggle[aria-checked="true"]:active:not(:disabled) .toggle-knob { transform: translateX(13px); }

@@ -719,7 +719,7 @@ private fun HeaderPillButton(
         else -> c.tertiaryFill
     }
     val fg = when {
-        active -> Color.White
+        active -> c.onAccent
         tinted -> c.blue
         else -> c.label
     }
@@ -1186,7 +1186,7 @@ private fun DirectDispatchDialog(
                                 text = m,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (picked) Color.White else c.label,
+                                color = if (picked) c.onAccent else c.label,
                                 maxLines = 1,
                                 softWrap = false,
                             )

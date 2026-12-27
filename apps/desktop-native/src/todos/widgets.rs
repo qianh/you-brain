@@ -49,7 +49,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
     palette: Palette,
     on_pick: impl Fn(I, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(10.0)).bg(color(palette.surface_2));
+    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(8.0)).border_1().border_color(color(palette.border)).bg(color(palette.surface_2));
     for (index, (option, label)) in options.iter().enumerate() {
         let selected = option == value;
         let pick = option.clone();
@@ -59,29 +59,19 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
             .flex()
             .items_center()
             .justify_center()
-            .h(px(28.0))
-            .px(px(12.0))
-            .rounded(px(8.0))
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
             .text_size(px(12.0))
-            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(color(if selected { palette.accent } else { palette.text_2 }))
+            .text_color(color(if selected { palette.text } else { palette.text_2 }))
             .when(!selected, |item| item.hover(move |item| item.text_color(color(palette.text))))
             .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx))
             .child(label.clone());
         if selected {
-            item = if palette.raised {
-                item.bg(color(palette.surface)).border_1().border_color(color(palette.border)).shadow(vec![BoxShadow {
-                    color: hsla(0.0, 0.0, 0.0, 0.08),
-                    offset: point(px(0.0), px(1.0)),
-                    blur_radius: px(2.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            } else {
-                item.bg(color(palette.surface_3))
-            };
+            item = item.bg(color(palette.surface)).border_1().border_color(color(palette.border));
         }
         row = row.child(item);
     }
@@ -100,11 +90,11 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .w_full()
         .min_w(px(140.0))
         .h(px(28.0))
-        .pl(px(12.0))
+        .pl(px(10.0))
         .pr(px(8.0))
-        .rounded(px(8.0))
+        .rounded(px(7.0))
         .border_1()
-        .border_color(color(if open { palette.accent } else { 0x00000000 }))
+        .border_color(color(if open { palette.accent } else { palette.border }))
         .bg(color(if open { palette.surface } else { palette.surface_2 }))
         .text_size(px(12.0))
         .text_color(color(palette.text))

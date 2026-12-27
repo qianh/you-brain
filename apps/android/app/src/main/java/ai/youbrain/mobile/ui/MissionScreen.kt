@@ -43,22 +43,125 @@ internal fun missionStatus(m: Obj): String = when (m.str("status")) {
     "passed" -> if (m.yes("applied")) "已应用" else if (m.num("total") == 0) "已完成" else "已通过"
     "paused" -> if (m.str("waiting") == "blocked") "任务受阻" else if (m.yes("needsInput")) "等你处理" else "已暂停"
     "cancelled" -> "已终止"
-    "scheduled" -> "等待复查"
+    "scheduled" -> if (m.num("calls") == 0) "定时发送" else "等待复查"
     "failed" -> "需处理"
     else -> "连接中"
 }
 
+internal fun missionSendAction(m: Obj, options: Obj): String? = when (m.str("status")) {
+    "passed" -> if ("providers" in options) "followup" else null
+    "running" -> if ("skill" !in m && (m.num("total") == 0 || m.num("current") < m.num("total"))) "steer" else null
+    "failed", "paused" -> if (scheduledMissionTime(m) == null && m.str("waiting") !in listOf("operation", "verification", "invitation")) "resume" else null
+    else -> null
+}
+
 internal class MissionSession(
     private val api: suspend (String, Obj?) -> Obj,
-    private val scope: CoroutineScope,
+    val scope: CoroutineScope,
     initial: String,
+    val drafts: MissionDrafts = MissionDrafts(),
 ) {
+    var boards by mutableStateOf(false)
     var route by mutableStateOf(initial)
         private set
     var options by mutableStateOf<Obj?>(null)
     var tasks by mutableStateOf<List<Obj>?>(null)
     var task by mutableStateOf<Obj?>(null)
-    var draft by mutableStateOf(MissionDraft())
+    var draft by mutableStateOf(MissionDraft(brief = drafts.input("new").text, project = drafts.project))
+    val input get() = drafts.input(route)
+    val folded = mutableStateListOf("更早")
+    var query by mutableStateOf("")
+    var workspace by mutableStateOf("")
+    var archived by mutableStateOf(false)
+    var byProject by mutableStateOf(false)
+    var sortTitle by mutableStateOf(false)
+    var focus by mutableIntStateOf(0)
+    var settings by mutableStateOf(false)
+    var section by mutableStateOf("")
+    var find by mutableStateOf(false)
+    var quoteFile by mutableStateOf<Obj?>(null)
+    var filesOpen by mutableStateOf(false)
+    var dock by mutableStateOf("")
+    var tree by mutableStateOf<TreeChoice?>(null)
+    var pull by mutableStateOf<Obj?>(null)
+    var rename by mutableStateOf<Obj?>(null)
+    fun workspace(id: String) {
+        if (draft.project != id) { filesOpen = false; dock = ""; tree = null; pull = null }
+        draft = draft.workspace(id)
+        drafts.project = id
+    }
+    fun edit(message: String) {
+        input.edit(message)
+        if (route == "new") draft = draft.copy(brief = message)
+    }
+    fun quote(passage: String) {
+        val joined = listOf(input.text.trimEnd(), passage).filter { it.isNotEmpty() }.joinToString("\n\n") + "\n"
+        if (joined.length > (if (route == "new") 12000 else 3000)) error = "引用过长，请选择较短的段落"
+        else {
+            edit(joined)
+            focus++
+        }
+    }
+    fun submit(m: Obj? = null, access: Obj? = null, approvePlan: Boolean = false, sendAt: Long? = null) {
+        val options = options ?: return
+        val caps = options.obj("capabilities")
+        val pending = input
+        val id = route
+        val text = pending.text
+        val prompt = if (m?.str("waiting") == "plan" && !approvePlan) "发送此消息会确认计划并开始执行，是否继续？" else ""
+        perform(prompt) {
+            check(id == route && text == pending.text) { "消息已变化，请重新核对" }
+            val files = pending.refs()
+            val body = if (m == null) {
+                check(id == "new")
+                val original = draft.copy(brief = text).payload(caps, files)
+                if (treeProject() != null) {
+                    val choice = tree
+                    check(choice != null && choice.project == draft.project) { "请等待工作树设置载入" }
+                    choice.applyTo(original)
+                } else original
+            } else {
+                check(route == m.str("id") && task?.num("version") == m.num("version")) { "状态已变化，请重新核对" }
+                val action = missionSendAction(m, options)
+                check(action != null) { "当前任务暂不能发送消息" }
+                check(pending.hasMessage || action == "resume" && (m.str("waiting") != "question" || access != null))
+                decision(m, action, buildJsonObject {
+                    missionMessage(text, files, caps).forEach { (key, value) -> put(key, value) }
+                    if (action == "followup") pending.choice?.let { put("choice", it) }
+                    if (sendAt != null) {
+                        check(action == "followup" && caps.yes("schedule")) { "当前任务不支持定时发送" }
+                        check(sendAt > System.currentTimeMillis()) { "发送时间已过，请重新选择" }
+                        put("sendAt", sendAt)
+                    }
+                    if (access != null) {
+                        check(action == "resume")
+                        put("access", access)
+                    }
+                })
+            }
+            val result = call(if (m == null) "start" else id, body)
+            val next = result.str("id")
+            check(MissionLink.validId(next)) { "请刷新任务列表核对发送结果" }
+            drafts.rememberThumbnails(pending)
+            pending.clear()
+            if (m == null) {
+                draft = MissionDraft(choice = draft.choice, project = draft.project, realProject = draft.realProject)
+                drafts.project = draft.project
+            }
+            if (next == route) task = result else navigate(next, result)
+        }
+    }
+    fun organize(m: Obj, change: Obj) {
+        val id = m.str("id")
+        perform {
+            check(MissionLink.validId(id))
+            val updated = call(id, decision(m, "organize", change))
+            if (route == id) task = updated
+            tasks = tasks?.map {
+                if (it.str("id") == id) JsonObject(it + change + ("version" to JsonPrimitive(updated.num("version")))) else it
+            }
+        }
+    }
     var error by mutableStateOf("")
     var connection by mutableStateOf("")
     var code by mutableStateOf("")
@@ -67,8 +170,23 @@ internal class MissionSession(
     var refresh by mutableIntStateOf(0)
     var confirm by mutableStateOf<Pair<String, () -> Unit>?>(null)
     private var epoch = 0
+    // One automatic thumbnail attempt per visible image and visit. A failed
+    // preview stays a tappable file, so the task poll cannot retry forever.
+    val thumbnailRequests = mutableSetOf<String>()
+    val thumbnailSlots = kotlinx.coroutines.sync.Semaphore(2)
     fun navigate(to: String, loaded: Obj? = null) {
         epoch++
+        thumbnailRequests.clear()
+        settings = false
+        section = ""
+        find = false
+        filesOpen = false
+        dock = ""
+        tree = null
+        pull = null
+        focus = 0
+        quoteFile = null
+        rename = null
         if (to.isEmpty()) options = null
         route = to
         task = loaded
@@ -77,13 +195,37 @@ internal class MissionSession(
         connection = ""
         refresh++
     }
-    suspend fun call(path: String, body: Obj? = null) = api(path, body)
+    // Revocation can also arrive on a concurrent attachment or search request.
+    // Invalidate every outstanding reply before it can restore the former view.
+    @Volatile var grantRevision = 0
+        private set
+    suspend fun call(path: String, body: Obj? = null): Obj {
+        val revision = grantRevision
+        val reply = api(path, body)
+        currentCoroutineContext().ensureActive()
+        if (revision != grantRevision) throw CancellationException("手机授权已变化")
+        return reply
+    }
+    fun handleDenied(t: MissionFailure) {
+        if (t.code in setOf("PAIR_REQUIRED", "TRUST_REQUIRED", "TASK_HIDDEN")) connection = failure(t)
+    }
     private fun failure(t: Throwable): String {
         if (t is MissionFailure) {
             confirm = null
+            filesOpen = false
+            dock = ""
             when (t.code) {
                 "PAIR_REQUIRED", "TRUST_REQUIRED" -> {
+                    grantRevision++
+                    epoch++
+                    drafts.forgetAll()
+                    query = ""
+                    workspace = ""
+                    error = ""
+                    quoteFile = null
                     draft = MissionDraft()
+                    settings = false
+                    rename = null
                     pair = t.code == "PAIR_REQUIRED"
                     if (!pair) code = ""
                     task = null
@@ -91,6 +233,12 @@ internal class MissionSession(
                     tasks = null
                 }
                 "TASK_HIDDEN" -> {
+                    grantRevision++
+                    epoch++
+                    rename = null
+                    quoteFile = null
+                    drafts.forgetThumbnails()
+                    if (MissionLink.validId(route)) drafts.forget(route)
                     task = null
                     tasks = null
                 }
@@ -112,7 +260,7 @@ internal class MissionSession(
         val ticket = ++epoch
         val current = route
         try {
-            if (reloadOptions || options == null || pair || current == "new" || current == "memory") {
+            if (reloadOptions || dock.isNotEmpty() || filesOpen || options == null || pair || current == "new" || current == "memory") {
                 val result = call("options")
                 if (ticket != epoch) return
                 if (!result.yes("memory")) {
@@ -132,6 +280,7 @@ internal class MissionSession(
                 if (ticket == epoch && run.str("id") == current) {
                     if (task?.num("version") != run.num("version")) confirm = null
                     task = run
+                    drafts.read(run)
                 }
             }
             if (ticket == epoch) connection = ""
@@ -156,7 +305,7 @@ internal class MissionSession(
             try { work() }
             catch (e: Throwable) {
                 currentCoroutineContext().ensureActive()
-                error = failure(e)
+                if (e !is CancellationException) error = failure(e)
             } finally {
                 busy = false
                 refresh++
@@ -171,15 +320,29 @@ internal class MissionSession(
                 check(MissionLink.validId(result.str("id"))) { "未能打开新一轮，请刷新任务列表" }
                 navigate(result.str("id"), result)
             } else task = result
+            val previous = m.str("previousId")
+            if (action == "cancel" && scheduledMissionTime(m) != null && result.str("status") == "cancelled" &&
+                MissionLink.validId(previous) && previous != route) {
+                // Recheck this phone's access to the parent. Never populate it
+                // from the cancelled turn's cached history.
+                try {
+                    val parent = call(previous)
+                    if (parent.str("id") == previous && route == m.str("id")) navigate(previous, parent)
+                } catch (e: MissionFailure) {
+                    if (e.code !in setOf("TASK_HIDDEN", "FORBIDDEN")) throw e
+                    error = "定时发送已取消，当前无权查看上一轮"
+                }
+            }
             if (action.endsWith("Skill")) options = null
         }
     }
 }
 
 @Composable
-internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, target: MissionLink, close: () -> Unit) =
-    key(state.deviceId, target) {
+internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, target: MissionLink, desktop: (String) -> Unit, close: () -> Unit) =
+    MissionTheme { key(state.deviceId, target) {
         val devices = repository.managedDevices().filterNot { it.id.startsWith("android-") }
+        var destination by remember { mutableStateOf(target) }
         var selected by remember { mutableStateOf(target.device.ifBlank {
             devices.firstOrNull { it.online && it.dispatch?.viewT3 == true }?.id ?: devices.firstOrNull()?.id.orEmpty()
         }) }
@@ -191,14 +354,25 @@ internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, targ
         var menu by remember { mutableStateOf(false) }
         key(selected) {
             val scope = rememberCoroutineScope()
+            val context = androidx.compose.ui.platform.LocalContext.current
+            LaunchedEffect(Unit) { withContext(Dispatchers.IO) { MissionDrafts.sweep(context) } }
             val session = remember {
                 val forDevice = selected
                 MissionSession({ route, body -> repository.mission(forDevice, route, body) }, scope,
-                    if (target.device == forDevice && target.id.isNotEmpty()) target.id else "new")
+                    if (destination.device == forDevice) destination.id else "",
+                    MissionDrafts.forDevice(context, state.deviceId, forDevice))
             }
             val c = IosTheme.colors
             val lifecycle = LocalLifecycleOwner.current
-            val back = { if (session.route.isNotEmpty()) session.navigate("") else close() }
+            val back = {
+                when {
+                    session.find -> session.find = false
+                    session.route.isNotEmpty() -> session.navigate("")
+                    session.archived -> session.archived = false
+                    session.query.isNotEmpty() -> session.query = ""
+                    else -> close()
+                }
+            }
             BackHandler { if (!session.busy) back() }
             val displayed = session.task?.str("id")?.takeIf {
                 it == session.route && device?.online == true && session.connection.isEmpty() && session.options != null && !session.pair
@@ -217,115 +391,92 @@ internal fun MissionScreen(state: AppUiState, repository: UBrainRepository, targ
                         session.load()
                         val running = session.task?.str("status") == "running"
                         delay(if (running) 2200 else if (session.pair) 5000 else 9000)
-                    } while (isActive && (session.pair || session.route != "new" || session.connection.isNotBlank()))
+                    } while (isActive)
                 }
             }
-            Column(Modifier.fillMaxSize().background(c.groupedBg).imePadding()) {
-                Row(Modifier.fillMaxWidth().background(c.chromeBg).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !session.busy, onClick = back) {
-                        Icon(IosIcons.ChevronLeft, null, Modifier.size(17.dp))
-                        Text(if (session.route.isEmpty()) "主控" else "任务")
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = !session.busy, role = Role.Button) { menu = true }
-                            .heightIn(min = 48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(IosIcons.Laptop, null, Modifier.size(17.dp), tint = c.text2)
-                            Text(device?.let { state.displayName(it) } ?: "选择执行设备", color = c.label, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
-                            Icon(IosIcons.ChevronDown, null, Modifier.size(14.dp), tint = c.text2)
-                        }
+            BoxWithConstraints(Modifier.fillMaxSize().background(c.groupedBg).imePadding()) {
+                // Some foldable keyboards leave only 150 dp above the IME.
+                // Keep this in the same composition so resizing never detaches the editor.
+                val compact = maxHeight < 236.dp && (session.route.isEmpty() || session.route == "new" || session.task != null) &&
+                    session.options != null && device?.online == true && !session.pair
+                Column(Modifier.fillMaxSize()) {
+                    if (!compact) Box {
+                        MissionHeader(session, device?.let { state.displayName(it) } ?: "选择执行设备", back,
+                            if (device?.online == true && device.dispatch?.remoteDesktop == true) { { desktop(device.id) } } else null
+                        ) { menu = true }
                         DropdownMenu(menu, { menu = false }) {
                             devices.forEach { dev ->
                                 DropdownMenuItem(text = { Text(state.displayName(dev) + if (dev.online) "" else " · 离线") },
-                                    onClick = { menu = false; selected = dev.id })
+                                    onClick = { menu = false; destination = MissionLink(dev.id, ""); selected = dev.id })
                             }
                         }
                     }
-                    IconButton(onClick = { session.refreshAll() }, enabled = !session.busy) {
-                        Icon(IosIcons.Refresh, "刷新", Modifier.size(19.dp), tint = c.text2)
-                    }
-                }
-                if (session.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                val warning = session.error.ifBlank { session.connection }
-                if (warning.isNotBlank() && !session.pair) Text(warning, color = c.warnText,
-                    modifier = Modifier.fillMaxWidth().background(c.warnSoft).clickable { session.error = ""; session.refresh++ }.padding(12.dp))
-                key(session.route) {
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (session.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    val warning = session.error.ifBlank { session.connection }
+                    if (warning.isNotBlank() && !session.pair) Text(warning, color = c.warnText,
+                        maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().background(c.warnSoft).clickable { session.error = ""; session.refresh++ }
+                            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 12.dp))
+                    key(session.route) {
+                        val ready = device?.online == true && !session.pair && session.options != null
                         when {
-                            device == null || !device.online -> MCard("等待执行设备") {
-                                MHint("选择一台在线电脑。请在电脑的跨设备派活设置中开启远程查看并信任这台手机。")
-                                MButton("选择设备") { menu = true }
-                            }
-                            session.pair -> MCard("连接自主任务") {
-                                MHint("申请后，在电脑「指挥台 → 自主任务 → 新任务 → 工具 → 手机授权」刷新并核对识别码。申请有效期为 5 分钟。")
-                                if (session.code.isNotEmpty()) Text(session.code, color = c.accentText, fontSize = 26.sp, fontFamily = FontFamily.Monospace)
-                                if (session.error.isNotEmpty()) MHint(session.error)
-                                MButton(if (session.code.isEmpty()) "申请授权" else "重新申请", !session.busy, true) {
-                                    session.perform { session.code = session.call("pair", blankObject).str("code") }
+                            ready && session.route.isEmpty() -> {
+                                val all = mutableListOf(MissionComputer(selected, device?.let { state.displayName(it) }.orEmpty(), session))
+                                devices.filter { it.id != selected && it.online && it.enrolled == true && it.dispatch?.viewT3 == true }
+                                    .forEach { other -> key(other.id) {
+                                        missionComputer(repository, state.deviceId, other.id, state.displayName(other), session.refresh)?.let { all.add(it) }
+                                    } }
+                                MissionIndex(session, compact, all) { link ->
+                                    destination = link
+                                    selected = link.device
                                 }
                             }
-                            session.options == null -> MHint(if (session.connection.isEmpty()) "正在读取执行设备…" else "点刷新重试")
-                            session.route.isEmpty() -> MissionIndex(session)
-                            session.route == "new" -> NewMission(session)
-                            session.route == "memory" -> MissionMemory(session)
-                            else -> session.task?.let { MissionDetail(session, it) }
-                                ?: MHint(if (session.connection.isBlank()) "正在核对任务状态…" else "可返回任务列表，查看当前有权访问的任务。")
+                            ready && session.route == "new" -> NewMission(session)
+                            ready && session.task != null -> MissionConversation(session, checkNotNull(session.task))
+                            else -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                when {
+                                    device == null || !device.online -> MCard("等待执行设备") {
+                                        MHint("选择一台在线电脑。请在电脑的跨设备派活设置中开启远程查看并信任这台手机。")
+                                        MButton("选择设备") { menu = true }
+                                    }
+                                    session.pair -> MCard("连接自主任务") {
+                                        MHint("申请后，在电脑「指挥台 → 自主任务 → 新任务 → 工具 → 手机授权」刷新并核对识别码。申请有效期为 5 分钟。")
+                                        if (session.code.isNotEmpty()) Text(session.code, color = c.accentText, fontSize = 26.sp, fontFamily = FontFamily.Monospace)
+                                        if (session.error.isNotEmpty()) MHint(session.error)
+                                        MButton(if (session.code.isEmpty()) "申请授权" else "重新申请", !session.busy, true) {
+                                            session.perform { session.code = session.call("pair", blankObject).str("code") }
+                                        }
+                                    }
+                                    session.options == null -> MHint(if (session.connection.isEmpty()) "正在读取执行设备…" else "点刷新重试")
+                                    session.route == "memory" -> MissionMemory(session)
+                                    else -> MHint(if (session.connection.isBlank()) "正在核对任务状态…" else "可返回任务列表，查看当前有权访问的任务。")
+                                }
+                                Spacer(Modifier.height(24.dp))
+                            }
                         }
-                        Spacer(Modifier.height(24.dp))
                     }
-                    if (device?.online == true && !session.pair && session.options != null &&
-                        (session.route.isEmpty() || session.route == "new")) MissionDock(session)
                 }
             }
+            MissionDockHost(session, selected, device?.let { state.displayName(it) }.orEmpty(), repository, device?.online == true)
+            if (session.filesOpen) {
+                val project = session.workspaceProject()
+                if (project != null && device?.online == true) {
+                    key(session.route, project.str("id")) { MissionFilesSheet(session, project) }
+                } else LaunchedEffect(Unit) { session.filesOpen = false }
+            }
+            if (session.boards && session.route.isEmpty() && !session.pair && session.connection.isEmpty() &&
+                session.options?.obj("capabilities")?.let { it.yes("boards") && it.yes("execute") } == true) {
+                MissionBoards(session) { session.boards = false }
+            }
+            MissionRename(session)
             session.confirm?.let { (message, accept) ->
                 AlertDialog(onDismissRequest = { session.confirm = null }, title = { Text("确认操作") },
                     text = { Text(message) }, dismissButton = { TextButton(onClick = { session.confirm = null }) { Text("返回") } },
                     confirmButton = { Button(onClick = { session.confirm = null; accept() }) { Text("确认") } })
             }
         }
-    }
-
-@Composable
-private fun MissionIndex(s: MissionSession) {
-    val c = IosTheme.colors
-    AgentHeading("任务列表")
-    val tasks = s.tasks
-    var search by remember { mutableStateOf("") }
-    if (tasks == null) {
-        MHint("正在读取任务…")
-        return
-    }
-    if (tasks.isEmpty()) {
-        MCard("创建第一个任务") {
-            MHint("写下想要的结果，电脑会继续执行。已有任务可在电脑的「手机管理」中开放。")
-        }
-        return
-    }
-    OutlinedTextField(search, { search = it }, singleLine = true, shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth(), placeholder = { Text("搜索任务或项目") },
-        leadingIcon = { Icon(IosIcons.Search, null, Modifier.size(18.dp)) },
-        trailingIcon = if (search.isBlank()) null else ({
-            IconButton(onClick = { search = "" }) { Icon(IosIcons.Close, "清除搜索", Modifier.size(17.dp)) }
-        }))
-    val (pending, recent) = groupMissions(tasks, search)
-    if (pending.isEmpty() && recent.isEmpty()) MHint("没有匹配的任务")
-    listOf("等你处理" to pending, "最近任务" to recent).forEach { (label, rows) ->
-        if (rows.isNotEmpty()) {
-            Text(label + "  " + rows.size, color = c.secondaryLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-            rows.forEach { task ->
-                key(task.str("id")) {
-                    MCard(task.str("title"), { s.navigate(task.str("id")) }) {
-                        MissionProgress(task)
-                        MHint(task.str("project").ifEmpty { "独立任务" } + " · " + localTime(task.str("updatedAt")))
-                    }
-                }
-            }
-        }
-    }
-}
+    } }
 
 internal fun groupMissions(tasks: List<Obj>, query: String): Pair<List<Obj>, List<Obj>> {
     val term = query.trim()

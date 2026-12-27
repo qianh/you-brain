@@ -174,9 +174,23 @@ export type MailHttpPort = Pick<
   | "setUnsent"
 >;
 
+export interface UnifiedModelsHttpPort {
+  view(): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+  addProvider(body: import("../llm/registry-types.js").AddProviderBody): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+  updateProvider(
+    id: string,
+    body: import("../llm/registry-types.js").UpdateProviderBody,
+  ): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+  deleteProvider(id: string): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+  refreshProvider(id: string): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+  testProvider(id: string, model?: string): Promise<{ ok: boolean; message: string }>;
+  updateRoles(body: import("../llm/registry-types.js").UpdateRolesBody): Promise<import("../llm/registry-types.js").UnifiedModelsView>;
+}
+
 /** Read and write ports for the local API. The daemon supplies the implementations. */
 export interface HttpDeps {
   missions?: import("../harness/types.js").MissionHttpPort;
+  models?: UnifiedModelsHttpPort;
   tasks?: TaskHttpPort;
   meetingImport?: MeetingImportHttpPort;
   today(): Promise<TodayResponse>;

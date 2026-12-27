@@ -223,6 +223,10 @@ if (driver === "codex") {
     console.log(JSON.stringify({ text: "ok", stopReason: "end_turn" }));
   }
 } else if (driver === "claude") {
+  if (argv.includes("--input-format")) {
+    console.log(JSON.stringify({ type: "system", subtype: "init" }));
+    console.log(JSON.stringify({ type: "assistant", message: { content: [] } }));
+  }
   if (mode === "ok" && argv.includes("--json-schema")) {
     console.log(JSON.stringify({ type: "result", is_error: false, structured_output: { word: "ok" }, result: "" }));
   } else if (mode === "fenced") {
@@ -478,6 +482,33 @@ describe("subscription cli backends", () => {
         });
     await Promise.all([call("first"), call("second")]);
     expect(order).toEqual(["first", "first done", "second", "second done"]);
+  });
+
+  test("图片传给 CLI，调用结束后移除临时图像，不能读图的驱动明确拒绝", async () => {
+    const root = await tempDir();
+    const bin = await installFake(root);
+    for (const item of DRIVERS) {
+      const { backend, log } = await backendFor(root, bin, item, {});
+      const input = { system: "test", user: "describe", images: [{ mime: "image/jpeg" as const, bytes: Buffer.from([1, 2]) }] };
+      if (item.provider === "grok-cli") {
+        await expect(backend.complete(input)).rejects.toThrow("不支持图片");
+        continue;
+      }
+      const answer = await backend.complete(input);
+      const call = readLog(log).at(0)!;
+      if (item.provider === "claude-cli") {
+        expect(answer).toBe("ok");
+        expect(hasSequence(call.argv, ["--input-format", "stream-json"])).toBe(true);
+        expect(hasSequence(call.argv, ["--output-format", "stream-json", "--verbose"])).toBe(true);
+        expect(JSON.parse(call.stdin).message.content[0].source.data).toBe("AQI=");
+        continue;
+      }
+      const path = item.provider === "gemini-cli"
+        ? join(call.cwd, call.stdin.split("\n")[0]!.slice(1))
+        : call.argv[call.argv.indexOf(item.provider === "opencode-cli" ? "--file" : "--image") + 1]!;
+      expect(path).toEndWith(".jpg");
+      expect(existsSync(path)).toBe(false);
+    }
   });
 
   for (const item of DRIVERS) {

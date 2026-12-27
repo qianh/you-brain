@@ -53,7 +53,12 @@ export function createOpenAiCompatibleBackend(
       model: options.model,
       messages: [
         { role: "system", content: system },
-        { role: "user", content: request.user },
+        { role: "user", content: request.images?.length ? [
+          { type: "text", text: request.user },
+          ...request.images.map(({ mime, bytes }) => ({
+            type: "image_url", image_url: { url: "data:" + mime + ";base64," + bytes.toString("base64") },
+          })),
+        ] : request.user },
       ],
     };
     if (format) body.response_format = format;

@@ -7,6 +7,8 @@
     "resources": {
       "../../../dist/daemon/aarch64-apple-darwin/vendor": "vendor",
       "../../../dist/daemon/aarch64-apple-darwin/web": "web",
+      "../../../dist/daemon/aarch64-apple-darwin/Alma.app": "Alma.app",
+      "../../../dist/daemon/aarch64-apple-darwin/herdr-core": "herdr-core",
       "../../../dist/daemon/aarch64-apple-darwin/dsh": "dsh"
     }
   }

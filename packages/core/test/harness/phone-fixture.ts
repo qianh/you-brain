@@ -33,6 +33,7 @@ if (import.meta.main) {
     },
     { tool: "project_shell", purpose: "检查刚写入的文件", command: "cat proof.txt", timeout: 10, background: false },
     { tool: "finish", answer: "读取到合成内容" },
+    { tool: "finish", answer: "收到合成附件" },
   ];
   const backend = {
     descriptor: { provider: "openai", model: "test", baseUrl: "https://synthetic.invalid" },

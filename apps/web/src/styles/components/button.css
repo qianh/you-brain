@@ -8,7 +8,6 @@
   border: 1px solid var(--border);
   border-radius: var(--r-ctl);
   background: var(--surface-2);
-  box-shadow: inset 0 1px 0 var(--border-highlight);
   color: var(--text);
   font-size: var(--fs-base);
   font-weight: 500;
@@ -19,7 +18,6 @@
   transition:
     background var(--ease-color),
     border-color var(--ease-color),
-    box-shadow var(--ease-color),
     filter var(--ease-color),
     transform var(--ease-color),
     opacity var(--ease-color);
@@ -44,19 +42,17 @@
 .btn.primary, .button.primary, .button[data-variant="primary"] {
   background: var(--accent-solid);
   color: var(--on-accent);
-  border-color: color-mix(in srgb, var(--on-accent) 14%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--on-accent) 24%, transparent),
-    var(--shadow-btn-primary);
+  border-color: transparent;
+  box-shadow: var(--shadow-btn-primary);
 }
 
 .btn.primary:enabled:hover, .button.primary:enabled:hover, .button.primary.is-hover {
-  background: color-mix(in srgb, var(--accent-solid) 92%, black);
-  border-color: color-mix(in srgb, var(--on-accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent-solid) 92%, var(--text));
+  border-color: transparent;
 }
 
 .btn.primary:enabled:active, .button.primary:enabled:active, .button.primary.is-active {
-  background: color-mix(in srgb, var(--accent-solid) 84%, black);
+  background: color-mix(in srgb, var(--accent-solid) 84%, var(--text));
   box-shadow: none;
 }
 
@@ -97,8 +93,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--h-ctl);
-  height: var(--h-ctl);
+  width: var(--h-ctl-sm);
+  height: var(--h-ctl-sm);
   padding: 0;
   border: 0;
   border-radius: var(--r-ctl);
@@ -106,13 +102,13 @@
   color: var(--text-2);
   cursor: pointer;
   user-select: none;
-  transition: background var(--ease-color), color var(--ease-color), transform var(--ease-color);
+  transition: background var(--ease-color), color var(--ease-color), transform 110ms ease;
 }
 
-.icon-btn:not(:disabled):hover, .icon-btn.is-hover { background: var(--hover); color: var(--text); }
-.icon-btn:not(:disabled):active, .icon-btn.is-active { background: var(--pressed); transform: scale(0.98); }
+.icon-btn:not(:disabled):hover, .icon-btn.is-hover { background: var(--surface-2); color: var(--text); }
+.icon-btn:not(:disabled):active, .icon-btn.is-active { background: var(--surface-3); transform: scale(0.96); }
 .icon-btn:disabled, .icon-btn.is-disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-.icon-btn[aria-current="page"], .icon-btn.is-active-pop { background: var(--accent-soft); color: var(--accent); }
+.icon-btn[aria-current="page"], .icon-btn.is-active-pop { background: var(--surface-2); color: var(--text); }
 .icon-btn.sm { width: 24px; height: 24px; border-radius: var(--r-chip); }
 .icon-btn.is-spinning svg { animation: spin var(--dur-spin) linear infinite; }
 

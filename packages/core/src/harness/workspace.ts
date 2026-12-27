@@ -12,12 +12,12 @@ export function containsSecrets(text: string) {
   return redactText(text).count > 0 ||
     /["'](?:authorization|token|refresh[_-]?token|access[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key)["']\s*:\s*["'][^"'\s]+/i.test(text);
 }
-function allowed(part: string) {
+export function allowedProjectFileName(part: string) {
   return part !== "" && !excluded.test(part) && !/[\\:\x00-\x1f\x7f]|[ .]$/u.test(part) && part.length <= 200;
 }
 function parts(path: string) {
   const pieces = path.split("/");
-  if (path.length > 500 || pieces.length > 30 || !pieces.every(allowed)) throw new MissionError("路径超出范围或文件受保护");
+  if (path.length > 500 || pieces.length > 30 || !pieces.every(allowedProjectFileName)) throw new MissionError("路径超出范围或文件受保护");
   return pieces;
 }
 // A new clone may occupy the same path after approval was requested.
@@ -70,7 +70,36 @@ async function original(root: string | null, path: string, rootId?: string): Pro
 }
 
 export class Workspace {
-  constructor(private readonly run: MissionRecord) {}
+  constructor(private readonly run: Pick<MissionRecord, "root" | "rootId" | "files">) {}
+
+  async browse(path: string, query?: string) {
+    const directories = [path];
+    const entries: string[] = [];
+    const needle = query?.toLowerCase();
+    let exhausted = false;
+    // Bound each lookup even in generated trees. Each directory goes through
+    // the same project identity, link and protected-name checks as model reads.
+    for (const directory of directories) {
+      const prefix = directory ? directory + "/" : "";
+      const names = await this.entries(directory).catch(error => {
+        if (directory === path) throw error;
+        exhausted = true;
+        return [];
+      });
+      for (const name of names) {
+        const entry = prefix + name;
+        if (entry.length > 500 || entry.split("/").length > 30) continue;
+        if (needle && name.endsWith("/")) {
+          if (directories.length < 256) directories.push(entry.slice(0, -1));
+          else exhausted = true;
+        }
+        if (needle && !entry.toLowerCase().includes(needle)) continue;
+        if (entries.length >= 150) return { entries, truncated: true };
+        entries.push(entry);
+      }
+    }
+    return { entries, truncated: exhausted };
+  }
 
   async entries(path: string) {
     const prefix = path === "." || path === "" ? "" : parts(path).join("/") + "/";
@@ -80,7 +109,7 @@ export class Workspace {
       if (!prefix && dir !== this.run.root) throw new MissionError("项目目录已变化");
       const rows = await readdir(dir, { withFileTypes: true }).catch(e => { if (!missing(e)) throw e; return []; });
       for (const row of rows) {
-        if (allowed(row.name) && (row.isDirectory() || row.isFile())) entries.add(row.name + (row.isDirectory() ? "/" : ""));
+        if (allowedProjectFileName(row.name) && (row.isDirectory() || row.isFile())) entries.add(row.name + (row.isDirectory() ? "/" : ""));
       }
     }
     for (const f of this.run.files) if (f.path.startsWith(prefix)) {
@@ -92,6 +121,24 @@ export class Workspace {
 
   async list(path: string) {
     return (await this.entries(path)).slice(0, 300).join("\n") || "（空目录）";
+  }
+
+  async image(path: string) {
+    if (!this.run.root || !/\.(png|jpe?g|webp|gif|avif|heic|heif)$/i.test(path)) throw new MissionError("无法预览此图片");
+    const name = await resolveSafe(this.run.root, path, this.run.rootId);
+    const stat = await lstat(name);
+    const limit = 30 * 1024 * 1024;
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw new MissionError("仅支持 30 MB 以内的普通图片文件");
+    const file = await open(name, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = await file.stat();
+      if (current.dev !== stat.dev || current.ino !== stat.ino || current.size > limit) throw new MissionError("文件已变化");
+      const bytes = await file.readFile();
+      const magic = bytes.toString("hex",0,4);
+      if (!(magic === "89504e47" || magic.startsWith("ffd8ff") || magic === "47494638" ||
+          bytes.toString("ascii",8,12) === "WEBP" || bytes.toString("ascii",4,8) === "ftyp")) throw new MissionError("图片格式不可用");
+      return bytes;
+    } finally { await file.close(); }
   }
 
   async read(path: string) {
@@ -197,4 +244,39 @@ async function applyChecked(root: string, files: Proposal[], ensure?: () => void
       } finally { await unlink(temp).catch(() => undefined); }
     }
   }
+}
+
+// Per-turn checkpoints only cover files the harness itself wrote. A shell
+// command, deployment, or later manual edit is never silently rolled back.
+export function recordWrites(run: MissionRecord, writes: Proposal[]) {
+  const before = new Map((run.beforeWrite ?? []).map(f => [f.path,f]));
+  for (const write of writes) {
+    const earlier = before.get(write.path);
+    before.set(write.path, earlier && earlier.content === write.original
+      ? { ...write, original:earlier.original } : { ...write });
+  }
+  run.beforeWrite = [...before.values()].filter(f => f.content !== f.original);
+}
+
+export async function rewindFiles(root: string, files: Proposal[], ensure: () => void, rootId?: string) {
+  if (applying.has(root)) throw new MissionError("项目正在写入，请稍后重试");
+  applying.add(root);
+  try {
+    const reverse: Proposal[] = [];
+    const added: Proposal[] = [];
+    for (const f of files) {
+      const current = await original(root, f.path, rootId);
+      if (current === f.original) continue;
+      if (current !== f.content) throw new MissionError(f.path + " 已被其他人修改，未覆盖");
+      if (f.original === null) added.push(f);
+      else reverse.push({ path:f.path, original:f.content, content:f.original });
+    }
+    await applyChecked(root, reverse, ensure, rootId);
+    for (const f of added) {
+      const path = await resolveSafe(root, f.path, rootId);
+      if (await original(root,f.path,rootId) !== f.content) throw new MissionError("文件已变化，已停止恢复");
+      ensure();
+      await unlink(path);
+    }
+  } finally { applying.delete(root); }
 }
