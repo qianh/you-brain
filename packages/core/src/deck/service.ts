@@ -66,6 +66,8 @@ export interface DeckServiceOptions {
   getApiKey?: (provider: LlmProvider) => string | null | undefined | Promise<string | null | undefined>;
   /** 设置里的 LLM 选择（provider + 地址）；选了 magpie 时指挥台照它挂网关路由。 */
   getLlmConfig?: () => { provider: LlmProvider; baseUrl: string } | Promise<{ provider: LlmProvider; baseUrl: string }>;
+  /** 统一模型池里的全部启用 API 路由。 */
+  getDshProviders?: () => Promise<import("../llm/registry-types.js").DshProviderRoute[]>;
   /** 第三方搜索服务（Exa）的 Key，有才给 dsh 挂搜索 MCP。 */
   getSearchKey?: (provider: SearchProvider) => string | null | undefined | Promise<string | null | undefined>;
   /** false 时不在启动后预热 dsh（测试用）。 */
@@ -318,6 +320,7 @@ export class DeckService {
         env: options.env,
         getApiKey: options.getApiKey,
         getLlmConfig: options.getLlmConfig,
+        getDshProviders: options.getDshProviders,
         getSearchKey: options.getSearchKey,
         sidecarDir: options.dsh?.sidecarDir,
         nodePath: options.dsh?.nodePath ?? options.env?.YOU_BRAIN_NODE24,

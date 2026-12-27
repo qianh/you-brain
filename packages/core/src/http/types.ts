@@ -24,6 +24,25 @@ import { SessionSourceSchema } from "../domain/session.js";
 import type { NotionBlockModel } from "../notion/model.js";
 
 export type { NotionBlockModel, NotionSegment } from "../notion/model.js";
+export type {
+  AcpAuthMethodOption,
+  AcpPresetId,
+  AddProviderBody,
+  ApiFormat,
+  ApiPresetId,
+  ModelProfileKind,
+  ModelRef,
+  ModelRoles,
+  TestProviderBody,
+  ToolThinkingLevel,
+  UnifiedAcpPreset,
+  UnifiedApiPreset,
+  UnifiedModelsView,
+  UnifiedProviderEntry,
+  UnifiedProviderView,
+  UpdateProviderBody,
+  UpdateRolesBody,
+} from "../llm/registry-types.js";
 
 export const NotionSegmentSchema = z.object({
   text: z.string(),

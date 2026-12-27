@@ -200,6 +200,22 @@ export class QuotaService {
       if (antigravity !== null && antigravity.windows !== null && !fresh.some((account) => account.agent === "antigravity")) {
         fresh.push(antigravityAccount(antigravity.windows, antigravity.atMs, now));
       }
+      // If Magpie returned real quota windows for an agent (e.g. Claude / Codex) but marked
+      // none of its accounts active (or its active account had 0 windows), promote the freshest
+      // window-bearing account so it isn't silently dropped from quota display & topbar.
+      const agentsWithActive = new Set(fresh.filter((a) => a.active && a.windows.length > 0).map((a) => a.agent));
+      const fallbackByAgent = new Map<string, QuotaAccount>();
+      for (const account of fresh) {
+        if (agentsWithActive.has(account.agent) || account.windows.length === 0) continue;
+        const prev = fallbackByAgent.get(account.agent);
+        if (!prev || Date.parse(account.readAt) >= Date.parse(prev.readAt)) {
+          fallbackByAgent.set(account.agent, account);
+        }
+      }
+      if (fallbackByAgent.size > 0) {
+        const promotedIds = new Set([...fallbackByAgent.values()].map((a) => a.id));
+        fresh = fresh.map((a) => (promotedIds.has(a.id) ? { ...a, active: true } : a));
+      }
       // One subscription failing to answer must not wipe its numbers: keep the last good ones a while.
       const kept = this.#view.accounts
         .filter((old) => !fresh.some((account) => account.id === old.id))
@@ -351,7 +367,7 @@ function claudeAccount(account: QuotaAccount, live: ClaudeUsageWindows, probeAtM
   // The numbers are as fresh as the probe was, not as this read: while the probe is in
   // rate-limit backoff the panel keeps showing it, honestly marked by its own age.
   const readMs = Math.min(probeAtMs, nowMs);
-  return { ...account, windows, readAt: new Date(readMs).toISOString(), stale: readMs < nowMs - QUOTA_STALE_MS };
+  return { ...account, active: true, windows, readAt: new Date(readMs).toISOString(), stale: readMs < nowMs - QUOTA_STALE_MS };
 }
 
 /** "seven_day_opus" → "7 days · Opus"; unknown suffixes keep their raw name. */

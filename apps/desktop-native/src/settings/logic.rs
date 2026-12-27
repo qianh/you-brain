@@ -81,7 +81,7 @@ impl Section {
 }
 
 /// 正文也由原生绘制的分区。
-pub const NATIVE_SECTIONS: [Section; 6] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Appearance];
+pub const NATIVE_SECTIONS: [Section; 5] = [Section::Account, Section::Capture, Section::Portrait, Section::Integrations, Section::Appearance];
 
 pub fn is_native(section: Section) -> bool {
     NATIVE_SECTIONS.contains(&section)
@@ -89,7 +89,7 @@ pub fn is_native(section: Section) -> bool {
 
 /// 复用原生导航和标题，只有正文需要 WebView。
 pub fn is_web_panel(section: Section) -> bool {
-    matches!(section, Section::Agents | Section::Network)
+    matches!(section, Section::Model | Section::Agents | Section::Network)
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -489,14 +489,14 @@ mod tests {
         assert_eq!(section_href(Section::Portrait), "/settings?section=portrait");
         assert_eq!(section_of("/settings?section=memory"), Some(Section::Account));
         assert_eq!(section_target(Section::Capture, Some("topics")), "/settings?section=capture");
-        assert!(is_native(Section::Appearance) && is_native(Section::Account) && is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && is_native(Section::Portrait) && !is_native(Section::Agents) && !is_native(Section::Network));
+        assert!(is_native(Section::Appearance) && is_native(Section::Account) && !is_native(Section::Model) && is_native(Section::Capture) && is_native(Section::Integrations) && is_native(Section::Portrait) && !is_native(Section::Agents) && !is_native(Section::Network));
     }
 
     #[test]
-    fn only_agents_and_network_use_web_content_inside_native_settings() {
+    fn only_model_agents_and_network_use_web_content_inside_native_settings() {
         for section in SECTIONS {
             let routed = section_of(&section_href(section)).unwrap();
-            assert_eq!(is_web_panel(routed), matches!(section, Section::Agents | Section::Network));
+            assert_eq!(is_web_panel(routed), matches!(section, Section::Model | Section::Agents | Section::Network));
             assert!(is_native(routed) || is_web_panel(routed));
             assert!(!(is_native(routed) && is_web_panel(routed)));
         }

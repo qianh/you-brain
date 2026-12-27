@@ -67,6 +67,7 @@ export function Select({
   placeholder,
   disabled = false,
   searchable,
+  collapsibleGroups = false,
   name,
   error,
   defaultOpen = false,
@@ -80,6 +81,8 @@ export function Select({
   placeholder?: string;
   disabled?: boolean;
   searchable?: boolean;
+  /** Group headers become clickable accordions; when opened, only the selected option's group expands by default. */
+  collapsibleGroups?: boolean;
   name?: string;
   error?: string;
   /** Opens the list on mount. Used by the design gallery. */
@@ -93,22 +96,72 @@ export function Select({
   const [open, setOpen] = useState(defaultOpen);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [buffer, setBuffer] = useState("");
   const bufferAt = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const showSearch = searchable === true || resolved.length > 8;
   const needle = query.trim().toLocaleLowerCase();
   const visible = useMemo(
-    () => (needle === "" ? resolved : resolved.filter((option) => option.label.toLocaleLowerCase().includes(needle))),
+    () =>
+      needle === ""
+        ? resolved
+        : resolved.filter(
+            (option) =>
+              option.label.toLocaleLowerCase().includes(needle) ||
+              (option.group?.toLocaleLowerCase().includes(needle) ?? false),
+          ),
     [needle, resolved],
   );
 
+  // Organize into ungrouped top items + grouped buckets (preserving original order).
+  const sections = useMemo(() => {
+    const ungrouped: SelectOption[] = [];
+    const groups: Array<{ name: string; items: SelectOption[] }> = [];
+    const byName = new Map<string, SelectOption[]>();
+    for (const opt of visible) {
+      if (!opt.group) {
+        ungrouped.push(opt);
+      } else {
+        let list = byName.get(opt.group);
+        if (!list) {
+          list = [];
+          byName.set(opt.group, list);
+          groups.push({ name: opt.group, items: list });
+        }
+        list.push(opt);
+      }
+    }
+    return { ungrouped, groups };
+  }, [visible]);
+
+  const renderedOptions = useMemo(() => {
+    if (!collapsibleGroups || needle !== "") return visible;
+    const list: SelectOption[] = [...sections.ungrouped];
+    for (const g of sections.groups) {
+      if (openGroups.has(g.name)) list.push(...g.items);
+    }
+    return list;
+  }, [collapsibleGroups, needle, visible, sections, openGroups]);
+
   useEffect(() => {
     if (!open) return;
-    const index = Math.max(0, resolved.findIndex((option) => option.value === current));
-    setActive(index);
+    if (collapsibleGroups) {
+      const selectedGroup = resolved.find((o) => o.value === current)?.group;
+      setOpenGroups(selectedGroup ? new Set([selectedGroup]) : new Set());
+    }
+    setActive(0);
     if (showSearch) searchRef.current?.focus();
-  }, [open, showSearch, current, resolved]);
+  }, [open, showSearch, collapsibleGroups, current, resolved]);
+
+  const toggleGroup = (name: string): void => {
+    setOpenGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
 
   const commit = (next: string): void => {
     if (value === undefined) setInner(next);
@@ -120,12 +173,14 @@ export function Select({
   const onListKey = (event: ReactKeyboardEvent): void => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      setActive((index) => nextIndex(index, visible.length, event.key as "ArrowDown" | "ArrowUp" | "Home" | "End"));
+      setActive((index) =>
+        nextIndex(index, renderedOptions.length, event.key as "ArrowDown" | "ArrowUp" | "Home" | "End"),
+      );
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const option = visible[active];
+      const option = renderedOptions[active];
       if (option && !option.disabled) commit(option.value);
       return;
     }
@@ -135,7 +190,7 @@ export function Select({
       const next = now - bufferAt.current < 600 ? buffer + event.key : event.key;
       bufferAt.current = now;
       setBuffer(next);
-      const found = typeaheadIndex(visible.map((option) => option.label), next, active + 1);
+      const found = typeaheadIndex(renderedOptions.map((option) => option.label), next, active + 1);
       if (found >= 0) setActive(found);
     }
   };
@@ -193,31 +248,96 @@ export function Select({
           ) : null}
           <div id={listId} role="listbox" aria-label={label} className="select-list" tabIndex={showSearch ? -1 : 0} onKeyDown={onListKey}>
             {visible.length === 0 ? <div className="select-empty">—</div> : null}
-            {visible.map((option, index) => {
-              const header = option.group && option.group !== lastGroup ? option.group : null;
-              if (option.group) lastGroup = option.group;
-              const chosen = option.value === current;
-              return (
-                <div key={`${option.group ?? ""}-${option.value}`}>
-                  {header ? <div className="select-group">{header}</div> : null}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={chosen}
-                    disabled={option.disabled}
-                    className={["select-option", index === active ? "is-active" : ""].filter(Boolean).join(" ")}
-                    onMouseEnter={() => setActive(index)}
-                    onClick={() => {
-                      if (!option.disabled) commit(option.value);
-                    }}
-                  >
-                    <span className="check-slot">{chosen ? <Icon name="check" /> : null}</span>
-                    {option.icon}
-                    <span>{option.label}</span>
-                  </button>
-                </div>
-              );
-            })}
+            {collapsibleGroups ? (
+              <>
+                {sections.ungrouped.map((option) => {
+                  const idx = renderedOptions.indexOf(option);
+                  const chosen = option.value === current;
+                  return (
+                    <button
+                      key={`__ungrouped__-${option.value}`}
+                      type="button"
+                      role="option"
+                      aria-selected={chosen}
+                      disabled={option.disabled}
+                      className={["select-option", idx === active ? "is-active" : ""].filter(Boolean).join(" ")}
+                      onMouseEnter={() => { if (idx >= 0) setActive(idx); }}
+                      onClick={() => { if (!option.disabled) commit(option.value); }}
+                    >
+                      <span className="check-slot">{chosen ? <Icon name="check" /> : null}</span>
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+                {sections.groups.map((group) => {
+                  const isOpen = needle !== "" || openGroups.has(group.name);
+                  const hasSelected = group.items.some((item) => item.value === current);
+                  return (
+                    <div key={group.name} className="select-group-block">
+                      <button
+                        type="button"
+                        className={["select-group-toggle", hasSelected ? "has-selected" : ""].filter(Boolean).join(" ")}
+                        aria-expanded={isOpen}
+                        onClick={() => toggleGroup(group.name)}
+                      >
+                        <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={12} />
+                        <span className="select-group-name">{group.name}</span>
+                        <span className="select-group-count">{group.items.length}</span>
+                      </button>
+                      {isOpen
+                        ? group.items.map((option) => {
+                            const idx = renderedOptions.indexOf(option);
+                            const chosen = option.value === current;
+                            return (
+                              <button
+                                key={`${group.name}-${option.value}`}
+                                type="button"
+                                role="option"
+                                aria-selected={chosen}
+                                disabled={option.disabled}
+                                className={["select-option select-option-indented", idx === active ? "is-active" : ""].filter(Boolean).join(" ")}
+                                onMouseEnter={() => { if (idx >= 0) setActive(idx); }}
+                                onClick={() => { if (!option.disabled) commit(option.value); }}
+                              >
+                                <span className="check-slot">{chosen ? <Icon name="check" /> : null}</span>
+                                {option.icon}
+                                <span>{option.label}</span>
+                              </button>
+                            );
+                          })
+                        : null}
+                    </div>
+                  );
+                })}
+              </>
+            ) : (
+              visible.map((option, index) => {
+                const header = option.group && option.group !== lastGroup ? option.group : null;
+                if (option.group) lastGroup = option.group;
+                const chosen = option.value === current;
+                return (
+                  <div key={`${option.group ?? ""}-${option.value}`}>
+                    {header ? <div className="select-group">{header}</div> : null}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={chosen}
+                      disabled={option.disabled}
+                      className={["select-option", index === active ? "is-active" : ""].filter(Boolean).join(" ")}
+                      onMouseEnter={() => setActive(index)}
+                      onClick={() => {
+                        if (!option.disabled) commit(option.value);
+                      }}
+                    >
+                      <span className="check-slot">{chosen ? <Icon name="check" /> : null}</span>
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       </Popover>

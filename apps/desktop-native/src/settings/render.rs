@@ -10,7 +10,7 @@ use crate::theme::{self, Palette, Resolved, ThemeChoice};
 use crate::todos::widgets::segmented;
 use crate::topbar::Language;
 
-const PAGE_PAD: f32 = 20.0;
+pub(super) const PAGE_PAD: f32 = 20.0;
 pub(super) const NAV_WIDTH: f32 = 184.0;
 
 pub(super) const DECK_RENDERER_PREF: &str = "you-brain.deck.renderer";
@@ -472,7 +472,7 @@ impl Render for Settings {
                     .into_any_element()
             })
             .children(if self.section == Section::Account { self.account_dialogs(window, cx) } else { Vec::new() })
-            .children(if dirty { self.save_bar(window, cx) } else { None })
+            .children(if dirty { self.save_bar(cx) } else { None })
             .children(self.discard_dialog(window, cx))
             .children(self.toast_view(window, cx))
     }

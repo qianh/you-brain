@@ -332,6 +332,7 @@ import { phoneMission } from "../harness/phone.js";
 import { MissionModels } from "../harness/models.js";
 import { AlmaRuntime } from "../harness/alma.js";
 import { MissionHarness } from "../harness/service.js";
+import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { redactText } from "../capture/redact.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
@@ -989,6 +990,8 @@ class ConfigPush<T> {
 
 export class YouBrainDaemon {
   #missions: MissionHarness | null = null;
+  #models: UnifiedModelRegistry | null = null;
+  #syncingFromLegacy = false;
   readonly changes = new ChangeHub();
   readonly closed: Promise<void>;
   port = 0;
@@ -1306,6 +1309,7 @@ export class YouBrainDaemon {
     this.#shared = await log.time("readShared", () =>
       readSharedFile(join(this.#paths.dataDir, "shared.json"), createDefaultSharedConfig()),
     );
+    await log.time("loadModels", () => this.#ensureModels().ensureLoaded());
     this.#roles = await log.time("readRoles", () =>
       readRolesFile(join(this.#paths.dataDir, "roles.json"), createDefaultRoles()),
     );
@@ -1433,6 +1437,7 @@ export class YouBrainDaemon {
         this.#llm = null;
       }
       this.#llmKnown = true;
+      void this.#missions?.refreshAlmaModels();
     }
     if (this.#stopped) return;
     try {
@@ -3816,7 +3821,56 @@ export class YouBrainDaemon {
     });
   }
 
+  #ensureModels(): UnifiedModelRegistry {
+    if (this.#models) return this.#models;
+    const isTestEnv = this.#llmOverride !== undefined;
+    this.#models = new UnifiedModelRegistry({
+      dataDir: this.#paths.dataDir,
+      homeDir: this.#homeDir,
+      platform: this.#platform,
+      env: this.#env,
+      secrets: () => this.#secretBackend,
+      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
+      shared: () => this.#shared,
+      ...(this.#options.llmTimeoutMs !== undefined ? { timeoutMs: this.#options.llmTimeoutMs } : {}),
+      ...(isTestEnv ? { autoDiscover: false, migrateAlma: false } : {}),
+      onChanged: async () => {
+        if (!this.#syncingFromLegacy && this.#models) {
+          const mirrored = this.#models.mirrorToShared(this.#shared);
+          if (
+            JSON.stringify(mirrored.llm) !== JSON.stringify(this.#shared.llm) ||
+            JSON.stringify(mirrored.consolidateLlm) !== JSON.stringify(this.#shared.consolidateLlm)
+          ) {
+            this.#shared = mirrored;
+            await writeJsonFile(join(this.#paths.dataDir, "shared.json"), this.#shared).catch(() => undefined);
+          }
+        }
+        if (this.#llmOverride === undefined) {
+          this.#llm = await this.#createLlm();
+        }
+        this.#clearCliStall();
+        this.#resetConsolidationBackoff();
+        void this.#missions?.refreshAlmaModels();
+        this.#deck?.refresh();
+        this.#statusChanged(this.#clock.now().toISOString());
+      },
+    });
+    return this.#models;
+  }
+
   async #createLlm(): Promise<LlmBackend | null> {
+    const models = this.#models;
+    const bgRole = models?.snapshot().roles.background ?? null;
+    if (models && bgRole) {
+      try {
+        const backend = await models.createBackendForRole("background");
+        this.#llmWarning = null;
+        return backend;
+      } catch (error) {
+        this.#llmWarning = describeLlmSetupFailure(this.#shared.llm.provider, error);
+        return null;
+      }
+    }
     try {
       const backend = await createLlmBackend({
         config: this.#shared.llm,
@@ -3873,6 +3927,14 @@ export class YouBrainDaemon {
       backend: this.#secretBackend,
     });
     // Startup builds the backend after the key may have been stored, so only rebuild once that has happened.
+    if (this.#models) {
+      const target = this.#models.snapshot().providers.find(
+        (p) => p.kind === "api" && (p.id === `api-${body.provider}` || p.preset === body.provider),
+      );
+      if (target) {
+        await this.#models.setApiKey(target, body.apiKey).catch(() => undefined);
+      }
+    }
     if (
       this.#llmOverride === undefined &&
       this.#llmKnown &&
@@ -3882,8 +3944,8 @@ export class YouBrainDaemon {
       this.#resetConsolidationBackoff();
       this.#statusChanged(this.#clock.now().toISOString());
     }
-    // magpie 的 Key 有无决定指挥台路由要不要带凭据：让 dsh 重新生成补丁。
-    if (body.provider === "magpie" && this.#shared.llm.provider === "magpie") this.#deck?.refresh();
+    void this.#missions?.refreshAlmaModels();
+    this.#deck?.refresh();
   }
 
   /**
@@ -4238,6 +4300,19 @@ export class YouBrainDaemon {
     }
     const deps: HttpDeps = {
       ...(this.#paths ? { missions: this.#ensureMissions() } : {}),
+      ...(this.#paths
+        ? {
+            models: {
+              view: () => this.#ensureModels().view(),
+              addProvider: (body) => this.#ensureModels().addProvider(body),
+              updateProvider: (id, body) => this.#ensureModels().updateProvider(id, body),
+              deleteProvider: (id) => this.#ensureModels().deleteProvider(id),
+              refreshProvider: (id) => this.#ensureModels().refreshProvider(id),
+              testProvider: (id, model) => this.#ensureModels().testProvider(id, model),
+              updateRoles: (body) => this.#ensureModels().updateRoles(body),
+            },
+          }
+        : {}),
       today: () => readers.today(),
       topics: async (query) => {
         const response = await readers.topics(query);
@@ -4802,15 +4877,18 @@ export class YouBrainDaemon {
 
   #ensureMissions(): MissionHarness {
     if (this.#missions) return this.#missions;
+    const registry = this.#ensureModels();
     const models = new MissionModels({
       owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
       active: () => this.#llm, current: () => this.#shared.llm,
       secrets: () => this.#secretBackend, platform: this.#platform, env: this.#env,
       dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
+      registry,
     });
     this.#missions = new MissionHarness({
       almaRoot: AlmaRuntime.locate(this.#options.staticDir),
       almaParent: () => this.baseUrl,
+      modelRegistry: registry,
       terminal: {
         tty7Sessions: () => this.#deck!.tty7Sessions(),
         tty7Start: body => this.#deck!.tty7Start(body),
@@ -5273,6 +5351,7 @@ export class YouBrainDaemon {
       getApiKey: (provider) =>
         getLlmApiKey(provider, { platform: this.#platform, backend: this.#secretBackend }),
       getLlmConfig: () => ({ provider: this.#shared.llm.provider, baseUrl: this.#shared.llm.baseUrl }),
+      getDshProviders: () => this.#ensureModels().buildDshRoutes(),
       getSearchKey: (provider) =>
         getSearchKey(provider, { platform: this.#platform, backend: this.#secretBackend }),
       t3PairCredential: async (upstream) => {
@@ -5720,7 +5799,19 @@ export class YouBrainDaemon {
       this.#llm = await this.#createLlm();
     }
     if (JSON.stringify(previousLlm) !== JSON.stringify(config.llm)) {
+      if (this.#models) {
+        this.#syncingFromLegacy = true;
+        try {
+          await this.#models.syncFromLegacyShared(config);
+        } finally {
+          this.#syncingFromLegacy = false;
+        }
+      }
+      if (this.#llmOverride === undefined) {
+        this.#llm = await this.#createLlm();
+      }
       this.#resetConsolidationBackoff();
+      void this.#missions?.refreshAlmaModels();
       // 模型选择变了：指挥台的补丁和环境层凭据要跟着重新生成（如 magpie 网关路由）。
       this.#deck?.refresh();
     }
@@ -6130,7 +6221,11 @@ export class YouBrainDaemon {
     const enabled = this.#roles.consolidation.enabled;
     const time = this.#roles.consolidation.time;
     const timeZone = this.#roles.timezone;
-    const effectiveLlm = this.#llm ? this.#wrapConsolidateLlm(this.#llm, signal) : null;
+    const consolidateBackend =
+      this.#llmOverride === undefined && this.#models?.snapshot().roles.consolidate
+        ? await this.#models.createBackendForRole("consolidate").catch(() => this.#llm)
+        : this.#llm;
+    const effectiveLlm = consolidateBackend ? this.#wrapConsolidateLlm(consolidateBackend, signal) : null;
     const isAlive = (): boolean =>
       !this.#stopped &&
       !signal.aborted &&

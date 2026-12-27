@@ -420,6 +420,11 @@ export interface MissionPorts {
   lookup?: (tool: "search_sessions" | "memory_search", query: string) => Promise<unknown>;
   providers?: () => MissionProvider[];
   manageModels?: (input: ModelCommand) => Promise<ModelMenu>;
+  modelRegistry?: {
+    ensureLoaded(): Promise<import("../llm/registry-types.js").ModelsConfigFile>;
+    getApiKey(provider: import("../llm/registry-types.js").UnifiedProviderEntry): Promise<string | null>;
+    createBackend(ref: import("../llm/registry-types.js").ModelRef): Promise<LlmBackend>;
+  };
   backend: (model?: string, choice?: MissionChoice) => Promise<LlmBackend | null>;
 }
 export class MissionError extends Error {}
@@ -467,6 +472,7 @@ export const WorkspaceRequest = z.strictObject({
 });
 export interface MissionHttpPort {
   openAlma?(native?: boolean): Promise<string>;
+  refreshAlmaModels?(): Promise<void>;
   boards?(input: import("./mission-boards.js").BoardCommand): Promise<{ boards: import("./mission-boards.js").MissionBoard[] }>;
   dock?(input: DockCommand, sender?: string): Promise<DockResult>;
   workspace?(input: unknown): Promise<{ entries?: string[]; truncated?: boolean; text?: string; image?: string }>;

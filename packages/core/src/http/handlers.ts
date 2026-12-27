@@ -1,4 +1,12 @@
 import { ModelCommandSchema } from "../harness/models.js";
+import {
+  AddProviderBodySchema,
+  LlmRequestError,
+  ProviderIdSchema,
+  TestProviderBodySchema,
+  UpdateProviderBodySchema,
+  UpdateRolesBodySchema,
+} from "../llm/index.js";
 import { BoardCommandSchema } from "../harness/mission-boards.js";
 import { DockSchema, IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
 import { ConversationRequestSchema } from "../deck/conversation.js";
@@ -242,6 +250,10 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof MuseError) return apiError(400, "MUSE_ERROR", error.message);
   if (error instanceof TelegramApiError) return apiError(502, "TELEGRAM_ERROR", error.message);
   if (error instanceof MissionError) return apiError(409, "MISSION_REJECTED", error.message);
+  if (error instanceof LlmRequestError) {
+    const status = error.kind === "client" ? 400 : error.kind === "auth" ? 401 : error.kind === "rate_limit" ? 429 : 502;
+    return apiError(status, "LLM_ERROR", error.message);
+  }
   if (error instanceof HttpError) return apiError(error.status, error.code, error.message);
   if (error instanceof z.ZodError) {
     return apiError(400, "INVALID_INPUT", error.message);
@@ -285,6 +297,46 @@ export async function handleApi(
   context: ApiContext,
 ): Promise<Response> {
   const path = url.pathname;
+  if (path === "/api/models" || path.startsWith("/api/models/")) {
+    const models = context.deps.models;
+    if (!models) notSupported();
+    if (path === "/api/models") {
+      return method(request, "GET", async () => json(await models.view()));
+    }
+    if (path === "/api/models/providers") {
+      return method(request, "POST", async () =>
+        json(await models.addProvider(AddProviderBodySchema.parse(await readJson(request)))),
+      );
+    }
+    if (path === "/api/models/roles") {
+      return method(request, "PUT", async () =>
+        json(await models.updateRoles(UpdateRolesBodySchema.parse(await readJson(request)))),
+      );
+    }
+    const providerAction = /^\/api\/models\/providers\/([^/]+)(?:\/(refresh|test))?$/u.exec(path);
+    if (providerAction?.[1]) {
+      const id = ProviderIdSchema.parse(decodeURIComponent(providerAction[1]));
+      const action = providerAction[2];
+      if (action === "refresh") {
+        return method(request, "POST", async () => json(await models.refreshProvider(id)));
+      }
+      if (action === "test") {
+        return method(request, "POST", async () => {
+          const raw = await request.text();
+          const parsed = raw.trim() ? TestProviderBodySchema.parse(JSON.parse(raw)) : {};
+          return json(await models.testProvider(id, parsed.model));
+        });
+      }
+      if (request.method === "PUT") {
+        return json(await models.updateProvider(id, UpdateProviderBodySchema.parse(await readJson(request))));
+      }
+      if (request.method === "DELETE") {
+        return json(await models.deleteProvider(id));
+      }
+      return methodNotAllowed("PUT, DELETE");
+    }
+    return apiError(404, "NOT_FOUND", "找不到该模型接口");
+  }
   if (path === "/api/missions" || path.startsWith("/api/missions/")) {
     const missions = context.deps.missions;
     if (!missions) notSupported();

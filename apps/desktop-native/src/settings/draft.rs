@@ -342,14 +342,13 @@ impl Settings {
     // ---- 画面 ----
 
     /// 浮在内容区底部的保存条（`.settings-save`），宽度和内容列对齐。
-    pub(super) fn save_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn save_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = self.palette;
         if !self.is_dirty(cx) {
             return None;
         }
         let busy = self.draft.busy;
-        let left = 20.0 + super::render::NAV_WIDTH + 24.0;
-        let width = f32::from(window.viewport_size().width) - left - 20.0;
+        let left = super::render::PAGE_PAD + super::render::NAV_WIDTH + 24.0;
         let revert = button("settings-revert", self.text("settingsRevert"), Variant::Ghost, true, p);
         let revert = if busy { disabled(revert) } else { revert.on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))) };
         let kbd = div()
@@ -369,7 +368,7 @@ impl Settings {
             .absolute()
             .bottom(px(16.0))
             .left(px(left))
-            .w(px(width))
+            .right(px(super::render::PAGE_PAD))
             .occlude()
             .flex()
             .flex_col()
@@ -427,9 +426,9 @@ impl Settings {
         )
     }
 
-    /// 分区是否有可编辑的草稿（模型、采集与记忆）。
+    /// 分区是否有可编辑的草稿（采集与记忆、接入；模型改由统一网页视图即时保存）。
     pub(super) fn section_has_draft(section: Section) -> bool {
-        matches!(section, Section::Model | Section::Capture | Section::Integrations)
+        matches!(section, Section::Capture | Section::Integrations)
     }
 }
 

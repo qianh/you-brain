@@ -1,4 +1,10 @@
-import type { BoardCommand, MissionBoard, DockCommand, DockResult, ModelCommand, ModelMenu, AvailableTool, IntegrationRequest, ReviewRequest, ReviewResult, Mission, MissionAttachment, MissionOptions, MissionStart, MissionAction, MissionSummary, MissionProposal } from "@you-brain/core/http/types.js";
+import type {
+  AddProviderBody,
+  UnifiedModelsView,
+  UpdateProviderBody,
+  UpdateRolesBody,
+  BoardCommand, MissionBoard, DockCommand, DockResult, ModelCommand, ModelMenu, AvailableTool, IntegrationRequest, ReviewRequest, ReviewResult, Mission, MissionAttachment, MissionOptions, MissionStart, MissionAction, MissionSummary, MissionProposal
+} from "@you-brain/core/http/types.js";
 import type { ConversationRequest, ConversationResult, MemoryList, MemoryActionBody, MemoryRememberBody, SessionContentView } from "@you-brain/core/http/types.js";
 import type {
   MailAccountInput,
@@ -307,6 +313,13 @@ export interface BrowserDaemon
   openAlma?(native?: boolean): Promise<{origin: string}>;
   missionOptions(): Promise<MissionOptions>;
   missionModels(input: ModelCommand): Promise<ModelMenu>;
+  modelsView(): Promise<UnifiedModelsView>;
+  addModelProvider(body: AddProviderBody): Promise<UnifiedModelsView>;
+  updateModelProvider(id: string, body: UpdateProviderBody): Promise<UnifiedModelsView>;
+  deleteModelProvider(id: string): Promise<UnifiedModelsView>;
+  refreshModelProvider(id: string): Promise<UnifiedModelsView>;
+  testModelProvider(id: string, model?: string): Promise<{ ok: boolean; message: string }>;
+  updateModelRoles(body: UpdateRolesBody): Promise<UnifiedModelsView>;
   missionSeen(id: string, version: number): Promise<{ ok: true }>;
   mission(id: string): Promise<Mission>;
   missionUpload(chunk: MissionAttachment & { data: string; offset: number }): Promise<{ offset: number; complete: boolean }>;
@@ -632,6 +645,21 @@ export function createBrowserDaemon(options?: {
     openAlma: (native = false) => request("POST", "/api/missions/alma", { native }),
     missionOptions: () => request("GET", "/api/missions/options"),
     missionModels: input => request("POST", "/api/missions/providers", input),
+    modelsView: () => request<UnifiedModelsView>("GET", "/api/models"),
+    addModelProvider: (body) => request<UnifiedModelsView>("POST", "/api/models/providers", body),
+    updateModelProvider: (id, body) =>
+      request<UnifiedModelsView>("PUT", `/api/models/providers/${encodeURIComponent(id)}`, body),
+    deleteModelProvider: (id) =>
+      request<UnifiedModelsView>("DELETE", `/api/models/providers/${encodeURIComponent(id)}`),
+    refreshModelProvider: (id) =>
+      request<UnifiedModelsView>("POST", `/api/models/providers/${encodeURIComponent(id)}/refresh`, {}),
+    testModelProvider: (id, model) =>
+      request<{ ok: boolean; message: string }>(
+        "POST",
+        `/api/models/providers/${encodeURIComponent(id)}/test`,
+        model !== undefined ? { model } : {},
+      ),
+    updateModelRoles: (body) => request<UnifiedModelsView>("PUT", "/api/models/roles", body),
     missionSeen: (id, version) => request("POST", "/api/missions/seen", { id, version }),
     mission: id => request("GET", "/api/missions/" + encodeURIComponent(id)),
     missionUpload: chunk => request("POST", "/api/missions/attachments", chunk),

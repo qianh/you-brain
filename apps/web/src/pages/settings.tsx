@@ -168,20 +168,7 @@ function SectionBody({
     return <AccountSection />;
   }
   if (section === "model") {
-    return (
-      <ModelSection
-        draft={draft}
-        savedProvider={savedProvider}
-        issues={draftApi.issues}
-        apiKey={draftApi.apiKey}
-        replacingKey={draftApi.replacingKey}
-        stored={draftApi.storedKeys.has(draft.llm.provider)}
-        onDraft={draftApi.editDraft}
-        onApiKey={draftApi.editApiKey}
-        onReplace={() => draftApi.setReplacingKey(true)}
-        onStored={draftApi.markKeyStored}
-      />
-    );
+    return <ModelSection />;
   }
   if (section === "capture") {
     return (

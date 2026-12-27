@@ -236,6 +236,10 @@ export class MissionHarness implements MissionHttpPort {
     if (this.#closed) throw new MissionError("服务已关闭");
     return this.#alma.open(native);
   }
+  async refreshAlmaModels() {
+    if (this.#closed) return;
+    await this.#alma.refreshModels().catch(() => {});
+  }
   async phoneAlma(sender: {deviceId:string; publicKey:string; name:string}) {
     const enabled = () => !this.#closed && this.phoneAccess(sender)?.alma === true;
     if (!enabled()) throw new MissionError("请在电脑的自主任务里授权这台手机使用完整 Alma");
