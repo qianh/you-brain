@@ -19,7 +19,7 @@ internal fun IosColors.t3ThemeScript(): String {
         properties(secondaryLabel, "muted-foreground", "placeholder", "sidebar-muted-foreground")
         properties(separator, "border", "toolbar-border", "sidebar-border", "input")
         properties(accentSolid, "primary", "message-action", "message-action-hover")
-        properties(Color.White, "primary-foreground", "message-action-foreground")
+        properties(onAccent, "primary-foreground", "message-action-foreground")
         properties(accentText, "ring")
         append("}html:root body{background-color:${groupedBg.hex()} !important}")
     }

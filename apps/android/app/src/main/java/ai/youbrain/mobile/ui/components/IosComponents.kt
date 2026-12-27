@@ -3,7 +3,7 @@ package ai.youbrain.mobile.ui.components
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,20 +41,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,8 +73,8 @@ import ai.youbrain.mobile.ui.theme.IosTheme
 fun IosHairline(modifier: Modifier = Modifier, startIndent: Dp = 0.dp) {
     HorizontalDivider(
         modifier = modifier.padding(start = startIndent),
-        thickness = 0.5.dp,
-        color = IosTheme.colors.separator.copy(alpha = if (IosTheme.colors.isDark) 0.7f else 0.55f),
+        thickness = almaHairlineWidth,
+        color = IosTheme.colors.border,
     )
 }
 
@@ -122,11 +126,12 @@ fun IosNavigationBar(
             }
             Surface(
                 shape = CircleShape,
-                color = dotColor.copy(alpha = if (c.isDark) 0.18f else 0.12f),
+                color = c.s2,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
+                    .border(almaHairlineWidth, c.border, CircleShape)
                     .clip(CircleShape)
-                    .clickable(onClick = onReconnect),
+                    .almaPressable(onClick = onReconnect),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -143,7 +148,7 @@ fun IosNavigationBar(
                         text = label,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = dotColor,
+                        color = c.text2,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -216,34 +221,43 @@ private fun IosTabItem(
 ) {
     val c = IosTheme.colors
     val tint by animateColorAsState(
-        targetValue = if (selected) c.accentText else c.text2,
-        animationSpec = tween(150),
+        targetValue = if (selected) c.label else c.secondaryLabel,
+        animationSpec = AlmaMotion.snappy(),
         label = "tabTint",
     )
-    val interaction = remember { MutableInteractionSource() }
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) c.cardBg else Color.Transparent,
+        animationSpec = AlmaMotion.snappy(),
+        label = "tabPill",
+    )
     Column(
         modifier = modifier
-            .height(56.dp)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .height(54.dp)
+            .almaPressable(scale = 0.94f, dim = 0.8f, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(contentAlignment = Alignment.TopEnd) {
+        Box(
+            contentAlignment = Alignment.TopEnd,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(pillBg)
+                .then(if (selected) Modifier.border(almaHairlineWidth, c.border, CircleShape) else Modifier)
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = tint,
-                modifier = Modifier
-                    .padding(horizontal = 10.dp, vertical = 1.dp)
-                    .size(24.dp),
+                modifier = Modifier.size(20.dp),
             )
-            NavBadge(count = badgeCount, modifier = Modifier.offset(x = 2.dp, y = (-3).dp))
+            NavBadge(count = badgeCount, modifier = Modifier.offset(x = 8.dp, y = (-4).dp))
         }
-        Spacer(modifier = Modifier.height(3.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             color = tint,
             maxLines = 1,
         )
@@ -337,14 +351,15 @@ fun UCircleIconButton(
             .size(size)
             .clip(CircleShape)
             .background(if (filled) c.accentSolid else c.s2)
-            .clickable(enabled = enabled, onClick = onClick),
+            .then(if (filled) Modifier else Modifier.border(almaHairlineWidth, c.border, CircleShape))
+            .almaPressable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (filled) Color.White else c.text2,
-            modifier = Modifier.size(20.dp),
+            tint = if (filled) c.onAccent else c.text2,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -360,19 +375,19 @@ fun UFilterChip(
     val c = IosTheme.colors
     Box(
         modifier = modifier
-            .height(36.dp)
+            .height(34.dp)
             .clip(CircleShape)
-            .background(if (selected) c.label else c.cardBg)
-            .then(if (selected) Modifier else Modifier.border(1.dp, c.border, CircleShape))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .background(if (selected) c.accentSolid else c.cardBg)
+            .then(if (selected) Modifier else Modifier.border(almaHairlineWidth, c.border, CircleShape))
+            .almaPressable(onClick = onClick)
+            .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) c.cardBg else c.text2,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) c.onAccent else c.text2,
             maxLines = 1,
             softWrap = false,
         )
@@ -402,18 +417,18 @@ fun UCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IosTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(c.cardBg)
             .border(
-                width = 1.dp,
+                width = almaHairlineWidth,
                 color = borderColor ?: c.border,
                 shape = shape,
             )
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.almaPressable(scale = 0.985f, dim = 0.88f, onClick = onClick) else Modifier)
             .padding(contentPadding),
         content = content,
     )
@@ -535,10 +550,10 @@ fun USheetOption(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) c.accentSoft else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.s2 else Color.Transparent)
+            .almaPressableRow(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -582,7 +597,7 @@ fun UMenuItem(label: String, onClick: () -> Unit, enabled: Boolean = true, destr
             .fillMaxWidth()
             .defaultMinSize(minHeight = 44.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .almaPressableRow(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -606,46 +621,61 @@ fun IosSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val c = IosTheme.colors
-    Row(
+    val index = items.indexOfFirst { it.first == selectedKey }
+    var width by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val padPx = with(density) { 4.dp.roundToPx() }
+    val segmentPx = ((width - padPx).coerceAtLeast(0) / items.size.coerceAtLeast(1)).toFloat()
+    val segmentWidth = with(density) { segmentPx.toDp() }
+    val thumbX by animateFloatAsState(
+        targetValue = segmentPx * index.coerceAtLeast(0),
+        animationSpec = AlmaMotion.snappy(),
+        label = "segThumbX",
+    )
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.s3)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .height(32.dp)
+            .clip(CircleShape)
+            .background(c.s2)
+            .border(almaHairlineWidth, c.border, CircleShape)
+            .onSizeChanged { width = it.width }
+            .padding(2.dp),
     ) {
-        items.forEach { (key, label) ->
-            val selected = key == selectedKey
-            val thumbBg = if (selected) c.cardBg else Color.Transparent
+        if (index >= 0 && width > 0) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp)
-                    .then(
-                        if (selected) {
-                            Modifier.shadow(
-                                elevation = if (c.isDark) 0.dp else 1.5.dp,
-                                shape = RoundedCornerShape(9.dp),
-                            )
-                        } else {
-                            Modifier
-                        },
+                    .graphicsLayer { translationX = thumbX }
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .almaLift(if (c.isDark) 0.dp else 2.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(if (c.isDark) c.s3 else c.cardBg),
+            )
+        }
+        Row(modifier = Modifier.fillMaxSize()) {
+            items.forEachIndexed { i, (key, label) ->
+                val selected = i == index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(key) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) c.label else c.text2,
+                        maxLines = 1,
+                        softWrap = false,
                     )
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(thumbBg)
-                    .clickable { onSelect(key) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) c.label else c.text2,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                }
             }
         }
     }
@@ -673,7 +703,8 @@ fun IosInsetGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(c.cardBg),
+                .background(c.cardBg)
+                .border(almaHairlineWidth, c.border, RoundedCornerShape(12.dp)),
             content = content,
         )
         if (!footer.isNullOrBlank()) {
@@ -694,18 +725,23 @@ fun IosIconBadge(
     background: Color,
     modifier: Modifier = Modifier,
 ) {
+    val c = IosTheme.colors
+    val neutral = background == c.accentSolid
+    val fill = if (neutral) c.s2 else background.copy(alpha = if (c.isDark) 0.2f else 0.12f)
+    val tint = if (neutral) c.text2 else background
     Box(
         modifier = modifier
             .size(28.dp)
             .clip(RoundedCornerShape(7.dp))
-            .background(background),
+            .background(fill)
+            .border(almaHairlineWidth, if (neutral) c.border else background.copy(alpha = 0.24f), RoundedCornerShape(7.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(16.dp),
+            tint = tint,
+            modifier = Modifier.size(15.dp),
         )
     }
 }
@@ -727,7 +763,7 @@ fun IosRow(
 ) {
     val c = IosTheme.colors
     val rowModifier = if (onClick != null) {
-        modifier.fillMaxWidth().clickable(onClick = onClick)
+        modifier.fillMaxWidth().almaPressableRow(onClick = onClick)
     } else {
         modifier.fillMaxWidth()
     }
@@ -797,12 +833,12 @@ fun IosSwitch(
     val c = IosTheme.colors
     val trackColor by animateColorAsState(
         targetValue = if (checked) c.accentSolid else c.s3,
-        animationSpec = tween(180),
+        animationSpec = AlmaMotion.snappy(),
         label = "switchTrack",
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = tween(180),
+        animationSpec = AlmaMotion.snappy(),
         label = "switchThumb",
     )
     Box(
@@ -821,9 +857,8 @@ fun IosSwitch(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(27.dp)
-                .shadow(2.dp, CircleShape)
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(if (checked) c.onAccent else if (c.isDark) c.label else Color.White),
         )
     }
 }
@@ -933,27 +968,33 @@ fun IosModalSheet(
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            val dialogShape = RoundedCornerShape(22.dp)
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = c.cardBg,
+                shape = dialogShape,
+                color = c.elevatedBg,
                 tonalElevation = 0.dp,
-                shadowElevation = 12.dp,
+                shadowElevation = if (c.isDark) 16.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 360.dp)
                     .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .border(almaHairlineWidth, c.border, dialogShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     ),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 16.dp),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
@@ -961,69 +1002,75 @@ fun IosModalSheet(
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.label,
-                            textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         content()
                     }
-                    IosHairline()
+                    Spacer(modifier = Modifier.height(16.dp))
                     if (secondaryText != null && onSecondary != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
-                                .clickable(enabled = dismissEnabled, onClick = onSecondary),
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(c.s2)
+                                .border(almaHairlineWidth, c.border, CircleShape)
+                                .almaPressable(enabled = dismissEnabled, onClick = onSecondary),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = secondaryText,
-                                fontSize = 16.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = c.blue,
+                                color = c.label,
                             )
                         }
-                        IosHairline()
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .clickable(enabled = dismissEnabled, onClick = onDismiss),
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(c.s2)
+                                .border(almaHairlineWidth, c.border, CircleShape)
+                                .almaPressable(enabled = dismissEnabled, onClick = onDismiss),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = dismissText,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = if (dismissEnabled) c.blue else c.tertiaryLabel,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (dismissEnabled) c.label else c.tertiaryLabel,
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .width(0.5.dp)
-                                .height(46.dp)
-                                .background(c.separator.copy(alpha = 0.6f)),
-                        )
-                        Box(
-                            modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .clickable(enabled = confirmEnabled, onClick = onConfirm),
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        !confirmEnabled -> c.s2
+                                        confirmDestructive -> c.dangerSoft
+                                        else -> c.accentSolid
+                                    },
+                                )
+                                .almaPressable(enabled = confirmEnabled, onClick = onConfirm),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = confirmText,
-                                fontSize = 16.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when {
                                     !confirmEnabled -> c.tertiaryLabel
-                                    confirmDestructive -> c.red
-                                    else -> c.blue
+                                    confirmDestructive -> c.dangerText
+                                    else -> c.onAccent
                                 },
                             )
                         }

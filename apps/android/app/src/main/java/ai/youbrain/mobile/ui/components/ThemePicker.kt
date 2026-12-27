@@ -103,12 +103,12 @@ fun ThemePicker(
 @Composable
 private fun ThemeSwatch(mode: ThemeMode, systemDark: Boolean, selected: Boolean, onClick: () -> Unit) {
     val preview = resolveThemeColors(mode, systemDark)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
             .clip(shape)
             .background(preview.cardBg)
-            .border(if (selected) 2.dp else 1.dp, if (selected) preview.brand else preview.border, shape)
+            .border(if (selected) 1.5.dp else almaHairlineWidth, if (selected) preview.brand else preview.border, shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(14.dp),
     ) {

@@ -574,7 +574,7 @@ impl Deck {
                         .items_center()
                         .rounded(px(6.0))
                         .bg(color(palette.accent_solid))
-                        .text_color(color(0xffffffff))
+                        .text_color(color(palette.on_accent))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if zh { "打开回复" } else { "Reply" }),

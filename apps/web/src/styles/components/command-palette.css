@@ -20,38 +20,38 @@
 .palette { display: flex; flex-direction: column; max-height: min(520px, 70dvh); overflow: hidden; }
 .palette-search { flex: none; border-bottom: 1px solid var(--border); padding: 0 var(--sp-2); }
 .palette-search .search-field input {
-  height: 54px;
-  padding-inline: 40px;
+  height: 44px;
+  padding-inline: 36px;
   border: 0;
   background: transparent;
   box-shadow: none;
-  font-size: 15px;
+  font-size: 14px;
 }
-.palette-search .search-icon svg { width: 19px; height: 19px; }
-.palette-list { overflow: auto; overscroll-behavior: contain; padding: var(--sp-2); scroll-padding-block: 8px; }
-.palette-group { margin: var(--sp-2) var(--sp-3) var(--sp-1); color: var(--text-3); font-size: var(--fs-sm); font-weight: 600; }
+.palette-search .search-icon svg { width: 16px; height: 16px; }
+.palette-list { overflow: auto; overscroll-behavior: contain; padding: 6px; scroll-padding-block: 6px; }
+.palette-group { margin: 8px 10px 4px; color: var(--text-3); font-size: 11px; font-weight: 500; letter-spacing: 0.02em; }
 .palette-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: var(--sp-3);
+  gap: 10px;
   align-items: center;
   width: 100%;
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: 34px;
+  padding: 5px 10px;
   border: 0;
-  border-radius: var(--r-ctl);
+  border-radius: 7px;
   background: transparent;
   color: var(--text);
   text-align: left;
   cursor: pointer;
-  transition: background var(--ease-color), box-shadow var(--ease-color);
+  transition: background var(--ease-color), color var(--ease-color);
 }
 .palette-item > svg { color: var(--text-2); transition: color var(--ease-color); }
 .palette-item.is-active {
-  background: var(--accent-soft);
-  box-shadow: inset 2.5px 0 0 var(--accent);
+  background: var(--surface-2);
+  color: var(--text);
 }
-.palette-item.is-active > svg { color: var(--accent); }
+.palette-item.is-active > svg { color: var(--text); }
 .palette-item .palette-copy { min-width: 0; display: flex; flex-direction: column; }
 .palette-item strong { font-size: var(--fs-md); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-item small { color: var(--text-2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

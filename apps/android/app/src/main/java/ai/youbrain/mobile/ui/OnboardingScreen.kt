@@ -256,12 +256,12 @@ fun OnboardingScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
-                        color = Color.White,
+                        color = c.onAccent,
                     )
                 } else {
                     Text(
                         text = "入网连接",
-                        color = if (canSubmit) Color.White else c.secondaryLabel,
+                        color = if (canSubmit) c.onAccent else c.secondaryLabel,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     )

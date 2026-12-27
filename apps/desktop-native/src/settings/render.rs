@@ -24,7 +24,7 @@ pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
 pub(super) fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(8.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(12.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
 /// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
@@ -159,16 +159,16 @@ impl Settings {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(42.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
                     .cursor_pointer()
                     .text_size(px(13.0))
-                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(color(if selected { p.accent } else { p.text_2 }))
-                    .when(selected, |item| item.bg(color(p.accent_soft)))
-                    .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
-                    .child(icon(section.icon(), 16.0, if selected { p.accent } else { p.text_3 }))
+                    .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .text_color(color(if selected { p.text } else { p.text_2 }))
+                    .when(selected, |item| item.bg(color(p.surface)).border_1().border_color(color(p.border)))
+                    .when(!selected, |item| item.hover(move |item| item.bg(color(p.surface_2)).text_color(color(p.text))))
+                    .child(icon(section.icon(), 15.0, if selected { p.text } else { p.text_3 }))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(self.text(section.label_key())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.nav_focus, cx);

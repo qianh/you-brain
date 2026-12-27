@@ -76,13 +76,17 @@ export default function Missions(props: Parameters<typeof LegacyMissions>[0]) {
   if (props.secondary || !client.openAlma) return <LegacyMissions {...props}/>;
   return <div className="ms-alma-shell">
     <nav aria-label="Alma">
-      {props.onBack && <button onClick={props.onBack}>{t("返回", "Back")}</button>}
-      <button aria-pressed={tab === "alma"} onClick={() => select("alma")}>Alma</button>
-      <button aria-pressed={tab === "history"} onClick={() => select("history")}>{t("U-Brain 历史任务", "U-Brain tasks")}</button>
-      <button aria-pressed={tab === "phones"} onClick={() => select("phones")}>{t("手机授权", "Phone access")}</button>
-      {tab === "alma" && origin && <button onClick={() => void client.openAlma?.(true).catch(e => report(String(e)))}>
-        {t("打开原生窗口", "Open native window")} ↗</button>}
-      {tab === "alma" && origin && <button onClick={() => { connect(""); retry(n => n + 1); }}>{t("重新连接", "Reconnect")}</button>}
+      {props.onBack && <button className="ms-alma-back" onClick={props.onBack}><Icon name="chevron-left" size={14}/>{t("返回", "Back")}</button>}
+      <div className="ms-alma-seg">
+        <button aria-pressed={tab === "alma"} onClick={() => select("alma")}>Alma</button>
+        <button aria-pressed={tab === "history"} onClick={() => select("history")}>{t("U-Brain 历史任务", "U-Brain tasks")}</button>
+        <button aria-pressed={tab === "phones"} onClick={() => select("phones")}>{t("手机授权", "Phone access")}</button>
+      </div>
+      <span className="ms-alma-spacer"/>
+      {tab === "alma" && origin && <button className="ms-alma-action" onClick={() => void client.openAlma?.(true).catch(e => report(String(e)))}>
+        <Icon name="external-link" size={13}/>{t("打开原生窗口", "Open native window")}</button>}
+      {tab === "alma" && origin && <button className="ms-alma-action" onClick={() => { connect(""); retry(n => n + 1); }}>
+        <Icon name="refresh" size={13}/>{t("重新连接", "Reconnect")}</button>}
     </nav>
     {origin && <iframe title="Alma" src={origin + "/"} hidden={tab !== "alma"} allow="clipboard-read; clipboard-write; microphone; fullscreen" referrerPolicy="origin"/>}
     {tab !== "history" && failure && <div role="alert">{failure} <button onClick={() => {

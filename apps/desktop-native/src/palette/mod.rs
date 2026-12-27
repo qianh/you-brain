@@ -357,10 +357,10 @@ impl Render for CommandPalette {
                     .h(px(54.0))
                     .pl(px(18.0)).pr(px(10.0))
                     .bg(color(colors.surface))
-                    .child(svg().path(assets::icon("search")).size(px(19.0)).flex_none().text_color(color(colors.accent)))
+                    .child(svg().path(assets::icon("search")).size(px(16.0)).flex_none().text_color(color(colors.text_3)))
                     .child(
                         div().flex_1().min_w_0().ml(px(6.0)).child(
-                            Input::new(&self.input).appearance(false).text_size(px(15.0)).text_color(color(colors.text)),
+                            Input::new(&self.input).appearance(false).text_size(px(14.0)).text_color(color(colors.text)),
                         ),
                     )
                     .when(has_value, |field| {
@@ -409,7 +409,7 @@ impl Render for CommandPalette {
             let id = item.id.clone();
             let run = item.run.clone();
             let glyph: AnyElement = match &item.glyph {
-                Glyph::Icon(name) => assets::render_icon(name, 16.0, if active { colors.accent } else { colors.text_2 }),
+                Glyph::Icon(name) => assets::render_icon(name, 15.0, if active { colors.text } else { colors.text_2 }),
                 Glyph::Source(source) => source_tile(source, self.theme, colors).into_any_element(),
             };
             let mut copy = div()
@@ -443,25 +443,14 @@ impl Render for CommandPalette {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(12.0))
-                .min_h(px(38.0))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
+                .gap(px(10.0))
+                .min_h(px(34.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(7.0))
                 .cursor_pointer()
                 .text_color(color(colors.text))
-                .when(active, |row| {
-                    row.bg(color(colors.accent_soft)).child(
-                        div()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(6.0))
-                            .bottom(px(6.0))
-                            .w(px(2.5))
-                            .rounded(px(2.0))
-                            .bg(color(colors.accent)),
-                    )
-                })
+                .when(active, |row| row.bg(color(colors.surface_2)))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.active.as_ref() != Some(&id) {
                         this.active = Some(id.clone());
@@ -515,9 +504,9 @@ impl Render for CommandPalette {
             .w(px(width))
             .flex()
             .flex_col()
-            .rounded(px(16.0))
+            .rounded(px(12.0))
             .border_1()
-            .border_color(color(colors.border_strong))
+            .border_color(color(colors.border))
             .bg(color(colors.surface))
             .text_color(color(colors.text))
             .text_size(px(12.0))

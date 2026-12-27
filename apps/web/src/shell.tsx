@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Banner } from "./components/banner.js";
 import { Button } from "./components/button.js";
@@ -242,40 +242,89 @@ export function Shell({ children }: { children: ReactNode }) {
   const onSearch = location.pathname === "/search";
   const kind = shellCapsuleKind({ loading, status });
 
+  // Alma navGlide：侧栏选中项用单一白色卡片底块在条目间平滑滑移，按下即响应（对应 mg_glide.go）。
+  const railRef = useRef<HTMLElement>(null);
+  const [pressedHref, setPressedHref] = useState<string | null>(null);
+  const [glide, setGlide] = useState<{ top: number; height: number; ready: boolean }>({ top: 0, height: 0, ready: false });
+  const glideTarget = pressedHref ?? (TABS.some((tab) => current === tab.href) ? current : QUICK_LINKS.find((item) => location.pathname === item.href)?.href ?? null);
+
+  useLayoutEffect(() => {
+    if (EMBEDDED) return;
+    const rail = railRef.current;
+    if (!rail || !glideTarget) {
+      setGlide((prev) => (prev.height === 0 ? prev : { top: prev.top, height: 0, ready: false }));
+      return;
+    }
+    const measure = () => {
+      const target = rail.querySelector<HTMLElement>(`a[data-rail-key="${CSS.escape(glideTarget)}"]`);
+      if (!target) {
+        setGlide((prev) => (prev.height === 0 ? prev : { top: prev.top, height: 0, ready: false }));
+        return;
+      }
+      const top = target.offsetTop;
+      const height = target.offsetHeight;
+      setGlide((prev) => (prev.top === top && prev.height === height && prev.ready ? prev : { top, height, ready: prev.height > 0 }));
+    };
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(rail);
+    return () => ro?.disconnect();
+  }, [glideTarget, compact, location.pathname]);
+
+  useEffect(() => {
+    if (!pressedHref) return;
+    const release = () => setPressedHref(null);
+    window.addEventListener("pointerup", release, { passive: true });
+    window.addEventListener("pointercancel", release, { passive: true });
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [pressedHref]);
+
   return (
     <div className={deck ? "app app-deck" : "app"} data-compact={compact}>
       <a className="skip" href="#content">
         {t("skip")}
       </a>
-      {!EMBEDDED && <aside className="workspace-rail" id="workspace-rail">
+      {!EMBEDDED && <aside className="workspace-rail" id="workspace-rail" ref={railRef}>
+        <div
+          className={glide.ready ? "rail-glide is-animated" : "rail-glide"}
+          aria-hidden="true"
+          style={glide.height > 0 ? { transform: `translateY(${glide.top}px)`, height: `${glide.height}px`, opacity: 1 } : { opacity: 0 }}
+        />
         <div className="workspace-logo" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
-          {compact ? <BrandMark size={26} /> : <BrandMark size={overlayTitlebar ? 23 : 26} label={t("brand")} />}
+          {compact ? <BrandMark size={24} /> : <BrandMark size={overlayTitlebar ? 21 : 23} label={t("brand")} />}
         </div>
         <nav aria-label={t("workspaceNav")}>
           <strong>{t("workspaceNav")}</strong>
           {TABS.map((tab, index) => (
-            <a key={tab.href} href={tabTarget(tab.href)} aria-label={t(tab.key)} title={`${t(tab.key)}  ${chord(String(index + 1))}`}
+            <a key={tab.href} data-rail-key={tab.href} href={tabTarget(tab.href)} aria-label={t(tab.key)} title={`${t(tab.key)}  ${chord(String(index + 1))}`}
               aria-current={current === tab.href ? "page" : undefined}
+              onPointerDown={() => setPressedHref(tab.href)}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
+                setPressedHref(null);
                 navigate(tabTarget(tab.href));
               }}>
-              <Icon name={tab.icon} size={19} /><span>{t(tab.key)}</span>
+              <Icon name={tab.icon} size={15} /><span>{t(tab.key)}</span>
             </a>
           ))}
         </nav>
         <nav aria-label={t("quickAccess")}>
           <strong>{t("quickAccess")}</strong>
           {QUICK_LINKS.map((item) => (
-            <a key={item.href} href={item.href} aria-label={t(item.key)} title={t(item.key)}
+            <a key={item.href} data-rail-key={item.href} href={item.href} aria-label={t(item.key)} title={t(item.key)}
               aria-current={location.pathname === item.href ? "page" : undefined}
+              onPointerDown={() => setPressedHref(item.href)}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
+                setPressedHref(null);
                 navigate(item.href);
               }}>
-              <Icon name={item.icon} size={16} /><span>{t(item.key)}</span>
+              <Icon name={item.icon} size={14} /><span>{t(item.key)}</span>
             </a>
           ))}
         </nav>

@@ -238,7 +238,7 @@ impl Todos {
             .border_1()
             .border_color(color(if checked { p.accent } else { p.border_strong }))
             .bg(color(if checked { p.accent_solid } else { p.surface }))
-            .when(checked, |box_| box_.child(icon("check", 11.0, 0xffffffff)))
+            .when(checked, |box_| box_.child(icon("check", 11.0, p.on_accent)))
     }
 
     pub(super) fn review_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {

@@ -769,7 +769,7 @@ fun TerminalLiveScreen(
                         .clickable { canvasViewRef?.scrollToBottom() }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    Text(text = "↓ 回到底部", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text(text = "↓ 回到底部", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.onAccent)
                 }
             }
         }
@@ -876,7 +876,7 @@ fun TerminalLiveScreen(
                     .clickable { sendInputLine() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(IosIcons.Enter, contentDescription = "发送", tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(IosIcons.Enter, contentDescription = "发送", tint = c.onAccent, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -1007,7 +1007,7 @@ private fun TermKeyChip(
             fontFamily = FontFamily.Monospace,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = when {
-                active -> Color.White
+                active -> c.onAccent
                 danger -> c.dangerText
                 !enabled -> c.secondaryLabel
                 else -> c.label

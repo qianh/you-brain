@@ -98,7 +98,7 @@ impl Todos {
         let import = self.device.is_none().then(|| {
             let mut import = button_with_icon("todos-import", "inbox", self.text("tasksSources"), Variant::Secondary, false, p);
             if pending > 0 {
-                import = import.child(div().min_w(px(18.0)).h(px(18.0)).px(px(5.0)).flex().items_center().justify_center().rounded_full().bg(color(p.accent)).text_color(color(0xffffffff)).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).child(pending.to_string()));
+                import = import.child(div().min_w(px(18.0)).h(px(18.0)).px(px(5.0)).flex().items_center().justify_center().rounded_full().bg(color(p.accent)).text_color(color(p.on_accent)).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).child(pending.to_string()));
             }
             if self.busy { disabled(import) } else { import.on_click(cx.listener(|this, _, window, cx| this.open_meeting(window, cx))) }
         });

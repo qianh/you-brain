@@ -482,7 +482,7 @@ impl Settings {
                             .border_1()
                             .border_color(color(if checked { p.accent } else { p.border_strong }))
                             .bg(color(if checked { p.accent_solid } else { p.surface }))
-                            .when(checked, |box_| box_.child(icon("check", 10.0, 0xffffffff))),
+                            .when(checked, |box_| box_.child(icon("check", 10.0, p.on_accent))),
                     )
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_quota(&agent, !checked, cx))),

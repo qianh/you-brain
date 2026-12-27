@@ -662,7 +662,7 @@ fun T3DeckScreen(
                             ) {
                                 Text(
                                     text = "进入桌面画面协同",
-                                    color = Color.White,
+                                    color = c.onAccent,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -730,7 +730,7 @@ fun T3DeckScreen(
                                 ) {
                                     Text(
                                         text = if (isActiveRefreshing) "重连中…" else "重试连接",
-                                        color = Color.White,
+                                        color = c.onAccent,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     )

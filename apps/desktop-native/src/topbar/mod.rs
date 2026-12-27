@@ -30,8 +30,8 @@ impl Language {
 }
 
 /// 标题栏高度；独立的终端窗口顶栏也用它，红绿灯在两种窗口里位置一样。
-pub const HEIGHT: f32 = 54.0;
-pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 19.0);
+pub const HEIGHT: f32 = 48.0;
+pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 16.0);
 pub const RAIL_WIDTH: f32 = 184.0;
 pub const RAIL_PREF: &str = "you-brain.nav.expanded";
 const COMPACT_WIDTH: f32 = 88.0;
@@ -110,8 +110,8 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     let palette = view.palette;
     let title = div()
         .flex_none()
-        .text_size(px(17.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(color(palette.text))
         .whitespace_nowrap()
         .child(nav::page_title(view.path, view.language == Language::Zh));
@@ -121,13 +121,15 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     let left = left.map(|element| wrap("title-left", element, cx));
     let right = right.map(|element| wrap("title-right", element, cx));
     let width = if view.expanded { RAIL_WIDTH } else { COMPACT_WIDTH };
+    let alma = matches!(palette.theme, Resolved::Light | Resolved::Dark);
     let leading = div().flex_none().w(px(width)).h_full().bg(color(palette.rail)).flex().items_center().justify_end().pr(px(16.0))
+        .when(alma, |area| area.border_r_1().border_color(color(palette.border)))
         .when(view.expanded, |area| {
             let tint = match palette.theme {
-                Resolved::Light | Resolved::Dark => 0xffffffff,
+                Resolved::Light | Resolved::Dark => palette.text,
                 _ => palette.highlight,
             };
-            let height = 23.0;
+            let height = 22.0;
             area.child(svg().path(assets::BRAND_LOCKUP).w(px(height * 3.88)).h(px(height)).flex_none().text_color(color(tint)))
         });
     let wide = view.expanded;
@@ -138,7 +140,7 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
             (Language::En, true) => "Collapse sidebar",
             (Language::En, false) => "Expand sidebar",
         };
-        control(icon_button("rail-toggle", palette, false).child(icon("panel-left", 18.0, palette.text_2))
+        control(icon_button("rail-toggle", palette, false).child(icon("panel-left", 16.0, palette.text_2))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(move |shell, _, _, cx| shell.set_rail_expanded(!wide, cx))), cx)
     });
@@ -222,18 +224,24 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
     let width = if wide { RAIL_WIDTH } else { COMPACT_WIDTH };
     let zh = view.language == Language::Zh;
     let short = view.height < 510.0;
+    let alma = matches!(palette.theme, Resolved::Light | Resolved::Dark);
     let light = palette.theme.light_rail();
-    let ink = if light { palette.text } else { 0xffffffff };
-    let text = match palette.theme {
-        crate::theme::Resolved::Atelier(preset) => preset.color("side"),
-        _ => RAIL_TEXT,
+    let ink = if alma || light { palette.text } else { 0xffffffff };
+    let text = if alma {
+        palette.text_2
+    } else {
+        match palette.theme {
+            crate::theme::Resolved::Atelier(preset) => preset.color("side"),
+            _ => RAIL_TEXT,
+        }
     };
-    let muted = if light { text } else { RAIL_MUTED };
-    let hover = with_alpha(ink, 0x18);
-    let pressed = with_alpha(ink, 0x26);
-    let section = |label: &'static str| div().flex_none().w_full().pl(px(22.0)).py(px(8.0))
-        .text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(muted)).child(label);
-    let mut column = div().flex_none().w(px(width)).h_full().flex().flex_col().items_center().gap(px(4.0)).pt(px(8.0)).pb(px(10.0)).bg(color(palette.rail))
+    let muted = if alma { palette.text_3 } else if light { text } else { RAIL_MUTED };
+    let hover = if alma { palette.surface_2 } else { with_alpha(ink, 0x18) };
+    let pressed = if alma { palette.surface_3 } else { with_alpha(ink, 0x26) };
+    let section = |label: &'static str| div().flex_none().w_full().pl(px(18.0)).py(px(6.0))
+        .text_size(px(11.0)).font_weight(FontWeight::MEDIUM).text_color(color(muted)).child(label);
+    let mut column = div().flex_none().w(px(width)).h_full().flex().flex_col().items_center().gap(px(2.0)).pt(px(6.0)).pb(px(10.0)).bg(color(palette.rail))
+        .when(alma, |column| column.border_r_1().border_color(color(palette.border)))
         .when(wide && !short, |column| column.child(section(if zh { "工作区" } else { "Workspace" })));
     for (index, tab) in nav::RAIL.iter().enumerate() {
         let selected = active == Some(index);
@@ -242,19 +250,23 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             Language::En if index == 0 => "Deck",
             Language::En => tab.label_en,
         };
-        let tint = if selected { palette.rail } else { text };
+        let tint = if selected {
+            if alma { palette.text } else { palette.rail }
+        } else {
+            text
+        };
         let group: SharedString = format!("rail-{index}").into();
         let badge = (index == 0 && view.waiting > 0).then(|| {
             div()
                 .absolute()
-                .top(px(if wide { 12.0 } else { 2.0 }))
+                .top(px(if wide { 9.0 } else { 2.0 }))
                 .right(px(8.0))
                 .min_w(px(16.0))
                 .h(px(16.0))
                 .px(px(4.0))
                 .rounded(px(8.0))
-                .bg(color(0xffc278ff))
-                .text_color(color(0x382416ff))
+                .bg(color(palette.warn))
+                .text_color(color(if palette.theme.is_dark() { palette.chrome } else { 0xffffffff }))
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(16.0))
@@ -266,22 +278,27 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             .id(("rail", index))
             .group(group.clone())
             .relative()
-            .w(px(width - 20.0))
-            .h(px(if wide { 41.0 } else if short { 34.0 } else { 54.0 }))
+            .w(px(width - 16.0))
+            .h(px(if wide { 31.0 } else if short { 30.0 } else { 46.0 }))
             .flex_none()
             .flex()
-            .when(wide, |row| row.flex_row().px(px(12.0)).gap(px(11.0)))
+            .when(wide, |row| row.flex_row().px(px(9.0)).gap(px(8.0)))
             .when(!wide, |row| row.flex_col().justify_center().gap(px(3.0)))
             .items_center()
-            .rounded(px(8.0))
+            .rounded(px(7.0))
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_size(px(if wide { 14.0 } else if zh { 12.0 } else { 10.5 }))
-            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .text_size(px(if wide { 13.0 } else if zh { 11.0 } else { 10.0 }))
+            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
             .text_color(color(tint))
-            .when(selected, |item| item.bg(color(palette.highlight)))
+            .when(selected && alma, |item| {
+                item.bg(color(palette.surface))
+                    .border_1()
+                    .border_color(color(palette.border))
+            })
+            .when(selected && !alma, |item| item.bg(color(palette.highlight)).font_weight(FontWeight::SEMIBOLD))
             .when(!selected, |item| item.hover(move |item| item.bg(color(hover)).text_color(color(ink))).active(move |item| item.bg(color(pressed))))
-            .child(icon(tab.icon, 19.0, tint).when(!selected, |icon| icon.group_hover(group, move |icon| icon.text_color(color(ink)))))
+            .child(icon(tab.icon, if wide { 15.0 } else { 16.0 }, tint).when(!selected, |icon| icon.group_hover(group, move |icon| icon.text_color(color(ink)))))
             .when(wide || !short, |item| item.child(label))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{label}  ⌘{}", index + 1)).build(window, cx))
             .children(badge)
@@ -289,7 +306,7 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
         column = column.child(item);
     }
     if wide && view.height >= 680.0 {
-        column = column.child(div().h(px(12.0))).child(section(if zh { "快速访问" } else { "Quick access" }));
+        column = column.child(div().h(px(10.0))).child(section(if zh { "快速访问" } else { "Quick access" }));
         for (index, (target, glyph, label)) in [
             ("/search", "search", if zh { "全局搜索" } else { "Search" }),
             ("/today", "calendar", if zh { "今日" } else { "Today" }),
@@ -297,20 +314,27 @@ pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
             ("/topics/history", "clock", if zh { "历史话题" } else { "History" }),
         ].into_iter().enumerate() {
             let current = view.path.split(['?', '#']).next() == Some(target);
-            column = column.child(div().id(("quick", index)).w(px(width - 20.0)).h(px(34.0)).flex_none().flex().items_center()
-                .gap(px(12.0)).px(px(13.0)).rounded(px(7.0)).text_size(px(13.0)).cursor_pointer()
-                .text_color(color(if current { palette.highlight } else { text }))
-                .when(current, |row| row.bg(color(with_alpha(ink, 0x14))))
+            column = column.child(div().id(("quick", index)).w(px(width - 16.0)).h(px(30.0)).flex_none().flex().items_center()
+                .gap(px(9.0)).px(px(10.0)).rounded(px(7.0)).text_size(px(13.0)).cursor_pointer()
+                .text_color(color(if current { if alma { palette.text } else { palette.highlight } } else { text }))
+                .when(current && alma, |row| row.bg(color(palette.surface)).border_1().border_color(color(palette.border)).font_weight(FontWeight::MEDIUM))
+                .when(current && !alma, |row| row.bg(color(with_alpha(ink, 0x14))))
                 .hover(move |row| row.bg(color(hover)))
-                .child(icon(glyph, 16.0, if current { palette.highlight } else { muted })).child(label)
+                .child(icon(glyph, 14.0, if current { if alma { palette.text } else { palette.highlight } } else { muted })).child(label)
                 .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(target, window, cx))));
         }
     }
-    column = column.child(div().flex_1()).child(div().flex_none().w(px(width - 32.0)).h(px(1.0)).mb(px(4.0)).bg(color(pressed)));
-    let rail_palette = Palette {
-        text: ink, text_2: text, accent: palette.highlight, accent_soft: with_alpha(ink, 0x1f),
-        chrome: palette.rail, hover, pressed, success: if light { palette.success_text } else { 0x5ce3aaff },
-        warn: if light { palette.warn_text } else { 0xffc278ff }, danger: if light { palette.danger_text } else { 0xff8e8eff }, ..palette
+    column = column.child(div().flex_1()).child(div().flex_none().w(px(width - 28.0)).h(px(1.0)).mb(px(4.0)).bg(color(if alma { palette.border } else { pressed })));
+    let rail_palette = if alma {
+        Palette {
+            chrome: palette.rail, hover, pressed, ..palette
+        }
+    } else {
+        Palette {
+            text: ink, text_2: text, accent: palette.highlight, accent_soft: with_alpha(ink, 0x1f),
+            chrome: palette.rail, hover, pressed, success: if light { palette.success_text } else { 0x5ce3aaff },
+            warn: if light { palette.warn_text } else { 0xffc278ff }, danger: if light { palette.danger_text } else { 0xff8e8eff }, ..palette
+        }
     };
     let actions = View { palette: rail_palette, measured: view.measured.clone(), proxy: view.proxy.clone(), ..*view };
     let view = &actions;
@@ -372,8 +396,8 @@ fn search(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .h(px(34.0))
-        .rounded(px(8.0))
+        .h(px(30.0))
+        .rounded(px(7.0))
         .border_1()
         .border_color(color(border))
         .bg(color(bg))
@@ -462,11 +486,11 @@ fn rail_button(id: &'static str, view: &View<'_>, current: bool, glyph: Svg) -> 
         .flex_none()
         .flex()
         .items_center()
-        .h(px(36.0))
+        .h(px(32.0))
         .child(glyph)
-        .when(!view.expanded, |row| row.w(px(36.0)).justify_center())
-        .when(view.expanded, |row| row.w(px(RAIL_WIDTH - 20.0)).px(px(13.0)).gap(px(12.0)).flex_row()
-            .text_size(px(13.0)).text_color(color(if current { palette.accent } else { palette.text_2 })).child(label))
+        .when(!view.expanded, |row| row.w(px(32.0)).justify_center())
+        .when(view.expanded, |row| row.w(px(RAIL_WIDTH - 16.0)).px(px(10.0)).gap(px(9.0)).flex_row()
+            .text_size(px(13.0)).text_color(color(if current { palette.text } else { palette.text_2 })).child(label))
         .rounded(px(7.0))
         .cursor_pointer()
         .when(current, |button| button.bg(color(palette.accent_soft)))
@@ -475,9 +499,9 @@ fn rail_button(id: &'static str, view: &View<'_>, current: bool, glyph: Svg) -> 
         })
 }
 
-/// `.icon-btn`：28 见方，悬停换底色，按下再深一点；`current` 时是强调色（设置页）。
+/// `.icon-btn`：26 见方（Alma mgIconBtn），悬停换底色，按下再深一点；`current` 时细线卡片态。
 fn icon_button(id: &'static str, palette: Palette, current: bool) -> Stateful<Div> {
-    let tint = if current { palette.accent } else { palette.text_2 };
+    let tint = if current { palette.text } else { palette.text_2 };
     div()
         .id(id)
         .group(id)
@@ -485,15 +509,15 @@ fn icon_button(id: &'static str, palette: Palette, current: bool) -> Stateful<Di
         .flex()
         .items_center()
         .justify_center()
-        .size(px(28.0))
-        .rounded(px(8.0))
+        .size(px(26.0))
+        .rounded(px(7.0))
         .cursor_pointer()
         .text_color(color(tint))
-        .when(current, |button| button.bg(color(palette.accent_soft)))
+        .when(current, |button| button.bg(color(palette.surface_2)).border_1().border_color(color(palette.border)))
         .when(!current, |button| {
             button
-                .hover(|button| button.bg(color(palette.hover)).text_color(color(palette.text)))
-                .active(|button| button.bg(color(palette.pressed)))
+                .hover(|button| button.bg(color(palette.surface_2)).text_color(color(palette.text)))
+                .active(|button| button.bg(color(palette.surface_3)))
         })
 }
 

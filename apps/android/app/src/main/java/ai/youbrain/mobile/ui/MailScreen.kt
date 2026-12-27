@@ -811,7 +811,7 @@ private fun SmallButton(label: String, onClick: () -> Unit, enabled: Boolean = t
             fontWeight = FontWeight.Medium,
             color = when {
                 !enabled -> c.secondaryLabel
-                primary -> Color.White
+                primary -> c.onAccent
                 else -> c.label
             },
             maxLines = 1,

@@ -61,11 +61,11 @@ impl AssetSource for Assets {
         }
         if let Some(name) = path.strip_prefix("icons/").and_then(|rest| rest.strip_suffix(".svg")) {
             if let Some(markup) = artwork("icons", name) {
-                return Ok(Some(Cow::Owned(icon_svg(markup, 1.5).into_bytes())));
+                return Ok(Some(Cow::Owned(icon_svg(markup, 1.75).into_bytes())));
             }
         }
         if let Some(markup) = path.strip_prefix("sources/").and_then(|rest| rest.strip_suffix(".svg")).and_then(|name| artwork("sources", name)) {
-            return Ok(Some(Cow::Owned(icon_svg(markup, 1.5).into_bytes())));
+            return Ok(Some(Cow::Owned(icon_svg(markup, 1.75).into_bytes())));
         }
         gpui_kit::assets::Assets.load(path)
     }
@@ -84,7 +84,7 @@ mod tests {
         let search = Assets.load(&icon("search")).unwrap().unwrap();
         let text = String::from_utf8(search.into_owned()).unwrap();
         assert!(text.contains(r#"viewBox="0 0 24 24""#));
-        assert!(text.contains(r#"stroke-width="1.5""#));
+        assert!(text.contains(r#"stroke-width="1.75""#));
         assert!(text.contains(r#"<circle cx="11" cy="11" r="8"/>"#));
         let brand = Assets.load(BRAND).unwrap().unwrap();
         assert_eq!(&brand[1..4], b"PNG");
@@ -96,7 +96,7 @@ mod tests {
         assert!(Assets.load("icons/none-such.svg").is_err());
         for name in ["claude-code", "codex", "grok-build", "cursor", "gemini-cli"] {
             let glyph = Assets.load(&source(name).unwrap()).unwrap().unwrap();
-            assert!(String::from_utf8(glyph.into_owned()).unwrap().contains(r#"stroke-width="1.5""#));
+            assert!(String::from_utf8(glyph.into_owned()).unwrap().contains(r#"stroke-width="1.75""#));
         }
         assert!(source("someone-else").is_none());
     }
