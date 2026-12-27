@@ -9,7 +9,7 @@ import type { Tty7Session, Tty7SessionsView } from "./tty7.js";
  * daemon 负责产生、收口过时条目并提供确认关闭接口；桌面壳弹系统通知并拉起置顶弹框。
  */
 export interface ExternalNoticeTarget {
-  appId: "grok-bot" | "mission";
+  appId: "grok-bot";
   agentId: string;
   taskId: string;
 }
@@ -23,7 +23,7 @@ export interface SessionNotice {
   /** open = 待处理（在置顶弹框队列里展示）；closed = 已确认、已跳转或会话状态已推进。 */
   status: "open" | "closed";
   /** 缺省为 tty7 终端会话；外部来源（如 grok-bot）不参与 tty7 pane 存活对账。 */
-  source?: "tty7" | "grok-bot" | "mission";
+  source?: "tty7" | "grok-bot";
   externalTarget?: ExternalNoticeTarget;
   sessionName: string;
   /** 这一轮在做的事（模型从屏幕概括，每轮都变）；没有时界面退回 sessionName。 */
@@ -36,7 +36,7 @@ export interface SessionNotice {
 }
 
 export interface ExternalNoticeDraft {
-  source: "grok-bot" | "mission";
+  source: "grok-bot";
   externalTarget: ExternalNoticeTarget;
   kind: "waiting" | "done";
   sessionName: string;
@@ -181,7 +181,6 @@ export class SessionNoticeWatcher {
   #snapshot: Map<number, string | null> | null = null;
   #notices: SessionNotice[] = [];
   #seq = 0;
-  readonly #pendingMissions = new Map<string, { version: number; timer: ReturnType<typeof setTimeout> }>();
   #viewing: { pane: number; at: number } | null = null;
   #started = false;
   #unsubscribe: (() => void) | null = null;
@@ -219,8 +218,6 @@ export class SessionNoticeWatcher {
   }
 
   stop(): void {
-    for (const entry of this.#pendingMissions.values()) clearTimeout(entry.timer);
-    this.#pendingMissions.clear();
     this.#started = false;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
@@ -319,35 +316,8 @@ export class SessionNoticeWatcher {
     return true;
   }
 
-  /** Give the foreground task one poll to render this exact revision. No acknowledgement means notify. */
-  queueMission(draft: ExternalNoticeDraft, version: number, delayMs = 2800): void {
-    const key = draft.externalTarget.taskId;
-    this.closeExternal(key);
-    const timer = setTimeout(() => {
-      this.#pendingMissions.delete(key);
-      this.pushExternal(draft);
-    }, delayMs);
-    timer.unref?.();
-    this.#pendingMissions.set(key, { version, timer });
-  }
-
-  missionSeen(id: string, version: number): void {
-    const key = "mission:" + id;
-    const pending = this.#pendingMissions.get(key);
-    if (pending?.version === version) this.closeExternal(key);
-    for (const item of this.#notices) {
-      if (item.status === "open" && item.source === "mission" && item.externalTarget?.taskId === key &&
-          item.externalTarget.agentId.endsWith(":" + version)) this.dismiss({ seq: item.seq });
-    }
-  }
-
   /** 外部任务被用户追问或重新进入执行时收口旧的未处理提醒。 */
   closeExternal(taskId: string): boolean {
-    const pending = this.#pendingMissions.get(taskId);
-    if (pending) {
-      clearTimeout(pending.timer);
-      this.#pendingMissions.delete(taskId);
-    }
     let changed = false;
     for (const notice of this.#notices) {
       if (notice.status === "open" && notice.externalTarget?.taskId === taskId) {

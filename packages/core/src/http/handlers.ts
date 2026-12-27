@@ -1,4 +1,3 @@
-import { ModelCommandSchema } from "../harness/models.js";
 import {
   AddProviderBodySchema,
   LlmRequestError,
@@ -7,8 +6,7 @@ import {
   UpdateProviderBodySchema,
   UpdateRolesBodySchema,
 } from "../llm/index.js";
-import { BoardCommandSchema } from "../harness/mission-boards.js";
-import { DockSchema, IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
+import { IntegrationSchema, MissionError } from "../harness/types.js";
 import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -341,77 +339,17 @@ export async function handleApi(
   if (path === "/api/missions" || path.startsWith("/api/missions/")) {
     const missions = context.deps.missions;
     if (!missions) notSupported();
-    if (path === "/api/missions") {
-      if (request.method === "GET") return json({ items: missions.list() });
-      if (request.method !== "POST") return methodNotAllowed("GET, POST");
-      return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
-    }
     if (path === "/api/missions/alma") {
-      if (!missions.openAlma) notSupported();
       if (request.method !== "POST") return methodNotAllowed("POST");
-      const input = await readJson(request) as {native?: boolean};
+      const input = await readJson(request) as { native?: boolean };
       return json({ origin: await missions.openAlma(input?.native === true) });
     }
-    if (path === "/api/missions/search") {
-      if (!missions.search) notSupported();
-      if (request.method !== "POST") return methodNotAllowed("POST");
-      const { query } = z.strictObject({ query: z.string().trim().max(256) }).parse(await readJson(request));
-      return json({ items: missions.search(query) });
-    }
-    if (path === "/api/missions/boards") {
-      if (!missions.boards) notSupported();
-      if (request.method !== "POST") return methodNotAllowed("POST");
-      return json(await missions.boards(BoardCommandSchema.parse(await readJson(request))));
-    }
-    if (path === "/api/missions/dock") {
-      if (!missions.dock) notSupported();
-      if (request.method !== "POST") return methodNotAllowed("POST");
-      return json(await missions.dock(DockSchema.parse(await readJson(request))));
-    }
-    if (path === "/api/missions/workspace") {
-      if (!missions.workspace) notSupported();
-      if (request.method !== "POST") return methodNotAllowed("POST");
-      return json(await missions.workspace(await readJson(request)));
-    }
-    if (path === "/api/missions/attachments") {
-      if (!missions.upload) notSupported();
-      if (request.method !== "POST") return methodNotAllowed("POST");
-      return json(missions.upload(await readJson(request)));
-    }
-    const attachment = /^\/api\/missions\/([0-9a-f-]{36})\/attachment\/([0-9a-f-]{36})\/(\d{1,9})$/u.exec(path);
-    if (attachment) {
-      if (!missions.attachment) notSupported();
-      if (request.method !== "GET") return methodNotAllowed("GET");
-      return json(missions.attachment(attachment[1]!, attachment[2]!, Number(attachment[3])));
-    }
-    if (path === "/api/missions/providers") {
-      return method(request, "POST", async () => {
-        if (!missions.manageModels) notSupported();
-        const command = ModelCommandSchema.safeParse(await readJson(request));
-        if (!command.success) throw new MissionError("请检查服务地址、模型名称和服务商信息");
-        return json(await missions.manageModels(command.data));
-      });
-    }
-    if (path === "/api/missions/seen") {
-      return method(request, "POST", async () => {
-        const { id, version } = z.strictObject({ id: z.string().uuid(), version: z.number().int().positive() }).parse(await readJson(request));
-        missions.seen?.(id, version);
-        return json({ ok: true });
-      });
-    }
     if (path === "/api/missions/integrations") {
-      if (!missions.integrations) notSupported();
       if (request.method !== "POST") return methodNotAllowed("POST");
-      return json(await missions.integrations(IntegrationSchema.parse(await readJson(request)), request.signal));
+      return json(await missions.integrations(IntegrationSchema.parse(await readJson(request))));
     }
     if (path === "/api/missions/options") return method(request, "GET", async () => json(await missions.options()));
-    const route = /^\/api\/missions\/([0-9a-f-]{36})(?:\/revisions\/(\d{1,3})\/(\d{1,3}))?$/u.exec(path);
-    if (!route?.[1]) return apiError(404, "NOT_FOUND", "找不到该任务");
-    const id = route[1];
-    if (route[2]) return method(request, "GET", async () => json(missions.revision(id, Number(route[2]), Number(route[3]))));
-    if (request.method === "GET") return json(missions.get(id));
-    if (request.method !== "POST") return methodNotAllowed("GET, POST");
-    return json(await missions.act(id, MissionActionSchema.parse(await readJson(request))));
+    return apiError(404, "NOT_FOUND", "旧版自主任务已移除");
   }
   if (path.startsWith("/api/proxy")) {
     const proxy = context.deps.proxy;

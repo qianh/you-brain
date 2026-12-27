@@ -324,14 +324,8 @@ import { moveStateAside, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
 import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
-import { libraryExcerpts } from "../harness/catalog.js";
-import { isDispatchConnectionError } from "../dispatch/hub.js";
-import { missionDevices } from "../harness/devices.js";
-import { searchPublicWeb } from "../harness/network-tools.js";
-import { phoneMission } from "../harness/phone.js";
-import { MissionModels } from "../harness/models.js";
 import { AlmaRuntime } from "../harness/alma.js";
-import { MissionHarness } from "../harness/service.js";
+import { AlmaService } from "../harness/service.js";
 import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { redactText } from "../capture/redact.js";
@@ -989,7 +983,7 @@ class ConfigPush<T> {
 }
 
 export class YouBrainDaemon {
-  #missions: MissionHarness | null = null;
+  #missions: AlmaService | null = null;
   #models: UnifiedModelRegistry | null = null;
   #syncingFromLegacy = false;
   readonly changes = new ChangeHub();
@@ -4881,114 +4875,15 @@ export class YouBrainDaemon {
     watch.start();
   }
 
-  #ensureMissions(): MissionHarness {
+  #ensureMissions(): AlmaService {
     if (this.#missions) return this.#missions;
     const registry = this.#ensureModels();
-    const models = new MissionModels({
-      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
-      active: () => this.#llm, current: () => this.#shared.llm,
-      secrets: () => this.#secretBackend, platform: this.#platform, env: this.#env,
-      dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
-      registry,
-    });
-    this.#missions = new MissionHarness({
+    this.#missions = new AlmaService({
       almaRoot: AlmaRuntime.locate(this.#options.staticDir),
       almaParent: () => this.baseUrl,
       modelRegistry: registry,
-      terminal: {
-        tty7Sessions: () => this.#deck!.tty7Sessions(),
-        tty7Start: body => this.#deck!.tty7Start(body),
-        tty7Rename: (pane, name) => this.#deck!.tty7Rename(pane, name),
-        tty7Delete: pane => this.#deck!.tty7Delete(pane),
-      },
-      scheduledPhone: async (device, project) => this.#dispatchExecutor?.scheduledPhone(device, project),
-      devices: missionDevices(() => this.#dispatchHub),
-      searchProvider: () => readSearchActive(this.#searchConfigPath()),
-      webSearch: async (provider, query, signal) => {
-        const secret = await getSearchKey(provider, { platform: this.#platform, backend: this.#secretBackend });
-        if (!secret || await readSearchActive(this.#searchConfigPath()) !== provider) {
-          return { ok: false, output: "搜索服务已变化或尚未配置，请检查设置" };
-        }
-        signal.throwIfAborted();
-        return searchPublicWeb(provider, query, secret, signal);
-      },
-      skillHome: this.#homeDir,
-      mcpSecrets: account => createNamedSecretStore({ account, platform: this.#platform, backend: this.#secretBackend }),
-      providers: () => models.providers(),
-      manageModels: input => models.manage(input),
       dataDir: this.#paths.dataDir,
       owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
-      projects: () => this.#ensureTaskAutomation().projects(),
-      finishTodo: async todo => {
-        const tasks = this.#ensureTasks();
-        if (!tasks) throw new Error("TODO unavailable");
-        await tasks.action({ action: "complete", id: todo.id }, task => {
-          if (task.status !== "queued" || task.updatedAt !== todo.updatedAt || task.title !== todo.title) {
-            throw new Error("TODO 已变化，请在看板核对");
-          }
-        });
-      },
-      seen: (id, version) => this.#deck?.notices.missionSeen(id, version),
-      notify: (m, message, waiting) => {
-        const notices = this.#deck?.notices;
-        if (!notices) return;
-        const taskId = "mission:" + m.id;
-        notices.closeExternal(taskId);
-        if (!m.needsInput && m.status !== "failed" && m.status !== "passed") return;
-        if (this.#missions?.canNotifyPhone(m.id)) this.#deck?.telegram?.pushMission(m.id, m.status === "passed");
-        notices.queueMission({
-          source: "mission", externalTarget: { appId: "mission", agentId: (waiting ?? "result") + ":" + m.version, taskId },
-          kind: m.status === "passed" ? "done" : "waiting", agent: "U-Brain", sessionName: m.title,
-          title: m.status === "passed" ? "自主任务已完成" : "自主任务需要处理",
-          body: message.slice(0, 300) + (m.total ? "（" + m.current + "/" + m.total + "）" : ""),
-        }, m.version);
-      },
-      dispatch: async (to, id, assignment) => {
-        const offline = { state: "offline", answer: "" };
-        if (!this.#dispatchHub) return offline;
-        const reply = await this.#dispatchHttpPort().send({ to, kind: "missions.assist", args: { id, assignment } });
-        if (!reply.ok) {
-          if (isDispatchConnectionError(reply.error)) return offline;
-          throw new Error("remote task unavailable");
-        }
-        const value = reply.result as { state: string; answer: string };
-        if (typeof value?.state !== "string" || typeof value.answer !== "string") throw new Error("invalid reply");
-        return value;
-      },
-      lookup: async (tool, query) => {
-        const store = this.#store;
-        const deps = this.#cachedHttpDeps;
-        if (!store || !deps) throw new Error("local index unavailable");
-        // Only the two read handlers below can be selected, never remote file access.
-        const { MemoryDrive } = await import("../drive/memory-drive.js");
-        const search = (q: { query: string; limit: number }) => deps.search(q);
-        const handlers = createToolHandlers(createLocalMcpServices({
-          store, dataDir: this.#paths.dataDir, portraitDir: this.#paths.portraitDir, zone: this.#zone,
-          wikiDir: join(this.#paths.outputDir, WIKI_TOPICS_DIR),
-          drive: new MemoryDrive(), search: { search, query: search },
-        }));
-        const result = await handlers[tool]({ query, limit: 4 });
-        if (result.isError) throw new Error("index lookup failed");
-        const excluded = new Set<string>();
-        if (tool === "memory_search") {
-          for (const item of foldMemoryItems(store.listEventsByType(MEMORY_FOLD_EVENT_TYPES)).values()) {
-            if (item.sensitivity === "sensitive" || item.disputedWith.length || item.status !== "active") excluded.add(item.memoryId);
-          }
-        }
-        return libraryExcerpts(result.structuredContent.results, excluded);
-      },
-      backend: async (model, choice) => {
-        if (choice) return models.backend(choice, model);
-        const current = this.#llm;
-        if (!current || !model || model === current.descriptor.model) return current;
-        // A role may select another model on this device's configured provider.
-        if (current.descriptor.provider !== this.#shared.llm.provider) return null;
-        return createLlmBackend({
-          config: { ...this.#shared.llm, model },
-          getApiKey: provider => getLlmApiKey(provider, { platform: this.#platform, backend: this.#secretBackend }),
-          dataDir: this.#paths.dataDir, env: this.#env, homeDir: this.#homeDir,
-        });
-      },
     });
     return this.#missions;
   }
@@ -5075,7 +4970,6 @@ export class YouBrainDaemon {
           deviceId,
           now: () => this.#clock.nowMs(),
           t3: automation,
-          missions: this.#ensureMissions(),
           ...(tasks ? { tasksPort: tasks } : {}),
           remoteDesktopPort,
           ...(this.#platform === "darwin"
@@ -5139,15 +5033,8 @@ export class YouBrainDaemon {
           },
           mailSecretPort: async (accountId) => (this.#mailShare ? this.#mailShare.offer(accountId) : null),
           phoneAlmaPort: sender => this.#ensureMissions().phoneAlma(sender),
-          phoneMissionPort: (sender, allowed, method, path, bytes) =>
-            phoneMission(this.#ensureMissions(), sender, allowed, method, path, bytes, async body => {
-              const deps = this.#cachedHttpDeps;
-              if (!deps) throw new Error("daemon unavailable");
-              // Fixed route and method. Never proxy arbitrary phone URLs to the daemon.
-              const url = new URL("http://localhost/api/memory/review");
-              return handleApi(new Request(url.href, { method: "POST", headers: { "content-type": "application/json" }, body }),
-                url, { deps, hub: this.changes, createId: () => ulid() }).catch(errorResponse);
-            }),
+          phoneMissionPort: (sender, _allowed, method, path, bytes) =>
+            this.#ensureMissions().handlePhoneRequest(sender, method, path, bytes),
           phoneMailPort: async (method, path, body) => {
             const mail = this.#mail;
             if (!mail) return Response.json({ error: { code: "NOT_FOUND", message: "这台设备没有邮箱服务" } }, { status: 404 });

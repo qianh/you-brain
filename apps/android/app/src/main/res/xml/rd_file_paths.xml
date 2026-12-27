@@ -5,5 +5,4 @@
     <!-- 安卓 9 及更早，电脑发来的文件存在应用自己的下载目录。 -->
     <external-files-path name="received" path="Download/U-Brain/" />
     <files-path name="received_internal" path="downloads/U-Brain/" />
-    <cache-path name="mission_attachments" path="mission-attachments/" />
 </paths>

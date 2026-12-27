@@ -224,12 +224,6 @@ class MainActivity : ComponentActivity() {
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
             )
-            "mission" -> repo.navigateTo(
-                tab = AppTab.AGENT,
-                deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
-                missionId = intent.getStringExtra(RelayForegroundService.EXTRA_MISSION_ID)
-                    ?.takeIf { ai.youbrain.mobile.data.MissionLink.validId(it) } ?: return,
-            )
             "mail" -> repo.navigateTo(
                 tab = AppTab.MAIL,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
@@ -270,7 +264,7 @@ private fun MainTabsShell(
 ) {
     val state by repository.uiState.collectAsState()
     val wide = isWideLayout()
-    var mission by remember { mutableStateOf<ai.youbrain.mobile.data.MissionLink?>(ai.youbrain.mobile.data.MissionLink("", "")) }
+    var showAgentChat by rememberSaveable { mutableStateOf(false) }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.AGENT) }
     var sessionSegment by rememberSaveable { mutableStateOf(SessionSegment.TERMINAL) }
     var terminalDeviceFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -295,7 +289,7 @@ private fun MainTabsShell(
     val candidates = repository.managedDevices().filter { it.online && it.dispatch?.viewT3 == true }
     LaunchedEffect(openAlma, currentTab, candidates.map { it.id }, state.navTarget) {
         if (!openAlma || !nativeAlma || currentTab != AppTab.AGENT) return@LaunchedEffect
-        if (state.navTarget != null || !explicitLaunch && (!mission?.id.isNullOrEmpty() || sharedUris.isNotEmpty())) {
+        if (state.navTarget != null || !explicitLaunch && sharedUris.isNotEmpty()) {
             openAlma = false
             return@LaunchedEffect
         }
@@ -328,7 +322,7 @@ private fun MainTabsShell(
             // 再点一次「会话」从全屏 T3 回到会话列表
             t3Open = false
         }
-        if (tab == AppTab.AGENT && mission == null) mission = ai.youbrain.mobile.data.MissionLink("", "")
+        if (tab == AppTab.AGENT) showAgentChat = false
         currentTab = tab
     }
 
@@ -343,11 +337,6 @@ private fun MainTabsShell(
         }
         settingsOpen = false
         currentTab = nav.tab
-        if (nav.tab == AppTab.AGENT && !nav.deviceId.isNullOrBlank() && !nav.missionId.isNullOrBlank()) {
-            activeTerminal = null
-            remoteDesktopDeviceId = null
-            mission = ai.youbrain.mobile.data.MissionLink(nav.deviceId, nav.missionId, nav.seq)
-        }
         if (nav.tab == AppTab.MAIL && !nav.deviceId.isNullOrBlank() && nav.mailId != null) {
             mailModel.pending = ai.youbrain.mobile.ui.MailLink(nav.deviceId, nav.mailId)
         }
@@ -511,21 +500,26 @@ private fun MainTabsShell(
                 model = mailModel,
             )
             AppTab.AGENT -> Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                if (nativeAlma) androidx.compose.material3.TextButton(onClick = { selectTab(AppTab.AGENT) }) {
-                    androidx.compose.material3.Text(if (openAlma && candidates.isNotEmpty()) "正在连接 Alma…" else "打开 Alma  ↗")
+                if (!showAgentChat) {
+                    ai.youbrain.mobile.ui.AlmaAccessScreen(
+                        state = state,
+                        repository = repository,
+                        nativeAlma = nativeAlma,
+                        connecting = openAlma && candidates.isNotEmpty(),
+                        onOpenAlma = { selectTab(AppTab.AGENT) },
+                        onSwitchAgent = { showAgentChat = true },
+                    )
+                } else {
+                    AgentScreen(
+                        onMissions = {
+                            showAgentChat = false
+                            selectTab(AppTab.AGENT)
+                        },
+                        state = state,
+                        repository = repository,
+                        onOpenDeviceT3 = openDeviceT3,
+                    )
                 }
-                val target = mission
-                if (target != null) {
-                    ai.youbrain.mobile.ui.MissionScreen(state, repository, target, desktop = { id ->
-                        remoteMode = "view"
-                        remoteDesktopDeviceId = id
-                    }) { mission = null }
-                } else AgentScreen(
-                    onMissions = { mission = ai.youbrain.mobile.data.MissionLink(state.agent.masterDeviceId.orEmpty(), "") },
-                    state = state,
-                    repository = repository,
-                    onOpenDeviceT3 = openDeviceT3,
-                )
             }
             AppTab.SETTINGS -> Unit
         }

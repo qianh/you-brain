@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { MemoryItemView } from "./fold.js";
 import { memorySensitiveKinds } from "./sensitive.js";
-import { containsSecrets } from "../harness/workspace.js";
+import { containsSecrets } from "../capture/redact.js";
 import { extractJson } from "../refine/parse.js";
 import type { LlmBackend } from "../llm/types.js";
 

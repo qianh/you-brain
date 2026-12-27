@@ -346,7 +346,6 @@ describe("UnifiedModelRegistry", () => {
         {
           dataDir,
           owner: () => "local",
-          projects: async () => [],
           modelRegistry: registry,
           backend: async () => null,
         },

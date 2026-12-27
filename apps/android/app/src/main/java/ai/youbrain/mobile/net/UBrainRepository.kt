@@ -139,7 +139,6 @@ data class NavigationTarget(
     val terminalPane: Int? = null,
     /** 打开邮箱时直接打开这封信（编号是 [deviceId] 那台设备上的）。 */
     val mailId: Long? = null,
-    val missionId: String? = null,
     val seq: Long = 0L,
 )
 
@@ -633,7 +632,6 @@ class UBrainRepository(context: Context) {
         deckMode: DeckMode? = null,
         terminalPane: Int? = null,
         mailId: Long? = null,
-        missionId: String? = null,
     ) {
         _uiState.update {
             it.copy(
@@ -645,7 +643,6 @@ class UBrainRepository(context: Context) {
                     deckMode = deckMode,
                     terminalPane = terminalPane,
                     mailId = mailId,
-                    missionId = missionId,
                     seq = System.nanoTime(),
                 ),
             )

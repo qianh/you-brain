@@ -334,10 +334,7 @@ private fun NeedCard(
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val mail = remember(item.link) { MailLogic.parseLink(item) }
-                val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
-                if (mission != null) {
-                    SoftButton(label = "打开自主任务", onClick = { repository.navigateTo(AppTab.AGENT, mission.device, missionId = mission.id) })
-                } else if (mail != null) {
+                if (mail != null) {
                     SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
                 } else if (device?.dispatch?.viewT3 == true) {
                     SoftButton(label = "打开 T3 处理", onClick = { onOpenDeviceT3(item.deviceId, item.link) })
@@ -673,10 +670,7 @@ private fun RecentRow(
                 if (offer != null) IncomingFileRow(item, offer, state.incomingFiles[offer.id], repository)
                 val mail = remember(item.link) { MailLogic.parseLink(item) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
-                    if (mission != null) {
-                        SoftButton(label = "打开自主任务", onClick = { repository.navigateTo(AppTab.AGENT, mission.device, missionId = mission.id) })
-                    } else if (mail != null) {
+                    if (mail != null) {
                         SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
                     } else if (canViewT3 && offer == null) {
                         val isTty7 = item.kind == "tty7"

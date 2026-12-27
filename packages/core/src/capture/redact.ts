@@ -131,6 +131,11 @@ export function redactSession(
   return { session: { ...session, turns }, count, version: 1 };
 }
 
+export function containsSecrets(text: string): boolean {
+  return redactText(text).count > 0 ||
+    /["'](?:authorization|token|refresh[_-]?token|access[_-]?token|api[_-]?key|client[_-]?secret|private[_-]?key)["']\s*:\s*["'][^"'\s]+/i.test(text);
+}
+
 export function applyCaptureRedaction(
   session: NormalizedSession,
   options: { redact: boolean; redaction: RedactionOptions },

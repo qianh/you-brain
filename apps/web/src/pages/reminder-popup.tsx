@@ -9,7 +9,7 @@ import { Icon } from "../components/icons.js";
 import { Spinner } from "../components/spinner.js";
 import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
-import { deckMission, deckPaneHref, topicHref } from "../lib/route.js";
+import { deckPaneHref, topicHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
 import { mailHref } from "./mail/logic.js";
 import { buildPopupQueue, mailNoticeToTaskInput, popupSelection, type PopupItem } from "./popup-queue.js";
@@ -265,11 +265,7 @@ export function ReminderPopupPage() {
       setBusy("reply");
       setError(null);
       try {
-        if (notice.source === "mission" && notice.externalTarget?.agentId.startsWith("question:")) {
-          await client.missionAction(notice.externalTarget.taskId.slice("mission:".length), {
-            action: "resume", version: Number(notice.externalTarget.agentId.split(":")[1]), note: reply.trim(),
-          });
-        } else if (notice.source === "grok-bot" && notice.externalTarget?.taskId) {
+        if (notice.source === "grok-bot" && notice.externalTarget?.taskId) {
           await client.deckGrokBotFollowup(notice.externalTarget.taskId, { message: reply.trim() });
         } else {
           if (!notice.stamp) throw new Error("无法核实此提醒，请在原终端回复");
@@ -311,10 +307,7 @@ export function ReminderPopupPage() {
       setBusy("open");
       setError(null);
       try {
-        if (notice.source === "mission") {
-          const target = deckMission(notice.externalTarget?.taskId.replace(/^mission:/, ""));
-          openMainAt(target ? "/deck?mission=" + target.id : "/deck");
-        } else if (notice.source === "grok-bot") {
+        if (notice.source === "grok-bot") {
           await client.deckGrokBotOpen();
         } else {
           openMainAt(deckPaneHref(notice.pane));
@@ -441,8 +434,8 @@ export function ReminderPopupPage() {
   const mail = current?.type === "mail" ? current.notice : null;
   const reminder = current?.type === "reminder" ? current.reminder : null;
   const [loaded, setQuestion] = useState<{ origin: string; view: ConversationView }>();
-  const canReply = notice?.source !== "mission" || notice.externalTarget?.agentId.startsWith("question:");
-  const ask = notice?.kind === "waiting" && notice.source !== "mission" && notice.source !== "grok-bot" ? notice : null;
+  const canReply = true;
+  const ask = notice?.kind === "waiting" && notice.source !== "grok-bot" ? notice : null;
   const question = loaded && loaded.origin === ask?.stamp ? loaded.view : undefined;
   const hasChoices = !!question?.choices.length;
   useEffect(() => {
@@ -516,12 +509,12 @@ export function ReminderPopupPage() {
                 disabled={busy !== null}
                 onClick={() => void openTerminalSession(notice)}
                 title={
-                  notice.source === "mission" ? notice.sessionName : notice.source === "grok-bot"
+                  notice.source === "grok-bot"
                     ? ["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")
                     : [notice.sessionName, `%${notice.pane}`, notice.cwd].filter(Boolean).join(" · ")
                 }
               >
-                {notice.source === "mission" ? <span>{notice.sessionName}</span> : notice.source === "grok-bot" ? (
+                {notice.source === "grok-bot" ? (
                   <>
                     <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
                     <Icon name="external-link" size={12} />
@@ -710,7 +703,7 @@ export function ReminderPopupPage() {
                   disabled={busy !== null}
                   onClick={() => notice ? void openTerminalSession(notice) : reminder ? void addToTodo(reminder) : undefined}
                 >
-                  {notice?.source === "mission" ? (language === "en" ? "Open task" : "打开任务") : t(notice ? "popupOpenTerminal" : "popupAddTodo")}
+                  {t(notice ? "popupOpenTerminal" : "popupAddTodo")}
                 </Button>
                 <Button
                   loading={busy === "done"}
@@ -752,16 +745,6 @@ export function ReminderPopupPage() {
 
 export function PopupHeading({ current, language }: { current: PopupItem | null; language: Language }) {
   const terminal = current?.type === "terminal";
-  if (terminal && current.notice.source === "mission") {
-    const en = language === "en";
-    const status = current.notice.kind === "done" ? (en ? "Completed" : "已完成")
-      : current.notice.externalTarget?.agentId.startsWith("question:") ? (en ? "Needs a reply" : "等你回复")
-      : (en ? "Needs attention" : "需处理");
-    return <span className="popup-brand" data-tauri-drag-region="">
-      <Icon name="sparkles" size={18}/>{en ? "Agent tasks" : "自主任务"}
-      <span className="popup-status-pill">{status}</span>
-    </span>;
-  }
   const mail = current?.type === "mail";
   const badge: MessageKey | null = terminal
     ? current.notice.kind === "waiting" ? "popupTerminalWaiting" : "popupTerminalDone"

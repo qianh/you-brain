@@ -328,7 +328,7 @@ fun AgentScreen(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HeaderPillButton(label = "自主任务", icon = IosIcons.Sparkles, tinted = true, onClick = onMissions)
+                HeaderPillButton(label = "Alma", icon = IosIcons.Sparkles, tinted = true, onClick = onMissions)
                 Box {
                     val sessionStarted = activeSession?.threadId != null
                     val shownModel = (if (sessionStarted) activeSession?.model else null)
@@ -575,7 +575,7 @@ fun AgentScreen(
                             Text("今天想完成什么？", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = c.label)
                             Text("直接发消息，或新建自主任务让电脑持续执行。",
                                 fontSize = 14.sp, lineHeight = 21.sp, color = c.secondaryLabel, textAlign = TextAlign.Center)
-                            MButton("打开自主任务", primary = true, click = onMissions)
+                            HeaderPillButton(label = "打开 Alma", icon = IosIcons.Sparkles, tinted = true, onClick = onMissions)
                             androidx.compose.material3.TextButton(onClick = {
                                 input = "帮我梳理各在线设备当前可派活的项目与状态"
                             }) { Text("填入示例 · 梳理各设备任务") }

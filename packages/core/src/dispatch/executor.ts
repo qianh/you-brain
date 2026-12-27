@@ -55,9 +55,6 @@ const SUMMARY_LIMIT = 32_000;
 /** 中转对单条 result 帧上限为 256 KB，这里预留外层封装与转义空间。 */
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
 const UNLEDGERED_READ_KINDS = new Set<string>([
-  "missions.execution",
-  "missions.assist",
-  "missions.list",
   "agent.models",
   "tasks.board",
   "tasks.review",
@@ -208,7 +205,6 @@ export interface DispatchExecutorOptions {
   now?: () => number;
   t3: DispatchT3Port;
   tasksPort?: DispatchTasksPort;
-  missions?: Pick<import("../harness/service.js").MissionHarness, "remote">;
   remoteDesktopPort?: RemoteDesktopPort;
   grokBotPort?: DispatchGrokBotPort;
   remoteTasksPort?: () => RemoteTaskQueue | null;
@@ -274,7 +270,6 @@ export class DispatchExecutor {
   readonly #now: () => number;
   readonly #t3: DispatchT3Port;
   readonly #tasks: DispatchTasksPort | undefined;
-  readonly #missions: DispatchExecutorOptions["missions"];
   readonly #remoteDesktop: RemoteDesktopPort | undefined;
   readonly #grokBot: DispatchGrokBotPort | undefined;
   readonly #remoteTasks: (() => RemoteTaskQueue | null) | undefined;
@@ -308,7 +303,6 @@ export class DispatchExecutor {
     this.#now = options.now ?? Date.now;
     this.#t3 = options.t3;
     this.#tasks = options.tasksPort;
-    this.#missions = options.missions;
     this.#remoteDesktop = options.remoteDesktopPort;
     this.#grokBot = options.grokBotPort;
     this.#remoteTasks = options.remoteTasksPort;
@@ -719,27 +713,6 @@ export class DispatchExecutor {
 
   async #run(command: DispatchCommand, frame: CmdFrame, policy: DispatchPolicy, sender: DispatchSender, now: number): Promise<unknown> {
     switch (command.kind) {
-      case "missions.execution": {
-        const a = command.args;
-        const record = await this.#ledger.getDispatch("d-mission-" + a.job);
-        if (!record || record.from !== frameFrom(frame) || a.project !== record.projectId ||
-          (!policy.allProjects && !policy.allowedProjects.includes(record.projectId))) {
-          throw new DispatchFailure("设备或项目无权操作此任务");
-        }
-        if (!this.#t3.missionState || (a.action === "stop" && !a.runId)) throw new DispatchFailure("无法确认对端的执行轮次");
-        if (a.requestId !== record.missionRequest) throw new DispatchFailure("尚未确认本轮指令，不能沿用其他轮次的结果");
-        return this.#t3.missionState(record.threadId, a.action === "stop" ? a.runId : undefined, record.missionPrompt, record.missionRun);
-      }
-      case "missions.assist": {
-        if (!this.#missions) throw new DispatchFailure("此设备没有启用自主任务");
-        return this.#missions.remote({ ...command.args, action: "assist", sender: frameFrom(frame) }, () => false);
-      }
-      case "missions.list":
-      case "missions.control": {
-        if (!this.#missions) throw new DispatchFailure("此设备没有启用自主任务");
-        const args = command.kind === "missions.list" ? { action: "list" as const } : command.args;
-        return this.#missions.remote(args, id => policy.allProjects || policy.allowedProjects.includes(id));
-      }
       case "t3.projects":
         return { projects: await this.#visibleProjects(policy) };
       case "t3.start":

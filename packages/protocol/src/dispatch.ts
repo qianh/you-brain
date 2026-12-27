@@ -28,10 +28,6 @@ export function minMode(a: RuntimeModeName, b: RuntimeModeName): RuntimeModeName
 }
 
 export const DISPATCH_KINDS = [
-  "missions.assist",
-  "missions.execution",
-  "missions.list",
-  "missions.control",
   "t3.projects",
   "t3.start",
   "t3.followup",
@@ -366,18 +362,6 @@ export type RemoteTasksGetArgs = z.infer<typeof RemoteTasksGetArgsSchema>;
 export type RemoteTasksFollowupArgs = z.infer<typeof RemoteTasksFollowupArgsSchema>;
 
 export const DispatchCommandSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("missions.execution"), args: z.strictObject({
-    job: z.string().uuid(), project: z.string().min(1).max(512),
-    requestId: z.string().uuid().optional(),
-    action: z.enum(["read", "stop"]), runId: z.string().min(1).max(256).optional(),
-  }) }),
-  z.strictObject({ kind: z.literal("missions.assist"), args: z.strictObject({
-    id: z.string().uuid(), assignment: z.string().trim().min(1).max(2000),
-  }) }),
-  z.strictObject({ kind: z.literal("missions.list"), args: z.strictObject({}) }),
-  z.strictObject({ kind: z.literal("missions.control"), args: z.strictObject({
-    action: z.enum(["pause", "resume"]), id: z.string().uuid(), version: z.number().int().nonnegative(),
-  }) }),
   z.strictObject({ kind: z.literal("t3.projects"), args: T3ProjectsArgsSchema }),
   z.strictObject({ kind: z.literal("t3.start"), args: T3StartArgsSchema }),
   z.strictObject({ kind: z.literal("t3.followup"), args: T3FollowupArgsSchema }),

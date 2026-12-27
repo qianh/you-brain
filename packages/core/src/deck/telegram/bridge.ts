@@ -1287,17 +1287,6 @@ export class TelegramBridge {
     });
   }
 
-  // A notification is only a pointer. Approval always requires a fresh, authorized
-  // view of the current version over the encrypted channel.
-  pushMission(id: string, done: boolean): void {
-    if (!this.mobileConnected() || !this.#relay) return;
-    void this.#relay.notify({
-      kind: "notice", status: done ? "done" : "waiting",
-      title: done ? "自主任务已完成" : "自主任务需要处理",
-      body: "打开自主任务查看最新状态", link: "/missions/" + id,
-    }).catch(() => {});
-  }
-
   /** 重要邮件推到手机。没发出去要让调用方知道，好稍后重推。 */
   async pushMail(input: { title: string; body: string; id?: number }): Promise<void> {
     if (!this.mobileConnected() || !this.#relay) throw new Error("本机没连上中转，暂时通知不了手机");

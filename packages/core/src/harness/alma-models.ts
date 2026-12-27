@@ -315,7 +315,7 @@ export function createAlmaModels(ports: MissionPorts, active: () => boolean) {
         return Response.json({ object: "list", data: profile.models.map((m) => ({ id: alias(m), object: "model" })) });
       }
       return handleCliOrLegacyChat(request, profile.id, profile.models, (model) =>
-        ports.backend(model, { model, profile: profile.id }),
+        ports.backend ? ports.backend(model, { model, profile: profile.id }) : Promise.resolve(null),
       );
     },
     error: () => new Response(null, { status: 502 }),

@@ -6,6 +6,7 @@ import ai.youbrain.mobile.ui.markdown.MarkdownContent
 import ai.youbrain.mobile.ui.theme.IosTheme
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -141,7 +142,19 @@ internal fun AgentConversation(
                 ) {
                     transcript?.next?.let { item { Text("下一步 · $it", color = c.accentText) } }
                     view?.recap?.let { recap ->
-                        item { MCard("最近进展") { Text(recap, color = c.text2, fontSize = 15.sp, lineHeight = 22.sp) } }
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(c.cardBg, RoundedCornerShape(14.dp))
+                                    .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("最近进展", color = c.secondaryLabel, fontSize = 12.sp)
+                                Text(recap, color = c.text2, fontSize = 15.sp, lineHeight = 22.sp)
+                            }
+                        }
                     }
                     items(transcript?.turns.orEmpty().asReversed()) { turn ->
                         if (turn.role == "user") {

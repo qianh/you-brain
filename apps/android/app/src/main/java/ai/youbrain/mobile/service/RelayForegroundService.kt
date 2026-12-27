@@ -55,7 +55,6 @@ class RelayForegroundService : Service() {
         const val EXTRA_THREAD_URL = "extra_thread_url"
         const val EXTRA_TERMINAL_PANE = "extra_terminal_pane"
         const val EXTRA_FILE_ID = "extra_file_id"
-        const val EXTRA_MISSION_ID = "extra_mission_id"
         const val EXTRA_MAIL_ID = "extra_mail_id"
 
         fun start(context: Context) {
@@ -248,10 +247,7 @@ class RelayForegroundService : Service() {
         val notificationId = (2000 + (item.seq % 10000)).toInt()
         val terminalPane = ai.youbrain.mobile.ui.TerminalLogic.parsePaneFromPush(item)
         val mailLink = ai.youbrain.mobile.ui.MailLogic.parseLink(item)
-        val mission = ai.youbrain.mobile.data.MissionLink.parse(item)
-        if (mission != null && ai.youbrain.mobile.data.VisibleMission.matches(mission)) return
         val targetTab = when {
-            mission != null -> "mission"
             mailLink != null -> "mail"
             item.kind == "tty7" -> "terminal"
             item.kind == "t3" || !item.threadId.isNullOrBlank() -> "t3"
@@ -268,7 +264,6 @@ class RelayForegroundService : Service() {
                 if (terminalPane != null) {
                     putExtra(EXTRA_TERMINAL_PANE, terminalPane)
                 }
-                if (mission != null) putExtra(EXTRA_MISSION_ID, mission.id)
                 if (mailLink != null) putExtra(EXTRA_MAIL_ID, mailLink.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
