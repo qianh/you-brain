@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +62,32 @@ describe("Alma 手机授权", () => {
       expect(service.options().phones).toHaveLength(1);
       now += 300_000;
       expect(service.options().phones).toHaveLength(0);
+    } finally {
+      service.stop();
+    }
+  });
+
+  it("按 sha256(owner) 读写 mission_phones，兼容已有授权记录", async () => {
+    const rawOwner = "perm-account-123";
+    const ownerHash = createHash("sha256").update(rawOwner).digest("hex");
+    const grantId = createHash("sha256")
+      .update(JSON.stringify([ownerHash, sender.deviceId, sender.publicKey]))
+      .digest("hex");
+    const service = new AlmaService({ dataDir: dir, owner: () => rawOwner, now: () => now });
+    try {
+      const db = new Database(join(dir, "missions", "missions.sqlite"));
+      try {
+        db.query("INSERT INTO mission_phones VALUES (?, ?, ?)").run(
+          ownerHash,
+          grantId,
+          JSON.stringify({ id: grantId, name: sender.name, enabled: true, alma: true }),
+        );
+      } finally {
+        db.close();
+      }
+      expect(service.phoneAccess(sender)).toEqual({ id: grantId, name: sender.name, enabled: true, alma: true });
+      const optsRes = await service.handlePhoneRequest(sender, "GET", "/missions/options", new Uint8Array());
+      expect(optsRes.status).toBe(200);
     } finally {
       service.stop();
     }

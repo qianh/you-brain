@@ -68,13 +68,13 @@ export class AlmaService implements MissionHttpPort {
   readonly #store: PhoneGrantStore;
   readonly #alma: AlmaRuntime;
   readonly #pendingPhones = new Map<string, PhoneAccess & { owner: string }>();
-  readonly #owner: () => string;
+  readonly #rawOwner: () => string;
   readonly #now: () => number;
   #closed = false;
 
   constructor(private readonly ports: MissionPorts) {
     this.#store = new PhoneGrantStore(ports.dataDir);
-    this.#owner = ports.owner ?? (() => "local");
+    this.#rawOwner = ports.owner ?? (() => "local");
     this.#now = ports.now ?? Date.now;
     this.#alma = new AlmaRuntime(
       ports.dataDir,
@@ -82,6 +82,10 @@ export class AlmaService implements MissionHttpPort {
       ports.almaRoot ?? AlmaRuntime.locate(),
       ports,
     );
+  }
+
+  #owner(): string {
+    return createHash("sha256").update(this.#rawOwner()).digest("hex");
   }
 
   #phones(): PhoneAccess[] {
