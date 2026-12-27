@@ -28,8 +28,8 @@ android {
         applicationId = "ai.youbrain.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.0.23"
+        versionCode = 44
+        versionName = "1.0.24"
         resourceConfigurations += listOf("zh", "en")
         val atelier = providers.fileContents(rootProject.layout.projectDirectory.file("../../packages/core/src/deck/atelier.json"))
         buildConfigField("String", "ATELIER_THEMES", JsonOutput.toJson(atelier.asText.get()))

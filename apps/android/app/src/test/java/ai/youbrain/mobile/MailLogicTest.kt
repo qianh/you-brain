@@ -62,6 +62,25 @@ class MailLogicTest {
     }
 
     @Test
+    fun prefersMasterDeviceAmongMultipleServers() {
+        val omarchy = RelayDevice(id = "omarchy", name = "omarchy", online = true, dispatch = HelloDispatch(viewT3 = true, role = "server"))
+        val vps = RelayDevice(id = "vps", name = "VPS 主控", online = true, dispatch = HelloDispatch(viewT3 = true, role = "server"))
+        val mac = RelayDevice(id = "mac", name = "Mac", online = true, dispatch = HelloDispatch(viewT3 = true, role = "desktop"))
+        val devices = listOf(omarchy, vps, mac)
+        // 多台 server 并存时优先选主控，而不是按列表顺序排在前面的 server。
+        assertEquals("vps", MailLogic.resolveDevice(null, devices, masterDeviceId = "vps"))
+        // 正在用的离线时优先切回在线主控。
+        assertEquals("vps", MailLogic.resolveDevice("mac", listOf(omarchy, vps, mac.copy(online = false)), masterDeviceId = "vps"))
+        // 主控离线时回退到其他在线设备。
+        assertEquals("omarchy", MailLogic.resolveDevice(null, listOf(omarchy, vps.copy(online = false), mac), masterDeviceId = "vps"))
+        // 都不在线且未选过设备时，优先等主控上线。
+        assertEquals(
+            "vps",
+            MailLogic.resolveDevice(null, listOf(omarchy.copy(online = false), vps.copy(online = false)), masterDeviceId = "vps"),
+        )
+    }
+
+    @Test
     fun replyGoesToSenderOrReplyTo() {
         val plain = MailLogic.replyDraft(detail(), all = false, accounts = listOf(me))
         assertEquals(listOf(zhang), plain.to)

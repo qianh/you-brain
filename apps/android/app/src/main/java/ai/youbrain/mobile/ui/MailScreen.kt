@@ -150,11 +150,12 @@ fun MailScreen(
         if (link.deviceId != model.deviceId) model.resetFor(link.deviceId)
         model.openId = link.id
     }
-    val deviceId = MailLogic.resolveDevice(model.deviceId, devices)
-    LaunchedEffect(deviceId, model.pending, devices.isEmpty()) {
+    val masterDeviceId = state.agent.masterDeviceId ?: state.relayState.routerDeviceId
+    val deviceId = MailLogic.resolveDevice(model.deviceId, devices, masterDeviceId)
+    LaunchedEffect(deviceId, model.pending, devices.isEmpty(), masterDeviceId) {
         // 按此刻的选择重算：推送刚把设备换掉时不能用组合时算出的旧值；设备列表还没到时先不动。
         if (model.pending != null || devices.isEmpty()) return@LaunchedEffect
-        val target = MailLogic.resolveDevice(model.deviceId, devices)
+        val target = MailLogic.resolveDevice(model.deviceId, devices, masterDeviceId)
         if (target != model.deviceId) model.resetFor(target)
     }
     val device = devices.firstOrNull { it.id == deviceId }
