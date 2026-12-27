@@ -8,14 +8,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.*
-import ai.youbrain.mobile.ui.markdown.MarkdownContent
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.ui.graphics.asImageBitmap
@@ -38,21 +36,48 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
     val request = m.obj("request")
     val done = status == "passed"
     val available = !s.busy && s.connection.isEmpty()
-    var followChoice by remember(m.str("id")) { mutableStateOf<Obj?>(null) }
-    if (m.rows("history").isNotEmpty()) MFold("之前的对话") {
-        m.rows("history").forEach { turn ->
-            Text(turn.str("user"), color = c.text2)
-            Text(turn.str("answer"), color = c.label)
-        }
+    val action = missionSendAction(m, s.options ?: blankObject)
+    if (MissionLink.validId(m.str("previousId"))) TextButton(onClick = { s.navigate(m.str("previousId")) }, enabled = available) {
+        Icon(IosIcons.ChevronLeft, null, Modifier.size(14.dp))
+        Text("上一轮详情")
     }
-    MCard(request.str("brief")) {
-        m.lines("notes").forEach { Text(it, color = c.text2) }
+    val history = m.rows("history")
+    history.forEachIndexed { index, turn ->
+        val from = m.lines("previousTurns").getOrNull(index).orEmpty().ifBlank { if (index == history.lastIndex) m.str("previousId") else "" }
+        CompositionLocalProvider(LocalAttachmentTurn provides turn.str("_source").takeIf { MissionLink.validId(it) }) {
+            MissionPrompts(s, turn, from)
+        }
+        MissionReply(s, turn.str("answer"))
+    }
+    if (scheduledMissionTime(m) != null) {
+        if (status == "failed") Text(m.str("message").ifBlank { "定时消息尚未发送，请重新设置时间" }, color = c.warnText)
+        return
+    }
+    MissionPrompts(s, m)
+    var details by remember { mutableStateOf(false) }
+    val runs = m.rows("toolRuns")
+    val active = runs.lastOrNull { it.str("state") == "running" }
+    val caption = buildList {
+        if (active != null) add(toolName(active.obj("action")))
+        else if (runs.isNotEmpty()) add("使用 ${runs.size} 次工具")
+        if (m.num("calls") > 0) add("调用 ${m.num("calls")} 次")
+        if (isEmpty()) add(missionStatus(m))
+    }.joinToString(" · ")
+    Row(Modifier.fillMaxWidth().clickable { details = !details }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (status == "running") CircularProgressIndicator(Modifier.size(13.dp), color = c.secondaryLabel, strokeWidth = 1.5.dp)
+        Text(caption, fontSize = 13.sp, color = c.secondaryLabel)
+        Icon(if (details) IosIcons.ChevronDown else IosIcons.ChevronRight,
+            if (details) "收起执行记录" else "展开执行记录", Modifier.size(12.dp), tint = c.secondaryLabel)
+    }
+    if (details) MissionRecords(s, m, available)
+    if (details || !done) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (m.num("total") > 0) Text(m.str("title"), color = c.label)
         MissionProgress(m)
         MHint(m.str("project").ifEmpty { "独立任务" } + " · " + m.str("model").ifBlank { m.str("provider") })
         Text(m.str("message").ifEmpty { m.str("activity") }.ifEmpty { m.rows("events").lastOrNull()?.str("message").orEmpty() },
             color = if (m.str("waiting") == "blocked") c.warnText else c.text2)
-        m.rows("toolRuns").lastOrNull { it.str("state") == "running" }?.str("output")?.takeIf { it.isNotBlank() }?.let { MCode(it.takeLast(900)) }
+        active?.str("output")?.takeIf { it.isNotBlank() }?.let { MCode(it.takeLast(900)) }
         m.rows("progress").takeLast(3).forEach { MHint(it.str("text")) }
         val review = m.obj("executionReview")
         if (review.isNotEmpty()) MFold(if (review.yes("passed")) "执行核验通过" else "上次核验发现问题") {
@@ -134,31 +159,9 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
             other.forEach { d -> MHint(caption(d)) }
         }
     }
-    if (status != "cancelled" && !done) {
-        MissionModelPicker(s.options ?: blankObject, request["choice"] as? Obj, available, m) { choice ->
-            s.act(m, "switchModel", args = buildJsonObject { put("choice", choice) })
-        }
-        MissionControls(s, m, available)
-    }
     if (done) {
         val answer = m.str("answer").ifEmpty { m.rows("sprints").lastOrNull()?.rows("attempts")?.lastOrNull()?.str("answer").orEmpty() }
-        if (answer.isNotEmpty()) MCard("交付结果") {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val width = maxWidth
-                SelectionContainer { MarkdownContent(answer, width) }
-            }
-        }
-        if ("providers" in (s.options ?: blankObject)) {
-            var follow by remember(m.str("id")) { mutableStateOf("") }
-            MField("继续追问", follow, true) { follow = it }
-            MissionModelPicker(s.options ?: blankObject, followChoice ?: (request["choice"] as? Obj), available, m) { followChoice = it }
-            MButton("发送", available && follow.isNotBlank(), true) {
-                s.act(m, "followup", args = buildJsonObject {
-                    put("note", follow.trim())
-                    followChoice?.let { put("choice", it) }
-                })
-            }
-        }
+        MissionReply(s, answer)
     }
     if (m.lines("written").isNotEmpty()) MFold("已写入项目") { m.lines("written").forEach { MHint(it) } }
     if (m.rows("files").isNotEmpty()) MCard(if (m.yes("applied")) "已应用的文件" else "暂存文件") {
@@ -182,7 +185,20 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
     if (done && request.obj("todo").isNotEmpty() && !m.yes("todoDone")) {
         MButton("将关联 TODO 标为完成", available) { s.act(m, "finishTodo", request.obj("todo").str("title")) }
     }
-    if (m.rows("board").isNotEmpty()) MissionTeam(s, m, available)
+    if (done && m.obj("skill").isNotEmpty()) SkillEditor(s, m, available)
+    if (status != "cancelled" && !done) {
+        if (action == null) MissionModelPicker(s.options ?: blankObject, request["choice"] as? Obj, available, m) { choice ->
+            s.act(m, "switchModel", args = buildJsonObject { put("choice", choice) })
+        }
+        MissionControls(s, m, available)
+    }
+}
+
+@Composable
+private fun MissionRecords(s: MissionSession, m: Obj, available: Boolean) {
+    val c = IosTheme.colors
+    val request = m.obj("request")
+    val status = m.str("status")
     val tools = m.rows("toolRuns")
     if (tools.isNotEmpty()) MFold("工具活动  ·  " + tools.size, tools.any { it.str("state") == "running" }) {
         tools.asReversed().forEach { row ->
@@ -217,7 +233,6 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
     if (m.rows("sprints").isNotEmpty() && m.str("waiting") != "plan") MFold("阶段与验收") {
         Stages(s, m)
     }
-    if (done && m.obj("skill").isNotEmpty()) SkillEditor(s, m, available)
     MFold("任务说明与调用记录") {
         MCode(request.str("brief"))
         request.lines("requirements").forEach { MHint("• " + it) }
@@ -241,28 +256,25 @@ internal fun MissionDetail(s: MissionSession, m: Obj) {
     }
 }
 
+internal fun missionExhausted(m: Obj): Boolean {
+    val request = m.obj("request")
+    return m.num("calls") >= (request.str("maxCalls").toIntOrNull() ?: 600) ||
+        (m.str("expiresAt").toLongOrNull()?.let { it <= System.currentTimeMillis() } == true) ||
+        (request.obj("goal").isNotEmpty() && m.rows("rounds").size >= request.obj("goal").num("maxRounds"))
+}
+
 @Composable
 private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
     val request = m.obj("request")
     val waiting = m.str("waiting")
     val status = m.str("status")
-    var input by remember(m.str("id"), m.lines("notes").size, waiting) { mutableStateOf("") }
-    val exhausted = m.num("calls") >= (request.str("maxCalls").toIntOrNull() ?: 600) ||
-        (m.str("expiresAt").toLongOrNull()?.let { it <= System.currentTimeMillis() } == true) ||
-        (request.obj("goal").isNotEmpty() && m.rows("rounds").size >= request.obj("goal").num("maxRounds"))
+    val input = s.input
+    val exhausted = missionExhausted(m)
     if (status == "running" && "skill" in m) {
         MButton("停止学习，保留交付", enabled) { s.act(m, "pause") }
         return
     }
     if (status == "running" || status == "scheduled") {
-        if (status == "running" && (m.num("total") == 0 || m.num("current") < m.num("total"))) {
-            MFold("追加指令") {
-                MField("下一个模型步骤生效", input, true) { input = it }
-                MButton("发送指令", enabled && input.isNotBlank()) {
-                    s.act(m, "steer", args = buildJsonObject { put("note", input.trim()) })
-                }
-            }
-        }
         MRow {
             MButton("暂停", enabled) { s.act(m, "pause") }
             MButton("终止", enabled) { s.act(m, "cancel", "终止后不能继续。保留已有产物，确定终止？") }
@@ -329,7 +341,6 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
                     MHint(stage.str("objective"))
                     stage.rows("criteria").forEach { MHint("• " + it.str("description") + " ≥ " + it.num("threshold")) }
                 }
-                MField(if (waiting == "question") "你的回答" else "补充要求（可选）", input, true) { input = it }
                 if (waiting == "blocked" || waiting == "question") {
                     val options = s.options ?: blankObject
                     val caps = options.obj("capabilities")
@@ -347,41 +358,31 @@ private fun MissionControls(s: MissionSession, m: Obj, enabled: Boolean) {
                                 selected = if (check) selected + id else selected - id
                             }
                         }
-                        MButton("仅处理所选设备并继续", enabled && selected.isNotEmpty()) {
-                            s.act(m, "resume", args = buildJsonObject {
-                                putJsonObject("access") { putJsonArray("deviceScope") { selected.forEach { add(it) } } }
-                                if (input.isNotBlank()) put("note", input.trim())
-                            })
+                        MButton("仅处理所选设备并继续", enabled && !exhausted && input.ready && selected.isNotEmpty()) {
+                            s.submit(m, buildJsonObject { putJsonArray("deviceScope") { selected.forEach { add(it) } } })
                         }
                     }
-                    if (!request.yes("devices") && caps.yes("devices")) MButton("启用设备查询并继续", enabled) {
-                        s.act(m, "resume", args = buildJsonObject {
-                            putJsonObject("access") { put("devices", true) }
-                            if (input.isNotBlank()) put("note", input.trim())
-                        })
+                    if (!request.yes("devices") && caps.yes("devices")) MButton("启用设备查询并继续", enabled && !exhausted && input.ready) {
+                        s.submit(m, buildJsonObject { put("devices", true) })
                     }
                     if (request.str("workspace") != "project" && caps.yes("execute")) {
                         val selected = request.str("projectId")
                         val projects = options.rows("projects").filter { it.str("id") == selected || (selected.isBlank() && m.rows("files").isEmpty()) }
                         MFold("选择真实项目并继续") {
                             projects.forEach { p ->
-                                MButton(p.str("name"), enabled) {
-                                    s.act(m, "resume", args = buildJsonObject {
-                                        putJsonObject("access") {
-                                            put("workspace", "project")
-                                            if (selected.isBlank()) put("projectId", p.str("id"))
-                                        }
-                                        if (input.isNotBlank()) put("note", input.trim())
+                                MButton(p.str("name"), enabled && !exhausted && input.ready) {
+                                    s.submit(m, buildJsonObject {
+                                        put("workspace", "project")
+                                        if (selected.isBlank()) put("projectId", p.str("id"))
                                     })
                                 }
                             }
                         }
                     }
                 }
-                MButton(if (status == "failed") "重试" else if (waiting == "plan") "确认并执行" else "继续", enabled && !exhausted && (waiting != "question" || input.isNotBlank()), true) {
-                    s.act(m, "resume", args = buildJsonObject {
-                        if (input.isNotBlank()) put("note", input.trim())
-                    })
+                MButton(if (status == "failed") "重试" else if (waiting == "plan") "确认并执行" else "继续",
+                    enabled && !exhausted && input.ready && (waiting != "question" || input.hasMessage), true) {
+                    s.submit(m, approvePlan = true)
                 }
             }
         }
@@ -455,7 +456,7 @@ private fun ToolPreview(a: Obj) {
 
 
 @Composable
-private fun FileContent(s: MissionSession, route: String, revision: Int?) {
+internal fun FileContent(s: MissionSession, route: String, revision: Int?) {
     var view by remember(route) { mutableStateOf<Obj?>(null) }
     var error by remember(route) { mutableStateOf("") }
     LaunchedEffect(route) {
@@ -471,6 +472,9 @@ private fun FileContent(s: MissionSession, route: String, revision: Int?) {
         }
         MHint("交付内容")
         MCode(file.str("content").ifEmpty { "（空文件）" })
+        if (file.str("content").isNotEmpty() && missionSendAction(s.task ?: blankObject, s.options ?: blankObject) != null) {
+            TextButton({ s.quoteFile = file }) { Text("选择段落并引用") }
+        }
     }
 }
 
@@ -539,15 +543,8 @@ private fun Stages(s: MissionSession, m: Obj) {
 }
 
 @Composable
-private fun MissionTeam(s: MissionSession, m: Obj, enabled: Boolean) {
-    val board = m.rows("board")
-    fun display(id: String) = when (id) {
-        "user" -> "我"
-        "all" -> "全组"
-        "lead" -> "主控"
-        else -> board.find { it.str("id") == id }?.str("job") ?: "成员"
-    }
-    MFold("协作看板  ·  " + board.size, true) {
+internal fun MissionTeam(s: MissionSession, m: Obj, board: List<Obj>, enabled: Boolean, selected: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         board.forEach { member ->
             val id = member.str("id")
             val state = member.str("state")
@@ -558,7 +555,7 @@ private fun MissionTeam(s: MissionSession, m: Obj, enabled: Boolean) {
                 else -> "等待"
             }
             key(id) {
-                MFold(status + "  ·  " + member.str("job")) {
+                MFold(status + "  ·  " + member.str("job"), expanded = selected == id) {
                     MHint((listOf(member.str("path")) + member.lines("additionalPaths")).filter { it.isNotBlank() }
                         .joinToString("、").ifEmpty { member.str("device") })
                     MHint(member.str("model"))
@@ -583,10 +580,6 @@ private fun MissionTeam(s: MissionSession, m: Obj, enabled: Boolean) {
                     }
                 }
             }
-        }
-        m.rows("posts").asReversed().forEach { p ->
-            MHint(display(p.str("from")) + " → " + display(p.str("to")) + " · " + localTime(p.str("at")))
-            Text(p.str("message"), color = IosTheme.colors.label)
         }
     }
 }

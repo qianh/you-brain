@@ -4808,6 +4808,13 @@ export class YouBrainDaemon {
       dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
     });
     this.#missions = new MissionHarness({
+      terminal: {
+        tty7Sessions: () => this.#deck!.tty7Sessions(),
+        tty7Start: body => this.#deck!.tty7Start(body),
+        tty7Rename: (pane, name) => this.#deck!.tty7Rename(pane, name),
+        tty7Delete: pane => this.#deck!.tty7Delete(pane),
+      },
+      scheduledPhone: async (device, project) => this.#dispatchExecutor?.scheduledPhone(device, project),
       devices: missionDevices(() => this.#dispatchHub),
       searchProvider: () => readSearchActive(this.#searchConfigPath()),
       webSearch: async (provider, query, signal) => {

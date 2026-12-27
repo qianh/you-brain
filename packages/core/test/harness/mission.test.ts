@@ -111,6 +111,16 @@ test("真实适配器、委派、计划确认、低分重试、不可变历史�
   expect((await h.host.act(id, cmd)).applied).toBe(true);
   expect(readFileSync(path, "utf8")).toBe("定稿");
   await expect(h.host.act(id, cmd)).rejects.toThrow("状态已变化");
+  const current = h.host.get(id);
+  expect(current.rewindPaths).toEqual([file]);
+  expect(current).not.toHaveProperty("beforeWrite");
+  const revert = { action:"rewindFiles", version:current.version } as const;
+  writeFileSync(path,"他人续写");
+  await expect(h.host.act(id,revert)).rejects.toThrow("未覆盖");
+  expect(readFileSync(path,"utf8")).toBe("他人续写");
+  writeFileSync(path,"定稿");
+  expect((await h.host.act(id,revert)).rewindPaths).toBeUndefined();
+  expect(readFileSync(path,"utf8")).toBe("原文");
 });
 
 test("模型不能自批、缺项、重复、额外项、越界和类型错误均不通过", () => {
@@ -629,7 +639,9 @@ test("团队定向消息、任务交接、成员单独纠偏换模型和停止",
   const m = h.host.get(id);
   const v = await h.host.act(id, { action: "messageMember", version: m.version, memberId: m.board[0]!.id,
     models: { generator: "other" }, note: "核对引用" });
-  await h.host.act(id, { action: "stopMember", version: v.version, memberId: v.board[1]!.id });
+  const g = await h.host.act(id, { action: "messageGroup", version: v.version, memberId: v.board[1]!.id, note: "请标注出处" });
+  expect(g.posts?.at(-1)).toMatchObject({ from: "user", to: "all", message: "请标注出处" });
+  await h.host.act(id, { action: "stopMember", version: g.version, memberId: g.board[1]!.id });
   replyA({ ...finish, answer: "过时" });
   replyB(finish);
   const done = await h.until(id, "passed");
@@ -637,7 +649,8 @@ test("团队定向消息、任务交接、成员单独纠偏换模型和停止",
   expect(h.calls[4]?.task).toContain("核对引用");
   expect(done.board[0]?.state).toBe("done");
   expect(done.board[1]?.state).toBe("blocked");
-  expect(done.posts?.[1]?.from).toBe(m.board[0]!.id);
+  expect(h.calls[4]?.task).toContain("请标注出处");
+  expect(done.posts?.[2]?.from).toBe(m.board[0]!.id);
   expect(h.calls[6]?.task).toContain("已有证据");
   h.restart();
   expect(h.host.get(id).posts).toEqual(done.posts);

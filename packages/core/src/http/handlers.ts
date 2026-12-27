@@ -1,5 +1,6 @@
 import { ModelCommandSchema } from "../harness/models.js";
-import { IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
+import { BoardCommandSchema } from "../harness/mission-boards.js";
+import { DockSchema, IntegrationSchema, MissionActionSchema, MissionError, MissionStartSchema } from "../harness/types.js";
 import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -291,6 +292,38 @@ export async function handleApi(
       if (request.method === "GET") return json({ items: missions.list() });
       if (request.method !== "POST") return methodNotAllowed("GET, POST");
       return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/search") {
+      if (!missions.search) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const { query } = z.strictObject({ query: z.string().trim().max(256) }).parse(await readJson(request));
+      return json({ items: missions.search(query) });
+    }
+    if (path === "/api/missions/boards") {
+      if (!missions.boards) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.boards(BoardCommandSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/dock") {
+      if (!missions.dock) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.dock(DockSchema.parse(await readJson(request))));
+    }
+    if (path === "/api/missions/workspace") {
+      if (!missions.workspace) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await missions.workspace(await readJson(request)));
+    }
+    if (path === "/api/missions/attachments") {
+      if (!missions.upload) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(missions.upload(await readJson(request)));
+    }
+    const attachment = /^\/api\/missions\/([0-9a-f-]{36})\/attachment\/([0-9a-f-]{36})\/(\d{1,9})$/u.exec(path);
+    if (attachment) {
+      if (!missions.attachment) notSupported();
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return json(missions.attachment(attachment[1]!, attachment[2]!, Number(attachment[3])));
     }
     if (path === "/api/missions/providers") {
       return method(request, "POST", async () => {

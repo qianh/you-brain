@@ -24,6 +24,25 @@ async function withServer(
 }
 
 describe("openai-compatible backend", () => {
+  it("sends attached images with their text in order", async () => {
+    let content: unknown;
+    await withServer(async request => {
+      const { messages } = await request.json() as { messages: { content: unknown }[] };
+      content = messages[1]?.content;
+      return Response.json({ choices: [{ message: { content: "ok" } }] });
+    }, async baseUrl => {
+      const backend = createOpenAiCompatibleBackend({ preset: LLM_PRESETS.openai, model: "demo", baseUrl, apiKey: "fixture" });
+      await backend.complete({ system: "test", user: "图片", images: [
+        { mime: "image/jpeg", bytes: Buffer.from([1, 2]) }, { mime: "image/png", bytes: Buffer.from([3]) },
+      ] });
+    });
+    expect(content).toEqual([
+      { type: "text", text: "图片" },
+      { type: "image_url", image_url: { url: "data:image/jpeg;base64,AQI=" } },
+      { type: "image_url", image_url: { url: "data:image/png;base64,Aw==" } },
+    ]);
+  });
+
   it("posts chat completions and degrades response_format by provider", async () => {
     const seen: Array<{ path: string; authorization: string | null; body: Record<string, unknown> }> = [];
     await withServer(async (request) => {

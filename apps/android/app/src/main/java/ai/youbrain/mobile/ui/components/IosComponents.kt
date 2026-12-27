@@ -1,5 +1,6 @@
 package ai.youbrain.mobile.ui.components
 
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -37,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.net.AppTab
 import ai.youbrain.mobile.ui.theme.IosTheme
@@ -427,6 +431,25 @@ fun USectionLabel(text: String, color: Color = IosTheme.colors.secondaryLabel, m
     )
 }
 
+// Compose 1.7 measures non-platform-width dialogs against the entire display,
+// even if Android clips the window to the space above a foldable's taskbar.
+// Keep platform measurement and let the window supply the actual constraints.
+@Composable
+internal fun FullWindowDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false),
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            if (window != null && (window.attributes.width != MATCH_PARENT || window.attributes.height != MATCH_PARENT)) {
+                window.setLayout(MATCH_PARENT, MATCH_PARENT)
+            }
+        }
+        content()
+    }
+}
+
 /** 底部弹层：半透明遮罩 + 顶部圆角面板 + 拖动条。 */
 @Composable
 fun UBottomSheet(
@@ -436,14 +459,12 @@ fun UBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IosTheme.colors
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
+    FullWindowDialog(onDismiss) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(c.scrim)
+                .statusBarsPadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

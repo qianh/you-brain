@@ -473,7 +473,10 @@ private fun MainTabsShell(
             AppTab.AGENT -> Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 val target = mission
                 if (target != null) {
-                    ai.youbrain.mobile.ui.MissionScreen(state, repository, target) { mission = null }
+                    ai.youbrain.mobile.ui.MissionScreen(state, repository, target, desktop = { id ->
+                        remoteMode = "view"
+                        remoteDesktopDeviceId = id
+                    }) { mission = null }
                 } else AgentScreen(
                     onMissions = { mission = ai.youbrain.mobile.data.MissionLink(state.agent.masterDeviceId.orEmpty(), "") },
                     state = state,

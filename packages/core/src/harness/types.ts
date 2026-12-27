@@ -117,10 +117,10 @@ export interface ToolRun {
   output: string; image?: string; at: number; duration?: number;
 }
 export interface PhoneAccess {
-  id: string; name: string; enabled: boolean; memory: boolean; execute?: boolean; expires?: number;
+  id: string; name: string; enabled: boolean; memory: boolean; execute?: boolean; interactive?: boolean; expires?: number;
 }
 export const IntegrationSchema = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("phone"), id: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean(), memory: z.boolean(), execute: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("phone"), id: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean(), memory: z.boolean(), execute: z.boolean().optional(), interactive: z.boolean().optional() }),
   z.strictObject({ action: z.literal("add"), server: ServerSchema, trusted: z.literal(true) }),
   z.strictObject({ action: z.literal("login"), id: z.string().min(1).max(64) }),
   z.strictObject({ action: z.literal("logout"), id: z.string().min(1).max(64) }),
@@ -171,14 +171,25 @@ export type ModelCommand =
   | { action: "favorite"; id: string; model: string; starred: boolean }
   | { action: "refresh"; id: string }
   | { action: "test"; choice: MissionChoice };
-export const MissionStartSchema = z.strictObject({
+export const MissionAttachmentSchema = z.strictObject({
+  id: z.string().uuid().regex(/^[a-f0-9-]+$/),
+  name: z.string().min(1).max(255).regex(/^[^/\\\x00-\x1f\x7f]+$/u),
+  mime: z.string().max(128).regex(/^(?:[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)?$/i),
+  size: z.number().int().positive().max(200_000_000),
+});
+export type MissionAttachment = z.infer<typeof MissionAttachmentSchema>;
+const sendAt = z.number().int().min(0).max(8640000000000000).optional();
+const attachments = z.array(MissionAttachmentSchema).max(6).optional();
+const startFields = z.strictObject({
+  worktree: z.strictObject({ base: z.string().trim().max(200) }).optional(),
+  attachments, sendAt,
   // Absent on legacy clients, scheduled records and restricted peer invitations.
   flow: z.enum(["agent", "sprint"]).optional(),
   workspace: z.enum(["project", "staged"]).optional(),
   devices: z.boolean().optional(),
   network: z.boolean().optional(),
   choice: MissionChoiceSchema.optional(),
-  brief: z.string().trim().min(1).max(12000),
+  brief: z.string().trim().max(12000).default(""),
   projectId: z.string().trim().min(1).max(512).nullable().default(null),
   requirements: z.array(z.string().trim().min(1).max(500)).max(12).default([]),
   models: z.partialRecord(z.enum(roles), model).default({}),
@@ -212,24 +223,30 @@ export const MissionStartSchema = z.strictObject({
   maxInput: z.number().int().min(10000).max(50000000).optional(),
   fallback: model.optional(),
 });
+export const MissionStartSchema = startFields.refine(input => input.brief || input.attachments?.length, { path: ["brief"] });
 export type MissionStart = z.infer<typeof MissionStartSchema>;
 export const MissionActionSchema = z.strictObject({
   choice: MissionChoiceSchema.optional(),
-  action: z.enum(["followup", "switchModel", "pause", "resume", "cancel", "apply", "approve", "deny", "steer", "finishTodo", "saveSkill", "disableSkill", "updateSkill", "restoreSkill", "stopTool", "refreshJob", "stopJob", "messageMember", "stopMember", "sharePhone", "unsharePhone"]),
+  attachments, sendAt,
+  title: z.string().trim().min(1).max(160).optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  laterUntil: z.number().int().min(0).max(8640000000000000).optional(),
+  action: z.enum(["organize", "reschedule", "followup", "retryTurn", "rewindFiles", "switchModel", "pause", "resume", "cancel", "apply", "approve", "deny", "steer", "finishTodo", "saveSkill", "disableSkill", "updateSkill", "restoreSkill", "stopTool", "refreshJob", "stopJob", "messageMember", "stopMember", "messageGroup", "stopGroup", "sharePhone", "unsharePhone"]),
   memberId: z.string().uuid().optional(),
   approvalId: z.string().uuid().optional(),
   access: z.strictObject({
     projectId: z.string().trim().min(1).max(512).optional(),
     workspace: z.literal("project").optional(), devices: z.literal(true).optional(),
     deviceScope: z.array(z.string().min(1).max(256)).min(1).max(256).optional(),
-    tools: MissionStartSchema.pick({ shell: true, network: true, web: true, mcp: true, mcpSources: true, skillSources: true, accessLibrary: true, team: true }).optional(),
+    tools: startFields.pick({ shell: true, network: true, web: true, mcp: true, mcpSources: true, skillSources: true, accessLibrary: true, team: true }).optional(),
   }).refine(value => value.projectId || value.workspace || value.devices || value.deviceScope || value.tools).optional(),
   toolId: z.string().uuid().optional(),
   skill: SkillSchema.optional(),
   version: z.number().int().nonnegative(),
   models: z.partialRecord(z.enum(roles), model).optional(),
-  note: z.string().trim().max(3000).optional(),
-});
+  note: z.string().trim().max(12000).optional(),
+}).refine(cmd => cmd.action === "reschedule" || cmd.action === "retryTurn" || (cmd.note?.length ?? 0) <= 3000, { path: ["note"] });
 export type MissionAction = z.infer<typeof MissionActionSchema>;
 export interface SprintCriterion { id: string; description: string; threshold: number; user: boolean }
 export interface SprintGrade { criterionId: string; passed: boolean; score: number; feedback: string }
@@ -259,6 +276,14 @@ export interface Proposal {
 export interface Project { id: string; name: string; cwd: string }
 export type MissionStatus = "running" | "scheduled" | "paused" | "failed" | "cancelled" | "passed";
 export interface MissionSummary {
+  worktree?: { branch: string; base: string; sha: string };
+  checkoutWarning?: string;
+  previousId?: string;
+  provider?: string;
+  waiting?: Mission["waiting"];
+  pinned?: boolean;
+  archived?: boolean;
+  laterUntil?: number;
   id: string;
   title: string;
   project: string | null;
@@ -280,6 +305,7 @@ export interface Member {
   state: "waiting" | "working" | "done" | "blocked"; result: string;
 }
 export interface Mission extends MissionSummary {
+  boardContext?: string;
   request: MissionStart;
   provider: string;
   model: string;
@@ -287,7 +313,14 @@ export interface Mission extends MissionSummary {
   files: Proposal[];
   events: Array<{ at: string; role: Role; message: string }>;
   notes: string[];
-  history?: Array<{ user: string; answer: string }>;
+  noteFiles?: Record<string, string[]>;
+  questions?: Record<string, string>;
+  previousTurns?: string[];
+  rewindPaths?: string[];
+  history?: Array<{
+    user: string; answer: string; attachments?: MissionAttachment[];
+    brief?: string; notes?: string[]; noteFiles?: Record<string, string[]>; questions?: Record<string, string>;
+  }>;
   message: string;
   answer?: string;
   activity?: string;
@@ -323,6 +356,11 @@ export interface Mission extends MissionSummary {
   compressed: number;
 }
 export interface MissionRecord extends Mission {
+  forkedFrom?: string;
+  beforeWrite?: Proposal[];
+  checkout?: { folder: string; source: string; sourceId: string };
+  scheduledBy?: { grant: string; device: string };
+  renamed?: boolean;
   skillFiles?: import("./file-skills.js").SkillFile[];
   root: string | null;
   rootId?: string;
@@ -349,10 +387,19 @@ export interface MissionOptions {
   skills: LearnedSkill[];
   phones?: PhoneAccess[];
   servers?: MissionServer[];
-  capabilities: { commands: boolean; browser: boolean; agent?: boolean; devices?: boolean; execute?: boolean; adjustTools?: boolean; skillFiles?: boolean; profile?: boolean; mcpOAuth?: boolean;
+  capabilities: { boards?: boolean; dock?: boolean; terminal?: boolean; files?: boolean; schedule?: boolean; attachments?: boolean; organize?: boolean; commands: boolean; browser: boolean; agent?: boolean; devices?: boolean; execute?: boolean; interactive?: boolean; adjustTools?: boolean; skillFiles?: boolean; profile?: boolean; mcpOAuth?: boolean;
     webFetch?: boolean; searchProvider?: SearchProvider };
 }
 export interface MissionPorts {
+  gitRunner?: import("./mission-git.js").GitRunner;
+  dockBrowser?: import("./web-session.js").WebSessions;
+  terminal?: {
+    tty7Start(input: import("../deck/tty7.js").Tty7StartInput): Promise<import("../deck/tty7.js").Tty7StartResult>;
+    tty7Sessions(): Promise<import("../deck/tty7.js").Tty7SessionsView>;
+    tty7Rename(pane: number, name: string): Promise<void>;
+    tty7Delete(pane: number): Promise<void>;
+  };
+  scheduledPhone?: (device: string, project: string | null) => Promise<import("../dispatch/policy.js").DispatchSender | undefined>;
   searchProvider?: () => Promise<SearchProvider | null>;
   webSearch?: (provider: SearchProvider, query: string, signal: AbortSignal) => Promise<{ ok: boolean; output: string }>;
   skillHome?: string;
@@ -374,7 +421,55 @@ export interface MissionPorts {
   backend: (model?: string, choice?: MissionChoice) => Promise<LlmBackend | null>;
 }
 export class MissionError extends Error {}
+export const DockSchema = z.strictObject({
+  action: z.enum(["git", "diff", "pr", "merge", "terminal", "settings", "browser", "gitAction", "editFile"]),
+  projectId: z.string().min(1).max(512).optional(), missionId: z.string().uuid().optional(),
+  edit: z.strictObject({before: z.string().max(131072), text: z.string().max(131072)}).optional(),
+  operation: z.enum(["stage","unstage","discard","commit","suggest","stash","apply","pop","drop","fetch","pull","push",
+    "createBranch","checkout","deleteBranch","show","init","rebase","continue","abort"]).optional(),
+  message: z.string().trim().max(4096).optional(), revision: z.string().max(64).optional(),
+  path: z.string().min(1).max(500).optional(), staged: z.boolean().optional(),
+  base: z.string().max(200).optional(), branch: z.string().max(200).optional(), enabled: z.boolean().optional(),
+  number: z.number().int().positive().optional(), sha: z.string().max(64).optional(), url: z.string().max(2048).optional(),
+  terminal: z.enum(["list","create","close","rename","stream"]).optional(),
+  offset: z.number().int().nonnegative().safe().optional(),
+  bytes: z.string().max(65536).regex(/^[a-zA-Z0-9+/]*={0,2}$/).optional(),
+  cols: z.number().int().min(1).max(1000).optional(), rows: z.number().int().min(1).max(500).optional(),
+  pane: z.number().int().nonnegative().optional(), name: z.string().trim().min(1).max(64).optional(),
+  harness: z.enum(["shell","claude","codex","gemini","opencode","kimi","grok"]).optional(),
+  tab: z.string().min(1).max(80).regex(/^[\w-]+$/).optional(),
+  browser: z.enum(["open","reload","forward","back","screenshot","tap","scroll","type","press","close"]).optional(),
+  value: z.string().max(2048).optional(), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional(),
+});
+export type DockCommand = z.infer<typeof DockSchema>;
+export interface MissionPR {
+  url: string; number: number; title: string; base: string; branch: string; sha: string;
+  state: "OPEN" | "CLOSED" | "MERGED"; draft: boolean; mergeable: boolean;
+  status: "failure" | "success" | "pending" | "none"; checks: { name: string; status: string }[];
+}
+export interface DockResult {
+  git?: { branch: string; head: string; revision: string; upstream: string; remote: string; rebasing: boolean;
+    stashes: {sha: string; title: string}[]; branches: string[]; github: boolean; files: {path: string; code: string}[];
+    truncated: boolean; commits: string[]; against?: string; ahead?: number; behind?: number };
+  pr?: MissionPR | null; merged?: boolean;
+  worktree?: { enabled: boolean; base: string };
+  text?: string; truncated?: boolean;
+  image?: string; url?: string; title?: string;
+  terminals?: { pane: number; title: string; agent?: string; sleeping: boolean; native?: boolean }[]; pane?: number;
+  bytes?: string; offset?: number; exited?: boolean; native?: boolean;
+}
+export const WorkspaceRequest = z.strictObject({
+  missionId: z.string().uuid().optional(),
+  projectId: z.string().min(1).max(512), path: z.string().max(500).default(""),
+  query: z.string().trim().max(256).optional(), read: z.boolean().optional(),
+});
 export interface MissionHttpPort {
+  boards?(input: import("./mission-boards.js").BoardCommand): Promise<{ boards: import("./mission-boards.js").MissionBoard[] }>;
+  dock?(input: DockCommand, sender?: string): Promise<DockResult>;
+  workspace?(input: unknown): Promise<{ entries?: string[]; truncated?: boolean; text?: string; image?: string }>;
+  search?(query: string): MissionSummary[];
+  upload?(input: unknown): { offset: number; complete: boolean };
+  attachment?(id: string, file: string, offset: number): { data: string; offset: number; complete: boolean };
   manageModels?(input: ModelCommand): Promise<ModelMenu>;
   seen?(id: string, version: number): void;
   options(): Promise<MissionOptions>;

@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { BoardCommandSchema } from "./mission-boards.js";
 import { OptimizeSchema } from "./models.js";
 import type { DispatchSender } from "../dispatch/policy.js";
 import type { MissionHarness } from "./service.js";
-import { type Mission, MissionActionSchema, MissionError, MissionStartSchema } from "./types.js";
+import { DockSchema, type Mission, MissionActionSchema, MissionError, MissionStartSchema, WorkspaceRequest } from "./types.js";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const denied = (message = "这台手机无权查看或操作此任务", code = "FORBIDDEN") =>
@@ -48,6 +49,35 @@ export async function phoneMission(
     const readable = (project: string | null) => !project || allowed(project);
     const body = new TextDecoder().decode(bytes);
     const parse = () => JSON.parse(body);
+    function visible(id: string) {
+      const task = host.get(id);
+      return task.request.mobile && !task.localOnly && !task.invitedBy && readable(task.request.projectId) &&
+        (grant?.execute || (!task.worktree && task.request.workspace !== "project" && !task.request.devices)) &&
+        (grant?.memory || !task.requiresLibrary && !task.request.accessLibrary);
+    }
+    if (path === "/missions/boards" && post) {
+      if (!grant.execute) return denied();
+      return json(await host.boards(BoardCommandSchema.parse(parse()), { allowed, grant: grant.id, device: sender.deviceId }));
+    }
+    if (path === "/missions/dock" && post) {
+      const cmd = DockSchema.parse(parse());
+      if ((cmd.projectId && !allowed(cmd.projectId)) || (cmd.missionId && !visible(cmd.missionId)) ||
+          !(grant.execute && grant.interactive) && !["git", "diff", "pr"].includes(cmd.action)) return denied();
+      return json(await host.dock(cmd, grant.id));
+    }
+    if (path === "/missions/workspace" && post) {
+      const request = WorkspaceRequest.parse(parse());
+      if (!allowed(request.projectId) || request.missionId && !visible(request.missionId)) return denied();
+      const result = await host.workspace(request);
+      const current = host.phoneAccess(sender);
+      if (!current?.enabled || current.id !== grant.id || !allowed(request.projectId) || request.missionId && !visible(request.missionId)) return denied();
+      return json(result);
+    }
+    if (path === "/missions/search" && post) {
+      const { query } = z.strictObject({ query: z.string().trim().max(256) }).parse(parse());
+      return json({ items: host.phoneList(allowed, grant.memory, grant.execute, { query }) });
+    }
+    if (path === "/missions/attachments" && post) return json(host.upload(parse(), grant.id));
     if (path === "/missions/memory" && post) {
       if (!grant.memory || !memory) return denied("请在电脑的手机授权中开启记忆整理", "MEMORY_REQUIRED");
       return await memory(body);
@@ -62,7 +92,7 @@ export async function phoneMission(
         }),
         provider: opt.provider,
         ready: opt.ready,
-        capabilities: { ...opt.capabilities, profile: false, adjustTools: false, skillFiles: false, mcpOAuth: false, execute: !!grant.execute, devices: !!grant.execute && !!opt.capabilities.devices },
+        capabilities: { ...opt.capabilities, profile: false, adjustTools: false, skillFiles: false, mcpOAuth: false, execute: !!grant.execute, interactive: !!(grant.execute && grant.interactive), devices: !!grant.execute && !!opt.capabilities.devices },
         memory: grant.memory,
         projects: opt.projects.filter((p) => allowed(p.id)),
         projectError: opt.projectError,
@@ -87,19 +117,19 @@ export async function phoneMission(
         })),
       });
     }
-    if (path === "/missions/list" && !post) return json({ items: host.phoneList(allowed, grant.memory, grant.execute) });
+    if (path === "/missions/list" && !post) return json({ items: host.phoneList(allowed, grant.memory, grant.execute, { conversations: true }) });
     if (path === "/missions/start" && post) {
       const input = MissionStartSchema.parse(parse());
       if (
         !readable(input.projectId) || input.remote || input.peers?.length || input.todo ||
-        input.mcpSources?.length || input.skillSources?.length || input.web?.profile || ((input.workspace === "project" || input.devices) && !grant.execute) ||
+        input.mcpSources?.length || input.skillSources?.length || input.web?.profile || (input.worktree && !grant.interactive) || ((input.worktree || input.workspace === "project" || input.devices) && !grant.execute) ||
         (input.accessLibrary && !grant.memory)
       ) return denied();
       if (
         input.shell === "auto" || input.web?.mode === "auto" || input.verification?.mode === "auto" ||
         input.mcp?.some((t) => t.mode === "auto")
       ) return denied("手机创建的任务必须逐次审批工具调用");
-      return json(detail(await host.start({ ...input, mobile: true })));
+      return json(detail(await host.start({ ...input, mobile: true }, grant.id, sender.deviceId)));
     }
     const [, prefix, id, ...segments] = path.split("/");
     if (prefix !== "missions" || !id || !z.string().uuid().safeParse(id).success) return absent();
@@ -112,20 +142,25 @@ export async function phoneMission(
     }
     if (
       !run.request.mobile || run.localOnly || run.invitedBy || !readable(run.request.projectId) ||
-      ((run.request.workspace === "project" || run.request.devices) && !grant.execute) ||
+      ((run.worktree || run.request.workspace === "project" || run.request.devices) && !grant.execute) ||
       ((run.requiresLibrary || run.request.accessLibrary) && !grant.memory)
     ) return denied(undefined, "TASK_HIDDEN");
     if (!segments.length) {
       if (!post) return json(detail(run));
       const command = MissionActionSchema.parse(parse());
       if (command.access && (!grant.execute || command.access.tools || (command.access.projectId && !allowed(command.access.projectId)))) return denied();
+      if (command.action === "rewindFiles" && !grant.execute) return denied("请先在电脑授权真实执行");
       if (command.action === "sharePhone" || command.action === "unsharePhone") {
         return denied("共享设置只能在执行设备更改");
       }
-      return json(detail(await host.act(id, command)));
+      return json(detail(await host.act(id, command, grant.id, sender.deviceId)));
     }
     if (post) return absent();
     const [kind, ...params] = segments;
+    if (kind === "attachment") {
+      if (params.length !== 2 || !z.string().uuid().safeParse(params[0]).success || !/^\d{1,9}$/.test(params[1]!)) return absent();
+      return json(host.attachment(id, params[0]!, Number(params[1])));
+    }
     if (kind === "shot") {
       if (params.length !== 1 || !z.string().uuid().safeParse(params[0]).success) return absent();
       const image = run.toolRuns?.find((r) => r.id === params[0])?.image;

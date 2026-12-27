@@ -137,6 +137,7 @@ fun TerminalLiveScreen(
     onClose: () -> Unit,
     embedded: Boolean = false,
     onOpenDeviceT3: (() -> Unit)? = null,
+    taskSocket: (suspend (ai.youbrain.mobile.net.UpstreamWsListener) -> ai.youbrain.mobile.net.UpstreamWs)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -213,7 +214,7 @@ fun TerminalLiveScreen(
             initialSize = grid,
             initialPalette = terminal,
             openSocket = { listener ->
-                repository.openTty7TerminalSocket(target.deviceId, listener)
+                taskSocket?.invoke(listener) ?: repository.openTty7TerminalSocket(target.deviceId, listener)
             },
             onStateChanged = { next ->
                 scope.launch(Dispatchers.Main.immediate) {
@@ -223,7 +224,7 @@ fun TerminalLiveScreen(
             onScreenDirty = { resetBottom ->
                 canvasViewRef?.notifyContentChanged(resetBottom)
             },
-            fetchEarlierScreen = { lines ->
+            fetchEarlierScreen = if (taskSocket != null) null else { lines ->
                 repository.fetchTty7Screen(target.deviceId, target.pane, lines)
             },
         )
@@ -257,9 +258,9 @@ fun TerminalLiveScreen(
     }
 
     DisposableEffect(target.deviceId, target.pane) {
-        repository.setTty7ViewingAsync(target.deviceId, target.pane)
+        if (taskSocket == null) repository.setTty7ViewingAsync(target.deviceId, target.pane)
         onDispose {
-            repository.setTty7ViewingAsync(target.deviceId, null)
+            if (taskSocket == null) repository.setTty7ViewingAsync(target.deviceId, null)
             canvasViewRef?.hideSoftKeyboard()
             canvasViewRef?.session = null
             sessionRef?.close()
@@ -501,7 +502,7 @@ fun TerminalLiveScreen(
                         )
                     }
                 }
-                Text(
+                if (taskSocket == null) Text(
                     if (chat) "原终端" else "对话",
                     color = c.accentText,
                     fontSize = 14.sp,
@@ -773,7 +774,7 @@ fun TerminalLiveScreen(
             }
         }
 
-        if (snapshot.revealed) {
+        if (taskSocket == null && snapshot.revealed) {
             AgentConversation(repository, target.deviceId, target.pane, brief = true)
         }
 

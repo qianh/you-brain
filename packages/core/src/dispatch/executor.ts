@@ -516,6 +516,13 @@ export class DispatchExecutor {
     return Response.json(offer, { headers: { "cache-control": "no-store" } });
   }
 
+  async scheduledPhone(device: string, project: string | null) {
+    const policy = await this.#policy.read();
+    if (!device.startsWith(PHONE_ID_PREFIX) || !policy.viewT3 ||
+        (project && !policy.allProjects && !policy.allowedProjects.includes(project))) return;
+    return this.#sender(policy, device);
+  }
+
   // A tunnel may outlive a policy change. Check sender and current project grants
   // for every request. The task service also requires a separate per-phone grant.
   async phoneMission(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response> {

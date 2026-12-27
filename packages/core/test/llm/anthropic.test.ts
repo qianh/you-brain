@@ -28,6 +28,21 @@ async function withServer(
 }
 
 describe("anthropic backend", () => {
+  it("sends binary images as image blocks in the user message", async () => {
+    let messages: unknown;
+    await withServer(async request => {
+      messages = (await request.json() as { messages: unknown }).messages;
+      return Response.json({ content: [{ type: "text", text: "ok" }] });
+    }, async baseUrl => {
+      const backend = createAnthropicBackend({ preset: LLM_PRESETS.claude, model: "demo", baseUrl, apiKey: "fixture" });
+      await backend.complete({ system: "test", user: "图片", images: [{ mime: "image/jpeg", bytes: Buffer.from([1, 2]) }] });
+    });
+    expect(messages).toEqual([{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AQI=" } },
+      { type: "text", text: "图片" },
+    ] }]);
+  });
+
   it("calls the Messages API and forces JSON through tool_use", async () => {
     let captured: { path: string; apiKey: string | null; version: string | null; body: Record<string, unknown> } | undefined;
     await withServer(async (request) => {

@@ -6,10 +6,15 @@ import ai.youbrain.mobile.data.*
 import ai.youbrain.mobile.net.CommandOutcome
 import ai.youbrain.mobile.net.TunnelClient
 import ai.youbrain.mobile.net.missionRequest
+import ai.youbrain.mobile.ui.AgentScrubGrid
+import ai.youbrain.mobile.ui.MissionComputer
+import ai.youbrain.mobile.ui.missionKey
 import ai.youbrain.mobile.ui.MissionSession
 import ai.youbrain.mobile.ui.canUseChoice
 import ai.youbrain.mobile.ui.groupMissions
 import ai.youbrain.mobile.ui.missionStatus
+import ai.youbrain.mobile.ui.scheduledMissionTime
+import ai.youbrain.mobile.ui.workspaceLookup
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -22,6 +27,26 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class MissionTest {
+    @Test
+    fun fleetKeysBindToTransportAndScrubberSkipsEmptyDates() = runBlocking {
+        val api: suspend (String, JsonObject?) -> JsonObject = { _, _ -> error("No network expected") }
+        val session = MissionSession(api, this, "")
+        val row = buildJsonObject { put("id", UUID.randomUUID().toString()); put("_computer", "other") }
+        val a = MissionComputer("a", "same", session).bind(listOf(row)).single()
+        val b = MissionComputer("b", "same", session).bind(listOf(row)).single()
+        assertEquals("a", a.str("_computer"))
+        assertNotEquals(missionKey(a), missionKey(b))
+        val now = java.time.Instant.parse("2026-12-27T07:00:00Z")
+        val grid = AgentScrubGrid.of(listOf(
+            AgentScrubGrid.Item(missionKey(a), "One", now.minusSeconds(86400)),
+            AgentScrubGrid.Item(missionKey(b), "Two", now),
+        ), listOf("One", "Two"), now = now, zone = java.time.ZoneOffset.UTC)
+        val column = grid.columns.indexOfFirst { it.id == "One" }
+        assertEquals(1, grid.nearestFilled(0, column))
+        assertEquals(missionKey(b), grid.first.first().first())
+        assertEquals(missionKey(a), grid.first[1][column])
+    }
+
     @Test
     fun agentPermissionsAndOneTimeApproval() {
         val draft = MissionDraft(brief = "核对项目", project = "demo")
@@ -355,7 +380,72 @@ class MissionTest {
                 assertEquals("读取到合成内容", completed.str("answer"))
                 assertTrue(completed.obj("executionReview").yes("passed"))
                 assertTrue(completed.rows("toolRuns").single().str("output").contains("合成内容"))
+
+                // No shell or device permission. Use a payload larger than both
+                // the attachment block and the encrypted transport frames.
+                grant(true)
+                val caps = api("options").obj("capabilities")
+                assertTrue(caps.yes("attachments") && caps.yes("organize") && !caps.yes("execute"))
+                val bytes = "synthetic attachment example.".repeat(5000).toByteArray()
+                val upload = dir.resolve("sample-notes.txt").apply { writeBytes(bytes) }
+                val ref = MissionFile.new(upload.name, "text/plain", bytes.size)
+                val sent = mutableListOf<Int>()
+                uploadMissionFile(upload, ref, { api("attachments", it) }) { sent.add(it) }
+                assertEquals(listOf(131072, bytes.size), sent)
+                val attachmentId = api("start", MissionDraft().payload(caps, listOf(ref))).str("id")
+                val attachmentTask = until(attachmentId, "status", "passed")
+                assertEquals(ref, MissionFile.from(attachmentTask.obj("request").rows("attachments").single()))
+                val download = java.io.ByteArrayOutputStream()
+                val received = mutableListOf<Int>()
+                downloadMissionFile(download, ref, { offset ->
+                    api("$attachmentId/attachment/${ref.id}/$offset")
+                }) { received.add(it) }
+                assertEquals(sent, received)
+                assertArrayEquals(bytes, download.toByteArray())
+                val hit = api("search", buildJsonObject { put("query", ref.name) }).rows("items").single()
+                assertEquals(attachmentId, hit.str("id"))
+                val edited = api(attachmentId, decision(hit, "organize", buildJsonObject {
+                    put("pinned", true)
+                    put("title", "附件测试")
+                }))
+                assertTrue(edited.yes("pinned"))
+                assertEquals("附件测试", edited.str("title"))
+                assertTrue(caps.yes("files"))
+                val source = project.resolve("nested").apply { mkdirs() }.resolve("sample.md")
+                source.writeText("# 合成工作区文本")
+                val browser = MissionSession(::api, this, "new")
+                browser.options = api("options")
+                browser.workspace(selected)
+                assertTrue(browser.workspaceLookup(selected).lines("entries").contains("nested/"))
+                assertEquals(listOf("nested/sample.md"), browser.workspaceLookup(selected, "nested").lines("entries"))
+                assertEquals(listOf("nested/sample.md"), browser.workspaceLookup(selected, query = "sample.md").lines("entries"))
+                assertEquals(source.readText(), browser.workspaceLookup(selected, "nested/sample.md", read = true).str("text"))
+                assertTrue(caps.yes("schedule"))
+                val sendAt = System.currentTimeMillis() + 3600000L
+                val scheduled = api(attachmentId, decision(edited, "followup", buildJsonObject {
+                    put("note", "定时追问")
+                    put("sendAt", sendAt)
+                }))
+                val queuedId = scheduled.str("id")
+                assertEquals(attachmentId, scheduled.str("previousId"))
+                assertEquals(sendAt, scheduledMissionTime(scheduled))
+                assertEquals(ref, MissionFile.from(scheduled.rows("history").single().rows("attachments").single()))
+                assertEquals(sent.first(), api("$queuedId/attachment/${ref.id}/0").num("offset"))
+                val revised = api(queuedId, decision(scheduled, "reschedule", buildJsonObject {
+                    put("note", "改期追问")
+                    put("sendAt", sendAt + 60000L)
+                }))
+                assertEquals(sendAt + 60000L, scheduledMissionTime(revised))
+                assertEquals("改期追问", revised.obj("request").str("brief"))
+                assertEquals("cancelled", api(queuedId, decision(revised, "cancel")).str("status"))
                 grant(false)
+                assertEquals("PAIR_REQUIRED", (runCatching {
+                    browser.workspaceLookup(selected, "nested/sample.md", read = true)
+                }.exceptionOrNull() as MissionFailure).code)
+                assertNull(browser.options)
+                assertEquals("PAIR_REQUIRED", (runCatching {
+                    api("$attachmentId/attachment/${ref.id}/0")
+                }.exceptionOrNull() as MissionFailure).code)
                 assertEquals("PAIR_REQUIRED", (runCatching { api(id) }.exceptionOrNull() as MissionFailure).code)
             }
             client.closeAll()

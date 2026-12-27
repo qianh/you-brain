@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AgentOpenCode.imageset/opencode.svg: OpenCode's own mark, a template image. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:pathData="M16.8 4.8H7.2V19.2H16.8V4.8ZM21.6 24H2.4V0H21.6V24Z"/>
+    <path android:fillColor="#FF000000" android:fillAlpha="0.35" android:pathData="M16.8 19.2H7.2V9.6H16.8V19.2Z"/>
+</vector>

@@ -3,9 +3,13 @@ import type { LlmProvider } from "@you-brain/protocol";
 import { LlmRequestError } from "./errors.js";
 import type { LlmApiKind, LlmJsonMode } from "./presets.js";
 
+/** Decoded on the host. A model request never names a user-supplied path. */
+export type LlmImage = { mime: "image/png" | "image/jpeg"; bytes: Buffer };
+
 export interface LlmCompleteRequest {
   system: string;
   user: string;
+  images?: readonly LlmImage[];
   jsonSchema?: object;
   /** For one unusually long call. Everything else keeps the backend's default. */
   timeoutMs?: number;

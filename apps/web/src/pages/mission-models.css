@@ -36,18 +36,3 @@
 .missions .ms-model svg {flex:none}
 .missions .ms-config {border-color:transparent;color:var(--text-2);padding-inline:7px}
 .missions .ms-config[aria-expanded=true] {background:var(--surface-2);color:var(--accent)}
-.missions .ms-toolbar .ms-send {width:38px;min-height:38px;border-radius:50%;margin-top:0;padding:0;flex:none}
-.ms-draft[data-expanded=false] {padding-top:clamp(0px, 19dvh - 80px, 180px)}
-.ms-request {scroll-margin-top:26px;white-space:pre-wrap;width:fit-content;max-width:85%;margin:0 0 22px auto;padding:11px 17px;border-radius:18px 18px 4px 18px;background:var(--surface-2);font-size:15px}
-.ms-follow {display:flex;align-items:flex-end;gap:8px;border:1px solid var(--border-strong);border-radius:18px;padding:10px;box-shadow:var(--ub-lift);margin:22px auto}
-.ms-follow:focus-within {box-shadow:var(--ub-ring)}
-.missions .ms-follow textarea {flex:1;resize:none;field-sizing:content;max-height:30vh;border:0;outline:0;margin:0;min-height:38px}
-.missions .ms-follow button {border-radius:50%;width:36px;min-height:36px;padding:0;flex:none}
-.ms-history {margin-bottom:24px}
-@container mission-pane (max-width:680px) {
-  .ms-toolbar .ms-model {max-width:49%}
-  .ms-header .ms-model {max-width:25%}
-  .ms-header:has(.ms-model) b,.ms-header:has(.ms-model) .ms-slash {display:none}
-  .ms-header .ms-model {margin-right:auto}
-  .ms-draft[data-expanded=false] {padding-top:2dvh}
-}

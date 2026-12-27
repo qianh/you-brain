@@ -7,6 +7,16 @@ export const ANTHROPIC_VERSION = "2023-06-01";
 export const ANTHROPIC_JSON_TOOL = "emit_json";
 const DEFAULT_MAX_TOKENS = 4096;
 
+export function anthropicUserContent(request: Pick<LlmCompleteRequest, "user" | "images">) {
+  if (!request.images?.length) return request.user;
+  return [
+    ...request.images.map(({ mime, bytes }) => ({
+      type: "image", source: { type: "base64", media_type: mime, data: bytes.toString("base64") },
+    })),
+    { type: "text", text: request.user },
+  ];
+}
+
 export interface AnthropicBackendOptions {
   preset: LlmPreset;
   model: string;
@@ -56,7 +66,7 @@ export function createAnthropicBackend(options: AnthropicBackendOptions): LlmBac
         model: options.model,
         max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
         system,
-        messages: [{ role: "user", content: request.user }],
+        messages: [{ role: "user", content: anthropicUserContent(request) }],
       };
       if (request.jsonSchema) {
         body.tools = [
