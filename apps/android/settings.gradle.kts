@@ -19,4 +19,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "UBrainMobile"
-include(":app")
+val prepareAlma = ProcessBuilder("node", "alma/prepare.mjs").directory(rootDir).inheritIO().start()
+check(prepareAlma.waitFor() == 0) { "无法准备 Alma 原版客户端" }
+include(":app", ":alma")

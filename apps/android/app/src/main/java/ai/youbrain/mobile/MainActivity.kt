@@ -73,6 +73,12 @@ import ai.youbrain.mobile.ui.theme.IosTheme
 import ai.youbrain.mobile.ui.theme.ThemeMode
 import ai.youbrain.mobile.ui.theme.UBrainTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import ai.youbrain.mobile.net.supportsAlma
+import me.yetone.alma.app.Embedded
 
 class MainActivity : ComponentActivity() {
     private var sharedUris by mutableStateOf(emptyList<Uri>())
@@ -282,7 +288,41 @@ private fun MainTabsShell(
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val mailModel = remember { ai.youbrain.mobile.ui.MailUiModel() }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val nativeAlma = Build.VERSION.SDK_INT >= 28
+    var openAlma by rememberSaveable { mutableStateOf(nativeAlma && sharedUris.isEmpty() && state.navTarget == null) }
+    var explicitLaunch by remember { mutableStateOf(false) }
+    val candidates = repository.managedDevices().filter { it.online && it.dispatch?.viewT3 == true }
+    LaunchedEffect(openAlma, currentTab, candidates.map { it.id }, state.navTarget) {
+        if (!openAlma || !nativeAlma || currentTab != AppTab.AGENT) return@LaunchedEffect
+        if (state.navTarget != null || !explicitLaunch && (!mission?.id.isNullOrEmpty() || sharedUris.isNotEmpty())) {
+            openAlma = false
+            return@LaunchedEffect
+        }
+        if (!explicitLaunch && candidates.isEmpty()) return@LaunchedEffect
+        val authorized = coroutineScope {
+            candidates.map { device ->
+                async {
+                    val allowed = withTimeoutOrNull(4500L) {
+                        runCatching { repository.supportsAlma(device.id) }.getOrDefault(false)
+                    }
+                    if (allowed == true) device.id to state.displayName(device) else null
+                }
+            }.awaitAll().filterNotNull()
+        }
+        Embedded.devices = authorized
+        openAlma = false
+        if (authorized.isNotEmpty() || explicitLaunch) {
+            if (authorized.isEmpty()) android.widget.Toast.makeText(context,
+                "使用已有设备，请在电脑的自主任务 → 手机授权中开启 Alma。也可直接配对。", android.widget.Toast.LENGTH_LONG).show()
+            context.startActivity(Intent(context, me.yetone.alma.app.AlmaActivity::class.java))
+        }
+        explicitLaunch = false
+    }
+
     fun selectTab(tab: AppTab) {
+        explicitLaunch = nativeAlma && tab == AppTab.AGENT
+        openAlma = explicitLaunch
         settingsOpen = false
         if (tab == AppTab.T3 && currentTab == AppTab.T3) {
             // 再点一次「会话」从全屏 T3 回到会话列表
@@ -470,7 +510,10 @@ private fun MainTabsShell(
                 repository = repository,
                 model = mailModel,
             )
-            AppTab.AGENT -> Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+            AppTab.AGENT -> Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                if (nativeAlma) androidx.compose.material3.TextButton(onClick = { selectTab(AppTab.AGENT) }) {
+                    androidx.compose.material3.Text(if (openAlma && candidates.isNotEmpty()) "正在连接 Alma…" else "打开 Alma  ↗")
+                }
                 val target = mission
                 if (target != null) {
                     ai.youbrain.mobile.ui.MissionScreen(state, repository, target, desktop = { id ->

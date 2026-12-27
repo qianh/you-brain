@@ -45,7 +45,55 @@ const empty: MissionStart = { brief: "", requirements: [], projectId: null, mode
 export function asksForPlan(brief: string) {
   return /^(?:(?:请|麻烦|帮我)\s*)*(?:先(?:规划|制定计划|做计划)\s*[,，、]?\s*再(?:执行|实施|动手)|分阶段(?:执行并)?验收|(?:please )?plan (?:it out )?first,? then (?:execute|implement)\b)/i.test(brief.trim());
 }
-export default function Missions({ target, onBack, onClose, secondary, reloadVersion = 0 }: {
+// The shell owns navigation and device consent. Everything inside the frame
+// (including onboarding, menus, split panes and the composer) is upstream.
+export default function Missions(props: Parameters<typeof LegacyMissions>[0]) {
+  const { client } = useDaemon();
+  const active = usePageActive();
+  const t = useText();
+  const [tab, select] = useState<"alma" | "history" | "phones">(props.target?.id ? "history" : "alma");
+  const [origin, connect] = useState("");
+  const [attempt, retry] = useState(0);
+  const [failure, report] = useState("");
+  const [options, configure] = useState<MissionOptions>();
+  const [draft, change] = useState(empty);
+  const reload = () => void client.missionOptions().then(configure).catch(e => report(String(e)));
+  useEffect(() => { if (props.target?.id) select("history"); }, [props.target, props.reloadVersion]);
+  useEffect(() => {
+    if (active && tab === "phones" && !props.secondary) reload();
+  }, [active, tab, client]);
+  useEffect(() => {
+    if (props.secondary || !active || tab !== "alma" || !client.openAlma) return;
+    let current = true;
+    report("");
+    client.openAlma().then(({ origin }) => {
+      if (!current) return;
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error("Alma 服务地址无效");
+      connect(origin);
+    }).catch(e => { if (current) report(e instanceof Error ? e.message : String(e)); });
+    return () => { current = false; };
+  }, [client, active, tab, attempt, props.secondary]);
+  if (props.secondary || !client.openAlma) return <LegacyMissions {...props}/>;
+  return <div className="ms-alma-shell">
+    <nav aria-label="Alma">
+      {props.onBack && <button onClick={props.onBack}>{t("返回", "Back")}</button>}
+      <button aria-pressed={tab === "alma"} onClick={() => select("alma")}>Alma</button>
+      <button aria-pressed={tab === "history"} onClick={() => select("history")}>{t("U-Brain 历史任务", "U-Brain tasks")}</button>
+      <button aria-pressed={tab === "phones"} onClick={() => select("phones")}>{t("手机授权", "Phone access")}</button>
+      {tab === "alma" && origin && <button onClick={() => void client.openAlma?.(true).catch(e => report(String(e)))}>
+        {t("打开原生窗口", "Open native window")} ↗</button>}
+      {tab === "alma" && origin && <button onClick={() => { connect(""); retry(n => n + 1); }}>{t("重新连接", "Reconnect")}</button>}
+    </nav>
+    {origin && <iframe title="Alma" src={origin + "/"} hidden={tab !== "alma"} allow="clipboard-read; clipboard-write; microphone; fullscreen" referrerPolicy="origin"/>}
+    {tab !== "history" && failure && <div role="alert">{failure} <button onClick={() => {
+      report(""); if (tab === "phones") reload(); else retry(n => n + 1);
+    }}>{t("重试", "Retry")}</button></div>}
+    {!origin && !failure && tab === "alma" && <div role="status">{t("正在启动 Alma…", "Starting Alma…")}</div>}
+    {tab === "phones" && <div className="ms-alma-shell-phones"><PhoneAccess standalone options={options} draft={draft} change={change} reload={reload}/></div>}
+    {tab === "history" && <LegacyMissions {...props}/>}
+  </div>;
+}
+export function LegacyMissions({ target, onBack, onClose, secondary, reloadVersion = 0 }: {
   secondary?: { split: MissionSplit; create: () => void; retry: (run: Mission) => void };
   target: { id: string } | null;
   onBack?: () => void;

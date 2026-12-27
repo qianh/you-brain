@@ -4,7 +4,7 @@ import type { Mission, MissionStart } from "@you-brain/core/http/types.js";
 import { DaemonProvider } from "../../src/daemon-context.js";
 import { MarkdownView } from "../../src/components/ui.js";
 import { TaskProgress } from "../../src/pages/agent-design.js";
-import Missions, { AccessSummary, asksForPlan, DeviceProgress, DeviceScope } from "../../src/pages/missions.js";
+import Missions, { LegacyMissions, AccessSummary, asksForPlan, DeviceProgress, DeviceScope } from "../../src/pages/missions.js";
 import { deviceToolsEnabled, ToolApproval } from "../../src/pages/mission-tools.js";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -29,9 +29,16 @@ test("交付表格逐台显示，窄屏保留列名，设备返回的内容仍�
   expect(renderToStaticMarkup(<MarkdownView source={source} />)).not.toContain("<table");
 });
 
-test("任务目标与主操作同时可见，高级设置不阻挡首次输入", () => {
+test("自主任务默认进入原版 Alma，保留旧任务和独立手机授权", () => {
+  const html = renderToStaticMarkup(<DaemonProvider><Missions target={null}/></DaemonProvider>);
+  expect(html).toContain("正在启动 Alma");
+  expect(html).toContain("U-Brain 历史任务");
+  expect(html).toContain("手机授权");
+});
+
+test("历史任务的目标与主操作同时可见，高级设置不阻挡首次输入", () => {
   const html = renderToStaticMarkup(<DaemonProvider>
-    <Missions target={null} onBack={() => {}} onClose={() => {}}/>
+    <LegacyMissions target={null} onBack={() => {}} onClose={() => {}}/>
   </DaemonProvider>);
   const start = html.indexOf('type="submit"');
   expect(html.indexOf('aria-label="任务目标"')).toBeGreaterThan(0);

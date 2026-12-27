@@ -221,6 +221,7 @@ export interface DispatchExecutorOptions {
   /** 同账号设备来要邮箱授权码：本机有这个邮箱时给出版本和授权码。 */
   mailSecretPort?: (accountId: string) => Promise<MailSecretOffer | null>;
   /** 手机看邮箱（`/mailbox/...`）：本机有邮箱服务时提供；授权由执行器先查。 */
+  phoneAlmaPort?: (sender: DispatchSender) => Promise<{origin:string; authorized():boolean}>;
   phoneMissionPort?: (sender: DispatchSender, allowed: (project: string) => boolean, method: string, path: string, body: Uint8Array) => Promise<Response>;
   phoneMailPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
@@ -283,6 +284,7 @@ export class DispatchExecutor {
   readonly #reply: DispatchExecutorOptions["replyPort"];
   readonly #phoneFile: DispatchExecutorOptions["phoneFilePort"];
   readonly #mailSecret: DispatchExecutorOptions["mailSecretPort"];
+  readonly #phoneAlma: DispatchExecutorOptions["phoneAlmaPort"];
   readonly #phoneMission: DispatchExecutorOptions["phoneMissionPort"];
   readonly #phoneMail: DispatchExecutorOptions["phoneMailPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
@@ -316,6 +318,7 @@ export class DispatchExecutor {
     this.#reply = options.replyPort;
     this.#phoneFile = options.phoneFilePort;
     this.#mailSecret = options.mailSecretPort;
+    this.#phoneAlma = options.phoneAlmaPort;
     this.#phoneMission = options.phoneMissionPort;
     this.#phoneMail = options.phoneMailPort;
     this.#emit = options.emitEvent;
@@ -521,6 +524,16 @@ export class DispatchExecutor {
     if (!device.startsWith(PHONE_ID_PREFIX) || !policy.viewT3 ||
         (project && !policy.allProjects && !policy.allowedProjects.includes(project))) return;
     return this.#sender(policy, device);
+  }
+
+  async phoneAlma(sender: DispatchSender) {
+    const current = await this.scheduledPhone(sender.deviceId, null);
+    if (!this.#phoneAlma || !current || current.publicKey !== sender.publicKey) throw new Error("请先在电脑上信任这台手机");
+    const bridge = await this.#phoneAlma(current);
+    return {
+      ...bridge,
+      trusted: async () => (await this.scheduledPhone(sender.deviceId, null))?.publicKey === sender.publicKey,
+    };
   }
 
   // A tunnel may outlive a policy change. Check sender and current project grants

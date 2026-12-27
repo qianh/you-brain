@@ -304,6 +304,7 @@ export interface BrowserDaemon
   missionWorkspace(input: { missionId?: string; projectId: string; path?: string; query?: string; read?: boolean }):
     Promise<{ entries?: string[]; truncated?: boolean; text?: string; image?: string }>;
   missionIntegration(input: IntegrationRequest): Promise<{ tools?: AvailableTool[] }>;
+  openAlma?(native?: boolean): Promise<{origin: string}>;
   missionOptions(): Promise<MissionOptions>;
   missionModels(input: ModelCommand): Promise<ModelMenu>;
   missionSeen(id: string, version: number): Promise<{ ok: true }>;
@@ -628,6 +629,7 @@ export function createBrowserDaemon(options?: {
     missionDock: input => request("POST", "/api/missions/dock", input),
     missionWorkspace: input => request("POST", "/api/missions/workspace", input),
     missionIntegration: input => request("POST", "/api/missions/integrations", input),
+    openAlma: (native = false) => request("POST", "/api/missions/alma", { native }),
     missionOptions: () => request("GET", "/api/missions/options"),
     missionModels: input => request("POST", "/api/missions/providers", input),
     missionSeen: (id, version) => request("POST", "/api/missions/seen", { id, version }),

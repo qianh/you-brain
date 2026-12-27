@@ -92,7 +92,7 @@ export async function phoneMission(
         }),
         provider: opt.provider,
         ready: opt.ready,
-        capabilities: { ...opt.capabilities, profile: false, adjustTools: false, skillFiles: false, mcpOAuth: false, execute: !!grant.execute, interactive: !!(grant.execute && grant.interactive), devices: !!grant.execute && !!opt.capabilities.devices },
+        capabilities: { ...opt.capabilities, alma:!!(opt.capabilities.alma && grant.alma), profile: false, adjustTools: false, skillFiles: false, mcpOAuth: false, execute: !!grant.execute, interactive: !!(grant.execute && grant.interactive), devices: !!grant.execute && !!opt.capabilities.devices },
         memory: grant.memory,
         projects: opt.projects.filter((p) => allowed(p.id)),
         projectError: opt.projectError,

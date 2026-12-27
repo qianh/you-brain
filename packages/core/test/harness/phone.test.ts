@@ -47,6 +47,7 @@ async function setup() {
     deviceId: "test-host",
     t3: {} as DispatchT3Port,
     emitEvent() {},
+    phoneAlmaPort: sender => host.phoneAlma(sender),
     phoneMissionPort: (sender, allowed, method, path, bytes) =>
       phoneMission(
         host,
@@ -94,6 +95,33 @@ async function setup() {
     },
   };
 }
+
+test("完整 Alma 需要额外授权，保持权限隔离并随撤销或账号切换失效", async () => {
+  const h = await setup();
+  const id = h.host.phoneAccess(h.phone, true)!.id;
+  const configure = (alma: boolean) => h.host.integrations(
+    { action:"phone", id, enabled:true, memory:false, execute:true, interactive:true, alma },
+    new AbortController().signal,
+  );
+  await configure(false);
+  await expect(h.executor.phoneAlma(h.phone)).rejects.toThrow("完整 Alma");
+  await configure(true);
+  h.restart();
+  h.host.openAlma = async () => "http://127.0.0.1:12345";
+  await expect(h.executor.phoneAlma(h.other)).rejects.toThrow();
+  const access = await h.executor.phoneAlma(h.phone);
+  expect(access.authorized()).toBe(true);
+  expect(await access.trusted()).toBe(true);
+  await h.executor.updatePolicy({ viewT3:false });
+  expect(await access.trusted()).toBe(false);
+  await h.executor.updatePolicy({ viewT3:true });
+  await configure(false);
+  expect(access.authorized()).toBe(false);
+  await configure(true);
+  const reconnected = await h.executor.phoneAlma(h.phone);
+  h.change("other");
+  expect(reconnected.authorized()).toBe(false);
+});
 
 test("手机二次授权按账户、设备和公钥隔离，申请过期及当前隧道撤权立即生效", async () => {
   const h = await setup();

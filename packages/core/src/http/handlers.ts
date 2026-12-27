@@ -293,6 +293,12 @@ export async function handleApi(
       if (request.method !== "POST") return methodNotAllowed("GET, POST");
       return json(await missions.start(MissionStartSchema.parse(await readJson(request))));
     }
+    if (path === "/api/missions/alma") {
+      if (!missions.openAlma) notSupported();
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const input = await readJson(request) as {native?: boolean};
+      return json({ origin: await missions.openAlma(input?.native === true) });
+    }
     if (path === "/api/missions/search") {
       if (!missions.search) notSupported();
       if (request.method !== "POST") return methodNotAllowed("POST");

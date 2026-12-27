@@ -140,6 +140,11 @@ if (await isDir(webDist)) {
   console.log("apps/web/dist 不存在，跳过 web/");
 }
 
+if (process.platform === "darwin") {
+  await run(["node", join(root, "scripts", "build-alma.mjs"), outDir], root);
+  await run(["node", join(root, "scripts", "build-herdr-core.mjs"), outDir], root);
+}
+
 // DSH 运行时（Node 24 + 裁剪后的 sidecar）：指挥台的界面和订阅登录都靠它，随 App 交付。
 await run([bun, join(root, "scripts", "build-dsh.ts")], root);
 

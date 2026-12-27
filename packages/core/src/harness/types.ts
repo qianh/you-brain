@@ -117,10 +117,10 @@ export interface ToolRun {
   output: string; image?: string; at: number; duration?: number;
 }
 export interface PhoneAccess {
-  id: string; name: string; enabled: boolean; memory: boolean; execute?: boolean; interactive?: boolean; expires?: number;
+  id: string; name: string; enabled: boolean; memory: boolean; execute?: boolean; interactive?: boolean; alma?: boolean; expires?: number;
 }
 export const IntegrationSchema = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("phone"), id: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean(), memory: z.boolean(), execute: z.boolean().optional(), interactive: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("phone"), id: z.string().regex(/^[a-f0-9]{64}$/), enabled: z.boolean(), memory: z.boolean(), execute: z.boolean().optional(), interactive: z.boolean().optional(), alma: z.boolean().optional() }),
   z.strictObject({ action: z.literal("add"), server: ServerSchema, trusted: z.literal(true) }),
   z.strictObject({ action: z.literal("login"), id: z.string().min(1).max(64) }),
   z.strictObject({ action: z.literal("logout"), id: z.string().min(1).max(64) }),
@@ -387,10 +387,12 @@ export interface MissionOptions {
   skills: LearnedSkill[];
   phones?: PhoneAccess[];
   servers?: MissionServer[];
-  capabilities: { boards?: boolean; dock?: boolean; terminal?: boolean; files?: boolean; schedule?: boolean; attachments?: boolean; organize?: boolean; commands: boolean; browser: boolean; agent?: boolean; devices?: boolean; execute?: boolean; interactive?: boolean; adjustTools?: boolean; skillFiles?: boolean; profile?: boolean; mcpOAuth?: boolean;
+  capabilities: { alma?: boolean; boards?: boolean; dock?: boolean; terminal?: boolean; files?: boolean; schedule?: boolean; attachments?: boolean; organize?: boolean; commands: boolean; browser: boolean; agent?: boolean; devices?: boolean; execute?: boolean; interactive?: boolean; adjustTools?: boolean; skillFiles?: boolean; profile?: boolean; mcpOAuth?: boolean;
     webFetch?: boolean; searchProvider?: SearchProvider };
 }
 export interface MissionPorts {
+  almaRoot?: string;
+  almaParent?: () => string;
   gitRunner?: import("./mission-git.js").GitRunner;
   dockBrowser?: import("./web-session.js").WebSessions;
   terminal?: {
@@ -464,6 +466,7 @@ export const WorkspaceRequest = z.strictObject({
   query: z.string().trim().max(256).optional(), read: z.boolean().optional(),
 });
 export interface MissionHttpPort {
+  openAlma?(native?: boolean): Promise<string>;
   boards?(input: import("./mission-boards.js").BoardCommand): Promise<{ boards: import("./mission-boards.js").MissionBoard[] }>;
   dock?(input: DockCommand, sender?: string): Promise<DockResult>;
   workspace?(input: unknown): Promise<{ entries?: string[]; truncated?: boolean; text?: string; image?: string }>;

@@ -177,3 +177,15 @@
   .missions button.ms-danger {margin-left:0}
   .missions .ms-stage {padding-left:34px}
 }
+
+.ms-alma-shell { position:fixed; inset:0; z-index:1250; background:var(--surface); color:var(--text); display:flex; flex-direction:column; height:100%; width:100%; min-height:0; min-width:0; overflow:hidden; }
+.deck-missions > .ms-alma-shell { position:absolute; z-index:auto; border-radius:12px; }
+.ms-alma-shell > .missions { position:relative; inset:auto; flex:1; min-height:0; }
+.ms-alma-shell > nav { display:flex; align-items:center; gap:4px; padding:4px 10px; border-bottom:1px solid var(--border); flex:none; overflow:auto; }
+.ms-alma-shell > nav button { padding:5px 9px; font:inherit; font-size:12px; border-radius:6px; white-space:nowrap; }
+.ms-alma-shell > nav [aria-pressed=true] { background:color-mix(in srgb,currentColor 10%,transparent); }
+.ms-alma-shell > iframe { flex:1; width:100%; min-height:0; border:0; }
+.ms-alma-shell > [role=status], .ms-alma-shell > [role=alert], .ms-alma-shell-phones { padding:20px; }
+.ms-alma-shell-phones { overflow:auto; max-width:790px; align-self:center; }
+.ms-alma-shell-phones button { border:1px solid currentColor; padding:6px 10px; border-radius:6px; }
+.ms-alma-shell-phones p { margin:12px 0; line-height:1.6; }

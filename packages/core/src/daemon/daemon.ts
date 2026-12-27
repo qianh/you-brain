@@ -330,6 +330,7 @@ import { missionDevices } from "../harness/devices.js";
 import { searchPublicWeb } from "../harness/network-tools.js";
 import { phoneMission } from "../harness/phone.js";
 import { MissionModels } from "../harness/models.js";
+import { AlmaRuntime } from "../harness/alma.js";
 import { MissionHarness } from "../harness/service.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { redactText } from "../capture/redact.js";
@@ -4808,6 +4809,8 @@ export class YouBrainDaemon {
       dataDir: this.#paths.dataDir, homeDir: this.#homeDir,
     });
     this.#missions = new MissionHarness({
+      almaRoot: AlmaRuntime.locate(this.#options.staticDir),
+      almaParent: () => this.baseUrl,
       terminal: {
         tty7Sessions: () => this.#deck!.tty7Sessions(),
         tty7Start: body => this.#deck!.tty7Start(body),
@@ -5051,6 +5054,7 @@ export class YouBrainDaemon {
             return this.#deck.telegram.deliverMobileReply(replyToken, text);
           },
           mailSecretPort: async (accountId) => (this.#mailShare ? this.#mailShare.offer(accountId) : null),
+          phoneAlmaPort: sender => this.#ensureMissions().phoneAlma(sender),
           phoneMissionPort: (sender, allowed, method, path, bytes) =>
             phoneMission(this.#ensureMissions(), sender, allowed, method, path, bytes, async body => {
               const deps = this.#cachedHttpDeps;

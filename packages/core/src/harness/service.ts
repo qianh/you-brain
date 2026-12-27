@@ -2,6 +2,7 @@
 // yetone/alma e41fc31 electron/tools/missionHarness.ts (MIT, LICENSE.alma).
 import { MissionBoards, type BoardAccess, type BoardCommand } from "./mission-boards.js";
 import { MissionGit } from "./mission-git.js";
+import { AlmaRuntime } from "./alma.js";
 import { MissionDock } from "./mission-dock.js";
 import { DockSchema, type DockCommand, type DockResult } from "./types.js";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -83,6 +84,7 @@ export class MissionHarness implements MissionHttpPort {
   readonly #operations: Operations;
   readonly #git: MissionGit;
   readonly #dock: MissionDock;
+  readonly #alma: AlmaRuntime;
   readonly #team = new Team();
   readonly #active = new Map<string, AbortController>();
   readonly #live = new Map<string, MissionRecord>();
@@ -94,6 +96,7 @@ export class MissionHarness implements MissionHttpPort {
   readonly #timer: ReturnType<typeof setInterval>;
   constructor(private readonly ports: MissionPorts) {
     this.#store = new MissionStore(ports.dataDir);
+    this.#alma = new AlmaRuntime(ports.dataDir, () => this.#owner(), ports.almaRoot ?? AlmaRuntime.locate(), ports);
     this.#boards = new MissionBoards(this.#store);
     this.#git = new MissionGit(ports.dataDir, ports.gitRunner, () => ports.backend());
     this.#dock = new MissionDock(ports);
@@ -206,7 +209,8 @@ export class MissionHarness implements MissionHttpPort {
       const interactive = parsed.enabled && parsed.execute && parsed.interactive;
       if (!interactive) this.#dock.revoke(current.id);
       this.#store.setPhone(this.#owner(), { id: current.id, name: current.name, enabled: parsed.enabled, memory: parsed.memory,
-        ...(parsed.execute ? { execute: true } : {}), ...(interactive ? { interactive: true } : {}) });
+        ...(parsed.execute ? { execute: true } : {}), ...(interactive ? { interactive: true } : {}),
+        ...(parsed.enabled && (parsed.alma ?? current.alma) ? {alma:true} : {}) });
       this.#pendingPhones.delete(current.id);
       return {};
     }
@@ -219,13 +223,26 @@ export class MissionHarness implements MissionHttpPort {
 
   async manageModels(input: import("./types.js").ModelCommand) {
     if (!this.ports.manageModels) throw new MissionError("当前执行设备不支持模型管理");
-    return this.ports.manageModels(input);
+    const result = await this.ports.manageModels(input);
+    if (["add","change","refresh","toolModel"].includes(input.action)) await this.#alma.refreshModels();
+    return result;
   }
 
   seen(id: string, version: number) {
     if (this.#load(id).version === version) this.ports.seen?.(id, version);
   }
 
+  async openAlma(native = false) {
+    if (this.#closed) throw new MissionError("服务已关闭");
+    return this.#alma.open(native);
+  }
+  async phoneAlma(sender: {deviceId:string; publicKey:string; name:string}) {
+    const enabled = () => !this.#closed && this.phoneAccess(sender)?.alma === true;
+    if (!enabled()) throw new MissionError("请在电脑的自主任务里授权这台手机使用完整 Alma");
+    const origin = await this.openAlma();
+    if (!enabled()) throw new MissionError("手机授权已变化");
+    return { origin, authorized: enabled };
+  }
   async options(): Promise<MissionOptions> {
     const owner = this.#owner();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -242,7 +259,7 @@ export class MissionHarness implements MissionHttpPort {
       phones: this.#phones(),
       servers: this.#store.servers(owner),
       skills: this.#store.skills(owner).filter(s => s.enabled),
-      capabilities: { boards: true, dock: true, terminal: !!this.ports.terminal, files: true, schedule: true, attachments: true, organize: true, commands: canRunCommands(), browser: canBrowse(), agent: true, skillFiles: !!this.ports.skillHome,
+      capabilities: { alma:this.#alma.available, boards: true, dock: true, terminal: !!this.ports.terminal, files: true, schedule: true, attachments: true, organize: true, commands: canRunCommands(), browser: canBrowse(), agent: true, skillFiles: !!this.ports.skillHome,
         devices: !!this.ports.devices, adjustTools: true, profile: canBrowse(), mcpOAuth: !!this.ports.mcpSecrets,
         webFetch: true, ...(searchProvider && this.ports.webSearch ? { searchProvider } : {}) },
       ready: !!llm, provider: llm?.descriptor.provider ?? "", model: llm?.descriptor.model ?? "",
@@ -1302,6 +1319,7 @@ export class MissionHarness implements MissionHttpPort {
     this.#operations.stop();
     this.#closed = true;
     this.#dock.stop();
+    this.#alma.stop();
     for (const [id, controller] of this.#active) {
       controller.abort();
       try {
