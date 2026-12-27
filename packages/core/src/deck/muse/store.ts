@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import {
+  isActiveBrowserPresentation,
+  sanitizeCitations,
+  sanitizePresentations,
+} from "./sdk/presentation.js";
 import type { DeckMuseImageView, DeckMuseMessage } from "./types.js";
 
 export const MAIN_MUSE_SESSION_ID = "main";
@@ -58,6 +63,9 @@ export function previewOf(messages: readonly DeckMuseMessage[]): string {
   if (!last) return "";
   const cleaned = last.text.replace(/\s+/gu, " ").trim();
   if (cleaned) return [...cleaned].slice(0, 80).join("");
+  const pres = last.presentations?.[0];
+  if (pres?.kind === "file") return `[文件] ${pres.label}`;
+  if (pres?.kind === "browser_task") return `[浏览器] ${pres.domain || pres.title}`;
   if (last.images && last.images.length > 0) return `[图片 ×${last.images.length}]`;
   return "";
 }
@@ -121,16 +129,36 @@ export class MuseChatStore {
         if (hasMain) continue;
         hasMain = true;
       }
-      const parsedMessages = Array.isArray(entry.messages)
-        ? entry.messages.filter(
-            (m): m is DeckMuseMessage =>
-              !!m &&
-              typeof m === "object" &&
-              typeof m.id === "string" &&
-              (m.role === "user" || m.role === "assistant") &&
-              typeof m.text === "string",
-          )
-        : [];
+      const parsedMessages: DeckMuseMessage[] = [];
+      if (Array.isArray(entry.messages)) {
+        for (const m of entry.messages) {
+          if (
+            !m ||
+            typeof m !== "object" ||
+            typeof m.id !== "string" ||
+            (m.role !== "user" && m.role !== "assistant") ||
+            typeof m.text !== "string"
+          ) {
+            continue;
+          }
+          const presentations = sanitizePresentations(m.presentations);
+          const citations = sanitizeCitations(m.citations);
+          const sanitized: DeckMuseMessage = {
+            id: m.id,
+            role: m.role,
+            text: m.text,
+            createdAt: typeof m.createdAt === "string" && m.createdAt ? m.createdAt : nowIso,
+            ...(typeof m.updatedAt === "string" && m.updatedAt ? { updatedAt: m.updatedAt } : {}),
+            done: typeof m.done === "boolean" ? m.done : true,
+            ...(m.origin === "local" || m.origin === "app" ? { origin: m.origin } : {}),
+            ...(typeof m.error === "string" && m.error ? { error: m.error } : {}),
+            ...(Array.isArray(m.images) ? { images: m.images } : {}),
+            ...(presentations ? { presentations } : {}),
+            ...(citations ? { citations } : {}),
+          };
+          parsedMessages.push(sanitized);
+        }
+      }
       const messages =
         kind === "main"
           ? parsedMessages.map((m) =>
@@ -276,11 +304,16 @@ export class MuseChatStore {
     const index = target.messages.findIndex((m) => searchIds.has(m.id));
     if (index >= 0) {
       const existing = target.messages[index]!;
+      const nextPresentations = message.presentations ?? existing.presentations;
+      const nextUpdatedAt = message.updatedAt ?? message.createdAt;
       target.messages[index] = {
         ...existing,
         ...message,
         createdAt: existing.createdAt,
+        ...(nextPresentations ? { updatedAt: nextUpdatedAt } : existing.updatedAt ? { updatedAt: existing.updatedAt } : {}),
         images: message.images ?? existing.images,
+        presentations: nextPresentations,
+        citations: message.citations ?? existing.citations,
       };
     } else {
       target.messages.push(message);
@@ -336,16 +369,52 @@ export class MuseChatStore {
       if (!existing) {
         byId.set(item.id, item);
         changed = true;
-      } else if (
-        existing.text !== item.text ||
-        existing.createdAt !== item.createdAt ||
-        (!existing.done && item.done)
+        continue;
+      }
+      const isPres =
+        item.id.startsWith("pres:") ||
+        (existing.presentations?.length ?? 0) > 0 ||
+        (item.presentations?.length ?? 0) > 0;
+      if (isPres) {
+        const existingFreshMs = Date.parse(existing.updatedAt ?? existing.createdAt);
+        const incomingFreshMs = Date.parse(item.updatedAt ?? item.createdAt);
+        const wouldRegress =
+          (existing.presentations?.some(
+            (p) => p.kind === "browser_task" && !isActiveBrowserPresentation(p),
+          ) ??
+            false) &&
+          (item.presentations?.every((p) => isActiveBrowserPresentation(p)) ?? false);
+        if (
+          wouldRegress ||
+          (Number.isFinite(existingFreshMs) &&
+            Number.isFinite(incomingFreshMs) &&
+            incomingFreshMs < existingFreshMs)
+        ) {
+          continue;
+        }
+      }
+      const nextText = item.text || existing.text;
+      const nextCreatedAt = isPres ? existing.createdAt : item.createdAt;
+      const nextDone = existing.done || item.done;
+      const nextPresentations = item.presentations ?? existing.presentations;
+      const nextCitations = item.citations ?? existing.citations;
+      const nextUpdatedAt = isPres ? (item.updatedAt ?? item.createdAt) : existing.updatedAt;
+      if (
+        existing.text !== nextText ||
+        existing.createdAt !== nextCreatedAt ||
+        existing.done !== nextDone ||
+        JSON.stringify(existing.presentations ?? null) !== JSON.stringify(nextPresentations ?? null) ||
+        JSON.stringify(existing.citations ?? null) !== JSON.stringify(nextCitations ?? null) ||
+        (isPres && existing.updatedAt !== nextUpdatedAt)
       ) {
         byId.set(item.id, {
           ...existing,
-          text: item.text,
-          createdAt: item.createdAt,
-          done: item.done,
+          text: nextText,
+          createdAt: nextCreatedAt,
+          done: nextDone,
+          ...(nextUpdatedAt ? { updatedAt: nextUpdatedAt } : {}),
+          ...(nextPresentations ? { presentations: nextPresentations } : {}),
+          ...(nextCitations ? { citations: nextCitations } : {}),
         });
         changed = true;
       }

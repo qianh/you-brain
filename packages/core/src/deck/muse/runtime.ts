@@ -25,6 +25,8 @@ import {
   importExternalPairing,
   loadCredentials,
   pairMacOS,
+  parseCitations,
+  parsePresentation,
   saveCredentials,
   transcriptText,
   unpair,
@@ -40,6 +42,7 @@ import {
 import type {
   DeckMuseActionInput,
   DeckMuseActionResult,
+  DeckMuseCitation,
   DeckMuseImageView,
   DeckMuseMessage,
   DeckMuseOverview,
@@ -609,10 +612,11 @@ export class MuseDeckRuntime {
       try {
         const sub = await client.subscribe({ signal: controller.signal });
         const streamingText = new Map<string, string>();
+        const streamingCitations = new Map<string, DeckMuseCitation[]>();
         for await (const event of sub) {
           if (controller.signal.aborted || this.#stopped) break;
           void this.#captureDebugEvent(event);
-          await this.#handleMainBackgroundEvent(event, streamingText);
+          await this.#handleMainBackgroundEvent(event, streamingText, streamingCitations);
         }
       } catch {
         // Reconnection happens automatically on next activity or overview warm.
@@ -677,15 +681,21 @@ export class MuseDeckRuntime {
       const items = await client.fetchHistory(40);
       if (this.#client !== client || items.length === 0) return;
       const mapped: DeckMuseMessage[] = items.map((item) => {
+        const isPresentation = (item.presentations?.length ?? 0) > 0;
+        const id = isPresentation ? `pres:${item.presentations![0]!.id}` : `msg:${item.messageId}`;
         this.#mainReplayScope.retire([`message:${item.messageId}`]);
         if (item.role === "user") this.#rememberLocalUserId(item.messageId);
+        const occurredIso = new Date(item.occurredAtMs).toISOString();
         return {
-          id: `msg:${item.messageId}`,
+          id,
           role: item.role,
           text: item.text,
-          createdAt: new Date(item.occurredAtMs).toISOString(),
+          createdAt: occurredIso,
+          ...(isPresentation ? { updatedAt: occurredIso } : {}),
           done: true,
           origin: "app" as const,
+          ...(item.presentations ? { presentations: item.presentations } : {}),
+          ...(item.citations ? { citations: item.citations } : {}),
         };
       });
       const changed = await this.#store.mergeMainHistory(mapped);
@@ -698,7 +708,19 @@ export class MuseDeckRuntime {
     }
   }
 
-  async #handleMainBackgroundEvent(event: ChatEvent, streamingText: Map<string, string>): Promise<void> {
+  #eventTimestampIso(event: ChatEvent): string {
+    const rawMs = event.raw.occurred_at_ms;
+    if (typeof rawMs === "number" && Number.isFinite(rawMs)) {
+      return new Date(rawMs).toISOString();
+    }
+    return this.#now().toISOString();
+  }
+
+  async #handleMainBackgroundEvent(
+    event: ChatEvent,
+    streamingText: Map<string, string>,
+    streamingCitations: Map<string, DeckMuseCitation[]>,
+  ): Promise<void> {
     const p = event.payload;
     // Main Chat events carry the user's Main Chat UUID in `session_id` with `is_thread: false`.
     // Only skip side-thread events (`is_thread === true`).
@@ -743,6 +765,36 @@ export class MuseDeckRuntime {
       return;
     }
 
+    if (event.event === "delta.presentation") {
+      const id =
+        typeof p.message_id === "string"
+          ? p.message_id
+          : typeof event.raw.message_id === "string"
+            ? event.raw.message_id
+            : typeof p.id === "string"
+              ? p.id
+              : "";
+      const presentation = parsePresentation(p, id);
+      if (!presentation) return;
+      if (!this.#activeTurns.has(MAIN_MUSE_SESSION_ID) && id) {
+        this.#mainReplayScope.retire([`message:${id}`]);
+      }
+      const occurredIso = this.#eventTimestampIso(event);
+      await this.#store.upsertMessage(MAIN_MUSE_SESSION_ID, {
+        id: `pres:${presentation.id}`,
+        role: "assistant",
+        text: "",
+        createdAt: occurredIso,
+        updatedAt: occurredIso,
+        done: true,
+        origin: this.#activeTurns.has(MAIN_MUSE_SESSION_ID) ? "local" : "app",
+        presentations: [presentation],
+      });
+      this.#scheduleSessionEmit(MAIN_MUSE_SESSION_ID, true);
+      void this.#emitOverview();
+      return;
+    }
+
     if (
       event.event === "delta.text_append" ||
       event.event === "delta.message_done" ||
@@ -760,6 +812,15 @@ export class MuseDeckRuntime {
       if (!id) return;
       let text = streamingText.get(id) ?? "";
       let done = false;
+      const parsedCitations = parseCitations(event.raw.resources ?? p.resources);
+      if (parsedCitations.length > 0) {
+        streamingCitations.set(id, parsedCitations);
+        if (streamingCitations.size > 64) {
+          const first = streamingCitations.keys().next().value;
+          if (first !== undefined) streamingCitations.delete(first);
+        }
+      }
+      const citations = parsedCitations.length > 0 ? parsedCitations : (streamingCitations.get(id) ?? []);
       if (event.event === "delta.text_append" && typeof p.text === "string") {
         text += cleanControlChars(p.text);
         streamingText.set(id, text);
@@ -773,6 +834,7 @@ export class MuseDeckRuntime {
         if (event.event === "delta.message_done" || p.display_text_ready !== false) {
           done = true;
           streamingText.delete(id);
+          streamingCitations.delete(id);
         } else {
           streamingText.set(id, text);
         }
@@ -781,7 +843,7 @@ export class MuseDeckRuntime {
         const first = streamingText.keys().next().value;
         if (first !== undefined) streamingText.delete(first);
       }
-      if (!text && !done) return;
+      if (!text && citations.length === 0 && !done) return;
       if (!this.#activeTurns.has(MAIN_MUSE_SESSION_ID) && done) {
         this.#mainReplayScope.retire([`message:${id}`]);
       }
@@ -791,9 +853,10 @@ export class MuseDeckRuntime {
           id: `msg:${id}`,
           role: "assistant",
           text,
-          createdAt: this.#now().toISOString(),
+          createdAt: this.#eventTimestampIso(event),
           done,
           ...(this.#activeTurns.has(MAIN_MUSE_SESSION_ID) ? { origin: "local" as const } : { origin: "app" as const }),
+          ...(citations.length > 0 ? { citations } : {}),
         },
         { persist: done },
       );
@@ -917,8 +980,26 @@ export class MuseDeckRuntime {
       active.activityText = undefined;
       return;
     }
+    if (event.type === "presentation") {
+      const occurredIso =
+        event.occurredAtMs !== undefined
+          ? new Date(event.occurredAtMs).toISOString()
+          : this.#now().toISOString();
+      await this.#store.upsertMessage(sessionId, {
+        id: `pres:${event.presentation.id}`,
+        role: "assistant",
+        text: "",
+        createdAt: occurredIso,
+        updatedAt: occurredIso,
+        done: true,
+        origin: "local",
+        presentations: [event.presentation],
+      });
+      this.#scheduleSessionEmit(sessionId, true);
+      return;
+    }
     if (event.type === "reply") {
-      if (event.text || event.done) {
+      if (event.text || (event.citations && event.citations.length > 0) || event.done) {
         await this.#store.upsertMessage(
           sessionId,
           {
@@ -928,6 +1009,7 @@ export class MuseDeckRuntime {
             createdAt: this.#now().toISOString(),
             done: event.done,
             origin: "local",
+            ...(event.citations && event.citations.length > 0 ? { citations: [...event.citations] } : {}),
           },
           { persist: event.done },
         );

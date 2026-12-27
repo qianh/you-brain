@@ -40,6 +40,7 @@ import {
   MailContactsQuerySchema,
   MailFlagSchema,
   MailListQuerySchema,
+  MailNoticeDismissSchema,
   MailSearchQuerySchema,
   MailTargetSchema,
   MailUnsentSchema,
@@ -658,6 +659,13 @@ export async function handleApi(
   if (path === "/api/mail/message") return method(request, "GET", () => mailMessage(url, context));
   if (path === "/api/mail/search") return method(request, "GET", () => mailSearch(url, context));
   if (path === "/api/mail/notices") return method(request, "GET", () => json(mail(context).notices()));
+  if (path === "/api/mail/notices/dismiss") {
+    return method(request, "POST", async () => {
+      const body = mailInput(MailNoticeDismissSchema, await readJson(request));
+      mail(context).dismissNotice(body.seq, body.mailId);
+      return json({ ok: true });
+    });
+  }
   if (path === "/api/mail/draft") return method(request, "GET", async () => json(await mail(context).draft(mailId(url))));
   if (path === "/api/mail/contacts") {
     return method(request, "GET", () => json({ contacts: mail(context).contacts(mailInput(MailContactsQuerySchema, Object.fromEntries(url.searchParams)).q) }));

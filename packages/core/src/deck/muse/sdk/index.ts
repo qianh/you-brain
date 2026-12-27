@@ -2,6 +2,7 @@ export { MuseAccount, type AccountOptions, type DeviceCredentials, type MuseVM }
 export {
   MuseClient,
   followTurn,
+  parseHistoryEvents,
   type ChatOptions,
   type ConnectOptions,
   type MuseHistoryItem,
@@ -51,6 +52,13 @@ export {
   type PairingIdentity,
 } from "./pairing-protocol.js";
 export {
+  isActiveBrowserPresentation,
+  parseCitations,
+  parsePresentation,
+  sanitizeCitations,
+  sanitizePresentations,
+} from "./presentation.js";
+export {
   MuseTurn,
   ReplayScope,
   acknowledgementIds,
@@ -58,6 +66,7 @@ export {
   transcriptText,
   type AgentStatus,
   type ChatAcknowledgement,
+  type PresentationEvent,
   type Reply,
   type TaskFinished,
   type TurnEvent,

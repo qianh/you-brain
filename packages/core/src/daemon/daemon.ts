@@ -1211,7 +1211,7 @@ export class YouBrainDaemon {
   #backfillJob: Promise<void> | null = null;
   #notionJob: Promise<void> | null = null;
   #mailJob: Promise<void> | null = null;
-  /** 重要邮件判断与推送，只在服务器（VPS）上跑。 */
+  /** 重要邮件判断与推送：服务端推到手机，桌面端推到本机提醒。 */
   #mailTriageJob: Promise<void> | null = null;
   #mailShareJob: Promise<void> | null = null;
   /** 启动后先等一会儿（中转、云盘都连上）再第一次对邮箱。 */
@@ -3806,9 +3806,15 @@ export class YouBrainDaemon {
         return record ? await readFile(record.path, "utf8") : "";
       },
       push: async (item) => {
-        const telegram = this.#deck?.telegram;
-        if (!telegram) throw new Error("中转还没启动");
-        await telegram.pushMail(item);
+        if (this.#local.role === "server") {
+          const telegram = this.#deck?.telegram;
+          if (!telegram) throw new Error("中转还没启动");
+          await telegram.pushMail(item);
+          return;
+        }
+        const mail = this.#mail;
+        if (!mail) throw new Error("邮箱服务已停止");
+        mail.pushNotice(item);
       },
       signal: this.#abort.signal,
       nowMs: () => this.#clock.nowMs(),
@@ -4202,8 +4208,8 @@ export class YouBrainDaemon {
       });
     }
     if (this.#paths) {
-      // 重要邮件只由服务器推到手机，桌面端不重复推。
-      if (this.#local.role === "server") this.#mailTriage ??= this.#createMailTriage(this.#paths.dataDir);
+      // 重要邮件筛选：服务端推到手机，桌面端推到本机桌面提醒（不会从桌面端重复推到手机）。
+      this.#mailTriage ??= this.#createMailTriage(this.#paths.dataDir);
       this.#mailShare ??= this.#createMailShare(this.#paths.dataDir);
       const triage = this.#mailTriage;
       const share = this.#mailShare;
@@ -4212,7 +4218,7 @@ export class YouBrainDaemon {
         platform: this.#platform,
         backend: this.#secretBackend,
         onChange: () => this.changes.publish("mail", this.#clock.now().toISOString()),
-        ...(triage ? { onArrive: (items) => void triage.add(items).catch(() => undefined) } : {}),
+        ...(triage ? { onArrive: (items) => triage.add(items) } : {}),
         onLocalChange: (change) =>
           void share.localChanged(change).catch((error: unknown) => {
             console.warn(`[mail] 邮箱改动没记下来，其他设备可能不会跟着改：${error instanceof Error ? error.message : String(error)}`);

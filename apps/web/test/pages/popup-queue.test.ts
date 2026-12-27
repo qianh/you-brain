@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeckSessionNotice, ReminderView } from "@you-brain/core/http/types.js";
+import type { MailNotice } from "@you-brain/core/mail/types.js";
 
-import { buildPopupQueue, popupSelection } from "../../src/pages/popup-queue.js";
+import { buildPopupQueue, mailNoticeToTaskInput, popupSelection } from "../../src/pages/popup-queue.js";
 import { PopupHeading, PopupText } from "../../src/pages/reminder-popup.js";
 
 function reminder(id: string, issuedAt: string, overrides: Partial<ReminderView> = {}): ReminderView {
@@ -38,13 +39,37 @@ function notice(seq: number, at: string, overrides: Partial<DeckSessionNotice> =
   };
 }
 
+function mailNotice(seq: number, at: string, overrides: Partial<MailNotice> = {}): MailNotice {
+  return {
+    seq,
+    kind: "mail",
+    accountId: "a1",
+    accountLabel: "工作邮箱",
+    status: "open",
+    mailId: 100 + seq,
+    sender: "张三",
+    subject: "报价确认",
+    category: "work",
+    summary: "张三请你周五前确认报价单",
+    title: "📧 张三",
+    body: "张三请你周五前确认报价单\n工作邮箱 · 报价确认",
+    at,
+    ...overrides,
+  };
+}
+
 describe("popup presentation", () => {
-  function render(item: ReminderView | DeckSessionNotice) {
-    const [current] = "reminderId" in item ? buildPopupQueue([item], []) : buildPopupQueue([], [item]);
+  function render(item: ReminderView | DeckSessionNotice | MailNotice) {
+    const [current] =
+      "reminderId" in item
+        ? buildPopupQueue([item], [])
+        : item.kind === "mail"
+          ? buildPopupQueue([], [], false, [item])
+          : buildPopupQueue([], [item]);
     if (!current) throw new Error("expected an open item");
     return {
       heading: renderToStaticMarkup(createElement(PopupHeading, { current, language: "zh" })),
-      text: renderToStaticMarkup(createElement(PopupText, { current })),
+      text: renderToStaticMarkup(createElement(PopupText, { current, language: "zh" })),
     };
   }
 
@@ -75,6 +100,24 @@ describe("popup presentation", () => {
     const done = render({ ...item, kind: "done", body: "", title: "任务结束" });
     expect(done.heading).toContain("已完成");
     expect(done.text).toBe("任务结束");
+  });
+
+  test("renders triaged mail heading, security badge, summary with subject, and unjudged fallback", () => {
+    const work = render(mailNotice(1, "2026-11-18T08:00:00.000Z"));
+    expect(work.heading).toContain("重要邮件");
+    expect(work.heading).not.toContain("安全提醒");
+    expect(work.text).toContain("张三请你周五前确认报价单");
+    expect(work.text).toContain("报价确认");
+
+    const security = render(mailNotice(2, "2026-11-18T08:01:00.000Z", { category: "security", summary: "账号异地登录" }));
+    expect(security.heading).toContain("安全提醒");
+
+    const unjudged = render(
+      mailNotice(3, "2026-11-18T08:02:00.000Z", { category: "unjudged", summary: "", unjudged: true, subject: "合同签章" }),
+    );
+    expect(unjudged.heading).toContain("原样提醒");
+    expect(unjudged.text).toContain("合同签章");
+    expect(unjudged.text).toContain("模型暂时判断不了");
   });
 });
 
@@ -125,7 +168,36 @@ describe("buildPopupQueue", () => {
         notice(4, "2026-11-18T08:09:00.000Z"),
       ],
       true,
+      [mailNotice(1, "2026-11-18T08:11:00.000Z")],
     );
     expect(queue.map((item) => item.key)).toEqual(["terminal:4", "terminal:1"]);
+  });
+
+  test("includes only open triaged mail notices with mailId and converts to TODO cleanly", () => {
+    const plainSystemMail: MailNotice = {
+      seq: 2,
+      kind: "mail",
+      accountId: "a1",
+      status: "open",
+      title: "邮件已发出，但没能存进「已发送」",
+      body: "超时",
+      at: "2026-11-18T08:09:00.000Z",
+    };
+    const queue = buildPopupQueue(
+      [reminder("r1", "2026-11-18T08:01:00.000Z")],
+      [notice(1, "2026-11-18T08:03:00.000Z")],
+      false,
+      [
+        mailNotice(1, "2026-11-18T08:05:00.000Z"),
+        plainSystemMail,
+        mailNotice(3, "2026-11-18T08:06:00.000Z", { status: "closed" }),
+      ],
+    );
+    expect(queue.map((item) => item.key)).toEqual(["mail:1", "terminal:1", "reminder:r1"]);
+
+    const task = mailNoticeToTaskInput(mailNotice(1, "2026-11-18T08:05:00.000Z", { category: "security" }));
+    expect(task.title).toContain("张三");
+    expect(task.priority).toBe(1);
+    expect(task.description).toContain("工作邮箱");
   });
 });

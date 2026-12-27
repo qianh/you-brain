@@ -18,6 +18,8 @@ pub struct DeckNotice {
     pub seq: u64,
     pub open: bool,
     pub kind: NotificationKind,
+    /// 是否需要拉起置顶提醒弹框：终端提醒默认拉起；邮件类仅经筛选的重要邮件（带 `mailId`）拉起。
+    pub popup: bool,
     pub title: String,
     pub body: String,
 }
@@ -68,13 +70,19 @@ pub fn parse_deck_notices(text: &str) -> Result<DeckNotices, ()> {
         else {
             continue;
         };
+        let raw_kind = item.get("kind").and_then(serde_json::Value::as_str);
+        let has_mail_id = item
+            .get("mailId")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|id| id > 0);
         notices.push(DeckNotice {
             seq,
             open: item.get("status").and_then(serde_json::Value::as_str) != Some("closed"),
-            kind: match item.get("kind").and_then(serde_json::Value::as_str) {
+            kind: match raw_kind {
                 Some("waiting") => NotificationKind::NeedsInput,
                 _ => NotificationKind::Routine,
             },
+            popup: raw_kind != Some("mail") || has_mail_id,
             title: title.to_string(),
             body: item
                 .get("body")
@@ -129,6 +137,7 @@ mod tests {
             seq,
             open: true,
             kind: NotificationKind::Routine,
+            popup: true,
             title: format!("会话 {seq} 已完成"),
             body: String::new(),
         }
@@ -199,10 +208,22 @@ mod tests {
                 seq: 2,
                 open: true,
                 kind: NotificationKind::NeedsInput,
+                popup: true,
                 title: "账本 在等你回复".into(),
                 body: "继续吗？".into()
             }]
         );
+    }
+
+    #[test]
+    fn mail_notices_only_popup_for_triaged_messages_with_mail_id() {
+        let parsed = parse_deck_notices(
+            r#"{"epoch":"e1","latest":2,"notices":[{"seq":1,"kind":"mail","status":"open","title":"📧 张三","body":"请确认报价","mailId":42},{"seq":2,"kind":"mail","status":"open","title":"邮件已发出，但没能存进「已发送」","body":"连接超时"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.notices.len(), 2);
+        assert!(parsed.notices[0].popup);
+        assert!(!parsed.notices[1].popup);
     }
 
     #[test]

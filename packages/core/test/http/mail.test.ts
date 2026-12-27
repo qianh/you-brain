@@ -77,6 +77,19 @@ test("the whole read-only flow works over HTTP", async () => {
   expect((await call("POST", "/api/actions/mail-read-all", {})).body).toEqual({ count: 0 });
   expect((await call("POST", "/api/actions/mail-older", {})).body).toEqual({ ok: true });
   expect((await call("GET", "/api/mail/notices")).body).toMatchObject({ latest: 0, notices: [] });
+  const pushedNotice = mail.pushNotice({
+    id,
+    accountId: added.body.id,
+    accountLabel: "me@163.com",
+    sender: "张三",
+    subject: "报价",
+    category: "work",
+    summary: "张三请你确认报价",
+    title: "📧 张三",
+    body: "张三请你确认报价\nme@163.com · 报价",
+  });
+  expect((await call("POST", "/api/mail/notices/dismiss", { seq: pushedNotice.seq })).body).toEqual({ ok: true });
+  expect((await call("GET", "/api/mail/notices")).body.notices[0]?.status).toBe("closed");
   expect((await call("PUT", "/api/mail/accounts", { id: added.body.id, label: "工作" })).body.label).toBe("工作");
   expect((await call("DELETE", "/api/mail/accounts", { id: added.body.id })).status).toBe(200);
   expect((await call("GET", "/api/mail")).body).toEqual({ accounts: [] });
@@ -88,6 +101,7 @@ test("rejects bad input, unknown messages and missing tokens", async () => {
   expect((await call("GET", "/api/mail/search?q=")).status).toBe(400);
   expect((await call("POST", "/api/mail/accounts", { email: "a@b.cn", password: "x", host: "bad host/" })).status).toBe(400);
   expect((await call("POST", "/api/actions/mail-save-attachment", { id: 1, part: "../1" })).status).toBe(400);
+  expect((await call("POST", "/api/mail/notices/dismiss", { seq: 0 })).status).toBe(400);
   expect((await call("GET", "/api/mail/accounts")).status).toBe(405);
   expect((await call("GET", "/api/mail", undefined, "nope")).status).toBe(401);
 });

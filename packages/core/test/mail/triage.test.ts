@@ -106,7 +106,19 @@ describe("judging", () => {
       { id: 2, accountLabel: "工作邮箱" },
     ]);
     await triage.run();
-    expect(pushed).toEqual([{ title: "📧 张三", body: "张三请你周五前确认报价单\n工作邮箱 · 报价确认", id: 1 }]);
+    expect(pushed).toEqual([
+      {
+        title: "📧 张三",
+        body: "张三请你周五前确认报价单\n工作邮箱 · 报价确认",
+        id: 1,
+        accountId: "a1",
+        accountLabel: "工作邮箱",
+        sender: "张三",
+        subject: "报价确认",
+        category: "work",
+        summary: "张三请你周五前确认报价单",
+      },
+    ]);
     const state = stateFile();
     expect(state.pending).toEqual([]);
     expect(state.recent.map((item) => [item.id, item.important, item.delivered, item.category])).toEqual([
@@ -178,7 +190,20 @@ describe("delivery", () => {
       expect(triage.due()).toBe(true);
       await triage.run();
     }
-    expect(pushed).toEqual([{ title: "📧 张三", body: "合同\nQQ · 模型暂时判断不了，原样提醒", id: 1 }]);
+    expect(pushed).toEqual([
+      {
+        title: "📧 张三",
+        body: "合同\nQQ · 模型暂时判断不了，原样提醒",
+        id: 1,
+        accountId: "a1",
+        accountLabel: "QQ",
+        sender: "张三",
+        subject: "合同",
+        category: "unjudged",
+        summary: "",
+        unjudged: true,
+      },
+    ]);
     expect(stateFile().recent.at(-1)).toMatchObject({ important: true, delivered: true, category: "unjudged" });
   });
 

@@ -101,3 +101,6 @@ export const MailComposeSchema = z
 export const MailContactsQuerySchema = z.object({ q: z.string().trim().min(1).max(100) }).strict();
 /** 网页自己的格式，daemon 只负责保管。 */
 export const MailUnsentSchema = z.object({ draft: z.string().max(5_000_000).nullable() }).strict();
+export const MailNoticeDismissSchema = z
+  .object({ seq: z.number().int().positive(), mailId: z.number().int().positive().optional() })
+  .strict();

@@ -13,7 +13,8 @@
   overflow: hidden;
 }
 
-.popup-page[data-tone="waiting"] {
+.popup-page[data-tone="waiting"],
+.popup-page[data-tone="security"] {
   --popup-key: var(--warn-text);
   --popup-soft: var(--warn-soft);
 }
@@ -104,6 +105,13 @@
 }
 
 .popup-text strong { font-weight: 600; color: var(--popup-key); }
+.popup-mail-subject {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--text-3);
+}
 
 .popup-error {
   display: flex;

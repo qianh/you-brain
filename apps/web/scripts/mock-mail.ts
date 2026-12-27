@@ -111,6 +111,7 @@ export async function mockMail(request: Request, url: URL, empty: boolean): Prom
     return json({ draft: unsent });
   }
   if (path === "/api/mail/notices") return json({ epoch: "mock", latest: 0, notices: [] });
+  if (path === "/api/mail/notices/dismiss") return json({ ok: true });
   if (path === "/api/actions/mail-flag") {
     const body = (await request.json()) as { ids: number[]; seen?: boolean; flagged?: boolean };
     for (const item of messages) {

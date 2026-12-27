@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChoiceList } from "./agent-choices.js";
-import type { DeckSessionNotice, ReminderView, ConversationView } from "@you-brain/core/http/types.js";
+import type { ConversationView, DeckSessionNotice, ReminderView } from "@you-brain/core/http/types.js";
+import type { MailNotice } from "@you-brain/core/mail/types.js";
 
 import { createBrowserDaemon, type BrowserDaemon } from "../api/client.js";
 import { Button, IconButton } from "../components/button.js";
@@ -10,13 +11,14 @@ import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
 import { deckMission, deckPaneHref, topicHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
-import { buildPopupQueue, popupSelection, type PopupItem } from "./popup-queue.js";
+import { mailHref } from "./mail/logic.js";
+import { buildPopupQueue, mailNoticeToTaskInput, popupSelection, type PopupItem } from "./popup-queue.js";
 import { reminderToTaskInput } from "./reminders/model.js";
 
 const POLL_MS = 2_000;
 
 type BusyAction = "reply" | "done" | "todo" | "ignore" | "open" | null;
-type SettledAction = "reply" | "done" | "todo" | "ignore" | "terminal_sent" | null;
+type SettledAction = "reply" | "done" | "todo" | "ignore" | "terminal_sent" | "mail_read" | null;
 
 function formatIssuedTime(iso: string): string {
   const date = new Date(iso);
@@ -26,9 +28,8 @@ function formatIssuedTime(iso: string): string {
 
 /**
  * 置顶提醒弹框（桌面壳的独立小窗，路由 /reminder-popup）：
- * 统一承载「聊到时记忆提醒」与「tty7 终端会话提醒（等你回复 / 已完成）」。
- * 页面轮询待处理队列；终端提醒只给一句话，详情去原终端看，也可直接输入回车发往原终端，
- * 或将记忆提醒加入 TODO / 回复 / 确认 / 忽略；队列清空后自动收起。
+ * 统一承载「聊到时记忆提醒」、「tty7 终端会话提醒（等你回复 / 已完成）」与「重要邮件提醒」。
+ * 页面轮询待处理队列；终端提醒可直接回复，重要邮件可直达邮件、转 TODO、标为已读或忽略；队列清空后自动收起。
  */
 export function ReminderPopupPage() {
   const clientRef = useRef<BrowserDaemon | null>(null);
@@ -51,6 +52,10 @@ export function ReminderPopupPage() {
   );
   const settledRef = useRef<SettledAction>(null);
   settledRef.current = settled;
+  /** 记住已经转过 TODO 的邮件提醒，dismiss 失败后重试不重复创建任务。 */
+  const createdMailTodosRef = useRef<Set<string>>(new Set());
+  /** 最近一次成功拿到的邮件提醒，避免接口偶发失败把队列清空误关弹框。 */
+  const lastMailNoticesRef = useRef<MailNotice[]>([]);
 
   const hideWindow = useCallback((): void => {
     const bridge = browserWindowBridge();
@@ -61,22 +66,28 @@ export function ReminderPopupPage() {
     }
   }, []);
 
-  const openMainAt = useCallback((path: string): void => {
+  const openMainAt = useCallback(async (path: string): Promise<boolean> => {
     const bridge = browserWindowBridge();
     if (bridge.invoke) {
-      void bridge.invoke("open_main_window", { path }).catch(() => undefined);
-      return;
+      try {
+        await bridge.invoke("open_main_window", { path });
+        return true;
+      } catch {
+        return false;
+      }
     }
     const url = new URL(path, bridge.pageUrl).toString();
     bridge.open(url, "you-brain-main", "width=1100,height=760");
+    return true;
   }, []);
 
   const refresh = useCallback(
     async (options: { withConfig?: boolean } = {}): Promise<PopupItem[]> => {
       try {
-        const [listed, deckNotices] = await Promise.all([
+        const [listed, deckNotices, mailNotices] = await Promise.all([
           client.reminders().catch(() => null),
           client.deckNotices().catch((): { notices: DeckSessionNotice[] } => ({ notices: [] })),
+          client.mailNotices().catch(() => null),
         ]);
         if (options.withConfig === true) {
           const config = await client.config();
@@ -88,7 +99,11 @@ export function ReminderPopupPage() {
           setOffline(true);
           return [];
         }
-        const merged = buildPopupQueue(listed?.reminders ?? [], deckNotices.notices, silentNotifications);
+        if (mailNotices !== null) {
+          lastMailNoticesRef.current = mailNotices.notices;
+        }
+        const effectiveMailNotices = mailNotices !== null ? mailNotices.notices : lastMailNoticesRef.current;
+        const merged = buildPopupQueue(listed?.reminders ?? [], deckNotices.notices, silentNotifications, effectiveMailNotices);
         setQueue(merged);
         setOffline(false);
         return merged;
@@ -316,18 +331,114 @@ export function ReminderPopupPage() {
     [busy, client, hideWindow, openMainAt, refresh],
   );
 
+  const openMail = useCallback(
+    async (mailNotice: MailNotice): Promise<void> => {
+      if (busy !== null) return;
+      setBusy("open");
+      setError(null);
+      try {
+        const opened = await openMainAt(mailHref({ accountId: mailNotice.accountId, id: mailNotice.mailId ?? null }));
+        if (!opened) {
+          setError(t("actionFailed"));
+          return;
+        }
+        await client
+          .mailNoticeDismiss({ seq: mailNotice.seq, ...(mailNotice.mailId !== undefined ? { mailId: mailNotice.mailId } : {}) })
+          .catch(() => undefined);
+        const rest = await refresh();
+        if (rest.length === 0) {
+          hideWindow();
+        }
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, client, hideWindow, openMainAt, refresh, t],
+  );
+
+  const addMailToTodo = useCallback(
+    async (mailNotice: MailNotice): Promise<void> => {
+      if (busy !== null) return;
+      setBusy("todo");
+      setError(null);
+      const todoKey = `mail:${mailNotice.seq}:${mailNotice.mailId ?? ""}`;
+      try {
+        if (!createdMailTodosRef.current.has(todoKey)) {
+          await client.createTask(mailNoticeToTaskInput(mailNotice));
+          createdMailTodosRef.current.add(todoKey);
+        }
+        await client.mailNoticeDismiss({
+          seq: mailNotice.seq,
+          ...(mailNotice.mailId !== undefined ? { mailId: mailNotice.mailId } : {}),
+        });
+        createdMailTodosRef.current.delete(todoKey);
+        await settle("todo");
+      } catch (caught) {
+        setError(caught instanceof Error && caught.message !== "" ? caught.message : t("actionFailed"));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, client, settle, t],
+  );
+
+  const markMailRead = useCallback(
+    async (mailNotice: MailNotice): Promise<void> => {
+      if (busy !== null) return;
+      setBusy("done");
+      setError(null);
+      try {
+        if (mailNotice.mailId !== undefined) {
+          await client.mailFlag({ ids: [mailNotice.mailId], seen: true });
+        }
+        await client
+          .mailNoticeDismiss({ seq: mailNotice.seq, ...(mailNotice.mailId !== undefined ? { mailId: mailNotice.mailId } : {}) })
+          .catch(() => undefined);
+        await settle("mail_read");
+      } catch (caught) {
+        setError(caught instanceof Error && caught.message !== "" ? caught.message : t("actionFailed"));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, client, settle, t],
+  );
+
+  const ignoreMail = useCallback(
+    async (mailNotice: MailNotice): Promise<void> => {
+      if (busy !== null) return;
+      setBusy("ignore");
+      setError(null);
+      try {
+        await client.mailNoticeDismiss({
+          seq: mailNotice.seq,
+          ...(mailNotice.mailId !== undefined ? { mailId: mailNotice.mailId } : {}),
+        });
+        await settle("ignore");
+      } catch (caught) {
+        setError(caught instanceof Error && caught.message !== "" ? caught.message : t("actionFailed"));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, client, settle, t],
+  );
+
   const settledMessage =
     settled === "todo"
       ? t("popupTodoAdded")
       : settled === "terminal_sent"
         ? t("popupTerminalSent")
-        : settled === "reply"
-          ? t("popupReplied")
-          : settled === "done"
-            ? t("popupMarkedDone")
-            : t("popupIgnored");
+        : settled === "mail_read"
+          ? t("popupMarkedRead")
+          : settled === "reply"
+            ? t("popupReplied")
+            : settled === "done"
+              ? t("popupMarkedDone")
+              : t("popupIgnored");
 
   const notice = current?.type === "terminal" ? current.notice : null;
+  const mail = current?.type === "mail" ? current.notice : null;
   const reminder = current?.type === "reminder" ? current.reminder : null;
   const [loaded, setQuestion] = useState<{ origin: string; view: ConversationView }>();
   const canReply = notice?.source !== "mission" || notice.externalTarget?.agentId.startsWith("question:");
@@ -366,6 +477,7 @@ export function ReminderPopupPage() {
   const placeholder = notice
     ? t(notice.kind === "waiting" ? "popupTerminalWaitingPlaceholder" : "popupTerminalDonePlaceholder")
     : t("popupReplyPlaceholder");
+  const tone = notice?.kind ?? (mail?.category === "security" ? "security" : "recall");
 
   function submitReply(): void {
     if (busy !== null) return;
@@ -378,7 +490,7 @@ export function ReminderPopupPage() {
   }
 
   return (
-    <div className="popup-page" data-tone={notice?.kind ?? "recall"} lang={language}>
+    <div className="popup-page" data-tone={tone} lang={language}>
       <header className="popup-head" data-tauri-drag-region="">
         <PopupHeading current={current} language={language} />
         <span className="popup-pin" data-tauri-drag-region="">{t("popupPinned")}</span>
@@ -414,13 +526,67 @@ export function ReminderPopupPage() {
                     <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
                     <Icon name="external-link" size={12} />
                   </>
-                ) : (
+                ) : mail ? (
+            <footer className="popup-actions">
+              <Button
+                variant="primary"
+                loading={busy === "open"}
+                disabled={busy !== null}
+                onClick={() => void openMail(mail)}
+              >
+                {t("popupOpenMail")}
+              </Button>
+              <Button
+                loading={busy === "todo"}
+                disabled={busy !== null}
+                onClick={() => void addMailToTodo(mail)}
+              >
+                {t("popupAddTodo")}
+              </Button>
+              <Button
+                loading={busy === "done"}
+                disabled={busy !== null}
+                onClick={() => void markMailRead(mail)}
+              >
+                {t("popupMarkRead")}
+              </Button>
+              <Button
+                loading={busy === "ignore"}
+                disabled={busy !== null}
+                onClick={() => void ignoreMail(mail)}
+              >
+                {t("popupIgnore")}
+              </Button>
+              {queue && queue.length > 1 ? (
+                <span className="popup-navigation">
+                  <IconButton label={t("popupPrevious")} disabled={index === 0 || busy !== null} onClick={() => setSelectedKey(queue[index - 1]?.key ?? null)}>
+                    <Icon name="chevron-left" size={14} />
+                  </IconButton>
+                  <span aria-live="polite">{index + 1} / {queue.length}</span>
+                  <IconButton label={t("popupNext")} disabled={index === queue.length - 1 || busy !== null} onClick={() => setSelectedKey(queue[index + 1]?.key ?? null)}>
+                    <Icon name="chevron-right" size={14} />
+                  </IconButton>
+                </span>
+              ) : null}
+            </footer>
+          ) : (
                   <>
                     <span>{[t("popupTerminal"), notice.task || notice.sessionName, notice.agent].filter(Boolean).join(" · ")}</span>
                     <span className="popup-pane">%{notice.pane}</span>
                     <Icon name="external-link" size={12} />
                   </>
                 )}
+              </button>
+            ) : mail ? (
+              <button
+                type="button"
+                className="popup-source"
+                disabled={busy !== null}
+                onClick={() => void openMail(mail)}
+                title={[mail.sender, mail.accountLabel, mail.subject].filter(Boolean).join(" · ")}
+              >
+                <span>{[mail.sender || mail.title, mail.accountLabel].filter(Boolean).join(" · ")}</span>
+                <Icon name="external-link" size={12} />
               </button>
             ) : reminder?.topicId ? (
               <button
@@ -441,7 +607,7 @@ export function ReminderPopupPage() {
           <div className="popup-content" key={current.key}>
             {hasChoices && question && !settled ?
               <ChoiceList view={question} disabled={!!busy || offline} choose={index => void choose(index)}/> :
-              <p className="popup-text"><PopupText current={current} /></p>}
+              <p className="popup-text"><PopupText current={current} language={language} /></p>}
           </div>
           {error ? (
             <p className="popup-error" role="alert">
@@ -467,6 +633,49 @@ export function ReminderPopupPage() {
                 </Button>
               ) : null}
             </div>
+          ) : mail ? (
+            <footer className="popup-actions">
+              <Button
+                variant="primary"
+                loading={busy === "open"}
+                disabled={busy !== null}
+                onClick={() => void openMail(mail)}
+              >
+                {t("popupOpenMail")}
+              </Button>
+              <Button
+                loading={busy === "todo"}
+                disabled={busy !== null}
+                onClick={() => void addMailToTodo(mail)}
+              >
+                {t("popupAddTodo")}
+              </Button>
+              <Button
+                loading={busy === "done"}
+                disabled={busy !== null}
+                onClick={() => void markMailRead(mail)}
+              >
+                {t("popupMarkRead")}
+              </Button>
+              <Button
+                loading={busy === "ignore"}
+                disabled={busy !== null}
+                onClick={() => void ignoreMail(mail)}
+              >
+                {t("popupIgnore")}
+              </Button>
+              {queue && queue.length > 1 ? (
+                <span className="popup-navigation">
+                  <IconButton label={t("popupPrevious")} disabled={index === 0 || busy !== null} onClick={() => setSelectedKey(queue[index - 1]?.key ?? null)}>
+                    <Icon name="chevron-left" size={14} />
+                  </IconButton>
+                  <span aria-live="polite">{index + 1} / {queue.length}</span>
+                  <IconButton label={t("popupNext")} disabled={index === queue.length - 1 || busy !== null} onClick={() => setSelectedKey(queue[index + 1]?.key ?? null)}>
+                    <Icon name="chevron-right" size={14} />
+                  </IconButton>
+                </span>
+              ) : null}
+            </footer>
           ) : (
             <>
               {canReply && !hasChoices && <textarea
@@ -499,21 +708,21 @@ export function ReminderPopupPage() {
                 <Button
                   loading={busy === "todo" || busy === "open"}
                   disabled={busy !== null}
-                  onClick={() => current.type === "terminal" ? void openTerminalSession(current.notice) : void addToTodo(current.reminder)}
+                  onClick={() => notice ? void openTerminalSession(notice) : reminder ? void addToTodo(reminder) : undefined}
                 >
                   {notice?.source === "mission" ? (language === "en" ? "Open task" : "打开任务") : t(notice ? "popupOpenTerminal" : "popupAddTodo")}
                 </Button>
                 <Button
                   loading={busy === "done"}
                   disabled={busy !== null}
-                  onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "done") : void acknowledgeReminder(current.reminder)}
+                  onClick={() => notice ? void dismissTerminal(notice, "done") : reminder ? void acknowledgeReminder(reminder) : undefined}
                 >
                   {hasChoices ? language === "zh" ? "仅关闭" : "Dismiss" : t("popupDone")}
                 </Button>
                 <Button
                   loading={busy === "ignore"}
                   disabled={busy !== null}
-                  onClick={() => current.type === "terminal" ? void dismissTerminal(current.notice, "ignore") : void ignoreReminder(current.reminder)}
+                  onClick={() => notice ? void dismissTerminal(notice, "ignore") : reminder ? void ignoreReminder(reminder) : undefined}
                 >
                   {hasChoices ? language === "zh" ? "不再提醒" : "Mute" : t("popupIgnore")}
                 </Button>
@@ -553,20 +762,50 @@ export function PopupHeading({ current, language }: { current: PopupItem | null;
       <span className="popup-status-pill">{status}</span>
     </span>;
   }
-  const badge = terminal
+  const mail = current?.type === "mail";
+  const badge: MessageKey | null = terminal
     ? current.notice.kind === "waiting" ? "popupTerminalWaiting" : "popupTerminalDone"
-    : current?.reminder.recall?.grade === "important" ? "popupImportant" : null;
+    : mail
+      ? current.notice.category === "security"
+        ? "popupMailSecurity"
+        : current.notice.unjudged
+          ? "popupMailUnjudged"
+          : null
+      : current?.reminder.recall?.grade === "important" ? "popupImportant" : null;
+  const icon = terminal ? "terminal" : mail ? "mail" : "bell";
+  const titleKey: MessageKey = terminal ? "popupTerminalTitle" : mail ? "popupMailTitle" : "popupTitle";
   return (
     <span className="popup-brand" data-tauri-drag-region="">
-      <Icon name={terminal ? "terminal" : "bell"} size={18} />
-      {translate(language, terminal ? "popupTerminalTitle" : "popupTitle")}
+      <Icon name={icon} size={18} />
+      {translate(language, titleKey)}
       {badge ? <span className="popup-status-pill">{translate(language, badge)}</span> : null}
     </span>
   );
 }
 
-export function PopupText({ current }: { current: PopupItem }) {
+export function PopupText({ current, language = "zh" }: { current: PopupItem; language?: Language }) {
   if (current.type === "terminal") return current.notice.body || current.notice.title;
+  if (current.type === "mail") {
+    const summary = current.notice.summary?.trim() ?? "";
+    const subject = current.notice.subject?.trim() ?? "";
+    if (summary) {
+      return (
+        <>
+          {summary}
+          {subject && subject !== summary ? <span className="popup-mail-subject">{subject}</span> : null}
+        </>
+      );
+    }
+    if (current.notice.unjudged && subject) {
+      return (
+        <>
+          {subject}
+          <span className="popup-mail-subject">{translate(language, "popupMailFallback")}</span>
+        </>
+      );
+    }
+    return current.notice.body || subject || current.notice.title;
+  }
   const { text, recall } = current.reminder;
   const highlight = recall?.highlight;
   if (!highlight) return text;

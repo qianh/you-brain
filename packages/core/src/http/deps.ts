@@ -165,6 +165,7 @@ export type MailHttpPort = Pick<
   | "markAllRead"
   | "saveAttachment"
   | "notices"
+  | "dismissNotice"
   | "send"
   | "saveDraft"
   | "draft"

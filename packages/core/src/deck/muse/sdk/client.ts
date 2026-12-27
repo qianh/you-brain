@@ -1,9 +1,11 @@
 // Adapted from Meta's muse-gadget-sdk and wong2/muse-client (Apache-2.0).
+import type { DeckMuseCitation, DeckMusePresentation } from "../types.js";
 import { MuseAccount, object, requiredString, type AccountOptions, type MuseVM } from "./api.js";
 import { NoiseConnection, NoiseUpgradeError, type MuseSocketFactory } from "./connection.js";
 import { MuseError, MuseHttpError, MuseProtocolError, MuseVmSuspendedError } from "./errors.js";
 import { decodeChatEvents, type ChatEvent } from "./events.js";
 import { chatRequest, validateMessage, type MessageOptions } from "./message.js";
+import { isActiveBrowserPresentation, parseCitations, parsePresentation } from "./presentation.js";
 import {
   MuseTurn,
   ReplayScope,
@@ -19,6 +21,8 @@ export interface MuseHistoryItem {
   role: "user" | "assistant";
   text: string;
   occurredAtMs: number;
+  presentations?: DeckMusePresentation[] | undefined;
+  citations?: DeckMuseCitation[] | undefined;
 }
 
 export interface ConnectOptions extends AccountOptions {
@@ -172,6 +176,98 @@ export async function* followTurn(
       turn.retire();
     }
   }
+}
+
+export function parseHistoryEvents(events: unknown): MuseHistoryItem[] {
+  if (!Array.isArray(events)) return [];
+  const byId = new Map<string, MuseHistoryItem>();
+  for (const rawEntry of events) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+    const entry = rawEntry as Record<string, unknown>;
+    const eventName = typeof entry.event_name === "string" ? entry.event_name : "";
+    if (eventName !== "message.user" && eventName !== "message.assistant" && eventName !== "delta.presentation") {
+      continue;
+    }
+    const payload =
+      entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
+        ? (entry.payload as Record<string, unknown>)
+        : {};
+    if (payload.is_thread === true) continue;
+    const visibility = payload.visibility ?? entry.visibility;
+    if (typeof visibility === "string" && visibility !== "public") continue;
+    const messageId =
+      typeof entry.message_id === "string" && entry.message_id
+        ? entry.message_id
+        : typeof payload.message_id === "string" && payload.message_id
+          ? payload.message_id
+          : "";
+    const occurredAtMs =
+      typeof entry.occurred_at_ms === "number" && Number.isFinite(entry.occurred_at_ms)
+        ? entry.occurred_at_ms
+        : typeof payload.display_text_updated_at_ms === "number"
+          ? payload.display_text_updated_at_ms
+          : Date.now();
+    if (eventName === "delta.presentation") {
+      const presentation = parsePresentation(payload, messageId || undefined);
+      if (!presentation) continue;
+      const key = `pres:${presentation.id}`;
+      const prev = byId.get(key);
+      const prevCard = prev?.presentations?.[0];
+      const wouldRegress =
+        prev !== undefined &&
+        occurredAtMs === prev.occurredAtMs &&
+        prevCard !== undefined &&
+        !isActiveBrowserPresentation(prevCard) &&
+        isActiveBrowserPresentation(presentation);
+      if (!prev || (occurredAtMs >= prev.occurredAtMs && !wouldRegress)) {
+        byId.set(key, {
+          messageId: presentation.id,
+          role: "assistant",
+          text: "",
+          occurredAtMs,
+          presentations: [presentation],
+        });
+      }
+      continue;
+    }
+    if (payload.display_text_ready === false || entry.display_text_ready === false) continue;
+    if (!messageId) continue;
+    const role: "user" | "assistant" = eventName === "message.user" ? "user" : "assistant";
+    let rawText: unknown = entry.display_text ?? payload.display_text;
+    if (typeof rawText !== "string" && role === "assistant") {
+      rawText = transcriptText(payload.transcript, messageId);
+    }
+    if (typeof rawText !== "string") {
+      rawText = payload.content ?? payload.text;
+    }
+    const text = typeof rawText === "string" ? cleanControlChars(rawText).trim() : "";
+    const citations = role === "assistant" ? parseCitations(entry.resources ?? payload.resources) : [];
+    if (!text && citations.length === 0) continue;
+    const key = `msg:${messageId}`;
+    const prev = byId.get(key);
+    if (prev && occurredAtMs < prev.occurredAtMs) {
+      const mergedText = prev.text || text;
+      const mergedCitations = prev.citations ?? (citations.length > 0 ? citations : undefined);
+      if (mergedText !== prev.text || mergedCitations !== prev.citations) {
+        byId.set(key, {
+          ...prev,
+          text: mergedText,
+          ...(mergedCitations ? { citations: mergedCitations } : {}),
+        });
+      }
+      continue;
+    }
+    const mergedText = text || prev?.text || "";
+    const mergedCitations = citations.length > 0 ? citations : prev?.citations;
+    byId.set(key, {
+      messageId,
+      role,
+      text: mergedText,
+      occurredAtMs,
+      ...(mergedCitations && mergedCitations.length > 0 ? { citations: mergedCitations } : {}),
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
 }
 
 export class MuseClient {
@@ -388,48 +484,7 @@ export class MuseClient {
       }
       const parsed = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       const result = object(parsed.result ?? parsed);
-      const events = Array.isArray(result.chat_events) ? result.chat_events : [];
-      const byId = new Map<string, MuseHistoryItem>();
-      for (const rawEntry of events) {
-        if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
-        const entry = rawEntry as Record<string, unknown>;
-        const eventName = typeof entry.event_name === "string" ? entry.event_name : "";
-        if (eventName !== "message.user" && eventName !== "message.assistant") continue;
-        const payload =
-          entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
-            ? (entry.payload as Record<string, unknown>)
-            : {};
-        if (payload.is_thread === true) continue;
-        if (payload.display_text_ready === false || entry.display_text_ready === false) continue;
-        const visibility = payload.visibility ?? entry.visibility;
-        if (typeof visibility === "string" && visibility !== "public") continue;
-        const messageId =
-          typeof entry.message_id === "string" && entry.message_id
-            ? entry.message_id
-            : typeof payload.message_id === "string" && payload.message_id
-              ? payload.message_id
-              : "";
-        if (!messageId) continue;
-        const role: "user" | "assistant" = eventName === "message.user" ? "user" : "assistant";
-        let rawText: unknown = entry.display_text ?? payload.display_text;
-        if (typeof rawText !== "string" && role === "assistant") {
-          rawText = transcriptText(payload.transcript, messageId);
-        }
-        if (typeof rawText !== "string") {
-          rawText = payload.content ?? payload.text;
-        }
-        if (typeof rawText !== "string") continue;
-        const text = cleanControlChars(rawText).trim();
-        if (!text) continue;
-        const occurredAtMs =
-          typeof entry.occurred_at_ms === "number" && Number.isFinite(entry.occurred_at_ms)
-            ? entry.occurred_at_ms
-            : typeof payload.display_text_updated_at_ms === "number"
-              ? payload.display_text_updated_at_ms
-              : Date.now();
-        byId.set(messageId, { messageId, role, text, occurredAtMs });
-      }
-      return [...byId.values()].sort((a, b) => a.occurredAtMs - b.occurredAtMs);
+      return parseHistoryEvents(result.chat_events);
     } catch {
       return [];
     } finally {

@@ -439,6 +439,126 @@ describe("notices", () => {
     await service.poll();
     expect(service.notices().notices.map((item) => item.title)).toEqual(["me@163.com 收到 8 封新邮件"]);
   });
+
+  test("when onArrive is wired, raw arrivals do not spam notices and pushNotice/dismissNotice/seen stay in sync", async () => {
+    const arrived: Array<{ id: number; accountLabel: string }> = [];
+    const { service } = await connected({ onArrive: (items) => arrived.push(...items) });
+    const account = service.overview().accounts[0]!;
+    server.inbox.push({ uid: 1, subject: "广告促销" }, { uid: 2, subject: "报价确认" });
+    await service.poll();
+    expect(arrived).toHaveLength(2);
+    // 未经筛选不直接发桌面通知。
+    expect(service.notices().notices).toEqual([]);
+
+    const importantId = arrived[1]!.id;
+    const pushed = service.pushNotice({
+      id: importantId,
+      accountId: account.id,
+      accountLabel: account.label,
+      sender: "张三",
+      subject: "报价确认",
+      category: "work",
+      summary: "张三请你确认报价单",
+      title: "📧 张三",
+      body: "张三请你确认报价单\nme@163.com · 报价确认",
+    });
+    // 同一封未关闭邮件不重复推入。
+    const duplicate = service.pushNotice({
+      id: importantId,
+      accountId: account.id,
+      accountLabel: account.label,
+      sender: "张三",
+      subject: "报价确认",
+      category: "work",
+      summary: "张三请你确认报价单",
+      title: "📧 张三",
+      body: "张三请你确认报价单\nme@163.com · 报价确认",
+    });
+    expect(duplicate.seq).toBe(pushed.seq);
+    expect(service.notices().notices).toMatchObject([{ seq: pushed.seq, mailId: importantId, status: "open", category: "work" }]);
+
+    // 在别处或本地标为已读后，提醒自动关闭。
+    await service.setFlags({ ids: [importantId], seen: true });
+    expect(service.notices().notices[0]?.status).toBe("closed");
+
+    // 对另一封邮件测试手动 dismissNotice。
+    const otherId = arrived[0]!.id;
+    const second = service.pushNotice({
+      id: otherId,
+      accountId: account.id,
+      accountLabel: account.label,
+      sender: "安全中心",
+      subject: "异常登录",
+      category: "security",
+      summary: "检测到异地登录",
+      title: "⚠️ 安全中心",
+      body: "检测到异地登录\nme@163.com · 异常登录",
+    });
+    expect(service.dismissNotice(second.seq, otherId + 999)).toBe(false);
+    expect(service.dismissNotice(second.seq, otherId)).toBe(true);
+    expect(service.dismissNotice(second.seq)).toBe(false);
+    expect(service.notices().notices.find((item) => item.seq === second.seq)?.status).toBe("closed");
+  });
+
+  test("triaged desktop notices survive restart, keep monotonic seq, and never lose open notices on failed seen rollback", async () => {
+    const arrived: Array<{ id: number; accountLabel: string }> = [];
+    const { service } = await connected({ onArrive: (items) => arrived.push(...items) });
+    const account = service.overview().accounts[0]!;
+    server.inbox.push({ uid: 1, subject: "重要合同" });
+    await service.poll();
+    const mailId = arrived[0]!.id;
+
+    const first = service.pushNotice({
+      id: mailId,
+      accountId: account.id,
+      accountLabel: account.label,
+      sender: "王总",
+      subject: "重要合同",
+      category: "work",
+      summary: "请尽快审批合同",
+      title: "📧 王总",
+      body: "请尽快审批合同\nme@163.com · 重要合同",
+    });
+
+    // 模拟标记已读期间 IMAP 失败：读取 notices() 不应因乐观更新而提前关闭，回滚后提醒仍保持 open。
+    server.down = new Error("网络抖动");
+    const flagPromise = service.setFlags({ ids: [mailId], seen: true });
+    expect(service.notices().notices.find((item) => item.seq === first.seq)?.status).toBe("open");
+    await expect(flagPromise).rejects.toThrow();
+    expect(service.notices().notices.find((item) => item.seq === first.seq)?.status).toBe("open");
+    server.down = null;
+
+    // 重启 MailService 后，未处理的提醒仍在，且新 seq 单调递增。
+    await service.close();
+    const reopened = create({ onArrive: (items) => arrived.push(...items) });
+    const restored = reopened.notices();
+    expect(restored.notices).toMatchObject([{ seq: first.seq, mailId, status: "open", summary: "请尽快审批合同" }]);
+    expect(restored.latest).toBeGreaterThanOrEqual(first.seq);
+    const nextNotice = reopened.pushNotice({
+      id: mailId + 1,
+      accountId: account.id,
+      accountLabel: account.label,
+      sender: "安全中心",
+      subject: "登录告警",
+      category: "security",
+      summary: "检测到新设备登录",
+      title: "⚠️ 安全中心",
+      body: "检测到新设备登录\nme@163.com · 登录告警",
+    });
+    expect(nextNotice.seq).toBeGreaterThan(first.seq);
+    await reopened.close();
+  });
+
+  test("falls back to raw announcement when onArrive rejects instead of dropping mail silently", async () => {
+    const { service } = await connected({
+      onArrive: async () => {
+        throw new Error("队列文件暂时不可写");
+      },
+    });
+    server.inbox.push({ uid: 1, subject: "紧急通知" });
+    await service.poll();
+    expect(service.notices().notices).toMatchObject([{ title: "张三 发来邮件", body: "紧急通知", status: "open" }]);
+  });
 });
 
 describe("reading", () => {

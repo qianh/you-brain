@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join } from "node:path";
@@ -10,13 +10,14 @@ import { YOU_BRAIN_KEYCHAIN_SERVICE } from "../auth/platform-secrets.js";
 import { createNamedSecretStore, type SecretBackend } from "../auth/secret-store-factory.js";
 import type { SecretStore } from "../auth/secret-store.js";
 import { systemProxy } from "../auth/system-proxy.js";
+import { writeFileAtomic } from "../domain/atomic.js";
 import { buildMessage, quoteHtml, type OutgoingFile } from "./compose.js";
 import { MailError, toMailError, toSendError } from "./errors.js";
 import { cleanMailHtml, htmlToText, snippetOf } from "./html.js";
 import { connectImap, type ImapConnector, type ImapSession, type OpenFolder, type RemoteEnvelope, type RemotePart } from "./imap.js";
 import { defaultSmtpHost, detectMailProvider, emailDomain, mailHost, mailProvider, SMTP_PORT } from "./providers.js";
 import { connectSmtp, type SmtpConnector, type SmtpSession } from "./smtp.js";
-import type { ArrivedMail } from "./triage.js";
+import type { ArrivedMail, MailPush } from "./triage.js";
 import { MailStore, type MailAccountRow, type MailBodyRow, type MailFolderRow, type MailMessageRow } from "./store.js";
 import { MAIL_SEND_MAX_BYTES } from "./types.js";
 import type {
@@ -70,6 +71,8 @@ const CONTACTS_LIMIT = 8;
 const RETRY_MIN_MS = 60_000;
 const RETRY_MAX_MS = 15 * 60_000;
 const NOTICES_KEPT = 50;
+/** 超过 3 天仍未处理的重要邮件提醒自动过期，与 MailTriage 保持一致。 */
+const NOTICE_EXPIRE_MS = 3 * 24 * 60 * 60_000;
 /** 一次到了很多封时只合并提醒一条。 */
 const NOTICES_PER_BATCH = 3;
 
@@ -95,7 +98,7 @@ export interface MailServiceOptions {
   /** 用户在本机添加、修改或移除了邮箱（从别的设备同步过来的不算），跨设备共享据此发布。 */
   onLocalChange?: (change: MailLocalChange) => void;
   /** 收件箱新到了未读邮件（不含第一次同步时拉到的旧邮件）。 */
-  onArrive?: (items: ArrivedMail[]) => void;
+  onArrive?: (items: ArrivedMail[]) => unknown;
   connect?: ImapConnector;
   connectSmtp?: SmtpConnector;
   sentWaitsMs?: readonly number[];
@@ -124,6 +127,7 @@ async function defaultProxy(): Promise<string | undefined> {
 
 export class MailService {
   readonly #file: string;
+  readonly #noticesFile: string;
   readonly #options: MailServiceOptions;
   readonly #connect: ImapConnector;
   readonly #now: () => number;
@@ -136,15 +140,21 @@ export class MailService {
   readonly #sends = new Map<string, Promise<MailSendResult>>();
   /** 已经发完的 `sendId`，先发的在前。 */
   readonly #sent: string[] = [];
+  /** 正在向服务器提交 seen 标记中的邮件 ID：确认前不误关对应提醒。 */
+  readonly #pendingSeen = new Set<number>();
   readonly #epoch = randomUUID();
   #notices: MailNotice[] = [];
   #noticeSeq = 0;
+  #noticesLoaded = false;
+  #noticesDirty = false;
+  #noticeSaving: Promise<void> = Promise.resolve();
   #opened: MailStore | null = null;
   #closed = false;
 
   constructor(options: MailServiceOptions) {
     this.#options = options;
     this.#file = join(options.dataDir, "mail.sqlite");
+    this.#noticesFile = join(options.dataDir, "mail-notices.json");
     this.#connect = options.connect ?? connectImap;
     this.#now = options.nowMs ?? Date.now;
   }
@@ -387,7 +397,10 @@ export class MailService {
     this.#runtimes.get(id)?.session?.close();
     this.#runtimes.delete(id);
     this.#store.removeAccount(id);
+    this.#ensureNoticesLoaded();
+    const before = this.#notices.length;
     this.#notices = this.#notices.filter((item) => item.accountId !== id);
+    if (this.#notices.length !== before) this.#persistNotices();
     this.#changed();
   }
 
@@ -542,8 +555,10 @@ export class MailService {
       const recovered = runtime.state !== "ok";
       Object.assign(runtime, { state: "ok", error: null, failures: 0, retryAt: 0 });
       this.#store.markSynced(row.id, new Date(this.#now()).toISOString());
-      if (known.role === "inbox") this.#announce(row, result.fresh);
-      return result.changed || recovered;
+      // 已接入筛选器（onArrive）时，新邮件由筛选器判断后再推送，不再无差别全量提醒。
+      if (known.role === "inbox" && !this.#options.onArrive) this.#announce(row, result.fresh);
+      const closedNotice = this.#reconcileNotices();
+      return result.changed || recovered || closedNotice;
     })();
     const tracked = job
       .then(
@@ -585,7 +600,7 @@ export class MailService {
       fresh = await folder.since(known);
       this.#store.saveEnvelopes(row.id, path, fresh);
       // 入库后马上交出去：后面核对标记失败时，这批邮件下次不会再算新邮件。
-      if (local.role === "inbox") this.#arrive(row, path, fresh);
+      if (local.role === "inbox") await this.#arrive(row, path, fresh);
       const floor = full ? local.windowMin : Math.max(local.windowMin, this.#store.recentFloor(row.id, path, RECONCILE_RECENT));
       const from = Math.max(1, floor);
       changed = this.#store.reconcile(row.id, path, from, await folder.flags(from)) || fresh.length > 0;
@@ -636,23 +651,148 @@ export class MailService {
     for (const text of texts) this.#notify(row.id, text.title, text.body);
   }
 
-  #arrive(row: MailAccountRow, path: string, fresh: readonly RemoteEnvelope[]): void {
+  async #arrive(row: MailAccountRow, path: string, fresh: readonly RemoteEnvelope[]): Promise<void> {
     const onArrive = this.#options.onArrive;
     if (!onArrive) return;
     const arrived = fresh.flatMap((item) => {
       const message = item.seen ? null : this.#store.messageByUid(row.id, path, item.uid);
       return message ? [{ id: message.id, accountLabel: row.label }] : [];
     });
-    if (arrived.length > 0) onArrive(arrived);
+    if (arrived.length === 0) return;
+    try {
+      await onArrive(arrived);
+    } catch (error) {
+      console.warn(`[mail] 重要邮件入队失败，回退为普通提醒：${error instanceof Error ? error.message : String(error)}`);
+      this.#announce(row, fresh);
+    }
+  }
+
+  #ensureNoticesLoaded(): void {
+    if (this.#noticesLoaded) return;
+    this.#noticesLoaded = true;
+    if (!existsSync(this.#noticesFile)) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.#noticesFile, "utf8")) as {
+        version?: unknown;
+        latest?: unknown;
+        notices?: unknown;
+      };
+      if (raw && raw.version === 1) {
+        const loaded = Array.isArray(raw.notices) ? raw.notices.filter(isPersistedMailNotice) : [];
+        const maxSeq = loaded.reduce((max, item) => Math.max(max, item.seq), 0);
+        this.#noticeSeq = typeof raw.latest === "number" && Number.isSafeInteger(raw.latest) && raw.latest >= maxSeq ? raw.latest : maxSeq;
+        this.#notices = loaded;
+        this.#noticesDirty = true;
+      }
+    } catch {
+      // 损坏时不阻塞收信，从空队列开始。
+    }
+  }
+
+  #trimNotices(): void {
+    const openTriaged = this.#notices.filter((item) => item.status === "open" && item.mailId !== undefined);
+    const others = this.#notices.filter((item) => !(item.status === "open" && item.mailId !== undefined)).slice(-NOTICES_KEPT);
+    this.#notices = [...others, ...openTriaged].sort((a, b) => a.seq - b.seq);
+  }
+
+  #persistNotices(): void {
+    this.#noticesDirty = true;
+    const snapshot = {
+      version: 1,
+      latest: this.#noticeSeq,
+      notices: this.#notices.filter((item) => item.mailId !== undefined),
+    };
+    const write = this.#noticeSaving.then(async () => {
+      await writeFileAtomic(this.#noticesFile, `${JSON.stringify(snapshot, null, 2)}\n`);
+    });
+    this.#noticeSaving = write.catch((error: unknown) => {
+      console.warn(`[mail] 桌面邮件提醒写盘失败：${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   #notify(accountId: string, title: string, body: string): void {
+    this.#ensureNoticesLoaded();
     this.#noticeSeq += 1;
     this.#notices.push({ seq: this.#noticeSeq, kind: "mail", accountId, status: "open", title, body, at: new Date(this.#now()).toISOString() });
-    this.#notices = this.#notices.slice(-NOTICES_KEPT);
+    this.#trimNotices();
+  }
+
+  /** 把筛选器判定为重要的邮件推入桌面提醒队列（同时供系统通知与置顶弹框消费），并持久化防重启丢失。 */
+  pushNotice(item: MailPush): MailNotice {
+    this.#ensureNoticesLoaded();
+    const existing = this.#notices.find((entry) => entry.status === "open" && entry.mailId === item.id);
+    if (existing) return existing;
+    this.#noticeSeq += 1;
+    const notice: MailNotice = {
+      seq: this.#noticeSeq,
+      kind: "mail",
+      accountId: item.accountId,
+      status: "open",
+      title: item.title,
+      body: item.body,
+      at: new Date(this.#now()).toISOString(),
+      mailId: item.id,
+      accountLabel: item.accountLabel,
+      sender: item.sender,
+      subject: item.subject,
+      category: item.category,
+      summary: item.summary,
+      ...(item.unjudged ? { unjudged: true } : {}),
+    };
+    this.#notices.push(notice);
+    this.#trimNotices();
+    this.#persistNotices();
+    this.#changed();
+    return notice;
+  }
+
+  /** 关闭一条桌面邮件提醒（用户点查看、转 TODO、已读或忽略）。传 mailId 时额外校验匹配，防止误关。 */
+  dismissNotice(seq: number, mailId?: number): boolean {
+    this.#ensureNoticesLoaded();
+    const target = this.#notices.find(
+      (entry) => entry.seq === seq && entry.status === "open" && (mailId === undefined || entry.mailId === mailId),
+    );
+    if (!target) return false;
+    target.status = "closed";
+    this.#trimNotices();
+    if (target.mailId !== undefined || this.#noticesDirty) this.#persistNotices();
+    this.#changed();
+    return true;
+  }
+
+  /** 邮件已在别处标为已读、删除或超时过期时，自动关闭对应待处理提醒，避免弹框脱离状态一直挂着。 */
+  #reconcileNotices(): boolean {
+    if (this.#closed) return false;
+    this.#ensureNoticesLoaded();
+    if (this.#notices.length === 0) return false;
+    const hasStore = this.#opened !== null || existsSync(this.#file);
+    const now = this.#now();
+    let changed = false;
+    for (const notice of this.#notices) {
+      if (notice.status !== "open" || notice.mailId === undefined) continue;
+      if (this.#pendingSeen.has(notice.mailId)) continue;
+      const issuedMs = Date.parse(notice.at);
+      if (Number.isFinite(issuedMs) && now - issuedMs > NOTICE_EXPIRE_MS) {
+        notice.status = "closed";
+        changed = true;
+        continue;
+      }
+      if (!hasStore) continue;
+      const row = this.#store.message(notice.mailId);
+      if (!row || row.seen) {
+        notice.status = "closed";
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.#trimNotices();
+      this.#persistNotices();
+    }
+    return changed;
   }
 
   notices(): MailNotices {
+    this.#reconcileNotices();
     return { epoch: this.#epoch, latest: this.#noticeSeq, notices: this.#notices };
   }
 
@@ -806,6 +946,9 @@ export class MailService {
         groups.set(key, [...(groups.get(key) ?? []), row]);
       }
       if (groups.size === 0) continue;
+      if (flag === "seen") {
+        for (const group of groups.values()) for (const row of group) this.#pendingSeen.add(row.id);
+      }
       for (const group of groups.values()) this.#store.setFlag(group.map((row) => row.id), flag, on);
       // 连接可能正被收信、取正文占着，等服务器回话再通知，左侧未读数会迟迟不变。
       this.#changed();
@@ -828,9 +971,12 @@ export class MailService {
           } catch (error) {
             if (!this.#closed) this.#store.setFlag(ids, flag, !on);
             throw error;
+          } finally {
+            if (flag === "seen") for (const id of ids) this.#pendingSeen.delete(id);
           }
         }),
       );
+      if (flag === "seen" && !this.#closed) this.#reconcileNotices();
     }
   }
 
@@ -1218,9 +1364,27 @@ export class MailService {
     for (const session of this.#extra) session.close();
     // 断开后剩下的任务会很快失败；最多等 2 秒，不拖住退出。
     await Promise.race([this.settled(), new Promise((resolve) => setTimeout(resolve, 2_000))]);
+    await this.#noticeSaving;
     this.#opened = null;
     store?.close();
   }
+}
+
+function isPersistedMailNotice(value: unknown): value is MailNotice {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Partial<MailNotice>;
+  return (
+    typeof item.seq === "number" &&
+    Number.isSafeInteger(item.seq) &&
+    item.seq > 0 &&
+    item.kind === "mail" &&
+    typeof item.accountId === "string" &&
+    (item.status === "open" || item.status === "closed") &&
+    typeof item.title === "string" &&
+    typeof item.body === "string" &&
+    typeof item.at === "string" &&
+    (item.mailId === undefined || (typeof item.mailId === "number" && Number.isSafeInteger(item.mailId) && item.mailId > 0))
+  );
 }
 
 /** Gmail 显示应用专用密码时每四位有个空格，粘贴过来要去掉。 */

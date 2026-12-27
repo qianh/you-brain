@@ -7,12 +7,26 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from "react";
 import type {
   DeckMuseOverviewResponse,
   DeckMuseSendBody,
   DeckMuseSessionResponse,
 } from "@you-brain/core/http/types.js";
+
+import {
+  buildMuseDisplayItems,
+  buildSandboxedHtmlPreview,
+  displayFilePath,
+  fileBadgeLabel,
+  sanitizeDownloadFilename,
+  type MuseBrowserCardItem,
+  type MuseCitationItem,
+  type MuseFileCardItem,
+  type MuseFoldedDocument,
+  type MuseMessageItem,
+} from "./deck-muse-docs.js";
 
 import { Banner } from "../components/banner.js";
 import { Button, IconButton } from "../components/button.js";
@@ -52,6 +66,31 @@ function formatClockTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+const EMPTY_MESSAGES: readonly MuseMessageItem[] = [];
+
+function formatByteLen(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function downloadDocumentFile(doc: MuseFoldedDocument): void {
+  const mime =
+    doc.format === "html"
+      ? "text/html;charset=utf-8"
+      : "text/markdown;charset=utf-8";
+  const blob = new Blob([doc.content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = sanitizeDownloadFilename(doc.title, doc.format);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 async function readImageFile(file: File): Promise<PendingImage | null> {
@@ -119,6 +158,9 @@ export function DeckMusePanel({
   const [draft, setDraft] = useState("");
   const [images, setImages] = useState<PendingImage[]>([]);
   const [sending, setSending] = useState(false);
+  const [openDocId, setOpenDocId] = useState<string | null>(null);
+  const [readerMode, setReaderMode] = useState<"preview" | "source">("preview");
+  const [inlineExpandedIds, setInlineExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // Pairing inputs
   const [sdkToken, setSdkToken] = useState("");
@@ -134,9 +176,13 @@ export function DeckMusePanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const renameHandles = useRef(new Map<string, InlineRenameHandle | null>());
+  const readerRef = useRef<HTMLElement>(null);
+  const readerOpenerRef = useRef<HTMLElement | null>(null);
 
   const selectSession = useCallback((id: string) => {
     setShowSessions(false);
+    setOpenDocId(null);
+    setInlineExpandedIds(new Set());
     setSelectedId(id);
     try {
       prefs.setItem(MUSE_SESSION_PREF_KEY, id);
@@ -320,17 +366,22 @@ export function DeckMusePanel({
   };
 
   const sendMessage = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, options?: { sessionId?: string }) => {
+      const targetSessionId = options?.sessionId ?? selectedId;
+      if (targetSessionId !== selectedIdRef.current) return;
+      if (session && session.id !== targetSessionId) return;
+      const isComposerSend = overrideText === undefined;
       const textToSend = (overrideText ?? draft).trim();
-      if ((!textToSend && images.length === 0) || sending || session?.busy) return;
+      const imagesToSend = isComposerSend ? images : [];
+      if ((!textToSend && imagesToSend.length === 0) || sending || session?.busy) return;
       setSending(true);
       nearBottomRef.current = true;
       const payload: DeckMuseSendBody = {
-        sessionId: selectedId,
+        sessionId: targetSessionId,
         text: textToSend,
-        ...(images.length > 0
+        ...(imagesToSend.length > 0
           ? {
-              images: images.map((img) => ({
+              images: imagesToSend.map((img) => ({
                 filename: img.filename,
                 mimeType: img.mimeType,
                 dataBase64: img.dataBase64,
@@ -338,24 +389,27 @@ export function DeckMusePanel({
             }
           : {}),
       };
-      if (overrideText === undefined) {
+      if (isComposerSend) {
         setDraft("");
         setImages([]);
       }
       try {
         const res = await client.deckMuseSend(payload);
         setOverview(res.overview);
-        setSession(res.session);
+        if (res.session.id === selectedIdRef.current) {
+          setSession(res.session);
+        }
       } catch (error) {
-        if (overrideText === undefined) {
-          setDraft(textToSend);
+        if (isComposerSend && targetSessionId === selectedIdRef.current) {
+          setDraft((prev) => prev || textToSend);
+          setImages((prev) => (prev.length > 0 ? prev : imagesToSend));
         }
         push({ message: error instanceof Error ? error.message : String(error), tone: "danger" });
       } finally {
         setSending(false);
       }
     },
-    [client, draft, images, push, selectedId, sending, session?.busy],
+    [client, draft, images, push, selectedId, sending, session],
   );
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
@@ -470,6 +524,66 @@ export function DeckMusePanel({
     () => overview?.sessions.find((s) => s.kind === "main") ?? null,
     [overview?.sessions],
   );
+
+  const sessionMessages = session?.messages ?? EMPTY_MESSAGES;
+  const displayItems = useMemo(() => buildMuseDisplayItems(sessionMessages), [sessionMessages]);
+  const openDoc = useMemo(
+    () => (openDocId ? displayItems.find((item) => item.foldedDoc?.id === openDocId)?.foldedDoc ?? null : null),
+    [displayItems, openDocId],
+  );
+
+  const openDocument = useCallback((doc: MuseFoldedDocument) => {
+    if (document.activeElement instanceof HTMLElement) {
+      readerOpenerRef.current = document.activeElement;
+    }
+    setShowSessions(false);
+    setOpenDocId(doc.id);
+    setReaderMode("preview");
+  }, []);
+
+  const closeDocument = useCallback(() => {
+    setOpenDocId(null);
+    const opener = readerOpenerRef.current;
+    readerOpenerRef.current = null;
+    if (opener && opener.isConnected) {
+      requestAnimationFrame(() => opener.focus());
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!openDoc) return;
+    readerRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      closeDocument();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeDocument, openDoc]);
+
+  const copyText = useCallback(
+    (text: string, successMessage: string) => {
+      if (!navigator.clipboard?.writeText) {
+        push({ message: t("deckMuseDocCopyFailed"), tone: "danger" });
+        return;
+      }
+      void navigator.clipboard.writeText(text).then(
+        () => push({ message: successMessage, tone: "success" }),
+        () => push({ message: t("deckMuseDocCopyFailed"), tone: "danger" }),
+      );
+    },
+    [push, t],
+  );
+
+  const toggleInlineExpand = useCallback((id: string) => {
+    setInlineExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   if (loading && !overview) {
     return (
@@ -657,9 +771,20 @@ export function DeckMusePanel({
 
   return (
     <div
-      className={showSessions ? "muse-deck is-browsing" : "muse-deck"}
+      className={[
+        "muse-deck",
+        showSessions ? "is-browsing" : "",
+        openDoc ? "has-reader" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !showSessions) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (openDoc) {
+          closeDocument();
+          return;
+        }
+        if (!showSessions) return;
         if (event.target instanceof HTMLInputElement && filter) setFilter("");
         else setShowSessions(false);
       }}
@@ -878,8 +1003,8 @@ export function DeckMusePanel({
                     key={prompt}
                     type="button"
                     className="muse-starter-chip"
-                    disabled={sending || activeSession.busy}
-                    onClick={() => void sendMessage(prompt)}
+                    disabled={sending || activeSession.busy || activeSession.id !== selectedId}
+                    onClick={() => void sendMessage(prompt, { sessionId: activeSession.id })}
                   >
                     <span>{prompt}</span>
                     <Icon name="arrow-up" size={13} />
@@ -889,56 +1014,146 @@ export function DeckMusePanel({
             </div>
           ) : (
             <div className="muse-message-list">
-              {activeSession.messages.map((msg) =>
-                msg.role === "user" ? (
-                  <article key={msg.id} className="muse-msg muse-msg-user">
-                    <div className="muse-bubble-user">
-                      {msg.images && msg.images.length > 0 ? (
-                        <div className="muse-msg-images">
-                          {msg.images.map((img, i) =>
-                            img.dataUrl ? (
-                              <img
-                                key={`${img.filename}-${i}`}
-                                src={img.dataUrl}
-                                alt={img.filename}
-                                className="muse-msg-thumb"
-                              />
-                            ) : (
-                              <span key={`${img.filename}-${i}`} className="muse-msg-file">
-                                <Icon name="file" size={12} /> {img.filename}
-                              </span>
-                            ),
-                          )}
-                        </div>
-                      ) : null}
-                      {msg.text ? <p className="muse-user-text">{msg.text}</p> : null}
-                    </div>
-                    <div className="muse-msg-meta">
-                      {msg.origin === "app" ? (
-                        <span className="muse-origin-tag">{t("deckMuseFromApp")}</span>
-                      ) : null}
-                      <time dateTime={msg.createdAt}>{formatClockTime(msg.createdAt)}</time>
-                      {msg.error ? <span className="muse-msg-error">{msg.error}</span> : null}
-                    </div>
-                  </article>
-                ) : (
-                  <article key={msg.id} className="muse-msg muse-msg-assistant">
+              {displayItems.map(({ message: msg, foldedDoc, citations: mergedCitations }) => {
+                if (msg.role === "user") {
+                  return (
+                    <article key={msg.id} className="muse-msg muse-msg-user">
+                      <div className="muse-bubble-user">
+                        {msg.images && msg.images.length > 0 ? (
+                          <div className="muse-msg-images">
+                            {msg.images.map((img, i) =>
+                              img.dataUrl ? (
+                                <img
+                                  key={`${img.filename}-${i}`}
+                                  src={img.dataUrl}
+                                  alt={img.filename}
+                                  className="muse-msg-thumb"
+                                />
+                              ) : (
+                                <span key={`${img.filename}-${i}`} className="muse-msg-file">
+                                  <Icon name="file" size={12} /> {img.filename}
+                                </span>
+                              ),
+                            )}
+                          </div>
+                        ) : null}
+                        {msg.text ? <p className="muse-user-text">{msg.text}</p> : null}
+                      </div>
+                      <div className="muse-msg-meta">
+                        {msg.origin === "app" ? (
+                          <span className="muse-origin-tag">{t("deckMuseFromApp")}</span>
+                        ) : null}
+                        <time dateTime={msg.createdAt}>{formatClockTime(msg.createdAt)}</time>
+                        {msg.error ? <span className="muse-msg-error">{msg.error}</span> : null}
+                      </div>
+                    </article>
+                  );
+                }
+
+                const isExpandedInline = foldedDoc ? inlineExpandedIds.has(foldedDoc.id) : false;
+
+                return (
+                  <article
+                    key={msg.id}
+                    className={
+                      !msg.text && msg.presentations && msg.presentations.length > 0
+                        ? "muse-msg muse-msg-assistant muse-msg-card-only"
+                        : "muse-msg muse-msg-assistant"
+                    }
+                  >
                     <div className="muse-avatar" aria-hidden="true">
                       <Icon name="sparkles" size={14} />
                     </div>
                     <div className="muse-assistant-body">
-                      <div className="muse-assistant-content">
-                        {msg.text ? <MarkdownView source={msg.text} /> : null}
-                        {!msg.done ? <span className="muse-stream-cursor" aria-hidden="true" /> : null}
-                      </div>
+                      {foldedDoc && !isExpandedInline ? (
+                        <>
+                          {foldedDoc.leadText ? (
+                            <div className="muse-assistant-content">
+                              <MarkdownView source={foldedDoc.leadText} />
+                            </div>
+                          ) : null}
+                          <MuseDocumentCard
+                            doc={foldedDoc}
+                            active={openDoc?.id === foldedDoc.id}
+                            openHint={t("deckMuseDocOpenReader")}
+                            expandInlineLabel={t("deckMuseDocExpandInline")}
+                            onOpen={() => openDocument(foldedDoc)}
+                            onExpandInline={() => toggleInlineExpand(foldedDoc.id)}
+                          />
+                        </>
+                      ) : msg.text || !msg.done ? (
+                        <>
+                          {foldedDoc ? (
+                            <div className="muse-inline-doc-bar">
+                              <span className="muse-inline-doc-badge">{foldedDoc.badge}</span>
+                              <span className="muse-inline-doc-title">{foldedDoc.title}</span>
+                              <button
+                                type="button"
+                                className="muse-inline-doc-action"
+                                onClick={() => openDocument(foldedDoc)}
+                              >
+                                <Icon name="columns" size={12} />
+                                <span>{t("deckMuseDocSideReader")}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="muse-inline-doc-action"
+                                onClick={() => toggleInlineExpand(foldedDoc.id)}
+                              >
+                                <Icon name="chevron-up" size={12} />
+                                <span>{t("deckMuseDocCollapseCard")}</span>
+                              </button>
+                            </div>
+                          ) : null}
+                          <div className="muse-assistant-content">
+                            {msg.text ? <MarkdownView source={msg.text} /> : null}
+                            {!msg.done ? <span className="muse-stream-cursor" aria-hidden="true" /> : null}
+                          </div>
+                        </>
+                      ) : null}
+                      {msg.presentations && msg.presentations.length > 0 ? (
+                        <div className="muse-presentations">
+                          {msg.presentations.map((card) =>
+                            card.kind === "file" ? (
+                              <MuseFileCard
+                                key={card.id}
+                                card={card}
+                                copyLabel={t("deckMuseFileCopyPath")}
+                                workspaceHint={t("deckMuseFileWorkspaceHint")}
+                                missingLabel={t("deckMuseFileMissing")}
+                                onCopyPath={() => {
+                                  const target = displayFilePath(card.path) || card.label;
+                                  copyText(target, t("deckMuseFilePathCopied"));
+                                }}
+                              />
+                            ) : (
+                              <MuseBrowserCard
+                                key={card.id}
+                                card={card}
+                                stepsText={
+                                  card.stepCount !== undefined
+                                    ? t("deckMuseBrowserSteps", { count: card.stepCount })
+                                    : undefined
+                                }
+                              />
+                            ),
+                          )}
+                        </div>
+                      ) : null}
+                      {mergedCitations && mergedCitations.length > 0 ? (
+                        <MuseCitations
+                          citations={mergedCitations}
+                          summaryLabel={t("deckMuseCitationsLabel", { count: mergedCitations.length })}
+                        />
+                      ) : null}
                       <div className="muse-msg-meta">
                         <span>Muse</span>
                         <time dateTime={msg.createdAt}>{formatClockTime(msg.createdAt)}</time>
                       </div>
                     </div>
                   </article>
-                ),
-              )}
+                );
+              })}
 
               {activeSession.busy ? (
                 <div className="muse-activity-bar" role="status">
@@ -987,7 +1202,7 @@ export function DeckMusePanel({
             />
             <IconButton
               label={t("deckMuseAttachImage")}
-              disabled={sending || activeSession.busy || images.length >= 4}
+              disabled={sending || activeSession.busy || activeSession.id !== selectedId || images.length >= 4}
               onClick={() => fileInputRef.current?.click()}
             >
               <Icon name="plus" />
@@ -1009,7 +1224,12 @@ export function DeckMusePanel({
               type="button"
               className="muse-send-btn"
               aria-label={t("deckMuseSend")}
-              disabled={sending || activeSession.busy || (!draft.trim() && images.length === 0)}
+              disabled={
+                sending ||
+                activeSession.busy ||
+                activeSession.id !== selectedId ||
+                (!draft.trim() && images.length === 0)
+              }
               onClick={() => void sendMessage()}
             >
               <Icon name="arrow-up" size={15} />
@@ -1017,6 +1237,23 @@ export function DeckMusePanel({
           </div>
         </footer>
       </section>
+
+      {openDoc ? (
+        <MuseDocReader
+          readerRef={readerRef}
+          doc={openDoc}
+          mode={readerMode}
+          onModeChange={setReaderMode}
+          previewLabel={t("deckMuseDocPreview")}
+          sourceLabel={t("deckMuseDocSource")}
+          copyLabel={t("deckMuseDocCopy")}
+          downloadLabel={t("deckMuseDocDownload")}
+          closeLabel={t("deckMuseDocClose")}
+          onCopy={() => copyText(openDoc.content, t("deckMuseDocCopied"))}
+          onDownload={() => downloadDocumentFile(openDoc)}
+          onClose={closeDocument}
+        />
+      ) : null}
 
       {/* Settings Dialog */}
       <Dialog
@@ -1121,5 +1358,293 @@ export function DeckMusePanel({
         <span />
       </Dialog>
     </div>
+  );
+}
+
+function MuseDocumentCard({
+  doc,
+  active,
+  openHint,
+  expandInlineLabel,
+  onOpen,
+  onExpandInline,
+}: {
+  doc: MuseFoldedDocument;
+  active: boolean;
+  openHint: string;
+  expandInlineLabel: string;
+  onOpen: () => void;
+  onExpandInline: () => void;
+}) {
+  const size = formatByteLen(doc.byteLen);
+  return (
+    <div className={active ? "muse-doc-card is-active" : "muse-doc-card"}>
+      <button
+        type="button"
+        className="muse-doc-card-hit"
+        onClick={onOpen}
+        aria-pressed={active}
+        title={openHint}
+      >
+        <div className="muse-doc-paper" aria-hidden="true" inert>
+          <div className="muse-doc-paper-inner">
+            <MarkdownView source={doc.previewText} />
+          </div>
+          <div className="muse-doc-paper-fade" />
+        </div>
+        <div className="muse-doc-foot">
+          <div className="muse-file-sheet is-compact" aria-hidden="true">
+            <span className="muse-file-sheet-ext">{doc.badge}</span>
+          </div>
+          <div className="muse-doc-info">
+            <div className="muse-doc-title" title={doc.title}>
+              {doc.title}
+            </div>
+            <div className="muse-doc-sub">
+              <span>{doc.badge}</span>
+              {size ? <span>· {size}</span> : null}
+            </div>
+          </div>
+        </div>
+      </button>
+      <div className="muse-doc-card-tools">
+        <IconButton
+          label={expandInlineLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            onExpandInline();
+          }}
+        >
+          <Icon name="chevron-down" size={13} />
+        </IconButton>
+      </div>
+    </div>
+  );
+}
+
+function MuseDocReader({
+  readerRef,
+  doc,
+  mode,
+  onModeChange,
+  previewLabel,
+  sourceLabel,
+  copyLabel,
+  downloadLabel,
+  closeLabel,
+  onCopy,
+  onDownload,
+  onClose,
+}: {
+  readerRef: RefObject<HTMLElement | null>;
+  doc: MuseFoldedDocument;
+  mode: "preview" | "source";
+  onModeChange: (mode: "preview" | "source") => void;
+  previewLabel: string;
+  sourceLabel: string;
+  copyLabel: string;
+  downloadLabel: string;
+  closeLabel: string;
+  onCopy: () => void;
+  onDownload: () => void;
+  onClose: () => void;
+}) {
+  const size = formatByteLen(doc.byteLen);
+  const cleanPath = displayFilePath(doc.path);
+  const safeHtmlPreview = useMemo(
+    () => (doc.format === "html" ? buildSandboxedHtmlPreview(doc.content) : ""),
+    [doc.content, doc.format],
+  );
+  return (
+    <aside ref={readerRef} tabIndex={-1} className="muse-reader" aria-label={doc.title}>
+      <header className="muse-reader-head">
+        <div className="muse-reader-title-wrap">
+          <Icon name="file" size={15} />
+          <h3 className="muse-reader-title" title={doc.title}>
+            {doc.title}
+          </h3>
+          <span className="muse-reader-badge">{doc.badge}</span>
+          {size ? <span className="muse-reader-size">{size}</span> : null}
+        </div>
+        <div className="muse-reader-actions">
+          {doc.format === "html" ? (
+            <div className="muse-reader-mode" role="group" aria-label={doc.badge}>
+              <button
+                type="button"
+                aria-pressed={mode === "preview"}
+                className={mode === "preview" ? "muse-reader-mode-btn is-active" : "muse-reader-mode-btn"}
+                onClick={() => onModeChange("preview")}
+              >
+                <Icon name="eye" size={12} />
+                <span>{previewLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "source"}
+                className={mode === "source" ? "muse-reader-mode-btn is-active" : "muse-reader-mode-btn"}
+                onClick={() => onModeChange("source")}
+              >
+                <Icon name="code" size={12} />
+                <span>{sourceLabel}</span>
+              </button>
+            </div>
+          ) : null}
+          <IconButton label={copyLabel} onClick={onCopy}>
+            <Icon name="copy" size={14} />
+          </IconButton>
+          <IconButton label={downloadLabel} onClick={onDownload}>
+            <Icon name="download" size={14} />
+          </IconButton>
+          <IconButton label={closeLabel} onClick={onClose}>
+            <Icon name="x" size={15} />
+          </IconButton>
+        </div>
+      </header>
+      {cleanPath ? (
+        <div className="muse-reader-path" title={cleanPath}>
+          <code>{cleanPath}</code>
+        </div>
+      ) : null}
+      <div className={doc.format === "html" && mode === "preview" ? "muse-reader-body is-iframe" : "muse-reader-body"}>
+        {doc.format === "html" && mode === "preview" ? (
+          <iframe
+            className="muse-reader-iframe"
+            sandbox=""
+            title={doc.title}
+            srcDoc={safeHtmlPreview}
+          />
+        ) : doc.format === "html" ? (
+          <pre className="muse-reader-source">
+            <code>{doc.content}</code>
+          </pre>
+        ) : (
+          <article className="muse-reader-article">
+            <MarkdownView source={doc.content} />
+          </article>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function MuseFileCard({
+  card,
+  copyLabel,
+  workspaceHint,
+  missingLabel,
+  onCopyPath,
+}: {
+  card: MuseFileCardItem;
+  copyLabel: string;
+  workspaceHint: string;
+  missingLabel: string;
+  onCopyPath: () => void;
+}) {
+  const badge = fileBadgeLabel(card);
+  const size = formatByteLen(card.byteLen);
+  const cleanPath = displayFilePath(card.path);
+  return (
+    <div className={card.missing ? "muse-file-card is-missing" : "muse-file-card"}>
+      <div className="muse-file-card-main">
+        <div className="muse-file-sheet" aria-hidden="true">
+          <span className="muse-file-sheet-ext">{badge}</span>
+        </div>
+        <div className="muse-file-card-info">
+          <div className="muse-file-card-title" title={card.label}>
+            {card.label}
+          </div>
+          <div className="muse-file-card-meta">
+            <span>{badge}</span>
+            {size ? <span>· {size}</span> : null}
+            {card.missing ? (
+              <span className="muse-file-card-missing">· {missingLabel}</span>
+            ) : (
+              <span>· {workspaceHint}</span>
+            )}
+          </div>
+          {cleanPath ? (
+            <code className="muse-file-card-path" title={cleanPath}>
+              {cleanPath}
+            </code>
+          ) : null}
+        </div>
+        {cleanPath ? (
+          <IconButton label={copyLabel} onClick={onCopyPath}>
+            <Icon name="copy" size={14} />
+          </IconButton>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MuseBrowserCard({
+  card,
+  stepsText,
+}: {
+  card: MuseBrowserCardItem;
+  stepsText?: string | undefined;
+}) {
+  return (
+    <div className="muse-browser-card">
+      <div className="muse-browser-card-head">
+        <span className="muse-browser-card-title">
+          <Icon name="globe" size={13} />
+          <span>{card.title}</span>
+        </span>
+        <div className="muse-browser-card-badges">
+          {stepsText ? <span className="muse-browser-pill">{stepsText}</span> : null}
+          {card.displayStatus ? <span className="muse-browser-pill">{card.displayStatus}</span> : null}
+        </div>
+      </div>
+      {card.url ? (
+        <a
+          className="muse-browser-card-link"
+          href={card.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={card.pageTitle || card.url}
+        >
+          <span className="muse-browser-card-domain">{card.domain || card.url}</span>
+          {card.pageTitle ? <span className="muse-browser-card-page">{card.pageTitle}</span> : null}
+          <Icon name="external-link" size={12} />
+        </a>
+      ) : card.domain || card.pageTitle ? (
+        <div className="muse-browser-card-link">
+          {card.domain ? <span className="muse-browser-card-domain">{card.domain}</span> : null}
+          {card.pageTitle ? <span className="muse-browser-card-page">{card.pageTitle}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function MuseCitations({
+  citations,
+  summaryLabel,
+}: {
+  citations: readonly MuseCitationItem[];
+  summaryLabel: string;
+}) {
+  return (
+    <details className="muse-citations" open={citations.length <= 3}>
+      <summary className="muse-citations-summary">{summaryLabel}</summary>
+      <div className="muse-citations-list">
+        {citations.map((item) => (
+          <a
+            key={item.uri}
+            className="muse-citation-chip"
+            href={item.uri}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={item.label}
+          >
+            <span className="muse-citation-domain">{item.domain || item.uri}</span>
+            <span className="muse-citation-label">{item.label}</span>
+            <Icon name="external-link" size={11} />
+          </a>
+        ))}
+      </div>
+    </details>
   );
 }

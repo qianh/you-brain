@@ -1,6 +1,8 @@
 // Adapted from Meta's muse-gadget-sdk muse_turn.py and wong2/muse-client (Apache-2.0).
+import type { DeckMuseCitation, DeckMusePresentation } from "../types.js";
 import { MuseError, MuseProtocolError } from "./errors.js";
 import type { ChatEvent } from "./events.js";
+import { isActiveBrowserPresentation, parseCitations, parsePresentation } from "./presentation.js";
 
 export interface ChatAcknowledgement {
   messageId: string;
@@ -15,6 +17,15 @@ export interface Reply {
   readonly streamed: string;
   readonly done: boolean;
   readonly bound: boolean;
+  readonly citations?: readonly DeckMuseCitation[] | undefined;
+}
+
+export interface PresentationEvent {
+  readonly type: "presentation";
+  readonly messageId: string;
+  readonly presentation: DeckMusePresentation;
+  readonly bound: boolean;
+  readonly occurredAtMs?: number | undefined;
 }
 
 export interface AgentStatus {
@@ -27,7 +38,7 @@ export interface TaskFinished {
   readonly type: "task-finished";
 }
 
-export type TurnEvent = Reply | AgentStatus | TaskFinished;
+export type TurnEvent = Reply | PresentationEvent | AgentStatus | TaskFinished;
 
 export interface TurnOptions {
   sessionId?: string | undefined;
@@ -42,6 +53,7 @@ const MESSAGE_EVENTS = new Set([
   "delta.message_start",
   "delta.text_append",
   "delta.message_done",
+  "delta.presentation",
   "message.assistant",
 ]);
 const STATUS_EVENTS = new Set(["agent.status", "task.status"]);
@@ -150,6 +162,7 @@ export class MuseTurn {
   #last = performance.now();
   #userIds = new Set<string>();
   readonly #messages = new Map<string, Reply>();
+  readonly #presentations = new Map<string, PresentationEvent>();
   #pending: ChatEvent[] = [];
   #pendingBytes = 0;
   readonly #observed = new Set<string>();
@@ -296,6 +309,9 @@ export class MuseTurn {
   }
 
   #message(event: ChatEvent): TurnEvent[] {
+    if (event.event === "delta.presentation") {
+      return this.#presentation(event);
+    }
     const p = event.payload;
     if (typeof p.visibility === "string" && p.visibility !== "public") return [];
     const id = identifier(p.message_id ?? event.raw.message_id ?? p.id);
@@ -326,7 +342,7 @@ export class MuseTurn {
       reply.bound ||
       !!this.options.ownsChat ||
       (!!parent && (this.#userIds.has(parent) || this.#messages.get(parent)?.bound === true));
-    let { text, streamed, done } = reply;
+    let { text, streamed, done, citations } = reply;
     if (event.event === "delta.text_append" && typeof p.text === "string" && !done) {
       const delta = cleanControlChars(p.text);
       text += delta;
@@ -339,13 +355,61 @@ export class MuseTurn {
         if (!final && typeof p.transcript !== "string") final = p.content;
       }
       if (typeof final === "string") text = cleanControlChars(final);
+      const parsedCitations = parseCitations(event.raw.resources ?? p.resources);
+      if (parsedCitations.length > 0) citations = parsedCitations;
       if (event.event === "delta.message_done" || p.display_text_ready !== false) done = true;
     }
     if (Buffer.byteLength(text) > MAX_TEXT_BYTES || Buffer.byteLength(streamed) > MAX_TEXT_BYTES) {
       throw new MuseProtocolError("Muse 单条回复超过 64 KB 上限");
     }
-    const next: Reply = Object.freeze({ type: "reply", messageId: id, text, streamed, done, bound });
+    const next: Reply = Object.freeze({
+      type: "reply",
+      messageId: id,
+      text,
+      streamed,
+      done,
+      bound,
+      ...(citations && citations.length > 0 ? { citations } : {}),
+    });
     this.#messages.set(id, next);
+    this.#last = performance.now();
+    return [next];
+  }
+
+  #presentation(event: ChatEvent): TurnEvent[] {
+    const p = event.payload;
+    if (typeof p.visibility === "string" && p.visibility !== "public") return [];
+    const id = identifier(p.message_id ?? event.raw.message_id ?? p.id);
+    if (!id) return [];
+    const parent = identifier(p.reply_to_message_id ?? p.parent_message_id);
+    if (
+      parent &&
+      !this.#userIds.has(parent) &&
+      !this.#messages.has(parent) &&
+      !(this.options.ownsChat && parent === id)
+    ) {
+      return [];
+    }
+    const presentation = parsePresentation(p, id);
+    if (!presentation) return [];
+    if (this.#presentations.size >= 32 && !this.#presentations.has(presentation.id)) {
+      return [];
+    }
+    const bound =
+      !!this.options.ownsChat ||
+      (!!parent && (this.#userIds.has(parent) || this.#messages.get(parent)?.bound === true));
+    const occurredAtMs =
+      typeof event.raw.occurred_at_ms === "number" && Number.isFinite(event.raw.occurred_at_ms)
+        ? event.raw.occurred_at_ms
+        : undefined;
+    const next: PresentationEvent = Object.freeze({
+      type: "presentation",
+      messageId: id,
+      presentation,
+      bound,
+      ...(occurredAtMs !== undefined ? { occurredAtMs } : {}),
+    });
+    this.#presentations.set(presentation.id, next);
     this.#last = performance.now();
     return [next];
   }
@@ -354,7 +418,16 @@ export class MuseTurn {
     if (!this.#acked || this.#active) return Infinity;
     const replies = [...this.#messages.values()];
     if (replies.some((reply) => !reply.done)) return Infinity;
-    if (replies.some((reply) => reply.text.trim())) {
+    const presentations = [...this.#presentations.values()];
+    const hasActiveBrowser = presentations.some((entry) => isActiveBrowserPresentation(entry.presentation));
+    if (hasActiveBrowser && !this.#finished) return Infinity;
+    const hasDeliverablePresentation = presentations.some(
+      (entry) => !isActiveBrowserPresentation(entry.presentation),
+    );
+    if (
+      replies.some((reply) => reply.text.trim() || (reply.citations?.length ?? 0) > 0) ||
+      hasDeliverablePresentation
+    ) {
       return this.#finished ? 0 : Math.max(0, this.#last + QUIET_MS - now);
     }
     return this.#finished ? Math.max(0, this.#last + (replies.length ? 1_000 : QUIET_MS) - now) : Infinity;

@@ -12,6 +12,7 @@ import type {
   MailFolderTarget,
   MailListQuery,
   MailListView,
+  MailNotices,
   MailOverview,
   MailSaveResult,
   MailSearchView,
@@ -317,6 +318,8 @@ export interface BrowserDaemon
   /** 告诉 daemon 正在整屏看哪个会话（null 表示没在看），这个会话的完成提醒会被跳过。 */
   deckTty7Viewing(pane: number | null, deviceId?: string | null): Promise<{ ok: true }>;
   deckNotices(): Promise<DeckNoticesResponse>;
+  mailNotices(): Promise<MailNotices>;
+  mailNoticeDismiss(body: { seq: number; mailId?: number }): Promise<{ ok: true }>;
   /** 邮箱助手。 */
   mailOverview(): Promise<MailOverview>;
   mailAddAccount(body: MailAccountInput): Promise<MailAccountView>;
@@ -638,6 +641,8 @@ export function createBrowserDaemon(options?: {
     deckTty7Viewing: (pane: number | null, deviceId) =>
       request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/viewing", deviceId), { pane }),
     deckNotices: () => request<DeckNoticesResponse>("GET", "/api/deck/notices"),
+    mailNotices: () => request<MailNotices>("GET", "/api/mail/notices"),
+    mailNoticeDismiss: (body) => request<{ ok: true }>("POST", "/api/mail/notices/dismiss", body),
     mailOverview: () => request<MailOverview>("GET", "/api/mail"),
     mailAddAccount: (body) => request<MailAccountView>("POST", "/api/mail/accounts", body),
     mailUpdateAccount: (body) => request<MailAccountView>("PUT", "/api/mail/accounts", body),

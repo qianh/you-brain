@@ -28,16 +28,51 @@ export interface DeckMuseImageView {
   dataUrl?: string | undefined;
 }
 
+export interface DeckMuseFileCard {
+  kind: "file";
+  /** Stable Muse presentation / widget identifier. */
+  id: string;
+  label: string;
+  path?: string | undefined;
+  mime?: string | undefined;
+  byteLen?: number | undefined;
+  missing?: boolean | undefined;
+}
+
+export interface DeckMuseBrowserCard {
+  kind: "browser_task";
+  id: string;
+  title: string;
+  status?: string | undefined;
+  displayStatus?: string | undefined;
+  domain?: string | undefined;
+  pageTitle?: string | undefined;
+  url?: string | undefined;
+  stepCount?: number | undefined;
+}
+
+export type DeckMusePresentation = DeckMuseFileCard | DeckMuseBrowserCard;
+
+export interface DeckMuseCitation {
+  label: string;
+  uri: string;
+  domain?: string | undefined;
+}
+
 export interface DeckMuseMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   createdAt: string;
+  /** Latest update timestamp for mutable messages (e.g. live presentation cards). */
+  updatedAt?: string | undefined;
   done: boolean;
   /** "app" when synced from the user's phone/desktop Muse App on Main Chat. */
   origin?: "local" | "app" | undefined;
   error?: string | undefined;
   images?: DeckMuseImageView[] | undefined;
+  presentations?: DeckMusePresentation[] | undefined;
+  citations?: DeckMuseCitation[] | undefined;
 }
 
 export interface DeckMuseSessionSummary {

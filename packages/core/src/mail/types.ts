@@ -110,15 +110,25 @@ export interface MailSaveResult {
   filename: string;
 }
 
+export type MailNoticeCategory = "ad" | "notice" | "work" | "personal" | "security" | "other" | "unjudged";
+
 /** 新邮件提醒，形状同 `GET /api/deck/notices`，桌面壳用同一套去重。 */
 export interface MailNotice {
   seq: number;
   kind: "mail";
   accountId: string;
-  status: "open";
+  status: "open" | "closed";
   title: string;
   body: string;
   at: string;
+  /** 经筛选推送的重要邮件带以下字段；普通提示（如已发送存库失败）不带 mailId，不拉起置顶弹框。 */
+  mailId?: number;
+  accountLabel?: string;
+  sender?: string;
+  subject?: string;
+  category?: MailNoticeCategory;
+  summary?: string;
+  unjudged?: boolean;
 }
 
 export interface MailNotices {

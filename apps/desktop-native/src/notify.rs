@@ -256,11 +256,25 @@ impl Watcher {
         }
     }
 
-    /// 新邮件只发系统通知，不拉起置顶弹框；受静默设置约束。
+    /// 重要邮件（带 `mailId`）发系统通知并拉起置顶弹框；普通邮件提示仅发系统通知；均受静默设置约束。
+    /// 首次启动时若 daemon 已保留未处理的重要邮件，补拉一次置顶弹框（不重复发系统通知），避免重启漏提醒。
     fn mail_notices(&mut self, client: &LoopbackClient) {
         let Ok(response) = client.mail_notices() else { return };
+        let first_fetch = self.mail_cursor.is_none();
         let (selected, next) = notices::select_notices(self.mail_cursor.as_ref(), &response);
         self.mail_cursor = Some(next);
+        if first_fetch {
+            if response.notices.iter().any(|item| item.open && item.popup) {
+                self.popup(NotificationKind::Routine);
+            }
+            return;
+        }
+        if selected.is_empty() {
+            return;
+        }
+        if selected.iter().any(|item| item.popup) {
+            self.popup(NotificationKind::Routine);
+        }
         for item in &selected {
             self.notify_titled(&item.title, &item.body, NotificationKind::Routine);
         }

@@ -8,7 +8,7 @@ import { MailError } from "./errors.js";
 import type { MailAddress, MailDetail } from "./types.js";
 
 /**
- * 重要邮件推送：新邮件逐封交给模型，按用户的数字分身判断要不要推到手机。
+ * 重要邮件推送：新邮件逐封交给模型，按用户的数字分身判断要不要推送（服务端推到手机，桌面端推到本机提醒）。
  * 广告、营销和不用处理的自动通知不推。待判断的邮件落盘，重启后接着判断；
  * 模型一直判断不了也照常推送，重要邮件不能因为模型出错被漏掉。
  */
@@ -33,8 +33,15 @@ export interface MailVerdict {
 export interface MailPush {
   title: string;
   body: string;
-  /** 本机邮件编号；手机点开推送时经隧道向本机取这封信。 */
+  /** 本机邮件编号；手机点开推送时经隧道向本机取这封信，桌面弹框直达这封信。 */
   id: number;
+  accountId: string;
+  accountLabel: string;
+  sender: string;
+  subject: string;
+  category: MailTriageCategory | "unjudged";
+  summary: string;
+  unjudged?: boolean;
 }
 
 export interface MailTriageOptions {
@@ -423,5 +430,16 @@ export function pushOf(item: ArrivedMail, detail: MailDetail, verdict: MailVerdi
     : verdict.summary
       ? `${verdict.summary}\n${item.accountLabel} · ${subject}`
       : `${subject}\n${item.accountLabel}`;
-  return { title: `${icon} ${sender}`, body, id: item.id };
+  return {
+    title: `${icon} ${sender}`,
+    body,
+    id: item.id,
+    accountId: detail.accountId,
+    accountLabel: item.accountLabel,
+    sender,
+    subject,
+    category: verdict.unjudged ? "unjudged" : verdict.category,
+    summary: verdict.summary,
+    ...(verdict.unjudged ? { unjudged: true } : {}),
+  };
 }

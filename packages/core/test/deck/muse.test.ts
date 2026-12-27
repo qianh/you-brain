@@ -18,6 +18,9 @@ import {
   PairingSession,
   encodePackets,
   identityFromMac,
+  parseCitations,
+  parseHistoryEvents,
+  parsePresentation,
   type ChatEvent,
 } from "../../src/deck/muse/sdk/index.js";
 import { museProxy } from "../../src/deck/muse/sdk/proxy.js";
@@ -286,6 +289,334 @@ describe("Muse SDK protocol primitives", () => {
       reassembled = assembler.feed(pkt);
     }
     expect(reassembled?.equals(payload)).toBe(true);
+  });
+
+  it("parses file/browser presentations and safe HTTP citations, rejecting unsafe URLs", () => {
+    const file = parsePresentation({
+      id: "widget-1",
+      kind: "file",
+      display_text: "年终信",
+      data: {
+        file: {
+          label: "给Qian的2026年终信",
+          mime: "text/markdown",
+          byte_len: 17514,
+          missing: false,
+          path: "sandbox://workspace/your_files/给Qian的2026年终信.md",
+        },
+      },
+    });
+    expect(file).toEqual({
+      kind: "file",
+      id: "widget-1",
+      label: "给Qian的2026年终信",
+      mime: "text/markdown",
+      byteLen: 17514,
+      missing: false,
+      path: "sandbox://workspace/your_files/给Qian的2026年终信.md",
+    });
+
+    const browser = parsePresentation({
+      id: "browser-1",
+      kind: "browser_task",
+      display_text: "已停止",
+      data: {
+        title: "浏览器",
+        status: "Superseded",
+        display_status: "已停止",
+        step_count: 14,
+        current_site: {
+          domain: "example.com",
+          page_title: "Example Page",
+          url: "javascript:alert(1)",
+        },
+      },
+    });
+    expect(browser).toEqual({
+      kind: "browser_task",
+      id: "browser-1",
+      title: "浏览器",
+      status: "Superseded",
+      displayStatus: "已停止",
+      domain: "example.com",
+      pageTitle: "Example Page",
+      stepCount: 14,
+    });
+
+    const citations = parseCitations([
+      { kind: "citation", label: "Help\nLine", uri: "https://support.google.com/mail/1", metadata: '{"domain":"spoofed.example"}' },
+      { kind: "citation", label: "Dup", uri: "https://support.google.com/mail/1" },
+      { kind: "citation", label: "Evil", uri: "javascript:void(0)" },
+      { kind: "other", label: "Skip", uri: "https://example.com" },
+    ]);
+    expect(citations).toEqual([
+      { label: "Help Line", uri: "https://support.google.com/mail/1", domain: "support.google.com" },
+    ]);
+
+    // Always derive browser_task domain from URL hostname when URL is present (prevent spoofing).
+    const spoofedBrowser = parsePresentation({
+      id: "browser-2",
+      kind: "browser_task",
+      data: {
+        title: "检查\n页面",
+        status: "running",
+        current_site: {
+          domain: "bank.example",
+          page_title: "Login\tPortal",
+          url: "https://evil.example/phish",
+        },
+      },
+    });
+    expect(spoofedBrowser).toEqual({
+      kind: "browser_task",
+      id: "browser-2",
+      title: "检查 页面",
+      status: "running",
+      domain: "evil.example",
+      pageTitle: "Login Portal",
+      url: "https://evil.example/phish",
+    });
+  });
+
+  it("does not finish MuseTurn prematurely while a browser_task presentation is still running", () => {
+    const turn = new MuseTurn({ sessionId: "s-browser", ownsChat: true });
+    turn.acknowledge({
+      messageId: "u-b1",
+      raw: { result: { message_id: "u-b1", session_id: "s-browser", is_thread: true } },
+    });
+    turn.feed({
+      type: "event",
+      event: "delta.presentation",
+      payload: {
+        session_id: "s-browser",
+        is_thread: true,
+        id: "browser-task:1",
+        kind: "browser_task",
+        data: { title: "浏览器", status: "running", display_status: "浏览中" },
+      },
+      raw: { type: "event", event: "delta.presentation", payload: {} },
+    });
+    // Even long after QUIET_MS, a running browser task must NOT trigger early turn completion.
+    expect(turn.completionDelay(performance.now() + 60_000)).toBe(Infinity);
+
+    // Once the browser task transitions to a terminal state, quiet completion resumes.
+    turn.feed({
+      type: "event",
+      event: "delta.presentation",
+      payload: {
+        session_id: "s-browser",
+        is_thread: true,
+        id: "browser-task:1",
+        kind: "browser_task",
+        data: { title: "浏览器", status: "stopped", display_status: "已停止" },
+      },
+      raw: { type: "event", event: "delta.presentation", payload: {} },
+    });
+    expect(turn.completionDelay(performance.now() + 10_000)).toBe(0);
+  });
+
+  it("parses widget-id-only presentations, out-of-order duplicate messages, and citation-only messages in history", () => {
+    const items = parseHistoryEvents([
+      // Presentation with payload.id only (no message_id)
+      {
+        event_name: "delta.presentation",
+        occurred_at_ms: 1_700_000_005_000,
+        payload: {
+          id: "widget-only-id",
+          kind: "file",
+          data: { file: { label: "年终信.md", path: "sandbox://workspace/letter.md", mime: "text/markdown" } },
+        },
+      },
+      // Newer duplicate appears BEFORE older duplicate
+      {
+        event_name: "message.assistant",
+        message_id: "dup-1",
+        occurred_at_ms: 1_700_000_004_000,
+        display_text: "最新版本正文",
+        payload: { role: "assistant" },
+      },
+      {
+        event_name: "message.assistant",
+        message_id: "dup-1",
+        occurred_at_ms: 1_700_000_002_000,
+        display_text: "旧版本正文",
+        resources: [{ kind: "citation", label: "Source", uri: "https://docs.example/a" }],
+        payload: { role: "assistant" },
+      },
+      // Citation-only assistant message (empty text)
+      {
+        event_name: "message.assistant",
+        message_id: "cite-only",
+        occurred_at_ms: 1_700_000_006_000,
+        display_text: "",
+        resources: [{ kind: "citation", label: "Ref", uri: "https://ref.example/1" }],
+        payload: { role: "assistant" },
+      },
+    ]);
+
+    expect(items.map((i) => i.messageId)).toEqual(["dup-1", "widget-only-id", "cite-only"]);
+    expect(items[0]?.text).toBe("最新版本正文");
+    expect(items[0]?.citations?.[0]?.uri).toBe("https://docs.example/a");
+    expect(items[1]?.presentations?.[0]?.id).toBe("widget-only-id");
+    expect(items[2]?.text).toBe("");
+    expect(items[2]?.citations?.[0]?.uri).toBe("https://ref.example/1");
+  });
+
+  it("emits presentation events and citations in MuseTurn and backfills them in MuseChatStore", async () => {
+    const turn = new MuseTurn({ sessionId: "s-1", ownsChat: true });
+    turn.acknowledge({
+      messageId: "u-1",
+      raw: { result: { message_id: "u-1", session_id: "s-1", is_thread: true } },
+    });
+    const events = turn.feed({
+      type: "event",
+      event: "delta.presentation",
+      payload: {
+        session_id: "s-1",
+        is_thread: true,
+        id: "widget-9",
+        message_id: "m-9",
+        kind: "file",
+        data: { file: { label: "报告", mime: "text/markdown", byte_len: 1200, path: "sandbox://workspace/report.md" } },
+      },
+      raw: { type: "event", event: "delta.presentation", payload: {} },
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("presentation");
+
+    const dir = await makeTempDir();
+    const store = new MuseChatStore(join(dir, "chats.json"));
+    await store.mergeMainHistory([
+      {
+        id: "msg:a1",
+        role: "assistant",
+        text: "正文",
+        createdAt: "2026-12-25T02:00:00.000Z",
+        done: true,
+      },
+    ]);
+    const updated = await store.mergeMainHistory([
+      {
+        id: "msg:a1",
+        role: "assistant",
+        text: "正文",
+        createdAt: "2026-12-25T02:00:00.000Z",
+        done: true,
+        citations: [{ label: "Docs", uri: "https://example.com/doc", domain: "example.com" }],
+      },
+      {
+        id: "pres:widget-9",
+        role: "assistant",
+        text: "",
+        createdAt: "2026-12-25T02:00:05.000Z",
+        updatedAt: "2026-12-25T02:00:05.000Z",
+        done: true,
+        presentations: [{ kind: "file", id: "widget-9", label: "报告", mime: "text/markdown", byteLen: 1200 }],
+      },
+    ]);
+    expect(updated).toBe(true);
+
+    // Repeating mergeMainHistory when incoming omits citations must be idempotent (returns false).
+    const noop = await store.mergeMainHistory([
+      {
+        id: "msg:a1",
+        role: "assistant",
+        text: "正文",
+        createdAt: "2026-12-25T02:00:00.000Z",
+        done: true,
+      },
+    ]);
+    expect(noop).toBe(false);
+
+    // A stale history snapshot for a presentation card must not clobber a newer/terminal live state or jump its createdAt.
+    await store.upsertMessage(MAIN_MUSE_SESSION_ID, {
+      id: "pres:browser-live",
+      role: "assistant",
+      text: "",
+      createdAt: "2026-12-25T02:01:00.000Z",
+      updatedAt: "2026-12-25T02:02:00.000Z",
+      done: true,
+      presentations: [{ kind: "browser_task", id: "browser-live", title: "浏览器", status: "stopped", displayStatus: "已停止" }],
+    });
+    const staleIgnored = await store.mergeMainHistory([
+      {
+        id: "pres:browser-live",
+        role: "assistant",
+        text: "",
+        createdAt: "2026-12-25T02:01:30.000Z",
+        updatedAt: "2026-12-25T02:01:30.000Z",
+        done: true,
+        presentations: [{ kind: "browser_task", id: "browser-live", title: "浏览器", status: "running", displayStatus: "运行中" }],
+      },
+    ]);
+    expect(staleIgnored).toBe(false);
+
+    const main = await store.getSession(MAIN_MUSE_SESSION_ID);
+    expect(main?.messages).toHaveLength(3);
+    expect(main?.messages[0]?.citations).toHaveLength(1);
+    expect(main?.messages[1]?.presentations?.[0]?.kind).toBe("file");
+    const liveCard = main?.messages[2];
+    expect(liveCard?.createdAt).toBe("2026-12-25T02:01:00.000Z");
+    expect(liveCard?.presentations?.[0]?.kind === "browser_task" && liveCard.presentations[0].status).toBe("stopped");
+  });
+
+  it("sanitizes malformed or unsafe persisted presentations and citations when loading chats.json", async () => {
+    const dir = await makeTempDir();
+    const file = join(dir, "chats.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        selectedVmId: null,
+        sessions: [
+          {
+            id: MAIN_MUSE_SESSION_ID,
+            kind: "main",
+            title: "Muse 主对话",
+            autoTitle: false,
+            createdAt: "2026-12-25T00:00:00.000Z",
+            updatedAt: "2026-12-25T00:00:00.000Z",
+            initializedOnServer: true,
+            messages: [
+              {
+                id: "msg:bad-1",
+                role: "assistant",
+                text: "已持久化消息",
+                createdAt: "2026-12-25T00:00:01.000Z",
+                done: true,
+                presentations: "not-an-array",
+                citations: [
+                  { label: "XSS", uri: "javascript:alert(1)", domain: "trusted.example" },
+                  { label: "Good", uri: "https://real.example/x", domain: "fake.example" },
+                ],
+              },
+              {
+                id: "pres:bad-2",
+                role: "assistant",
+                text: "",
+                createdAt: "2026-12-25T00:00:02.000Z",
+                done: true,
+                presentations: [
+                  { kind: "browser_task", id: "b-1", title: "浏览器", url: "javascript:alert(1)", domain: "safe.example" },
+                  { kind: "unknown", id: "u-1" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const store = new MuseChatStore(file);
+    const main = await store.getSession(MAIN_MUSE_SESSION_ID);
+    expect(main?.messages).toHaveLength(2);
+    expect(main?.messages[0]?.presentations).toBeUndefined();
+    expect(main?.messages[0]?.citations).toEqual([
+      { label: "Good", uri: "https://real.example/x", domain: "real.example" },
+    ]);
+    expect(main?.messages[1]?.presentations).toEqual([
+      { kind: "browser_task", id: "b-1", title: "浏览器", domain: "safe.example" },
+    ]);
   });
 });
 
@@ -929,6 +1260,93 @@ describe("MuseDeckRuntime", () => {
       } finally {
         again.stop();
       }
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("preserves intermediate-event citations on Main Chat background stream when final done omits resources", async () => {
+    const dir = await makeTempDir();
+    await writeDummyCredentials(join(dir, "deck", "muse"));
+    const subscribers = new Set<(ev: ChatEvent) => void>();
+    const fakeClient: MuseClientLike = {
+      closed: false,
+      vm: { id: "vm-1", name: "My Muse VM", url: "wss://hatch.metaaivm.com", isDefault: true },
+      vms: [{ id: "vm-1", name: "My Muse VM", url: "wss://hatch.metaaivm.com", isDefault: true }],
+      onDisconnect: () => () => {},
+      close: () => {},
+      fetchHistory: async () => [],
+      sendMessage: async () => { throw new Error("unexpected send"); },
+      subscribe: async (options) => {
+        const queue: ChatEvent[] = [];
+        let wake: (() => void) | undefined;
+        let closed = false;
+        const push = (ev: ChatEvent): void => {
+          queue.push(ev);
+          wake?.();
+        };
+        subscribers.add(push);
+        options?.signal?.addEventListener("abort", () => {
+          closed = true;
+          subscribers.delete(push);
+          wake?.();
+        });
+        return {
+          close: () => {
+            closed = true;
+            subscribers.delete(push);
+            wake?.();
+          },
+          async *[Symbol.asyncIterator]() {
+            while (!closed) {
+              const item = queue.shift();
+              if (item) yield item;
+              else await new Promise<void>((r) => { wake = r; });
+            }
+          },
+        };
+      },
+      chat: async function* () {},
+    };
+
+    const runtime = new MuseDeckRuntime({
+      dataDir: dir,
+      homeDir: dir,
+      platform: "darwin",
+      connectClient: async () => fakeClient,
+    });
+    try {
+      await runtime.action({ action: "reconnect" });
+      await new Promise((r) => setTimeout(r, 20));
+      for (const push of subscribers) {
+        push({
+          type: "event",
+          event: "delta.text_append",
+          payload: {
+            message_id: "bg-cite-1",
+            text: "参考文档",
+            resources: [{ kind: "citation", label: "Spec", uri: "https://spec.example/v1" }],
+          },
+          raw: { occurred_at_ms: 1_700_000_010_000 },
+        });
+        push({
+          type: "event",
+          event: "delta.message_done",
+          payload: {
+            message_id: "bg-cite-1",
+            display_text: "参考文档（完成）",
+          },
+          raw: { occurred_at_ms: 1_700_000_011_000 },
+        });
+      }
+      await new Promise((r) => setTimeout(r, 40));
+      const main = await runtime.session(MAIN_MUSE_SESSION_ID);
+      const msg = main?.messages.find((m) => m.id === "msg:bg-cite-1");
+      expect(msg?.text).toBe("参考文档（完成）");
+      expect(msg?.done).toBe(true);
+      expect(msg?.citations).toEqual([
+        { label: "Spec", uri: "https://spec.example/v1", domain: "spec.example" },
+      ]);
     } finally {
       runtime.stop();
     }
