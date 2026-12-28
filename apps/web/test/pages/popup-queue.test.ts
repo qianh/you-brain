@@ -26,12 +26,12 @@ function reminder(id: string, issuedAt: string, overrides: Partial<ReminderView>
 function notice(seq: number, at: string, overrides: Partial<DeckSessionNotice> = {}): DeckSessionNotice {
   return {
     seq,
-    pane: 7,
     kind: "waiting",
     status: "open",
     sessionName: "you-brain",
-    agent: "Claude",
-    cwd: "/Users/hong/John/ai/you-brain",
+    agent: "grok-bot",
+    source: "grok-bot",
+    externalTarget: { appId: "grok-bot", agentId: "agent", taskId: "task-" + seq },
     title: "you-brain 在等你回复",
     body: "确认继续吗？",
     at,
@@ -84,7 +84,7 @@ describe("popup presentation", () => {
     expect(important.text).toBe("重要：检查 <strong>&lt;test&gt;</strong> 配置");
   });
 
-  test("uses terminal status and falls back to the title for empty messages", () => {
+  test("uses task status and falls back to the title for empty messages", () => {
     const item = notice(1, "2026-11-18T08:00:00.000Z");
     expect(render(item).heading).toContain("等你回复");
     const done = render({ ...item, kind: "done", body: "", title: "任务结束" });
@@ -112,21 +112,21 @@ describe("popup presentation", () => {
 });
 
 describe("buildPopupQueue", () => {
-  test("keeps the selected reply target when a newer terminal notice arrives", () => {
+  test("keeps the selected reply target when a newer task notice arrives", () => {
     const pending = reminder("1", "2026-11-18T08:00:00.000Z");
     const queue = buildPopupQueue([pending], [notice(1, "2026-11-18T08:02:00.000Z")]);
-    expect(popupSelection(queue, null).current?.key).toBe("terminal:1");
+    expect(popupSelection(queue, null).current?.key).toBe("task:1");
     const selected = popupSelection(queue, "reminder:1");
     expect(selected.index).toBe(1);
     expect(selected.current?.key).toBe("reminder:1");
     const fallback = popupSelection(queue.slice(0, 1), "reminder:1");
     expect(fallback.index).toBe(0);
-    expect(fallback.current?.key).toBe("terminal:1");
+    expect(fallback.current?.key).toBe("task:1");
     expect(popupSelection([], "reminder:1").current).toBeNull();
     expect(popupSelection(null, null).current).toBeNull();
   });
 
-  test("merges open recall reminders and open terminal notices in newest-first order", () => {
+  test("merges open recall reminders and open task notices in newest-first order", () => {
     const queue = buildPopupQueue(
       [
         reminder("r-old", "2026-11-18T08:00:00.000Z"),
@@ -141,14 +141,14 @@ describe("buildPopupQueue", () => {
       ],
     );
     expect(queue.map((item) => item.key)).toEqual([
-      "terminal:3",
+      "task:3",
       "reminder:r-new",
-      "terminal:1",
+      "task:1",
       "reminder:r-old",
     ]);
   });
 
-  test("silent mode only shows open terminal notices that need input", () => {
+  test("silent mode only shows open task notices that need input", () => {
     const queue = buildPopupQueue(
       [reminder("r-new", "2026-11-18T08:10:00.000Z")],
       [
@@ -160,7 +160,7 @@ describe("buildPopupQueue", () => {
       true,
       [mailNotice(1, "2026-11-18T08:11:00.000Z")],
     );
-    expect(queue.map((item) => item.key)).toEqual(["terminal:4", "terminal:1"]);
+    expect(queue.map((item) => item.key)).toEqual(["task:4", "task:1"]);
   });
 
   test("includes only open triaged mail notices with mailId and converts to TODO cleanly", () => {
@@ -183,7 +183,7 @@ describe("buildPopupQueue", () => {
         mailNotice(3, "2026-11-18T08:06:00.000Z", { status: "closed" }),
       ],
     );
-    expect(queue.map((item) => item.key)).toEqual(["mail:1", "terminal:1", "reminder:r1"]);
+    expect(queue.map((item) => item.key)).toEqual(["mail:1", "task:1", "reminder:r1"]);
 
     const task = mailNoticeToTaskInput(mailNotice(1, "2026-11-18T08:05:00.000Z", { category: "security" }));
     expect(task.title).toContain("张三");

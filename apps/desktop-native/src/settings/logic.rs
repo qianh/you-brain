@@ -327,7 +327,7 @@ pub fn pref_patch(key: &str, value: Option<&str>) -> Value {
 }
 
 /// 采集开关列出的来源（网页 `ACTIVE_CAPTURE_SOURCES`：协议里的来源去掉 `deck`）。
-pub const CAPTURE_SOURCES: [&str; 10] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "grok-bot", "dsh"];
+pub const CAPTURE_SOURCES: [&str; 11] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "grok-bot", "dsh", "alma"];
 
 /// 来源的显示名（`sourceLabel`）；不认识的原样显示。
 pub fn source_label(source: &str) -> &str {
@@ -340,6 +340,7 @@ pub fn source_label(source: &str) -> &str {
         "pi" => "Pi",
         "t3-code" => "T3 Code",
         "zcode" => "ZCode",
+        "alma" => "Alma",
         "dsh" => "DeepSeek Harness",
         other => other,
     }
@@ -390,19 +391,6 @@ pub fn format_consolidation_run(day: &str, ok: bool, error: &str, succeeded: &st
     }
     let error = error.trim();
     if error.is_empty() { format!("{day} {failed}") } else { format!("{day} {failed}（{error}）") }
-}
-
-/// 终端会话提醒的偏好键；daemon 读同一个键（`TERMINAL_NOTIFY_KEY`）。
-pub const TERMINAL_NOTIFY_PREF: &str = "you-brain.deck.terminal-notify";
-
-/// 值为 "0" 才是关，没有这个键就是开（`terminalNotifyOn`）。
-pub fn terminal_notify_on(stored: Option<&str>) -> bool {
-    stored != Some("0")
-}
-
-/// 要写进偏好的值：关写 "0"；开返回 None，表示删掉键回到默认（`terminalNotifyValue`）。
-pub fn terminal_notify_value(on: bool) -> Option<&'static str> {
-    if on { None } else { Some("0") }
 }
 
 /// 文本框里的数字写进配置：能解析成整数就存整数，其余有限数照存，解析不了存 0（`numberOrZero`）。
@@ -558,7 +546,8 @@ mod tests {
 
     #[test]
     fn capture_rules_follow_the_web() {
-        assert_eq!(CAPTURE_SOURCES.len(), 10);
+        assert_eq!(CAPTURE_SOURCES.len(), 11);
+        assert_eq!(source_label("alma"), "Alma");
         assert!(!CAPTURE_SOURCES.contains(&"deck"));
         assert_eq!(source_label("dsh"), "DeepSeek Harness");
         assert_eq!(source_label("grok-bot"), "grok-bot");
@@ -584,13 +573,6 @@ mod tests {
         assert_eq!(format_consolidation_run("2026-12-08", true, "", "成功", "失败"), "2026-12-08 成功");
         assert_eq!(format_consolidation_run("2026-12-08", false, "  ", "成功", "失败"), "2026-12-08 失败");
         assert_eq!(format_consolidation_run("2026-12-08", false, "超时", "成功", "失败"), "2026-12-08 失败（超时）");
-    }
-
-    #[test]
-    fn terminal_notify_defaults_to_on() {
-        assert!(terminal_notify_on(None) && terminal_notify_on(Some("1")) && !terminal_notify_on(Some("0")));
-        assert_eq!(terminal_notify_value(true), None);
-        assert_eq!(terminal_notify_value(false), Some("0"));
     }
 
     #[test]

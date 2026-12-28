@@ -5,7 +5,7 @@
   max-width: 100%;
   padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 11px;
   background: var(--surface-2);
   user-select: none;
   overflow: auto;
@@ -19,7 +19,7 @@
   top: 2px;
   bottom: 2px;
   left: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 0;
   background: var(--surface);
   box-shadow: var(--shadow-slider);
@@ -34,13 +34,13 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 26px;
+  height: 29px;
   padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 450;
   white-space: nowrap;
   text-decoration: none;
@@ -51,8 +51,8 @@
 .segmented button:hover, .segmented a:hover { color: var(--text); }
 .segmented button[aria-selected="true"], .segmented a[aria-selected="true"],
 .segmented button[aria-checked="true"] {
-  color: var(--text);
-  font-weight: 550;
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .segmented button:focus-visible, .segmented a:focus-visible { outline-offset: -2px; }

@@ -282,16 +282,7 @@ fn now_ms() -> i64 {
 // ---- 小零件 ----
 
 fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
-}
-
-/// 把 `top` 按比例叠在 `base` 上（RGBA，各通道线性混合）；网页横幅是从色块渐变到透明，取一个居中的底色近似。
-fn mix(base: u32, top: u32, ratio: f32) -> u32 {
-    let channel = |shift: u32| {
-        let (a, b) = (((base >> shift) & 0xff) as f32, ((top >> shift) & 0xff) as f32);
-        (a + (b - a) * ratio).round() as u32 & 0xff
-    };
-    (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+    crate::deck::ui::card(p)
 }
 
 fn dot_color(tone: DotTone, p: Palette) -> u32 {
@@ -380,7 +371,7 @@ impl StatusPage {
                     .flex_col()
                     .gap(px(2.0))
                     .min_w_0()
-                    .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("statusPage")))
+                    .child(div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("statusPage")))
                     .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(self.text("statusLead"))),
             )
             .child(actions)
@@ -449,9 +440,10 @@ impl StatusPage {
             .gap(px(16.0))
             .min_w_0()
             .p(px(20.0))
-            .border_l_4()
-            .border_color(color(ink))
-            .bg(color(mix(p.surface, wash, 0.5)))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(color((ink & 0xffffff00) | 0x33))
+            .bg(linear_gradient(110.0, linear_color_stop(color(wash), 0.0), linear_color_stop(color(p.surface), 0.9)))
             .child(div().flex_none().size(px(48.0)).flex().items_center().justify_center().rounded_full().bg(color(wash)).child(icon(glyph, 20.0, ink)))
             .child(
                 div()
@@ -670,7 +662,7 @@ impl StatusPage {
         let body: AnyElement = if rows.is_empty() {
             self.empty_state("inbox", self.text("emptyCaptures"), None, None).into_any_element()
         } else {
-            let width = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - PAGE_PAD * 2.0;
+            let width = crate::topbar::workspace_width(window, cx) - PAGE_PAD * 2.0;
             let columns = ((width / 300.0).floor() as usize).clamp(1, 4);
             let mut grid = div().flex().flex_col().gap(px(12.0));
             for chunk in rows.chunks(columns) {
@@ -808,7 +800,7 @@ impl Render for StatusPage {
         div()
             .relative()
             .size_full()
-            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
+            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .flex().flex_col()

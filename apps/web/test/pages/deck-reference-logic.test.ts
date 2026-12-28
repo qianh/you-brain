@@ -22,19 +22,19 @@ function candidate(kind: ReferenceCandidateView["kind"], label: string): Referen
 }
 
 describe("deck reference logic", () => {
-  test("groups candidates in tty7 -> session -> topic -> kb order and flattens consistently", () => {
+  test("groups candidates in session -> topic -> kb order and flattens consistently", () => {
     const raw = [
       candidate("kb", "手册"),
       candidate("topic", "架构"),
-      candidate("tty7", "Codex"),
+      candidate("session", "Alma"),
       candidate("session", "昨日回顾"),
       candidate("kb", "合同"),
     ];
     const groups = groupReferenceCandidates(raw);
-    expect(groups.map((g) => g.kind)).toEqual(["tty7", "session", "topic", "kb"]);
-    expect(groups[3]?.items.map((i) => i.label)).toEqual(["手册", "合同"]);
+    expect(groups.map((g) => g.kind)).toEqual(["session", "topic", "kb"]);
+    expect(groups[2]?.items.map((i) => i.label)).toEqual(["手册", "合同"]);
     expect(flattenReferenceGroups(groups).map((i) => i.label)).toEqual([
-      "Codex",
+      "Alma",
       "昨日回顾",
       "架构",
       "手册",

@@ -53,7 +53,6 @@ class RelayForegroundService : Service() {
         const val EXTRA_TAB = "extra_tab"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_THREAD_URL = "extra_thread_url"
-        const val EXTRA_TERMINAL_PANE = "extra_terminal_pane"
         const val EXTRA_FILE_ID = "extra_file_id"
         const val EXTRA_MAIL_ID = "extra_mail_id"
 
@@ -81,10 +80,10 @@ class RelayForegroundService : Service() {
             }
             val push = NotificationChannel(
                 CHANNEL_PUSH,
-                "U-Brain 任务与终端推送",
+                "U-Brain 任务推送",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "接收全部设备的 T3、终端会话、派活进展与记忆提醒"
+                description = "接收全部设备的 T3、派活进展与记忆提醒"
             }
             nm.createNotificationChannel(keepalive)
             nm.createNotificationChannel(push)
@@ -200,7 +199,7 @@ class RelayForegroundService : Service() {
 
     private var lastFilePercent = HashMap<Int, Int>()
 
-    /** 电脑发来的文件：同一条通知从进度更新到结果，点开直接打开文件或回到收件箱。 */
+    /** 电脑发来的文件：同一条通知从进度更新到结果，点开直接打开文件或回到「消息」页。 */
     private fun postFileNotification(item: MobilePushItem, file: FileReceiveState) {
         val notificationId = (2000 + (item.seq % 10000)).toInt()
         val percent = if (file.size > 0) (file.received * 100 / file.size).toInt() else 0
@@ -245,11 +244,9 @@ class RelayForegroundService : Service() {
 
     private fun postPushNotification(item: MobilePushItem) {
         val notificationId = (2000 + (item.seq % 10000)).toInt()
-        val terminalPane = ai.youbrain.mobile.ui.TerminalLogic.parsePaneFromPush(item)
         val mailLink = ai.youbrain.mobile.ui.MailLogic.parseLink(item)
         val targetTab = when {
             mailLink != null -> "mail"
-            item.kind == "tty7" -> "terminal"
             item.kind == "t3" || !item.threadId.isNullOrBlank() -> "t3"
             else -> "pushes"
         }
@@ -261,9 +258,6 @@ class RelayForegroundService : Service() {
                 putExtra(EXTRA_TAB, targetTab)
                 putExtra(EXTRA_DEVICE_ID, item.deviceId)
                 putExtra(EXTRA_THREAD_URL, item.link)
-                if (terminalPane != null) {
-                    putExtra(EXTRA_TERMINAL_PANE, terminalPane)
-                }
                 if (mailLink != null) putExtra(EXTRA_MAIL_ID, mailLink.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

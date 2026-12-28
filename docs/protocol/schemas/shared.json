@@ -17,6 +17,42 @@
         "sources": {
           "additionalProperties": false,
           "properties": {
+            "alma": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "exclude": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "include": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "paths": {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "enabled",
+                "paths",
+                "include",
+                "exclude"
+              ],
+              "type": "object"
+            },
             "claude-code": {
               "additionalProperties": false,
               "properties": {
@@ -425,6 +461,7 @@
             "zcode",
             "grok-bot",
             "dsh",
+            "alma",
             "deck"
           ],
           "type": "object"

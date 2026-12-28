@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,14 +25,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +45,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -83,7 +79,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 收件箱（首页）：「需要你」在前、「最近」在后，带筛选。
+ * 消息页支持筛选，「需要你」排在「最近」前面。
  */
 @Composable
 fun PushCenterScreen(
@@ -93,7 +89,6 @@ fun PushCenterScreen(
     onOpenSettings: () -> Unit,
     onOpenTodos: () -> Unit,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
-    onOpenDeviceTerminal: (deviceId: String, pane: Int?, title: String) -> Unit,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -106,11 +101,11 @@ fun PushCenterScreen(
             delay(30_000L)
         }
     }
-    val sections = remember(state.pushes, state.tty7Boards, filter, now / 60_000L) {
-        InboxLogic.buildSections(state.pushes, state.tty7Boards, now, filter)
+    val sections = remember(state.pushes, filter, now / 60_000L) {
+        InboxLogic.buildSections(state.pushes, now, filter)
     }
-    val allNeedCount = remember(state.pushes, state.tty7Boards, now / 60_000L) {
-        InboxLogic.buildSections(state.pushes, state.tty7Boards, now, InboxFilter.NEED).need.size
+    val allNeedCount = remember(state.pushes, now / 60_000L) {
+        InboxLogic.buildSections(state.pushes, now, InboxFilter.NEED).need.size
     }
     val showTodoCard = todoReviewCount > 0 && (filter == InboxFilter.NEED || filter == InboxFilter.ALL)
 
@@ -131,7 +126,7 @@ fun PushCenterScreen(
             else -> "中转未连接 · 点此重连" to c.red
         }
         UPageHeader(
-            title = "收件箱",
+            title = "消息",
             caption = {
                 Box(
                     modifier = Modifier
@@ -203,7 +198,6 @@ fun PushCenterScreen(
                         repository = repository,
                         now = now,
                         onOpenDeviceT3 = onOpenDeviceT3,
-                        onOpenDeviceTerminal = onOpenDeviceTerminal,
                     )
                 }
                 if (showTodoCard) {
@@ -215,30 +209,30 @@ fun PushCenterScreen(
                 item(key = "need-empty") {
                     InboxEmptyCard(
                         title = "没有需要你处理的事",
-                        subtitle = "终端待回复、T3 等你授权、跨设备派活卡住时会出现在这里。",
+                        subtitle = "T3 等你授权、跨设备派活卡住时会出现在这里。",
                     )
                 }
             }
             if (filter == InboxFilter.NEED) {
                 // 「需要你」视图下仍把最近消息列在下面，首页不至于空着
-                val recentAll = InboxLogic.buildSections(state.pushes, state.tty7Boards, now, InboxFilter.ALL).recent
+                val recentAll = InboxLogic.buildSections(state.pushes, now, InboxFilter.ALL).recent
                 if (recentAll.isNotEmpty()) {
                     item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
                     item(key = "recent-group") {
-                        RecentGroup(recentAll.take(60), state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
+                        RecentGroup(recentAll.take(60), state, repository, now, onOpenDeviceT3)
                     }
                 }
             } else if (sections.recent.isNotEmpty()) {
                 item(key = "recent-label") { USectionLabel(text = "最近", modifier = Modifier.padding(top = 6.dp)) }
                 item(key = "recent-group") {
-                    RecentGroup(sections.recent, state, repository, now, onOpenDeviceT3, onOpenDeviceTerminal)
+                    RecentGroup(sections.recent, state, repository, now, onOpenDeviceT3)
                 }
             }
             if (isEmpty && filter != InboxFilter.NEED) {
                 item(key = "empty") {
                     InboxEmptyCard(
                         title = "暂无消息",
-                        subtitle = "各台设备上的终端待回复、T3 完成/等待、跨设备派活进展和 U-Brain 提醒都会汇总到这里。",
+                        subtitle = "各台设备上的T3 完成/等待、跨设备派活进展和 U-Brain 提醒都会汇总到这里。",
                     )
                 }
             }
@@ -247,10 +241,6 @@ fun PushCenterScreen(
 }
 
 private fun formatClock(ts: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
-
-private fun openTerminalFor(item: MobilePushItem, open: (String, Int?, String) -> Unit) {
-    open(item.deviceId, TerminalLogic.parsePaneFromPush(item), InboxLogic.cleanTitle(item))
-}
 
 @Composable
 private fun kindDot(item: MobilePushItem): Color {
@@ -264,7 +254,6 @@ private fun kindDot(item: MobilePushItem): Color {
     }
 }
 
-/** 「需要你」里的一张卡：终端带选项按钮和回复框，其余给「打开 T3 处理」。 */
 @Composable
 private fun NeedCard(
     item: MobilePushItem,
@@ -272,7 +261,6 @@ private fun NeedCard(
     repository: UBrainRepository,
     now: Long,
     onOpenDeviceT3: (String, String?) -> Unit,
-    onOpenDeviceTerminal: (String, Int?, String) -> Unit,
 ) {
     val c = IosTheme.colors
     val deviceName = state.displayName(item.deviceId, item.deviceName)
@@ -299,51 +287,29 @@ private fun NeedCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (item.kind == "tty7") {
-            Spacer(modifier = Modifier.height(10.dp))
-            TerminalReplyBlock(
-                item = item,
-                repository = repository,
-                canFetchSnapshot = device?.online == true && device.dispatch?.viewT3 == true,
-                deviceName = deviceName,
+        if (item.body.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = summarizePushBody(item.body).previewText,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = c.text2,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (device?.dispatch?.viewT3 == true) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "打开完整终端 →",
-                    fontSize = 13.5.sp,
-                    color = c.accentText,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { openTerminalFor(item, onOpenDeviceTerminal) }
-                        .padding(vertical = 4.dp),
-                )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val mail = remember(item.link) { MailLogic.parseLink(item) }
+            if (mail != null) {
+                SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
+            } else if (device?.dispatch?.viewT3 == true) {
+                SoftButton(label = "打开 T3 处理", onClick = { onOpenDeviceT3(item.deviceId, item.link) })
             }
-        } else {
-            if (item.body.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = summarizePushBody(item.body, item.kind).previewText,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = c.text2,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val mail = remember(item.link) { MailLogic.parseLink(item) }
-                if (mail != null) {
-                    SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
-                } else if (device?.dispatch?.viewT3 == true) {
-                    SoftButton(label = "打开 T3 处理", onClick = { onOpenDeviceT3(item.deviceId, item.link) })
-                }
-            }
-            if (!item.replyToken.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                ReplyInputRow(item = item, repository = repository, deviceName = deviceName)
-            }
+        }
+        if (!item.replyToken.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ReplyInputRow(item = item, repository = repository, deviceName = deviceName)
         }
     }
 }
@@ -364,117 +330,12 @@ private fun SoftButton(label: String, onClick: () -> Unit, modifier: Modifier = 
     }
 }
 
-private data class SnapshotState(
-    val text: String? = null,
-    val loading: Boolean = false,
-)
-
-/** 通过提醒中的版本核对题目。旧版设备仍可查看快照和文字回复。 */
-@Composable
-private fun TerminalReplyBlock(
-    item: MobilePushItem,
-    repository: UBrainRepository,
-    canFetchSnapshot: Boolean,
-    deviceName: String,
-) {
-    val c = IosTheme.colors
-    val pane = remember(item.seq) { TerminalLogic.parsePaneFromPush(item) }
-    var snapshot by remember(item.seq) { mutableStateOf(SnapshotState()) }
-    var reloadNonce by remember(item.seq) { mutableIntStateOf(0) }
-    var sentLabel by remember(item.seq) { mutableStateOf<String?>(null) }
-    val stamp = remember(item.link) {
-        item.link?.let { link ->
-            runCatching { android.net.Uri.parse(link).getQueryParameter("stamp") }.getOrNull()
-        }?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
-    }
-
-    LaunchedEffect(item.seq, canFetchSnapshot, pane, reloadNonce, stamp) {
-        if (!canFetchSnapshot || pane == null || stamp != null && item.status == "waiting") {
-            snapshot = SnapshotState(text = null, loading = false)
-            return@LaunchedEffect
-        }
-        if (reloadNonce > 0) delay(1_500L)
-        snapshot = snapshot.copy(loading = true)
-        val res = repository.fetchTty7Screen(item.deviceId, pane, 40)
-        snapshot = SnapshotState(text = res.getOrNull()?.trimEnd()?.takeIf { it.isNotBlank() }, loading = false)
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val snapText = snapshot.text
-        if (snapText != null) {
-            // 只展示末尾十几行，重点是问题和选项
-            val tail = remember(snapText) { snapText.lines().takeLast(14).joinToString("\n") }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.groupedBg)
-                    .verticalScroll(rememberScrollState(Int.MAX_VALUE))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = tail,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp,
-                        color = c.label,
-                    )
-                }
-            }
-        } else if (item.body.isNotBlank()) {
-            Text(
-                text = item.body.trim(),
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                color = c.text2,
-                maxLines = 6,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (snapshot.loading && snapText == null) {
-            Text("正在读取终端末尾…", fontSize = 12.sp, color = c.secondaryLabel)
-        }
-
-        if (sentLabel != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.successSoft)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text("已发送「$sentLabel」，会话继续执行", fontSize = 13.sp, color = c.successText)
-            }
-        }
-
-        if (canFetchSnapshot && pane != null && stamp != null && item.status == "waiting") {
-            AgentConversation(repository, item.deviceId, pane, brief = true, expectedStamp = stamp)
-        }
-
-        if (!item.replyToken.isNullOrBlank()) {
-            ReplyInputRow(
-                item = item,
-                repository = repository,
-                deviceName = deviceName,
-                placeholder = "或输入回复，直达原会话",
-                onSent = { text ->
-                    sentLabel = text
-                    reloadNonce += 1
-                },
-            )
-        }
-    }
-}
-
-/** 单行回复框 + 发送按钮，走推送的快捷回复（文字 + 回车送到原会话）。 */
+/** 单行回复框 + 发送按钮，走推送的快捷回复。 */
 @Composable
 private fun ReplyInputRow(
     item: MobilePushItem,
     repository: UBrainRepository,
     deviceName: String,
-    placeholder: String = "输入回复，直达原会话",
-    onSent: ((String) -> Unit)? = null,
 ) {
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
@@ -492,7 +353,7 @@ private fun ReplyInputRow(
             res.fold(
                 onSuccess = {
                     draft = ""
-                    if (onSent != null) onSent(text) else feedback = "已发送到 ${it.targetName.ifBlank { deviceName }}" to false
+                    feedback = "已发送到 ${it.targetName.ifBlank { deviceName }}" to false
                 },
                 onFailure = { feedback = "回复失败：${it.message}" to true },
             )
@@ -512,7 +373,7 @@ private fun ReplyInputRow(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (draft.isEmpty()) {
-                    Text(placeholder, fontSize = 14.sp, color = c.secondaryLabel, maxLines = 1)
+                    Text("输入回复，直达原会话", fontSize = 14.sp, color = c.secondaryLabel, maxLines = 1)
                 }
                 BasicTextField(
                     value = draft,
@@ -575,7 +436,6 @@ private fun RecentGroup(
     repository: UBrainRepository,
     now: Long,
     onOpenDeviceT3: (String, String?) -> Unit,
-    onOpenDeviceTerminal: (String, Int?, String) -> Unit,
 ) {
     val c = IosTheme.colors
     var expanded by remember { mutableStateOf(setOf<Long>()) }
@@ -596,7 +456,6 @@ private fun RecentGroup(
                 expanded = item.seq in expanded,
                 onToggle = { expanded = if (item.seq in expanded) expanded - item.seq else expanded + item.seq },
                 onOpenDeviceT3 = onOpenDeviceT3,
-                onOpenDeviceTerminal = onOpenDeviceTerminal,
             )
         }
     }
@@ -611,14 +470,13 @@ private fun RecentRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     onOpenDeviceT3: (String, String?) -> Unit,
-    onOpenDeviceTerminal: (String, Int?, String) -> Unit,
 ) {
     val c = IosTheme.colors
     val deviceName = state.displayName(item.deviceId, item.deviceName)
     val canViewT3 = state.relayState.devices.any { it.id == item.deviceId && it.dispatch?.viewT3 == true }
     val markdownMaxWidth = (LocalConfiguration.current.screenWidthDp.dp - 72.dp).coerceAtLeast(180.dp)
     val chevron by animateFloatAsState(targetValue = if (expanded) 180f else 0f, label = "recentChevron")
-    val preview = remember(item.body, item.kind) { summarizePushBody(item.body, item.kind).previewText }
+    val preview = remember(item.body) { summarizePushBody(item.body).previewText }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -673,12 +531,9 @@ private fun RecentRow(
                     if (mail != null) {
                         SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
                     } else if (canViewT3 && offer == null) {
-                        val isTty7 = item.kind == "tty7"
                         SoftButton(
-                            label = if (isTty7) "打开终端" else "打开 T3",
-                            onClick = {
-                                if (isTty7) openTerminalFor(item, onOpenDeviceTerminal) else onOpenDeviceT3(item.deviceId, item.link)
-                            },
+                            label = "打开 T3",
+                            onClick = { onOpenDeviceT3(item.deviceId, item.link) },
                         )
                     }
                 }
@@ -735,22 +590,9 @@ internal fun openReceivedFile(context: android.content.Context, file: FileReceiv
 
 @Composable
 private fun PushBody(item: MobilePushItem, markdownMaxWidth: Dp) {
-    val c = IosTheme.colors
     if (item.body.isBlank()) return
     SelectionContainer {
-        if (item.kind == "tty7") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.groupedBg)
-                    .padding(horizontal = 11.dp, vertical = 9.dp),
-            ) {
-                Text(item.body.trim(), fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 18.sp, color = c.label)
-            }
-        } else {
-            MarkdownContent(markdown = item.body, maxContentWidth = markdownMaxWidth, modifier = Modifier.fillMaxWidth())
-        }
+        MarkdownContent(markdown = item.body, maxContentWidth = markdownMaxWidth, modifier = Modifier.fillMaxWidth())
     }
 }
 

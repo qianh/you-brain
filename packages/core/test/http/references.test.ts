@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 
 import { createDaemonClient } from "../../src/http/client.js";
-import type { DeckHttpPort, HttpDeps } from "../../src/http/deps.js";
+import type { HttpDeps } from "../../src/http/deps.js";
 import { startDaemonHttp, type DaemonHttpServer } from "../../src/http/server.js";
 
 async function withServer(
@@ -14,35 +14,8 @@ async function withServer(
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "you-brain-http-ref-"));
   const outputDir = join(dir, "output");
-  const deck = {
-    tty7Sessions: async () => ({
-      available: true,
-      detail: "",
-      workspaces: [{ id: "ws-1", name: "dev", attached: true }],
-      sessions: [
-        {
-          pane: 140,
-          workspaceId: "ws-1",
-          workspaceName: "dev",
-          tabId: "tab-1",
-          tabLabel: "修复引用",
-          agent: "Codex",
-          cwd: "/projects/you-brain",
-          hibernated: false,
-          status: "working",
-          statusMessage: null,
-          model: "gpt-5",
-        },
-      ],
-      harnesses: [],
-      appearance: null,
-    }),
-    tty7Screen: async (pane: number) => ({ pane, text: "screen line 1\nscreen line 2" }),
-  } as unknown as DeckHttpPort;
-
   const deps = {
     outputDir,
-    deck,
     today: async () => ({
       date: "2026-11-18",
       timeZone: "Asia/Shanghai",
@@ -156,7 +129,7 @@ describe("HTTP /api/references/*", () => {
     await withServer(async (server, outputDir) => {
       const client = createDaemonClient({ port: server.port, token: server.token });
       const empty = await client.referenceCandidates();
-      expect(empty.candidates.map((item) => item.kind)).toEqual(["tty7", "session", "topic", "kb"]);
+      expect(empty.candidates.map((item) => item.kind)).toEqual(["session", "topic", "kb"]);
 
       const filtered = await client.referenceCandidates({ query: "合同", kinds: ["kb"], limit: 5 });
       expect(filtered.candidates).toHaveLength(1);

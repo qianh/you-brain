@@ -5,7 +5,7 @@ import { prefs } from "./prefs.js";
 
 /** 指挥台里的页面；指挥台页和别的页面左侧的快捷栏共用。 */
 export const DECK_VIEWS = [
-  { value: "missions", label: "自主任务" },
+  { value: "missions", label: "Alma" },
   { value: "t3", label: "T3" },
   { value: "dsh", label: "DSH" },
   { value: "muse", label: "Muse" },
@@ -16,7 +16,7 @@ export type DeckView = (typeof DECK_VIEWS)[number]["value"];
 /** 上次停在指挥台哪个页面。 */
 export const DECK_VIEW_KEY = "you-brain.deck.view";
 
-/** 可以在设置里关掉的页面；自主任务和 T3 始终开着。 */
+/** 可以在设置里关掉的页面；Alma 和 T3 始终开着。 */
 export type ToggleableDeckView = Exclude<DeckView, "missions" | "t3">;
 
 /** 各页面「是否启用」的偏好键；没记过算启用，记为 "0" 算禁用。 */
@@ -60,7 +60,7 @@ export function setDeckViewEnabled(view: ToggleableDeckView, enabled: boolean): 
   window.dispatchEvent(new CustomEvent(DECK_VIEWS_CHANGED));
 }
 
-/** 停留页被禁用时回到自主任务。 */
+/** 停留页被禁用时回到 Alma。 */
 export function visibleDeckView(view: DeckView, enabled: (view: DeckView) => boolean): DeckView {
   return enabled(view) ? view : "missions";
 }

@@ -1,0 +1,369 @@
+.content-backdrop { display: none; }
+
+@media screen and (not (forced-colors: active)) and (not (prefers-reduced-transparency: reduce)) {
+  /* Keep the top bar and fixed full-screen views in the same stacking context. */
+  .app { isolation: isolate; }
+  .app > #content {
+    position: relative;
+    background: transparent;
+    --accent: var(--pane-accent);
+    --success-text: var(--pane-success);
+    --warn-text: var(--pane-warn);
+    --danger-text: var(--pane-danger);
+    --text-2: var(--pane-ink);
+    --text-3: var(--pane-muted);
+    --border: var(--pane-rule);
+    color: var(--text);
+  }
+  /* The canvas is a sibling of the routes, behind text, editors and media. */
+  .content-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: clip;
+    border-radius: inherit;
+    pointer-events: none;
+    user-select: none;
+    background: var(--canvas);
+  }
+  .content-landscape {
+    position: sticky;
+    top: var(--h-topbar);
+    height: min(100%, calc(100dvh - var(--h-topbar)));
+  }
+  .content-landscape:not(:has([data-ready]))::before {
+    content: "";
+    position: absolute;
+    inset: -14px;
+    background: var(--pane-wash), var(--pane-scene);
+    filter: blur(5px) saturate(115%);
+  }
+  .content-landscape canvas { display: block; width: 100%; height: 100%; opacity: 0; }
+  .content-landscape canvas[data-ready] { opacity: 1; }
+
+  /* The CSS fallback catches light on its upper and left edges only. Keep the
+     same border box when the canvas takes over so the text never shifts. */
+  .main :is(
+    .card, .portrait-side-fold, .today-groups > .section, .today-toolbar, .today-guide, .today-reminders .reminder-banner,
+    .tasks-metrics, .tasks-queue, .topics-grid, .memory-items, .search-filters, .search-stage,
+    .settings-nav, .status-hero, .net-box, .net-hero, .um-sidebar, .um-detail,
+    .knowledge-sidebar, .knowledge-main, .mail-sidebar, .mail-list, .mail-reader, .mail-blank,
+    .empty-card, .gallery-col
+  ) {
+    --pane-coat: var(--pane-glass);
+    border: 1px solid transparent;
+    border-top-color: var(--pane-edge);
+    border-left-color: color-mix(in srgb, var(--pane-edge) 57%, transparent);
+    border-radius: 19px;
+    background: var(--pane-coat);
+    box-shadow: var(--pane-bevel), var(--pane-depth);
+  }
+  .main :where(.today-groups > .section, .reminder-banner, .tasks-queue, .tasks-metrics, .topics-grid,
+    .memory-items, .search-stage, .search-filters, .settings-nav, .card, .portrait-side-fold,
+    .mail-list, .mail-sidebar, .mail-reader, .knowledge-sidebar):not([data-refracted], [data-refracted] *) {
+    -webkit-backdrop-filter: blur(14px) saturate(120%);
+    backdrop-filter: blur(14px) saturate(120%);
+  }
+  #content [data-refracted] {
+    --pane-coat: transparent;
+    border-color: transparent;
+    box-shadow: var(--pane-lens-shadow);
+  }
+  .main :is(.today-groups > .section, .reminder-banner, .tasks-queue, .card):not([data-refracted]):is(:hover, :focus-within) {
+    border-top-color: var(--pane-shine);
+  }
+  .main :is(.page-actions, .tasks-device-bar) :is(.button.secondary, .segmented, .tasks-device-tab:not(.is-active)),
+  .main .field-control:not(:disabled), .main .select-trigger:not(:disabled) {
+    background-color: color-mix(in srgb, var(--surface) 53%, transparent);
+    border-color: var(--pane-rule);
+  }
+  .main .field-control:focus, .main .select-trigger[aria-expanded="true"] {
+    background-color: var(--surface);
+    border-color: var(--accent);
+  }
+  .main :is(.settings-nav, .search-filters, .tasks-metrics) { padding: 7px; border-radius: 16px; }
+  .main .search-page .search-filters { padding: 9px; }
+  .main :is(.today-source-tab, .tasks-metric, .settings-nav-item, .search-sources .chip) {
+    border: 1px solid transparent;
+    color: var(--text-2);
+    background: transparent;
+    box-shadow: none;
+  }
+  .main :is(.today-source-tab, .tasks-metric, .settings-nav-item, .search-sources .chip):hover {
+    background: var(--pane-glow);
+    border-color: var(--pane-edge);
+  }
+  .main :is(.today-source-tab.is-active, .tasks-metric.is-selected, .settings-nav-item[aria-selected="true"],
+    .search-sources .chip[aria-pressed="true"]) {
+    color: var(--on-accent);
+    background: var(--accent-solid);
+    font-weight: 600;
+    box-shadow: var(--pane-focus-shadow);
+  }
+  .main :is(.today-source-tab.is-active .today-source-count, .tasks-metric.is-selected strong) {
+    background: transparent;
+    color: inherit;
+  }
+  .main .chip.neutral { border: 1px solid var(--pane-rule); background: var(--pane-glow); }
+  .main :is(.section-hint, .today-reminders-count) { color: var(--text); }
+
+  /* 今日和 TODO。粘顶工具条单独磨砂，滚到下面的行不会与筛选文字叠在一起。 */
+  .main .today-groups { gap: 17px; }
+  .main .today-groups > .section { gap: 0; overflow: clip; }
+  .main .today-groups .section-head { padding: 13px 18px 11px 12px; min-height: 44px; }
+  .main .today-groups .section-title { font-size: var(--fs-md); letter-spacing: -.01em; }
+  .main .today-groups .section .card,
+  .main .search-stage > .card {
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .main .today-groups .today-session { border-top: 1px solid var(--pane-rule); }
+  .main .today-session-open { padding-block: 15px; align-items: start; }
+  .main .today-session-copy { gap: 4px; }
+  .main .today-session-open .row-title {
+    font-size: var(--fs-md);
+    line-height: 1.55;
+    font-weight: 630;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .main .today-session-open :is(.row-lead, .today-session-side) { margin-top: 3px; }
+  .main .today-drive { align-self: start; margin-top: 12px; }
+  .main .today-session-open .tile { background: var(--pane-glow); box-shadow: inset 0 1px 0 var(--pane-edge); }
+  .main .today-session-open .row-chevron { opacity: .78; }
+  .main .today-summary, .main .today-detail :is(.today-point, .today-todo) { font-size: var(--fs-base); line-height: 1.7; }
+  .main .today-session-open:is(:hover, :focus-visible), .main .tasks-item-header:hover { background: var(--pane-glow); }
+  .main .today-session.is-open, .main .tasks-item:has(.tasks-item-summary[aria-expanded="true"]) {
+    position: relative;
+    isolation: isolate;
+    box-shadow: none;
+  }
+  .main :is(.today-session.is-open, .tasks-item:has(.tasks-item-summary[aria-expanded="true"]))::before {
+    content: "";
+    position: absolute;
+    inset: 0 4px;
+    z-index: -1;
+    background: var(--pane-selected);
+    mask-image: linear-gradient(90deg, transparent, #000 12px calc(100% - 12px), transparent);
+    pointer-events: none;
+  }
+  /* Anchor the indicator to the control, independent of the expanded row's
+     height and the position of the glass edge. */
+  .main :is(.today-session-open[aria-expanded="true"] > .row-lead, .tasks-item-summary[aria-expanded="true"]) {
+    position: relative;
+  }
+  .main :is(.today-session-open[aria-expanded="true"] > .row-lead, .tasks-item-summary[aria-expanded="true"])::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: -9px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 22px;
+    border-radius: 4px;
+    background: var(--pane-accent);
+    pointer-events: none;
+  }
+  .main .today-session.is-open .row-title, .main .today-kicker { color: var(--pane-accent); }
+  .main .today-detail { padding-bottom: 18px; }
+  .main :is(.today-meta, .today-group-time, .today-detail time, .today-kicker, .today-source-tab) { font-size: var(--fs-sm); }
+  .main .today-feed .today-toolbar, .main .task-workspace .tasks-toolbar {
+    padding: 10px;
+    gap: 10px;
+    border-radius: 17px;
+    background: var(--pane-glass);
+    -webkit-backdrop-filter: blur(18px) saturate(125%);
+    backdrop-filter: blur(18px) saturate(125%);
+  }
+  .main .today-source-tabs { padding-block: 2px; }
+  .main .today-source-tab .tile.sm { width: 18px; height: 18px; }
+  .main :is(.today-meta, .today-group-time, .reminder-banner .banner-text, .today-drive .icon-btn) { color: var(--text-2); }
+  .main .today-reminders-head { min-height: 42px; padding: 0 4px; }
+  .main .today-reminders-list { gap: 16px; }
+  /* Leave space for the cast shadows inside each scrolling clip, without
+     moving the cards or changing the width of the text column. */
+  @media (min-width: 1080px) {
+    .main .today-workspace .today-reminders {
+      margin: 0 -14px -18px;
+      padding: 0 14px 18px;
+    }
+  }
+  .main .today-reminders-list.is-open {
+    margin: -4px -12px -16px;
+    padding: 4px calc(12px + var(--sp-1)) 16px 12px;
+  }
+  .main .reminder-banner { padding: 15px; line-height: 1.7; }
+  .main .reminder-banner .banner-actions { flex-wrap: wrap; gap: 6px; }
+  .main :is(.reminder-banner, .tasks-item) .button.secondary {
+    background: var(--pane-glow);
+    border-color: var(--pane-rule);
+    box-shadow: inset 0 1px var(--pane-edge);
+  }
+  .main .task-workspace .tasks-toolbar {
+    border-radius: 18px 18px 0 0;
+    padding: 13px 16px;
+    background: color-mix(in srgb, var(--canvas) 40%, transparent);
+  }
+  .main .tasks-queue-note { background: var(--pane-glow); color: var(--text-2); border-radius: 0 0 18px 18px; }
+  .main .tasks-item.is-review { background: var(--pane-glow); }
+  .main .tasks-item-summary { min-height: 55px; }
+  .main .tasks-item-detail { line-height: 1.76; padding-bottom: 18px; }
+  .main .tasks-metric { border-radius: 11px; }
+  .main .tasks-project-foot {
+    padding-inline: 14px;
+    margin-inline: 0;
+    background: var(--pane-paper);
+    border-radius: 0 0 14px 14px;
+  }
+  .main .tasks-project-body {
+    background: var(--pane-glass);
+    padding: 11px 14px;
+    border-radius: 14px 14px 0 0;
+    margin-top: 17px;
+    box-shadow: var(--pane-bevel);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .main :is(.today-detail, .tasks-item-detail):not([hidden]) { animation: reveal-detail 250ms cubic-bezier(.25,.83,.27,1); }
+    @keyframes reveal-detail { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
+  }
+  @media (max-width: 759px) {
+    .main .today-session-open { padding: 12px; gap: 8px; }
+    .main :is(.today-session-open[aria-expanded="true"] > .row-lead, .tasks-item-summary[aria-expanded="true"])::after {
+      inset-inline-start: -7px;
+    }
+    .main .today-drive { margin-right: calc(12px + var(--icon) + var(--sp-2)); }
+    .main .today-groups .section-head { padding-inline: 10px; }
+    .main .reminder-banner { padding: 12px; }
+  }
+  @media (max-width: 540px) {
+    .main .today-session-open { grid-template-columns: auto minmax(0, 1fr); }
+    .main .today-session-open .row-lead { margin-top: 1px; }
+    .main .today-session-open .today-session-side {
+      grid-area: 1 / 2;
+      justify-content: flex-end;
+      min-height: var(--h-ctl);
+      margin-top: 0;
+    }
+    .main .today-session-copy { grid-column: 1 / -1; }
+    .main .today-detail { padding-inline: 12px; }
+  }
+
+  /* 整页分栏仍然沿用各页原来的高度和滚动容器。正文的衬底与文字完全分离。 */
+  .main .topics-grid :is(.topics-rail, .topics-detail) {
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+    background: transparent;
+  }
+  .main .topics-grid .topics-rail { border-right: 1px solid var(--pane-rule); }
+  .main .topics-grid .topics-detail { background: var(--pane-glow); }
+  .main .topics-grid .topics-detail:has(.topics-read:not(.is-fill)), .main .topics-read.is-fill:has(.topics-article) {
+    background: var(--pane-paper);
+  }
+  .main .topics-article.is-folded::after { background: linear-gradient(transparent, var(--canvas)); }
+  .main :is(.mail, .knowledge):not(.mail-blank) {
+    gap: 10px;
+    padding: 10px;
+    background: transparent;
+    border-top: 0;
+  }
+  .main .knowledge[data-sidebar="closed"] { gap: 0; }
+  .main .knowledge-main, .main .mail-reader { overflow: clip; }
+  .main .knowledge-main > .knowledge-bar, .main .mail-message-head { background: var(--pane-glow); }
+  .main .knowledge-scroll:has(.knowledge-page, .nb-editor, .knowledge-database),
+  .main .mail-message, .main .mail-composer, .main .portrait-doc, .main .memory-evidence,
+  .main .tasks-review-diff { background-color: var(--pane-paper); }
+  .main .mail-reader .mail-message-head { border-bottom: 1px solid var(--pane-rule); }
+  .main :is(.mail-sidebar, .mail-list, .knowledge-sidebar) { min-width: 0; }
+  .main .mail-row, .main .knowledge-tree { --hover: var(--pane-glow); }
+  .main .knowledge-search, .main .knowledge-new-page { background: var(--pane-glow); }
+  @media (max-width: 380px) {
+    .main .topics-head-row { flex-wrap: wrap; }
+    .main .topics-head-row :is(.topics-name, .topics-rename) { flex-basis: 100%; }
+  }
+  @media (max-width: 860px) {
+    .main :is(.knowledge, .mail):not(.mail-blank) { padding: 7px; gap: 7px; }
+    .main .knowledge .knowledge-sidebar {
+      border-radius: 0 16px 16px 0;
+      background: var(--glass);
+      -webkit-backdrop-filter: blur(24px);
+      backdrop-filter: blur(24px);
+    }
+  }
+  .main .memory-items { padding: 0 clamp(12px, 2vw, 24px) 20px; }
+  .main .memory-items header > input { min-width: 0; max-width: 100%; }
+  .main .memory-items article:last-child { border-bottom: 0; }
+  .main .memory-items article:has(details[open]), .main .memory-items .memory-review[open] {
+    background: var(--pane-selected);
+    border-radius: 13px;
+    padding-inline: var(--sp-3);
+  }
+  .main .search-stage { overflow: clip; min-height: 220px; }
+  .main .search-stage .search-empty { padding-inline: 12px; }
+  .main .search-bar .field-control { background-color: var(--pane-paper); }
+  .main .status-stack > .section .banner { background-color: var(--pane-paper); }
+  .main .status-hero { background: linear-gradient(110deg, var(--hero-wash), transparent 90%), var(--pane-coat); }
+  .main :is(.settings-save, .dispatch-confirm-bar) {
+    background-color: var(--glass);
+    border-color: var(--pane-edge);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+  }
+  .main :is(.settings-note, .settings-notes, .settings-google, .settings-mono-line, .um-provider-body) {
+    background-color: var(--pane-glow);
+  }
+  .main .card.portrait-doc { background-color: var(--pane-paper); }
+  .main .portrait-doc :is(pre, th), .main :is(.memory-items textarea, .um-textarea) {
+    background-color: color-mix(in srgb, var(--surface) 90%, transparent);
+  }
+
+  /* 指挥台的工具栏和空态属于 U-Brain。iframe、视频和远程桌面保持原样。 */
+  .boot, .deck-part, #root > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
+  .panel-page.panel-frame, .popup-page {
+    background: var(--pane-wash), var(--pane-scene);
+    color: var(--text);
+    --text-2: var(--pane-ink);
+    --text-3: var(--pane-muted);
+    --accent: var(--pane-accent);
+  }
+  .boot, .popup-page { background: var(--pane-glass), var(--pane-wash), var(--pane-scene); }
+  .main-deck .dsh-deck-toolbar { padding-bottom: 4px; }
+  .main-deck .dsh-deck-toolbar .segmented { background: var(--pane-glass); box-shadow: var(--pane-bevel); }
+  .main-deck .dsh-deck-toolbar .segmented-thumb { background: var(--surface); box-shadow: var(--lift); }
+  .main-deck .deck-missions > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
+  #root > .ms-alma-shell .ms-connect, .dsh-deck-view :is(.dsh-deck-state, .muse-deck, .rd-files),
+  .deck-ref-dialog :is(.deck-ref-list, .deck-ref-preview), .panel-page :is(.card, .reminder-banner) {
+    background: var(--pane-glass);
+    border: 1px solid var(--pane-edge);
+    box-shadow: var(--pane-bevel);
+    border-radius: 15px;
+  }
+  .dsh-deck-view :is(.muse-sidebar, .muse-onboarding-card, .muse-composer) {
+    background: var(--pane-glass);
+    border-color: var(--pane-edge);
+  }
+  .dsh-deck-view .muse-stage { background: var(--pane-paper); }
+  .dsh-deck-view :is(.muse-composer:focus-within, .muse-reader-body) { background: var(--canvas); }
+  .dsh-deck-view .deck-rd-root:not(:fullscreen, .is-fullscreen) .deck-rd-toolbar {
+    background: var(--pane-glass);
+    box-shadow: var(--pane-bevel);
+  }
+  .dsh-deck-view .rd-files header { background: var(--pane-paper); border-radius: 14px 14px 0 0; }
+  .dsh-deck-view .rd-files-list > div:hover { background: var(--pane-glow); }
+  .panel-page.panel-frame, .popup-page { box-shadow: var(--pane-bevel); }
+  .panel-page :is(.card, .reminder-banner) {
+    border-radius: 12px;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  .panel-page :is(.panel-top, .panel-footer), .popup-page .popup-input { background-color: var(--pane-glow); }
+  .panel-page .panel-scroll-fade { background: linear-gradient(transparent, var(--pane-paper)); }
+  .scrim .dialog, body > :is(.popover, .menu, .tooltip), .toast-region .toast, .nb-menu, .nb-slash-menu {
+    background: var(--pane-glass), color-mix(in srgb, var(--canvas) 60%, transparent);
+    box-shadow: var(--pane-bevel), var(--shadow-pop);
+    border-color: var(--pane-edge);
+  }
+}

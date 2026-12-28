@@ -4,10 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 
 import { MemorySecretStore } from "../../src/auth/secret-store.js";
-import type { SessionNotice, SessionNoticeList } from "../../src/deck/session-notices.js";
 import { TelegramBridge } from "../../src/deck/telegram/bridge.js";
 import { normalizeRelayUrl, type RelaySocketLike } from "../../src/deck/telegram/relay.js";
-import type { Tty7Session, Tty7SendInput } from "../../src/deck/tty7.js";
 import { RelayCore, type RelayPorts, type RelaySocket, type TgMessage } from "../../../../services/telegram-relay/src/core.js";
 import type { TelegramRouteJudge } from "../../src/deck/telegram/router.js";
 
@@ -128,62 +126,30 @@ async function until(check: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out: ${label}`);
 }
 
-function session(pane: number): Tty7Session {
-  return {
-    pane,
-    workspaceId: "ws",
-    workspaceName: "ws",
-    tabId: `t${pane}`,
-    tabLabel: null,
-    agent: "Claude",
-    cwd: `/w/${pane}`,
-    hibernated: false,
-    status: "idle",
-    statusMessage: null,
-    model: null,
-  };
-}
-
-function notice(seq: number, pane: number, title: string): SessionNotice {
-  return {
-    seq,
-    pane,
-    kind: "waiting",
-    status: "open",
-    sessionName: `dir${pane}`,
-    agent: "Claude",
-    cwd: `/w/${pane}`,
-    title,
-    body: "要不要继续？",
-    at: "2026-11-19T00:00:00.000Z",
-  };
-}
-
 async function device(relay: FakeRelay, _name: string, token: string | null = null, routeJudge?: TelegramRouteJudge) {
   const dir = await mkdtemp(join(tmpdir(), "ub-telegram-relay-"));
-  const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
-  const sends: Tty7SendInput[] = [];
   const relayToken = new MemorySecretStore(null);
   const bridge = new TelegramBridge({
     configPath: join(dir, "deck", "telegram.json"),
     token: new MemorySecretStore(token),
     relayToken,
     dispatchIdentity: { ensure: async () => ({ publicKey: "pk", privateKey: "sk" }) } as never,
-    notices: () => list,
-    sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [session(1)], harnesses: [], appearance: null }),
-    send: async (input) => void sends.push(input),
-    dismiss: () => undefined,
     relayFetch: relay.fetch,
     relaySocket: relay.socket,
     retryMs: [5],
     ...(routeJudge ? { routeJudge } : {}),
   });
   await bridge.start();
-  const push = (item: SessionNotice) => {
-    list.notices.push(item);
-    list.latest = item.seq;
-    bridge.noticesChanged();
-  };
+  const sends: Array<{ threadId: string; text: string }> = [];
+  bridge.attachT3({
+    status: () => "completed",
+    answer: async () => "",
+    send: async (threadId, text) => {
+      sends.push({ threadId, text });
+      return "started";
+    },
+  });
+  const push = (title: string) => bridge.pushT3({ title, threadId: "t-1", kind: "done", link: null });
   return { bridge, sends, push, relayToken, dir };
 }
 
@@ -216,22 +182,22 @@ describe("TelegramBridge 中转模式", () => {
 
     await mac.bridge.action({ action: "set-notifications", enabled: true });
     const before = relay.sent.length;
-    mini.push(notice(1, 1, "mini 未开启通知"));
+    mini.push("mini 未开启通知");
     await mini.bridge.flush();
     expect(relay.sent).toHaveLength(before);
-    mac.push(notice(1, 1, "mac 在等你"));
-    await until(() => relay.sent.some((item) => item.text.startsWith("💻 MacBook\n⏳ mac 在等你")), "mac push");
+    mac.push("mac 在等你");
+    await until(() => relay.sent.some((item) => item.text.startsWith("💻 MacBook\n✅ T3「mac 在等你」")), "mac push");
     const macPush = relay.nextId - 1;
     const storedPushes = (relay.store.get("pushes") as Array<{ kind?: string; threadId?: string }> | undefined) ?? [];
-    expect(storedPushes.some((item) => item.kind === "tty7" && item.threadId === "pane:1")).toBe(true);
+    expect(storedPushes.some((item) => item.kind === "t3" && item.threadId === "t-1")).toBe(true);
     await mini.bridge.action({ action: "set-notifications", enabled: true });
-    mini.push(notice(2, 1, "mini 在等你"));
-    await until(() => relay.sent.some((item) => item.text.startsWith("💻 Mac mini\n⏳ mini 在等你")), "mini push");
+    mini.push("mini 在等你");
+    await until(() => relay.sent.some((item) => item.text.startsWith("💻 Mac mini\n✅ T3「mini 在等你」")), "mini push");
 
-    // 回复 mac 的提醒：只打进 mac 的终端。
+    // 回复 mac 的提醒：只发到 mac 的 T3 会话。
     await relay.say("继续", macPush);
     await until(() => mac.sends.length === 1, "mac delivered");
-    expect(mac.sends[0]).toEqual({ pane: 1, text: "继续", enter: true });
+    expect(mac.sends[0]).toEqual({ threadId: "t-1", text: "继续" });
     await until(() => relay.sent.some((item) => item.text === "✓ 已发送到「mac 在等你」" || item.text.startsWith("✓ 已发送到")), "ack");
     expect(mini.sends).toHaveLength(0);
 
@@ -265,15 +231,15 @@ describe("TelegramBridge 中转模式", () => {
     await mac.bridge.action({ action: "set-notifications", enabled: true });
     await mini.bridge.action({ action: "set-notifications", enabled: true });
 
-    mac.push(notice(1, 1, "mac 在等你"));
+    mac.push("mac 在等你");
     await until(() => relay.sent.some((item) => item.text.includes("mac 在等你")), "mac push");
-    mini.push(notice(1, 1, "迁移要批准吗"));
+    mini.push("迁移要批准吗");
     await until(() => relay.sent.some((item) => item.text.includes("迁移要批准吗")), "mini push");
 
     // 内容能判断：只进 mini，不打扰 mac。
     await relay.say("迁移批准");
     await until(() => mini.sends.length === 1, "judged to mini");
-    expect(mini.sends[0]).toEqual({ pane: 1, text: "迁移批准", enter: true });
+    expect(mini.sends[0]).toEqual({ threadId: "t-1", text: "迁移批准" });
     expect(mac.sends).toHaveLength(0);
     expect(judged).toEqual([{ text: "迁移批准", names: ["Mac mini", "MacBook"] }]);
 
@@ -287,7 +253,7 @@ describe("TelegramBridge 中转模式", () => {
     expect(mac.sends).toHaveLength(0);
     await relay.say("2");
     await until(() => mac.sends.length === 1, "chosen mac");
-    expect(mac.sends[0]).toEqual({ pane: 1, text: "收到", enter: true });
+    expect(mac.sends[0]).toEqual({ threadId: "t-1", text: "收到" });
     expect(mini.sends).toHaveLength(1);
 
     for (const item of [vps, mac, mini]) item.bridge.stop();
@@ -469,7 +435,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
 
   it("TelegramBridge 同账号自动入网：没入网且没直连才能入网，入网后能向中转要邀请码", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ub-telegram-autojoin-"));
-    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
     const calls: Array<{ url: string; auth: string }> = [];
     const make = (name: string, botToken: string | null) => {
       const relayToken = new MemorySecretStore(null);
@@ -479,10 +444,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
         relayKey: new MemorySecretStore(null),
         relayToken,
         dispatchIdentity: new DeviceIdentity({ store: new MemorySecretStore(null) }),
-        notices: () => list,
-        sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-        send: async () => undefined,
-        dismiss: () => undefined,
         relayFetch: async (url, init) => {
           const headers = (init.headers ?? {}) as Record<string, string>;
           calls.push({ url: String(url), auth: headers.Authorization ?? "" });
@@ -513,7 +474,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
 
   it("TelegramBridge 经回环地址入网（VPS）时，邀请里的地址用中转返回的公网地址", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ub-telegram-autojoin-loop-"));
-    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
     const make = (inviteUrl: unknown) =>
       new TelegramBridge({
         configPath: join(dir, String(Math.random()), "telegram.json"),
@@ -521,10 +481,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
         relayKey: new MemorySecretStore(null),
         relayToken: new MemorySecretStore(null),
         dispatchIdentity: new DeviceIdentity({ store: new MemorySecretStore(null) }),
-        notices: () => list,
-        sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-        send: async () => undefined,
-        dismiss: () => undefined,
         relayFetch: async (url) => {
           if (String(url).endsWith("/enroll")) return Response.json({ token: "ubd_vps_token_1234" });
           return Response.json({ code: "NEWCODE12", expiresAt: "2026-11-22T15:00:00.000Z", ...(inviteUrl === undefined ? {} : { url: inviteUrl }) });
@@ -549,7 +505,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
 
   it("TelegramBridge enroll-relay：入网保存令牌、删旧 relayKey、用令牌连接并接通 dispatch 钩子", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ub-telegram-enroll-"));
-    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
     const relayKey = new MemorySecretStore(KEY);
     const relayToken = new MemorySecretStore(null);
     const identityStore = new MemorySecretStore(null);
@@ -565,10 +520,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
     const bridgeWithoutEnroll = new TelegramBridge({
       configPath: join(dir, "deck", "telegram-no-enroll.json"),
       token: new MemorySecretStore(null),
-      notices: () => list,
-      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-      send: async () => undefined,
-      dismiss: () => undefined,
     });
     await expect(
       bridgeWithoutEnroll.action({ action: "enroll-relay", url: URL_, code: "ABCD2345" }),
@@ -585,10 +536,6 @@ describe("TelegramRelayClient 扩展与入网", () => {
         onFrame: (frame) => seenFrames.push(frame),
         setState: (state) => seenStates.push(state),
       },
-      notices: () => list,
-      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-      send: async () => undefined,
-      dismiss: () => undefined,
       relayFetch: async (url, init) => {
         expect(url).toBe(`${URL_}/enroll`);
         enrolledPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
@@ -719,7 +666,6 @@ describe("TelegramRelayClient 睡眠唤醒", () => {
 describe("TelegramBridge 切换中转", () => {
   it("自动跟随目录推荐；手动选定后固定；新中转不认凭据时不切", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ub-telegram-switch-"));
-    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
     const CN = "https://cn.example.com:8443";
     const US = "https://us.example.com";
     const relays = [
@@ -733,10 +679,6 @@ describe("TelegramBridge 切换中转", () => {
       token: new MemorySecretStore(null),
       relayToken: new MemorySecretStore(null),
       dispatchIdentity: new DeviceIdentity({ store: new MemorySecretStore(null) }),
-      notices: () => list,
-      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-      send: async () => undefined,
-      dismiss: () => undefined,
       relayFetch: async (url, init) => {
         if (url === `${US}/enroll`) return Response.json({ token: "ubd_switch_token_1" });
         const origin = new URL(url).origin;

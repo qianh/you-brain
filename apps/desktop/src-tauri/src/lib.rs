@@ -1,7 +1,6 @@
 mod cookies;
 mod shortcut;
 #[cfg(target_os = "macos")]
-mod terminal_file_drop;
 
 use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 use you_brain_desktop_core::health::{current_data_dir, inspect_daemon, wait_healthy};
@@ -35,7 +34,7 @@ const PANEL_WIDTH: f64 = 380.0;
 const PANEL_HEIGHT: f64 = 560.0;
 const MAIN_WIDTH: f64 = 1100.0;
 const MAIN_HEIGHT: f64 = 760.0;
-/// 置顶提醒弹框（记忆提醒与终端提醒共用队列）：一条正文/终端快照加一个快捷回复框，小而醒目。
+/// 置顶提醒弹框（记忆提醒与任务提醒共用队列）：一条正文加一个快捷回复框，小而醒目。
 const POPUP_WIDTH: f64 = 420.0;
 const POPUP_HEIGHT: f64 = 276.0;
 /// 弹框离屏幕顶边的距离，避开 macOS 的菜单栏。
@@ -59,7 +58,7 @@ struct ShellState {
     launching: Mutex<Option<u32>>,
     /// `None` until the first reminder poll loads `shell-notified.json`.
     notified: Mutex<Option<Vec<String>>>,
-    /// 终端会话提醒取到哪了；`None` 表示还没取过（壳刚启动，不补弹之前的）。
+    /// 外部任务提醒取到哪了；`None` 表示还没取过（壳刚启动，不补弹之前的）。
     notice_cursor: Mutex<Option<notices::NoticeCursor>>,
 }
 
@@ -464,7 +463,7 @@ fn refresh_status(app: &tauri::AppHandle, data_dir: &std::path::Path) {
     }
 }
 
-/// 终端会话等你回复或已完成时：拉起置顶弹框并弹系统通知。请求失败时不动位置、不弹，下次刷新再取。
+/// 外部任务等你回复或已完成时：拉起置顶弹框并弹系统通知。请求失败时不动位置、不弹，下次刷新再取。
 fn notify_session_notices(app: &tauri::AppHandle, client: &LoopbackClient) {
     let Ok(response) = client.deck_notices() else {
         return;
@@ -1140,7 +1139,7 @@ fn build_main(app: &tauri::AppHandle, url: WebviewUrl) -> tauri::Result<WebviewW
         .inner_size(MAIN_WIDTH, MAIN_HEIGHT)
         .resizable(true)
         .visible(false)
-        // 保留知识库和 Muse 的原生网页拖放；终端单独补上文件路径。
+        // 保留知识库和 Muse 的原生网页拖放。
         .disable_drag_drop_handler()
         .on_new_window(open_in_browser)
         .center();
@@ -1154,7 +1153,6 @@ fn build_main(app: &tauri::AppHandle, url: WebviewUrl) -> tauri::Result<WebviewW
         .traffic_light_position(tauri::LogicalPosition::new(16.0, 26.0));
     let window = builder.build()?;
     #[cfg(target_os = "macos")]
-    terminal_file_drop::install(&window)?;
     let main = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {

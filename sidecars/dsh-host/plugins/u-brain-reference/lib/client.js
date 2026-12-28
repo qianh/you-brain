@@ -2,7 +2,7 @@
 // 不依赖它们 monorepo 的构建链（同 u-brain-brand）。
 //
 // 做两件事：
-// 1. 往 @ 触发流水线注册一个引用 source：候选按「终端会话 / 会话 / 话题 / 知识库」分组，来自宿主半边的
+// 1. 往 @ 触发流水线注册一个引用 source：候选按「会话 / 话题 / 知识库」分组，来自宿主半边的
 //    同源路由（浏览器到不了 U-Brain daemon，也不该拿它的令牌）。选中插入原子行内引用，
 //    隐藏形式是 @[label](u-brain-<kind>:<payload>) mention，发送时由宿主半边展开成上下文。
 // 2. 给 UserText 注册匹配规则与渲染槽，让已发送 / 恢复草稿里的 mention 显示成可预览的引用 chip。
@@ -16,12 +16,11 @@ window.__ModuleLoader__.load({
 		const react_jsx_runtime = require("react/jsx-runtime");
 		const primitives = require("@deepseek-ai/dsh-client-ui-primitives");
 
-		const KIND_SECTION = { tty7: "终端会话", session: "会话", topic: "话题", kb: "知识库" };
-		const KIND_APPEARANCE = { tty7: "session", session: "session", topic: "session", kb: "file" };
+		const KIND_SECTION = { session: "会话", topic: "话题", kb: "知识库" };
+		const KIND_APPEARANCE = { session: "session", topic: "session", kb: "file" };
 		const CANDIDATES_PATH = "/u-brain/reference/candidates";
-		const MENTION = /@\[([^\]\n]*)\]\(u-brain-(tty7|session|topic|kb):([^)\s]+)\)/uy;
-		const REFERENCE = /^@\[([^\]\n]*)\]\(u-brain-(tty7|session|topic|kb):([^)\s]+)\)$/u;
-		let hostOrigin;
+		const MENTION = /@\[([^\]\n]*)\]\(u-brain-(session|topic|kb):([^)\s]+)\)/uy;
+		const REFERENCE = /^@\[([^\]\n]*)\]\(u-brain-(session|topic|kb):([^)\s]+)\)$/u;
 
 		function createPreview() {
 			let state = null;
@@ -51,7 +50,6 @@ window.__ModuleLoader__.load({
 			};
 			return {
 				open, close,
-				connect: (origin) => { hostOrigin = origin; if (state !== null) update({ ...state }); },
 				getSnapshot: () => state,
 				subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
 			};
@@ -64,18 +62,10 @@ window.__ModuleLoader__.load({
 			return react_jsx_runtime.jsx(primitives.Modal, {
 				open: true, onClose: preview.close, closeLabel: "关闭",
 				title: content?.title || reference.label,
-				description: reference.kind === "tty7" ? "终端当前文本预览 · 发送消息时会重新读取最新内容" : "引用内容预览",
-				footer: react_jsx_runtime.jsxs(react_jsx_runtime.Fragment, { children: [
-					react_jsx_runtime.jsx(primitives.Button, {
-						variant: "outline", disabled: loading, onClick: () => preview.open(reference.raw), children: "刷新内容",
-					}),
-					content?.terminal && hostOrigin && react_jsx_runtime.jsx(primitives.Button, {
-						variant: "primary", onClick: () => {
-							window.parent.postMessage({ type: "u-brain:terminal-reference:open", ...content.terminal }, hostOrigin);
-							preview.close();
-						}, children: "打开实时终端",
-					}),
-				] }),
+				description: "引用内容预览",
+				footer: react_jsx_runtime.jsx(primitives.Button, {
+					variant: "outline", disabled: loading, onClick: () => preview.open(reference.raw), children: "刷新内容",
+				}),
 				children: loading
 					? react_jsx_runtime.jsx("p", { role: "status", children: "正在读取引用内容…" })
 					: error
@@ -136,15 +126,7 @@ window.__ModuleLoader__.load({
 
 		function apply(ctx) {
 			const preview = createPreview();
-			const receiveHost = (event) => {
-				if (window.parent !== window && event.source === window.parent && event.data?.type === "u-brain:terminal-reference:host") preview.connect(event.origin);
-			};
-			window.addEventListener("message", receiveHost);
-			// 握手探测不含引用或正文；后续请求只发给宿主回复的确切 origin。
-			if (window.parent !== window) window.parent.postMessage({ type: "u-brain:terminal-reference:ready" }, "*");
 			ctx.effect(() => () => {
-				window.removeEventListener("message", receiveHost);
-				hostOrigin = undefined;
 				preview.close();
 			}, "u-brain-reference: preview cleanup");
 			ctx.slots.inject("shell.overlay", () => ctx.slots.register(

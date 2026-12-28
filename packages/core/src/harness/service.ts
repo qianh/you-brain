@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DispatchSender } from "../dispatch/policy.js";
 import { AlmaRuntime } from "./alma.js";
+import { almaOwnerId } from "./alma-data.js";
 import {
   IntegrationSchema,
   MissionError,
@@ -85,7 +86,7 @@ export class AlmaService implements MissionHttpPort {
   }
 
   #owner(): string {
-    return createHash("sha256").update(this.#rawOwner()).digest("hex");
+    return almaOwnerId(this.#rawOwner());
   }
 
   #phones(): PhoneAccess[] {

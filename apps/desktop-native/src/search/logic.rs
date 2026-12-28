@@ -4,7 +4,7 @@ use crate::topbar::Language;
 
 const DAY_MS: i64 = 86_400_000;
 
-pub const SEARCH_SOURCES: [&str; 8] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode"];
+pub const SEARCH_SOURCES: [&str; 9] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "alma"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchRange {
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn route_parsing() {
-        assert_eq!(parse_query("/search?q=tty7%20%E7%BB%88%E7%AB%AF"), Some("tty7 终端".into()));
+        assert_eq!(parse_query("/search?q=alma%20%E7%BB%88%E7%AB%AF"), Some("alma 终端".into()));
         assert_eq!(parse_query("/search?q=a+b&x=1"), Some("a b".into()));
         assert_eq!(parse_query("/search?q=%20"), None);
         assert_eq!(parse_query("/search"), None);

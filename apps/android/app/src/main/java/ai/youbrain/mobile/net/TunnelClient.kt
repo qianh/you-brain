@@ -41,8 +41,6 @@ import java.util.zip.GZIPOutputStream
 
 const val TUNNEL_WS_GZIP_CAP = "ws-gzip"
 const val TUNNEL_TARGET_T3 = "t3"
-const val TUNNEL_TARGET_TTY7 = "tty7"
-const val TUNNEL_TTY7_HEADER = "x-ubrain-tty7"
 const val TUNNEL_RESET_FRAME = "__reset__"
 
 private const val WS_GZIP_MIN_BYTES = 512
@@ -601,12 +599,12 @@ class TunnelSession(
                 true
             } ?: false
             if (!gotHead) {
-                // 若当前隧道上有活跃终端/WS 长连接，单个普通 HTTP 请求超时绝不连坐杀掉整条隧道。
+                // 若当前隧道上有活跃 WS 长连接，单个普通 HTTP 请求超时绝不连坐杀掉整条隧道。
                 if (channel.lastReceived < sentAt && wsStreams.isEmpty()) {
                     close(notify = false)
                 }
                 throw IllegalStateException(
-                    if (target == TUNNEL_TARGET_TTY7) "对端终端服务响应超时" else "对端 T3 响应超时",
+                    if (target == null || target == TUNNEL_TARGET_T3) "对端 T3 响应超时" else "对端服务响应超时",
                 )
             }
 
@@ -621,7 +619,7 @@ class TunnelSession(
                         close(notify = false)
                     }
                     throw IllegalStateException(
-                        if (target == TUNNEL_TARGET_TTY7) "对端终端响应体传输超时" else "对端 T3 响应体传输超时",
+                        if (target == null || target == TUNNEL_TARGET_T3) "对端 T3 响应体传输超时" else "对端响应体传输超时",
                     )
                 }
             }
@@ -1001,7 +999,7 @@ class TunnelClient(
                 delay(60_000L)
                 val now = System.currentTimeMillis()
                 for (session in sessions.values.toList()) {
-                    // 仍有活跃终端/WS 流时不按空闲踢断，由长连接保活维护两端生命周期。
+                    // 仍有活跃 WS 流时不按空闲踢断，由长连接保活维护两端生命周期。
                     if (!session.hasActiveStreams() && now - session.lastUsed() > CLIENT_IDLE_SWEEP_MS) {
                         session.close(notify = true)
                     }

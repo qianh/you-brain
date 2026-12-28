@@ -8,7 +8,7 @@
 
 | 痛点 | you-brain 的做法 |
 |---|---|
-| 在 Claude Code、Codex、Grok、Cursor、网页 AI 之间来回切换，上下文散落各处 | 七个本地 CLI 来源加浏览器插件，会话自动汇总到一处 |
+| 在 Claude Code、Codex、Grok、Cursor、网页 AI 之间来回切换，上下文散落各处 | 本地 CLI、Alma 和浏览器插件，会话自动汇总到一处 |
 | 换一台电脑，不知道今天在别的设备上聊了什么 | 提炼结果同步到所有设备，打开就能看到今日话题 |
 | 聊过的事情没有下文，慢慢就忘了 | 话题册记录结论和待办，停滞了主动提醒 |
 | 每个 AI 都不认识我，要反复交代偏好 | 数字分身自动接入各 AI CLI，按需提供完整画像 |
@@ -16,7 +16,7 @@
 
 ## 主要能力
 
-- **会话采集**：Claude Code、Codex CLI、Grok Build、Cursor、Gemini CLI、Pi、T3 Code，加上浏览器插件上报的网页 AI 会话。只保留可见文本和图片，去掉 system prompt、隐藏推理、工具调用和 shell 输出，凭证脱敏，并过滤掉 CLI 启动时写入的空会话。
+- **会话采集**：Claude Code、Codex CLI、Grok Build、Cursor、Gemini CLI、Pi、T3 Code、Alma 等，加上浏览器插件上报的网页 AI 会话。只保留可见文本和图片，去掉 system prompt、隐藏推理、工具调用和 shell 输出，凭证脱敏，并过滤掉 CLI 启动时写入的空会话。
 - **原地更新上传**：一个会话对应 Drive 上一个文件，后续增长时原地更新，**链接永远不变**。
 - **会话提炼**：空闲后由产生它的设备提炼出标题、概要、话题、结论、待办；继续增长时只把「上次结果 + 新增消息」交给模型。
 - **话题册**：事件日志驱动，支持合并、活跃区/历史区、状态流转；话题总览和详情也会写成 Drive 上的 markdown。
@@ -57,11 +57,17 @@ bun run build:daemon              # daemon 与 sidecar（含 vendor）
 bun run --cwd apps/desktop bundle # macOS 打包；Linux 用 bundle:linux
 ```
 
-### 自主任务中的 Alma
+### Alma 与 Herdr
 
-macOS 的「自主任务」直接加载 Alma 官方桌面界面。首次构建需要 Node.js、Corepack、Go 和 Xcode，运行 `bun run build:alma` 可单独准备该组件。桌面构建会自动执行同一流程，首次运行需下载固定版本源码、依赖和 Herdr Core。已有源码可用 `UBRAIN_ALMA_SOURCE` 指向 [官方提交 e41fc31](https://github.com/yetone/alma/commit/e41fc31d3562406bacd6344a3b66081da82242f7) 的本地检出。
+macOS 桌面端和本机 Web 指挥台默认打开「Alma」。首次构建需要 Node.js、Corepack、Go 和 Xcode，运行 `bun run build:alma` 可准备 Alma 和 Herdr Core，也可以用 `bun run build:herdr` 单独准备 Herdr Core。桌面构建会自动执行同一流程，首次运行需下载固定版本源码、依赖和 Herdr Core。已有源码可用 `UBRAIN_ALMA_SOURCE` 指向 [官方提交 e41fc31](https://github.com/yetone/alma/commit/e41fc31d3562406bacd6344a3b66081da82242f7) 的本地检出。
 
-Alma 的后台随 U-Brain 按需启动。选择「打开原生窗口」才会打开独立窗口。两种界面共享同一后台，U-Brain 原任务留在「U-Brain 历史任务」。Alma 通过本机模型接口使用已启用的 U-Brain 模型。手机访问完整 Alma 需要[额外授权](apps/android/README.md#手机自主任务)。
+U-Brain 按账号启动和复用 Herdr Core。桌面端、Web 和 Android 都从 Alma 进入终端。关闭窗口、重新打开 Alma 或重启 U-Brain 后，可以继续连接原有 Herdr 窗格。旧的 tty7 窗格和 Herdr 窗格没有对应关系，旧链接只回到 Alma 入口。升级不会迁移或终止外部 tty7 进程。
+
+「打开原生窗口」和内嵌界面连接同一 Alma 后台。手机访问电脑端 Alma 需要[单独授权](apps/android/README.md#手机-alma)。另外安装的独立 Alma 继续使用自己的数据目录和运行进程。
+
+在「设置 → 采集来源」中用 **Alma** 开关统一管理内嵌版和本机独立版的采集。默认开启。U-Brain 只读当前账号的内嵌资料和本机独立 Alma 的 `chat_threads.db`，保留当前分支的可见对话，跳过隐身会话、后台自动任务和工具输出。Herdr 里运行的 AI CLI 仍由各自的采集器处理，不抓取终端屏幕或按键。
+
+登录 Google Drive 后，会话按现有同步规则上传，默认空闲 5 分钟后上报，续聊更新同一文件。两份资料中相同的 Alma 会话 ID 只上报一次。主设备从 Drive 读取对话，参与话题提炼和每日数字分身沉淀。
 
 ## 部署到服务器
 

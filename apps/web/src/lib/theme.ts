@@ -10,7 +10,7 @@ export type ThemeChoice = typeof classic[number] | typeof more[number] | Atelier
 export type ResolvedTheme = Exclude<ThemeChoice, "system">;
 
 export const THEME_GROUPS = [
-  { zh: "经典黑白", en: "Classic", choices: classic },
+  { zh: "基础主题", en: "Essentials", choices: classic },
   { zh: "深色", en: "Dark", choices: atelierThemes.filter((name) => atelier[name].dark) },
   { zh: "浅色", en: "Light", choices: atelierThemes.filter((name) => !atelier[name].dark) },
   { zh: "更多", en: "More", choices: more },

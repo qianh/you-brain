@@ -6,7 +6,6 @@ import type { EventSink } from "./types.js";
 import type { MailService } from "../mail/service.js";
 import type { MeetingImportHttpPort, TaskHttpPort } from "../tasks/types.js";
 import type { UiPrefs, UiPrefsPatch } from "../ui-prefs/store.js";
-import type { TerminalConnection, TerminalSize, TerminalOpenOptions, Tty7TerminalEvents } from "../deck/tty7-terminal.js";
 import type {
   CodingProposalView,
   PortraitCorrectionView,
@@ -112,14 +111,6 @@ import type {
   DeckTelegramActionBody,
   DeckTelegramEnrollInviteResponse,
   DeckTelegramStatusResponse,
-  DeckTty7RenameBody,
-  DeckTty7ViewingBody,
-  DeckTty7ScreenResponse,
-  DeckTty7PasteImageResponse,
-  DeckTty7SendBody,
-  DeckTty7SessionsResponse,
-  DeckTty7StartBody,
-  DeckTty7StartResponse,
   DispatchDevicesResponse,
   DispatchFollowupBody,
   DispatchFollowupResponse,
@@ -354,21 +345,9 @@ export interface DeckHttpPort {
   grokBotTask?(id: string, refresh?: boolean): Promise<DeckGrokBotTaskResponse | null>;
   grokBotFollowup?(id: string, body: DeckGrokBotFollowupBody): Promise<DeckGrokBotTaskResponse>;
   grokBotOpen?(): Promise<{ ok: true }>;
-  /** tty7 会话桥：列会话、看屏幕、发指令、新开会话；粘贴图片落盘换路径。传 deviceId 时经加密隧道操作对端设备。 */
-  conversation?(body: import("../deck/conversation.js").ConversationRequest, deviceId?: string): Promise<import("../deck/conversation.js").ConversationResult>;
-  tty7Sessions(deviceId?: string): Promise<DeckTty7SessionsResponse>;
-  tty7Delete(pane: number, deviceId?: string): Promise<{ ok: true }>;
-  tty7Rename(body: DeckTty7RenameBody, deviceId?: string): Promise<{ ok: true }>;
-  /** 网页上报正在整屏看的会话，这个会话的完成/等待提醒会被跳过。 */
-  tty7Viewing(body: DeckTty7ViewingBody, deviceId?: string): Promise<{ ok: true }>;
-  /** 终端会话提醒（工作中 → 等你回复/已完成）。 */
+  /** 外部任务提醒。 */
   notices(): Promise<DeckNoticesResponse>;
   noticeDismiss?(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
-  tty7Screen(pane: number, lines?: number, deviceId?: string): Promise<DeckTty7ScreenResponse>;
-  tty7Send(body: DeckTty7SendBody, deviceId?: string): Promise<{ ok: true }>;
-  tty7Start(body: DeckTty7StartBody, deviceId?: string): Promise<DeckTty7StartResponse>;
-  tty7PasteImage(data: Uint8Array, contentType: string, deviceId?: string): Promise<DeckTty7PasteImageResponse>;
-  tty7Terminal?(pane: number, size: TerminalSize, events: Tty7TerminalEvents, deviceId?: string, options?: TerminalOpenOptions): TerminalConnection;
   /** Muse SDK 会话桥：可选，旧测试替身可不提供。 */
   museOverview?(): Promise<DeckMuseOverviewResponse>;
   museSession?(id?: string): Promise<DeckMuseSessionResponse | null>;

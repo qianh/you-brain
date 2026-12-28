@@ -15,17 +15,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -38,16 +34,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
-import ai.youbrain.mobile.data.ActiveTerminalTarget
 import ai.youbrain.mobile.data.ConnectionState
-import ai.youbrain.mobile.data.DeckMode
 import ai.youbrain.mobile.net.AppTab
 import ai.youbrain.mobile.service.RelayForegroundService
 import ai.youbrain.mobile.ui.AgentScreen
@@ -59,15 +51,11 @@ import ai.youbrain.mobile.ui.RemoteDesktopScreen
 import ai.youbrain.mobile.ui.SessionSegment
 import ai.youbrain.mobile.ui.SessionsScreen
 import ai.youbrain.mobile.ui.SettingsScreen
-import ai.youbrain.mobile.ui.SplitTerminalPicker
 import ai.youbrain.mobile.ui.T3DeckScreen
-import ai.youbrain.mobile.ui.TerminalLiveScreen
-import ai.youbrain.mobile.ui.TerminalLogic
 import ai.youbrain.mobile.ui.TodoLogic
 import ai.youbrain.mobile.ui.TodoScreen
-import ai.youbrain.mobile.ui.components.IosTabBar
+import ai.youbrain.mobile.ui.components.WorkspaceLayout
 import ai.youbrain.mobile.ui.components.UPageHeader
-import ai.youbrain.mobile.ui.components.isWideLayout
 import ai.youbrain.mobile.ui.components.mainNavItems
 import ai.youbrain.mobile.ui.theme.IosTheme
 import ai.youbrain.mobile.ui.theme.ThemeMode
@@ -209,17 +197,9 @@ class MainActivity : ComponentActivity() {
                 tab = AppTab.T3,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
                 threadUrl = intent.getStringExtra(RelayForegroundService.EXTRA_THREAD_URL),
-                deckMode = DeckMode.T3,
             )
-            "terminal" -> {
-                val rawPane = intent.getIntExtra(RelayForegroundService.EXTRA_TERMINAL_PANE, -1)
-                repo.navigateTo(
-                    tab = AppTab.T3,
-                    deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
-                    deckMode = DeckMode.TERMINAL,
-                    terminalPane = rawPane.takeIf { it >= 0 },
-                )
-            }
+            // 旧通知只回到 Alma 入口，忽略已失效的窗格和设备参数。
+            "terminal" -> repo.navigateTo(AppTab.AGENT)
             "todos" -> repo.navigateTo(
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
@@ -248,10 +228,8 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 主界面外壳：收件箱（首页）/ 会话 / TODO / 邮箱 / 主控 五个标签。
- * 底部标签栏；设置从收件箱右上角进入全屏页；T3、终端打开后全屏并隐藏标签栏，可随时返回列表。
- * 折叠屏展开时布局相同，不分左右两栏；只有在 T3 里手动点「并排终端」才会左右各占半屏。
- * 选中项（标签、会话段、终端）都保存在这里，展开/合上时不丢。
+ * 主导航包含 Alma、消息、会话、TODO 和邮箱。
+ * 设置从「消息」页右上角进入。T3 打开后全屏并隐藏标签栏，可随时返回列表。
  */
 @Composable
 private fun MainTabsShell(
@@ -263,22 +241,16 @@ private fun MainTabsShell(
     onUnenroll: () -> Unit,
 ) {
     val state by repository.uiState.collectAsState()
-    val wide = isWideLayout()
     var showAgentChat by rememberSaveable { mutableStateOf(false) }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.AGENT) }
-    var sessionSegment by rememberSaveable { mutableStateOf(SessionSegment.TERMINAL) }
-    var terminalDeviceFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var preferredTerminalFilterSeq by remember { mutableLongStateOf(0L) }
+    var sessionSegment by rememberSaveable { mutableStateOf(SessionSegment.T3) }
     var targetT3ThreadUrl by remember { mutableStateOf<String?>(null) }
     var targetT3ThreadSeq by remember { mutableLongStateOf(0L) }
     var everOpenedT3 by remember { mutableStateOf(false) }
     var t3Open by rememberSaveable { mutableStateOf(false) }
-    var t3SplitTerminal by rememberSaveable { mutableStateOf(false) }
-    var splitTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var remoteDesktopDeviceId by remember { mutableStateOf<String?>(null) }
     var remoteMode by remember { mutableStateOf("control") }
     var outgoingFiles by remember { mutableStateOf(emptyList<Uri>()) }
-    var activeTerminal by remember { mutableStateOf<ActiveTerminalTarget?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val mailModel = remember { ai.youbrain.mobile.ui.MailUiModel() }
 
@@ -286,10 +258,13 @@ private fun MainTabsShell(
     val nativeAlma = Build.VERSION.SDK_INT >= 28
     var openAlma by rememberSaveable { mutableStateOf(nativeAlma && sharedUris.isEmpty() && state.navTarget == null) }
     var explicitLaunch by remember { mutableStateOf(false) }
-    val candidates = repository.managedDevices().filter { it.online && it.dispatch?.viewT3 == true }
+    val managedDevices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
+        repository.managedDevices()
+    }
+    val candidates = managedDevices.filter { it.online && it.dispatch?.viewT3 == true }
     LaunchedEffect(openAlma, currentTab, candidates.map { it.id }, state.navTarget) {
         if (!openAlma || !nativeAlma || currentTab != AppTab.AGENT) return@LaunchedEffect
-        if (state.navTarget != null || !explicitLaunch && sharedUris.isNotEmpty()) {
+        if (!explicitLaunch && (state.navTarget != null || sharedUris.isNotEmpty())) {
             openAlma = false
             return@LaunchedEffect
         }
@@ -308,7 +283,7 @@ private fun MainTabsShell(
         openAlma = false
         if (authorized.isNotEmpty() || explicitLaunch) {
             if (authorized.isEmpty()) android.widget.Toast.makeText(context,
-                "使用已有设备，请在电脑的自主任务 → 手机授权中开启 Alma。也可直接配对。", android.widget.Toast.LENGTH_LONG).show()
+                "使用已有设备，请在电脑的 Alma → 手机授权中开启访问。也可直接配对。", android.widget.Toast.LENGTH_LONG).show()
             context.startActivity(Intent(context, me.yetone.alma.app.AlmaActivity::class.java))
         }
         explicitLaunch = false
@@ -336,40 +311,22 @@ private fun MainTabsShell(
             return@LaunchedEffect
         }
         settingsOpen = false
+        if (nav.tab == AppTab.AGENT) showAgentChat = false
         currentTab = nav.tab
         if (nav.tab == AppTab.MAIL && !nav.deviceId.isNullOrBlank() && nav.mailId != null) {
             mailModel.pending = ai.youbrain.mobile.ui.MailLink(nav.deviceId, nav.mailId)
         }
         if (nav.tab == AppTab.T3) {
-            if (nav.deckMode == DeckMode.TERMINAL) {
-                sessionSegment = SessionSegment.TERMINAL
-                t3Open = false
-                val devId = nav.deviceId
-                val pane = nav.terminalPane
-                if (!devId.isNullOrBlank() && pane != null) {
-                    val matchedSession = state.tty7Boards[devId]?.data?.sessions?.firstOrNull { it.pane == pane }
-                    activeTerminal = ActiveTerminalTarget(
-                        deviceId = devId,
-                        pane = pane,
-                        title = matchedSession?.let { TerminalLogic.sessionTitle(it) } ?: "终端 #$pane",
-                    )
-                } else if (!devId.isNullOrBlank()) {
-                    terminalDeviceFilter = devId
-                    preferredTerminalFilterSeq += 1L
-                }
-            } else {
-                sessionSegment = SessionSegment.T3
-                t3Open = true
-                if (!nav.threadUrl.isNullOrBlank()) {
-                    targetT3ThreadUrl = nav.threadUrl
-                    targetT3ThreadSeq += 1L
-                }
+            sessionSegment = SessionSegment.T3
+            t3Open = true
+            if (!nav.threadUrl.isNullOrBlank()) {
+                targetT3ThreadUrl = nav.threadUrl
+                targetT3ThreadSeq += 1L
             }
         }
     }
 
-    val t3Visible = t3Open && currentTab == AppTab.T3 && !settingsOpen && remoteDesktopDeviceId == null &&
-        activeTerminal == null
+    val t3Visible = t3Open && currentTab == AppTab.T3 && !settingsOpen && remoteDesktopDeviceId == null
 
     LaunchedEffect(t3Visible) {
         if (t3Visible) everOpenedT3 = true
@@ -388,7 +345,7 @@ private fun MainTabsShell(
         }
     }
 
-    // 收件箱是首页：停在收件箱时自动清掉未读
+    // 停留在「消息」页时自动清掉未读
     LaunchedEffect(currentTab, state.unreadPushCount, settingsOpen) {
         if (currentTab == AppTab.PUSHES && !settingsOpen && state.unreadPushCount > 0) {
             repository.markPushesRead()
@@ -398,26 +355,15 @@ private fun MainTabsShell(
     val todoReviewCount = remember(state.todoBoards) {
         TodoLogic.totalReviewCount(state.todoBoards.mapValues { it.value.board })
     }
-    val inboxNeedCount = remember(state.pushes, state.tty7Boards) {
-        InboxLogic.buildSections(state.pushes, state.tty7Boards, System.currentTimeMillis(), InboxFilter.NEED).need.size
+    val inboxNeedCount = remember(state.pushes) {
+        InboxLogic.buildSections(state.pushes, System.currentTimeMillis(), InboxFilter.NEED).need.size
     }
     val navItems = mainNavItems(inboxBadge = inboxNeedCount, todoBadge = todoReviewCount)
 
-    val managedDevices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
-        repository.managedDevices()
-    }
-    val activeT3DeviceId = remember(state.selectedDeviceId, state.agent.masterDeviceId, managedDevices) {
-        TodoLogic.resolveActiveDeviceId(state.selectedDeviceId, managedDevices, state.agent.masterDeviceId)
-    }
     val activeRdDevice = remember(remoteDesktopDeviceId, state.relayState.devices) {
         val id = remoteDesktopDeviceId ?: return@remember null
         state.relayState.devices.firstOrNull { it.id == id }
     }
-    fun deviceNameOf(id: String): String {
-        val dev = state.relayState.devices.firstOrNull { it.id == id }
-        return if (dev != null) state.displayName(dev) else id
-    }
-
     val openDeviceT3: (String, String?) -> Unit = { devId, threadUrl ->
         repository.selectDevice(devId)
         if (!threadUrl.isNullOrBlank()) {
@@ -428,35 +374,10 @@ private fun MainTabsShell(
         sessionSegment = SessionSegment.T3
         currentTab = AppTab.T3
         t3Open = true
-        activeTerminal = null
-    }
-    val openDeviceTerminal: (String, Int?, String) -> Unit = { devId, pane, title ->
-        repository.selectDevice(devId)
-        settingsOpen = false
-        currentTab = AppTab.T3
-        sessionSegment = SessionSegment.TERMINAL
-        t3Open = false
-        if (pane != null) {
-            activeTerminal = ActiveTerminalTarget(deviceId = devId, pane = pane, title = title)
-        } else {
-            terminalDeviceFilter = devId
-            preferredTerminalFilterSeq += 1L
-        }
-    }
-
-    val splitActive = wide && t3Visible && t3SplitTerminal
-
-    // 并排终端时确保这台设备的终端列表是新的
-    LaunchedEffect(splitActive, activeT3DeviceId) {
-        val devId = activeT3DeviceId ?: return@LaunchedEffect
-        if (splitActive) {
-            repository.loadTty7Sessions(devId, silent = state.tty7Boards[devId]?.data != null)
-        }
     }
 
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val c = IosTheme.colors
-    val halfWidth = (LocalConfiguration.current.screenWidthDp / 2).dp
 
     // 全屏 T3、设置页按返回键回上一层（T3 网页能后退时由 T3 页自己先处理）
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
@@ -471,17 +392,12 @@ private fun MainTabsShell(
                 onOpenSettings = { settingsOpen = true },
                 onOpenTodos = { selectTab(AppTab.TODOS) },
                 onOpenDeviceT3 = openDeviceT3,
-                onOpenDeviceTerminal = openDeviceTerminal,
             )
             AppTab.T3 -> SessionsScreen(
                 state = state,
                 repository = repository,
                 segment = sessionSegment,
                 onSegmentChange = { sessionSegment = it },
-                terminalDeviceFilter = terminalDeviceFilter,
-                onTerminalDeviceFilterChange = { terminalDeviceFilter = it },
-                preferredFilterSeq = preferredTerminalFilterSeq,
-                onOpenTerminal = { activeTerminal = it },
                 onOpenT3 = { devId -> openDeviceT3(devId, null) },
                 onOpenRemoteDesktop = { dev, mode -> remoteMode = mode; remoteDesktopDeviceId = dev.id },
             )
@@ -528,7 +444,7 @@ private fun MainTabsShell(
     Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
         // T3 页面池常驻且始终在组合树同一位置，切标签、展开/合上都不重新加载已打开的 T3
         if (everOpenedT3) {
-            val t3Modifier = (if (splitActive) Modifier.width(halfWidth).fillMaxHeight() else Modifier.fillMaxSize())
+            val t3Modifier = Modifier.fillMaxSize()
                 .navigationBarsPadding()
                 .imePadding()
             T3DeckScreen(
@@ -542,85 +458,11 @@ private fun MainTabsShell(
                 onOpenRemoteDesktop = { dev -> remoteMode = "control"; remoteDesktopDeviceId = dev.id },
                 modifier = t3Modifier,
                 onBack = { t3Open = false },
-                onOpenDeviceTerminal = { devId -> openDeviceTerminal(devId, null, "") },
-                splitTerminal = splitActive,
-                onToggleSplitTerminal = if (wide) {
-                    { t3SplitTerminal = !t3SplitTerminal }
-                } else {
-                    null
-                },
             )
         }
 
-        if (splitActive) {
-            // T3 占左半屏（到折痕），右半屏并排一个终端
-            Row(modifier = Modifier.fillMaxSize()) {
-                Spacer(modifier = Modifier.width(halfWidth))
-                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(c.border))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(c.chromeBg)
-                        .navigationBarsPadding(),
-                ) {
-                    val devId = activeT3DeviceId
-                    val split = splitTerminal?.takeIf { it.deviceId == devId }
-                    if (devId == null) {
-                        Spacer(modifier = Modifier.fillMaxSize())
-                    } else if (split == null) {
-                        SplitTerminalPicker(state = state, deviceId = devId, onPick = { splitTerminal = it })
-                    } else {
-                        androidx.compose.runtime.key(split.deviceId, split.pane) {
-                            Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                                TerminalLiveScreen(
-                                    target = split,
-                                    deviceDisplayName = deviceNameOf(split.deviceId),
-                                    relayConnectionState = state.connectionState,
-                                    repository = repository,
-                                    onClose = { splitTerminal = null },
-                                    embedded = true,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (!t3Visible) {
-            Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth().imePadding()) {
-                    tabContent()
-                }
-                if (!isImeVisible) {
-                    IosTabBar(
-                        currentTab = currentTab,
-                        items = navItems,
-                        onSelectTab = { selectTab(it) },
-                    )
-                }
-            }
-        }
-
-        // 终端全屏页（隐藏标签栏）
-        if (activeTerminal != null && !settingsOpen) {
-            val currentTerminal = activeTerminal!!
-            val dev = state.relayState.devices.firstOrNull { it.id == currentTerminal.deviceId }
-            androidx.compose.runtime.key(currentTerminal.deviceId, currentTerminal.pane) {
-                Box(modifier = Modifier.fillMaxSize().background(c.chromeBg)) {
-                    TerminalLiveScreen(
-                        target = currentTerminal,
-                        deviceDisplayName = deviceNameOf(currentTerminal.deviceId),
-                        relayConnectionState = state.connectionState,
-                        repository = repository,
-                        onClose = { activeTerminal = null },
-                        onOpenDeviceT3 = if (dev?.dispatch?.viewT3 == true) {
-                            { openDeviceT3(currentTerminal.deviceId, null) }
-                        } else {
-                            null
-                        },
-                    )
-                }
-            }
+        if (!t3Visible) {
+            WorkspaceLayout(currentTab, navItems, isImeVisible, ::selectTab, tabContent)
         }
 
         // 设置全屏页

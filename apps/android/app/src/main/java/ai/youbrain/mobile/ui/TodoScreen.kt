@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,12 +53,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -78,6 +86,7 @@ import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.ui.components.IosHairline
 import ai.youbrain.mobile.ui.components.IosIconBadge
 import ai.youbrain.mobile.ui.components.IosIcons
+import ai.youbrain.mobile.ui.components.TaskFolder
 import ai.youbrain.mobile.ui.components.IosModalSheet
 import ai.youbrain.mobile.ui.components.IosSegmentedControl
 import ai.youbrain.mobile.ui.components.IosSwitch
@@ -120,9 +129,9 @@ fun TodoScreen(
     val deviceState = activeDeviceId?.let { state.todoBoards[it] } ?: DeviceTodoState()
     val board = deviceState.board
 
-    var innerTab by remember { mutableStateOf("tasks") }
-    var statusFilter by remember(activeDeviceId) { mutableStateOf(TodoStatusFilter.ALL) }
-    var projectFilter by remember(activeDeviceId) { mutableStateOf(PROJECT_FILTER_ALL) }
+    var innerTab by rememberSaveable { mutableStateOf("tasks") }
+    var statusFilter by rememberSaveable(activeDeviceId) { mutableStateOf(TodoStatusFilter.ALL) }
+    var projectFilter by rememberSaveable(activeDeviceId) { mutableStateOf(PROJECT_FILTER_ALL) }
     var expandedTaskIds by remember(activeDeviceId) { mutableStateOf(setOf<String>()) }
     var launchingTaskId by remember(activeDeviceId) { mutableStateOf<String?>(null) }
     var downloadingAttachmentId by remember(activeDeviceId) { mutableStateOf<String?>(null) }
@@ -768,14 +777,14 @@ private fun DeviceTodoPill(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (selected) Color.White.copy(alpha = 0.24f) else c.orange)
+                    .background(if (selected) c.onAccent.copy(alpha = 0.18f) else c.warnSoft)
                     .padding(horizontal = 5.dp, vertical = 1.dp),
             ) {
                 Text(
                     text = "$reviewCount",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = if (selected) c.onAccent else c.warnText,
                     maxLines = 1,
                 )
             }
@@ -791,7 +800,7 @@ private fun DeviceTodoPill(
             Icon(
                 imageVector = IosIcons.Pencil,
                 contentDescription = "改名",
-                tint = Color.White.copy(alpha = 0.85f),
+                tint = c.onAccent.copy(alpha = 0.85f),
                 modifier = Modifier.size(11.dp),
             )
         }
@@ -1173,7 +1182,7 @@ private fun TodoTaskCard(
                             label = "核对变更",
                             icon = IosIcons.Checklist,
                             bg = c.orange,
-                            fg = Color.White,
+                            fg = contrastInk(c.orange),
                             enabled = canWrite,
                             onClick = onReview,
                         )
@@ -1281,12 +1290,14 @@ private fun ProjectsTabContent(
         return
     }
 
-    LazyColumn(
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(316.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = "按优先级领取 → 独立分支处理 → 人工核对 → 合并并推送 develop。点击项目卡片可查看该项目下的 TODO。",
                 fontSize = 12.sp,
@@ -1299,12 +1310,17 @@ private fun ProjectsTabContent(
             val runningTasks = TodoLogic.projectTasks(board.tasks, project.id)
             val queuedCount = TodoLogic.projectQueuedCount(board.tasks, project.id)
             val headTask = runningTasks.firstOrNull()
+            val interactions = remember { MutableInteractionSource() }
+            val shape = RoundedCornerShape(16.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
+                    .clip(shape)
                     .background(c.cardBg)
-                    .clickable { onOpenProjectTasks(project) }
+                    .border(1.dp, c.border, shape)
+                    .clickable(interactionSource = interactions, indication = LocalIndication.current) {
+                        onOpenProjectTasks(project)
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1313,10 +1329,7 @@ private fun ProjectsTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    IosIconBadge(
-                        icon = IosIcons.Folder,
-                        background = if (project.enabled) c.green else c.indigo,
-                    )
+                    TaskFolder(runningTasks.size + queuedCount, project.enabled, interactions)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = project.name,
@@ -1352,7 +1365,7 @@ private fun ProjectsTabContent(
                 ) {
                     BadgePill(
                         text = if (project.enabled) "自动处理已开启" else "已暂停领取",
-                        color = if (project.enabled) c.green else c.secondaryLabel,
+                        color = if (project.enabled) c.successText else c.secondaryLabel,
                     )
                     Text(
                         text = if (queuedCount > 0) "${queuedCount} 项待领取" else "队列为空",
@@ -1662,7 +1675,7 @@ private fun TodoEditorDialog(
                             text = label,
                             fontSize = 11.5.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) Color.White else c.label,
+                            color = if (selected) contrastInk(pColor) else c.label,
                             maxLines = 1,
                         )
                     }
@@ -2111,7 +2124,7 @@ private fun TodoReviewDialog(
                                     },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (acknowledged && canWrite && !submitting) Color.White else c.secondaryLabel,
+                                    color = if (acknowledged && canWrite && !submitting) contrastInk(c.green) else c.secondaryLabel,
                                 )
                             }
 
@@ -2175,7 +2188,7 @@ private fun TodoReviewDialog(
                                             text = "发送修改反馈",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (canReject) Color.White else c.secondaryLabel,
+                                            color = if (canReject) contrastInk(c.red) else c.secondaryLabel,
                                         )
                                     }
                                 }
@@ -2226,7 +2239,7 @@ private fun DiffCodeBlock(diff: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (c.isDark) Color(0xFF121214) else Color(0xFFFAFAFC))
+            .background(c.s2)
             .border(0.5.dp, c.separator.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
             .horizontalScroll(rememberScrollState())
             .padding(vertical = 6.dp),
@@ -2294,7 +2307,7 @@ private fun FilterChipPill(
             text = label,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) Color.White else c.label,
+            color = if (selected) contrastInk(accent) else c.label,
             maxLines = 1,
             softWrap = false,
         )
@@ -2583,6 +2596,9 @@ private fun TodoErrorCard(
         }
     }
 }
+
+private fun contrastInk(fill: Color): Color =
+    if (fill.luminance() > 0.179f) Color.Black else Color.White
 
 private fun priorityColor(priority: Int, c: IosColors): Color = when (priority.coerceIn(0, 3)) {
     0 -> c.red

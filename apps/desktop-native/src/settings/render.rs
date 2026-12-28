@@ -24,11 +24,13 @@ pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
 pub(super) fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(12.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    crate::deck::ui::card(p)
 }
 
 /// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
 fn mini(p: Palette) -> Div {
+    let (start, end) = p.rail_gradient();
+    let compact = p.theme == crate::theme::Resolved::Dark;
     let dot = |fill: u32| div().size(px(5.0)).rounded_full().bg(color(fill));
     div()
         .size_full()
@@ -37,15 +39,15 @@ fn mini(p: Palette) -> Div {
         .bg(color(p.chrome))
         .child(
             div()
-                .w(px(22.0))
+                .w(px(if compact { 15.0 } else { 22.0 }))
                 .h_full()
-                .bg(color(p.rail))
+                .bg(linear_gradient(155.0, linear_color_stop(color(start), 0.0), linear_color_stop(color(end), 1.0)))
                 .flex()
                 .flex_col()
                 .items_center()
                 .pt(px(6.0))
                 .gap(px(4.0))
-                .child(div().w(px(14.0)).h(px(6.0)).rounded(px(2.0)).bg(color(p.highlight)))
+                .child(div().w(px(if compact { 9.0 } else { 14.0 })).h(px(6.0)).rounded(px(3.0)).bg(color(if compact { p.accent_solid } else { p.surface })))
                 .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(color((p.highlight & 0xffffff00) | 0x66)))
                 .child(div().w(px(10.0)).h(px(4.0)).rounded(px(2.0)).bg(color((p.highlight & 0xffffff00) | 0x66))),
         )
@@ -159,16 +161,16 @@ impl Settings {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(30.0))
+                    .h(px(35.0))
                     .px(px(9.0))
-                    .rounded(px(7.0))
+                    .rounded(px(9.0))
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                    .text_color(color(if selected { p.text } else { p.text_2 }))
-                    .when(selected, |item| item.bg(color(p.surface_2)))
+                    .text_color(color(if selected { p.accent } else { p.text_2 }))
+                    .when(selected, |item| item.bg(color(p.accent_soft)))
                     .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
-                    .child(icon(section.icon(), 14.5, if selected { p.text } else { p.text_3 }))
+                    .child(icon(section.icon(), 14.5, if selected { p.accent } else { p.text_3 }))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(self.text(section.label_key())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.nav_focus, cx);
@@ -231,7 +233,7 @@ impl Settings {
         let p = self.palette;
         let entity = cx.entity();
 
-        let available = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - NAV_WIDTH - 2.0 * PAGE_PAD - 34.0;
+        let available = crate::topbar::workspace_width(window, cx) - NAV_WIDTH - 2.0 * PAGE_PAD - 34.0;
         let columns = if available >= 870.0 { 6 } else if available >= 430.0 { 3 } else if available >= 260.0 { 2 } else { 1 };
         let mut grid = div().flex().flex_col().gap(px(10.0));
         for (title, group) in ThemeChoice::groups(self.language == Language::En) {
@@ -434,7 +436,7 @@ impl Render for Settings {
             });
         }
         let dirty = Self::section_has_draft(self.section) && self.is_dirty(cx);
-        let canvas_bg = if p.theme.is_dark() { p.bg } else { p.surface };
+        let canvas_bg = p.canvas();
         div()
             .relative()
             .size_full()

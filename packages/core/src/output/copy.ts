@@ -48,6 +48,7 @@ const SOURCES: Record<string, string> = {
   "t3-code": "T3 Code",
   zcode: "ZCode",
   dsh: "DeepSeek Harness",
+  alma: "Alma",
 };
 
 const EN_STATUS: Record<TopicStatus, string> = {

@@ -7,12 +7,10 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::endpoints::{Device, LOCAL_ID};
-use super::sessions::{self, Session, Status};
 use super::t3::{Kind, Tab, TooltipLabel};
 use super::ui::{self, Variant, button, button_with_icon, color, icon_button};
 use super::windows::RemoteMode;
 use super::{Deck, DeckEvent, encode_query};
-use crate::terminal::extras::with_device;
 use crate::todos::{logic, model};
 use crate::topbar::Language;
 
@@ -31,7 +29,6 @@ pub(super) struct Overview {
 #[derive(Default)]
 struct Card {
     tasks: Option<Result<Vec<model::Task>, ()>>,
-    terminals: Option<Result<Vec<Session>, ()>>,
     services: Option<Load<Vec<Service>>>,
     preview: Option<Load<Arc<gpui::Image>>>,
 }
@@ -82,14 +79,6 @@ fn active_tasks(body: &Value) -> Result<Vec<model::Task>, ()> {
     Ok(board.tasks.into_iter().filter(|task| logic::is_active(task.status) || task.status == model::Status::Review).collect())
 }
 
-fn terminal_order(session: &Session) -> u8 {
-    match session.status {
-        Some(Status::Waiting) => 0,
-        Some(Status::Working) if !session.hibernated => 1,
-        _ => 2,
-    }
-}
-
 impl Deck {
     pub(super) fn show_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overview = Some(Overview::default());
@@ -100,18 +89,6 @@ impl Deck {
             }
             let id = tab.device().map(|device| device.id.as_str());
             let key = id.unwrap_or(LOCAL_ID);
-            if tab.device().is_none_or(|device| device.can_t3) {
-                let path = with_device("/api/deck/tty7/sessions", id);
-                self.read_card(key, cx, move |client| {
-                    let result = client.get_json_within(&path, WAIT).map_err(|_| ()).and_then(|body| {
-                        let mut view = sessions::parse_view(&body);
-                        if !view.available { return Err(()); }
-                        view.sessions.sort_by_key(terminal_order);
-                        Ok(view.sessions)
-                    });
-                    move |card: &mut Card| card.terminals = Some(result)
-                });
-            }
             if tab.device().is_none_or(|device| device.can_todo) {
                 let path = id.map(|id| format!("/api/tasks?device={}", encode_query(id))).unwrap_or_else(|| "/api/tasks".into());
                 self.read_card(key, cx, move |client| {
@@ -337,28 +314,6 @@ impl Deck {
                     for task in tasks {
                         row = row.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap()
                             .child(format!("{} · {}", logic::task_status_label(task, self.language), task.title)));
-                    }
-                }
-            }
-        }
-        if device.is_none_or(|item| item.can_t3) {
-            match &card.terminals {
-                None => row = row.child(note(if zh { "读取终端中…" } else { "Loading terminals…" })),
-                Some(Err(())) => row = row.child(note(if zh { "终端不可用" } else { "Terminals unavailable" })),
-                Some(Ok(items)) => {
-                    let waiting = sessions::waiting_count(items);
-                    row = row.child(note(&if zh { format!("终端 {} · 待回复 {waiting}", items.len()) } else { format!("Terminals {} · Needs you {waiting}", items.len()) }));
-                    for session in items {
-                        let pane = session.pane;
-                        let id = device.map(|target| target.id.clone());
-                        let label = session.status.map(|status| status.label(zh)).unwrap_or("tty7");
-                        let title = format!("{label} · {}", sessions::session_title(session));
-                        row = row.child(div().id(SharedString::from(format!("term-{}-{pane}", tab.id)))
-                            .text_color(color(if session.status == Some(Status::Waiting) { palette.accent } else { palette.text_2 }))
-                            .overflow_hidden().text_ellipsis().whitespace_nowrap().cursor_pointer().hover(|item| item.text_color(color(palette.accent)))
-                            .child(title.clone()).tooltip_label(title).on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DeckEvent::OpenTerminal { device: id.clone(), pane });
-                            })));
                     }
                 }
             }

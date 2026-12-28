@@ -7,7 +7,6 @@ import {
   UpdateRolesBodySchema,
 } from "../llm/index.js";
 import { IntegrationSchema, MissionError } from "../harness/types.js";
-import { ConversationRequestSchema } from "../deck/conversation.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import {
@@ -131,16 +130,11 @@ import {
   DeckDshLoginBodySchema,
   DeckMuseActionBodySchema,
   DeckMuseSendBodySchema,
-  DeckTty7DeleteBodySchema,
   UiPrefsPatchBodySchema,
-  DeckTty7RenameBodySchema,
   DeckDeviceBrowserBodySchema,
   DeckPhoneFileBodySchema,
-  DeckTty7ViewingBodySchema,
   DeckNoticeDismissBodySchema,
   DeckTelegramActionBodySchema,
-  DeckTty7SendBodySchema,
-  DeckTty7StartBodySchema,
   DispatchFollowupBodySchema,
   DispatchPolicyPutBodySchema,
   DispatchSendBodySchema,
@@ -203,9 +197,6 @@ const TEXT_LIMIT = 1_000;
 const SECTION_MESSAGE = "「哪一部分」需要 1 到 80 个字";
 const TEXT_MESSAGE = "「应该怎么改」需要 1 到 1000 个字";
 const VARIANT_MESSAGE = "无效的数字分身变体";
-
-/** 粘贴图片上限：截图一般几十到几百 KB，10MB 足够宽裕。 */
-const PASTE_IMAGE_LIMIT = 10 * 1024 * 1024;
 
 const SEARCH_LIMIT = z.coerce.number().int().min(1).max(50);
 const ZONE = z.enum(["active", "history"]);
@@ -913,40 +904,6 @@ export async function handleApi(
       return json(found);
     });
   }
-  if (path === "/api/deck/tty7/conversation") {
-    return method(request, "POST", async () => {
-      const port = deck(context);
-      if (!port.conversation) return apiError(503, "SOURCE_UNAVAILABLE", "当前设备不支持会话视图");
-      return json(await port.conversation(ConversationRequestSchema.parse(await readJson(request)), url.searchParams.get("deviceId")?.trim() || undefined));
-    });
-  }
-  if (path === "/api/deck/tty7/sessions") {
-    return method(request, "GET", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      return json(await deck(context).tty7Sessions(deviceId));
-    });
-  }
-  if (path === "/api/deck/tty7/delete") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const body = DeckTty7DeleteBodySchema.parse(await readJson(request));
-      return json(await deck(context).tty7Delete(body.pane, deviceId));
-    });
-  }
-  if (path === "/api/deck/tty7/rename") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const body = DeckTty7RenameBodySchema.parse(await readJson(request));
-      return json(await deck(context).tty7Rename(body, deviceId));
-    });
-  }
-  if (path === "/api/deck/tty7/viewing") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const body = DeckTty7ViewingBodySchema.parse(await readJson(request));
-      return json(await deck(context).tty7Viewing(body, deviceId));
-    });
-  }
   if (path === "/api/deck/notices") {
     return method(request, "GET", async () => json(await deck(context).notices()));
   }
@@ -956,41 +913,6 @@ export async function handleApi(
       const port = deck(context);
       if (!port.noticeDismiss) throw new HttpError(404, "NOT_FOUND", "当前服务不支持关闭会话提醒");
       return json(await port.noticeDismiss(body));
-    });
-  }
-  if (path === "/api/deck/tty7/screen") {
-    return method(request, "GET", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const pane = z.coerce.number().int().nonnegative().parse(url.searchParams.get("pane") ?? "");
-      const lines = url.searchParams.get("lines");
-      return json(
-        await deck(context).tty7Screen(pane, lines === null ? undefined : z.coerce.number().int().min(1).max(400).parse(lines), deviceId),
-      );
-    });
-  }
-  if (path === "/api/deck/tty7/send") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const body = DeckTty7SendBodySchema.parse(await readJson(request));
-      return json(await deck(context).tty7Send(body, deviceId));
-    });
-  }
-  if (path === "/api/deck/tty7/start") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const body = DeckTty7StartBodySchema.parse(await readJson(request));
-      return json(await deck(context).tty7Start(body, deviceId));
-    });
-  }
-  if (path === "/api/deck/tty7/paste-image") {
-    return method(request, "POST", async () => {
-      const deviceId = url.searchParams.get("deviceId")?.trim() || undefined;
-      const contentType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-      if (contentType === "") throw new HttpError(400, "INVALID_INPUT", "缺少图片类型");
-      const buffer = await request.arrayBuffer();
-      if (buffer.byteLength === 0) throw new HttpError(400, "INVALID_INPUT", "没有图片内容");
-      if (buffer.byteLength > PASTE_IMAGE_LIMIT) throw new HttpError(413, "INVALID_INPUT", "图片超过 10 MB");
-      return json(await deck(context).tty7PasteImage(new Uint8Array(buffer), contentType, deviceId));
     });
   }
   if (path === "/api/deck/dsh/login") {
@@ -1828,9 +1750,7 @@ async function sessionContent(url: URL, context: ApiContext): Promise<Response> 
 }
 
 export function referencePortsFromDeps(deps: HttpDeps): ReferencePorts {
-  const deckPort = deps.deck;
   return {
-    ...(deckPort ? { tty7Sessions: () => deckPort.tty7Sessions(), tty7Screen: (pane, lines) => deckPort.tty7Screen(pane, lines) } : {}),
     today: () => deps.today(),
     recentSessions: deps.recentSessions,
     search: (query) => deps.search(query),
@@ -1857,7 +1777,7 @@ function parseReferenceKinds(raw: string | null): ReferenceKind[] | undefined {
   if (parts.length === 0) return undefined;
   const parsed = z.array(ReferenceKindSchema).safeParse(parts);
   if (!parsed.success) {
-    throw new HttpError(400, "INVALID_INPUT", "无效的引用类型，允许：tty7、session、topic、kb");
+    throw new HttpError(400, "INVALID_INPUT", "无效的引用类型，允许：session、topic、kb");
   }
   return parsed.data;
 }
@@ -1889,7 +1809,7 @@ function parseOptionalKind(raw: string | null): ReferenceKind | undefined {
   if (raw === null || raw.trim() === "") return undefined;
   const parsed = ReferenceKindSchema.safeParse(raw.trim());
   if (!parsed.success) {
-    throw new HttpError(400, "INVALID_INPUT", "无效的引用类型，允许：tty7、session、topic、kb");
+    throw new HttpError(400, "INVALID_INPUT", "无效的引用类型，允许：session、topic、kb");
   }
   return parsed.data;
 }

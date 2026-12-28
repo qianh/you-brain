@@ -3,7 +3,7 @@ import type { ReferenceCandidateView, ReferenceKind } from "@you-brain/core/http
 import { nextIndex } from "../lib/list-nav.js";
 import type { ShortcutMod } from "../lib/shortcuts.js";
 
-export const REFERENCE_KIND_ORDER: readonly ReferenceKind[] = ["tty7", "session", "topic", "kb"];
+export const REFERENCE_KIND_ORDER: readonly ReferenceKind[] = ["session", "topic", "kb"];
 
 export interface ReferenceGroup {
   kind: ReferenceKind;

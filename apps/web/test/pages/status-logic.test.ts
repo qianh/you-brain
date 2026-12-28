@@ -262,6 +262,7 @@ describe("capture views", () => {
       "pi",
       "t3-code",
       "zcode",
+      "alma",
     ]);
   });
 });

@@ -15,9 +15,6 @@ you-brain-desktop-core = { path = "../desktop-core" }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 gpui-webview = { version = "=0.12.0", default-features = false, features = ["gpui-fast"] }
 wry = "0.57"
-alacritty_terminal = "=0.26.0"
-tokio = { version = "1", features = ["rt", "net", "sync", "macros", "time"] }
-tokio-tungstenite = "0.27"
 futures = "0.3"
 # GPUI 已经依赖它（同一版本）；这里只用来把剪贴板里的 TIFF、BMP 转成 PNG 再上传。
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
@@ -31,4 +28,4 @@ notify-rust = "=4.17.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Tauri 壳已有的依赖：收起窗口（orderOut）、置顶不抢焦点（orderFrontRegardless）、托盘标题字号。
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSControl", "NSButton", "NSStatusItem", "NSStatusBarButton", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSFont", "NSControl", "NSButton", "NSStatusItem", "NSStatusBarButton", "NSResponder", "NSView", "NSWindow", "NSScreen", "NSEvent", "NSAccessibility", "NSWorkspace"] }

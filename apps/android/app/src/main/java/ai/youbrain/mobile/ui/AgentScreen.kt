@@ -573,7 +573,7 @@ fun AgentScreen(
                         ) {
                             AgentSignal(Modifier.width(155.dp))
                             Text("今天想完成什么？", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = c.label)
-                            Text("直接发消息，或新建自主任务让电脑持续执行。",
+                            Text("直接发消息，或打开 Alma 让电脑持续执行任务。",
                                 fontSize = 14.sp, lineHeight = 21.sp, color = c.secondaryLabel, textAlign = TextAlign.Center)
                             HeaderPillButton(label = "打开 Alma", icon = IosIcons.Sparkles, tinted = true, onClick = onMissions)
                             androidx.compose.material3.TextButton(onClick = {

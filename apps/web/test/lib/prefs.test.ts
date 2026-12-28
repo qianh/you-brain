@@ -98,11 +98,11 @@ describe("prefs", () => {
   });
 
   test("删除后下次启动不会被 legacy 里的旧值迁移回来", async () => {
-    const { p, pushed, legacy } = setup({ initial: { "you-brain.deck.terminal-font-size": "15" },
-      legacy: { "you-brain.deck.terminal-font-size": "15" } });
-    p.removeItem("you-brain.deck.terminal-font-size");
+    const { p, pushed, legacy } = setup({ initial: { "you-brain.memory.limit": "15" },
+      legacy: { "you-brain.memory.limit": "15" } });
+    p.removeItem("you-brain.memory.limit");
     await p.flush();
-    expect(pushed).toEqual([{ remove: ["you-brain.deck.terminal-font-size"] }]);
+    expect(pushed).toEqual([{ remove: ["you-brain.memory.limit"] }]);
     // 模拟重启：daemon 里已没有该键，legacy 沿用同一份。
     const restarted = createPrefs({
       initial: {},
@@ -113,7 +113,7 @@ describe("prefs", () => {
       push: async () => {},
       onError: () => {},
     });
-    expect(restarted.getItem("you-brain.deck.terminal-font-size")).toBeNull();
+    expect(restarted.getItem("you-brain.memory.limit")).toBeNull();
   });
 
   test("普通 flush 不带 keepalive，pagehide 路径才请求 keepalive", async () => {
@@ -135,14 +135,14 @@ describe("prefs", () => {
     expect(calls[1]?.keepalive).toBe(true);
   });
 
-  test("isPrefKey 认得精确键和三个前缀，不认两个缓存键", () => {
+  test("isPrefKey 认得精确键和两个前缀，不认两个缓存键", () => {
     expect(isPrefKey("you-brain-theme")).toBe(true);
     expect(isPrefKey("you-brain.nav.expanded")).toBe(true);
     expect(isPrefKey("knowledge-sidebar-w")).toBe(true);
     expect(isPrefKey("you-brain:knowledge:db-view:abc")).toBe(true);
-    expect(isPrefKey("you-brain.deck.terminal-font")).toBe(true);
+    expect(isPrefKey("you-brain.deck.terminal-font")).toBe(false);
     expect(isPrefKey("you-brain.quota-display")).toBe(true);
-    expect(isPrefKey("you-brain.deck.tty7-order")).toBe(true);
+    expect(isPrefKey("you-brain.deck.tty7-order")).toBe(false);
     expect(isPrefKey("you-brain.memory.x")).toBe(true);
     expect(isPrefKey("you-brain.boot-snapshot")).toBe(false);
     expect(isPrefKey("you-brain:knowledge:v1")).toBe(false);

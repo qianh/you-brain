@@ -256,11 +256,8 @@ impl Settings {
             None => self.prefs.remove(key),
         };
         let patch = logic::pref_patch(key, value);
-        match value {
-            Some(value) => cx.emit(SettingsEvent::Pref { key: key.to_string(), value: value.to_string() }),
-            // 删掉键也要告诉网页，目前只有终端提醒会这样（空值表示删除）。
-            None if key == logic::TERMINAL_NOTIFY_PREF => cx.emit(SettingsEvent::Pref { key: key.to_string(), value: String::new() }),
-            None => {}
+        if let Some(value) = value {
+            cx.emit(SettingsEvent::Pref { key: key.to_string(), value: value.to_string() });
         }
         let client = self.endpoint.client();
         let failed = self.text("actionFailed");

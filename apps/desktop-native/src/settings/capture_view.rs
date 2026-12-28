@@ -1,5 +1,5 @@
 //! 「采集与记忆」分区（网页 `capture.tsx`）：各来源采集开关、话题上限、每日沉淀、提醒与通知。
-//! 草稿和保存条见 `draft.rs`；终端会话提醒是偏好，勾选即时生效。
+//! 草稿和保存条见 `draft.rs`。
 
 use std::time::Duration;
 
@@ -65,10 +65,6 @@ impl Settings {
 
     fn toggle_source(&mut self, source: &str, on: bool, cx: &mut Context<Self>) {
         self.edit_config(&["capture", "sources", source, "enabled"], json!(on), cx);
-    }
-
-    fn set_terminal_notify(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.set_pref(logic::TERMINAL_NOTIFY_PREF, logic::terminal_notify_value(on), cx);
     }
 
     fn consolidate_now(&mut self, cx: &mut Context<Self>) {
@@ -140,6 +136,9 @@ impl Settings {
             let mut sub = div().flex().flex_row().flex_wrap().items_center().gap(px(8.0)).child(chip(label, fg, bg, border));
             if let Some(count) = counts.get(*source) {
                 sub = sub.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(super::t(self.language, "statusCapturedCount", &[("count", &count.to_string())])));
+            }
+            if *source == "alma" {
+                sub = sub.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text("almaCaptureHint")));
             }
             let source_id = source.to_string();
             let switch = toggle(format!("settings-capture-{source}"), on, p).on_click(cx.listener(move |this, _, _, cx| this.toggle_source(&source_id, !on, cx)));
@@ -213,10 +212,8 @@ impl Settings {
 
         // 提醒与通知。
         let notifications = config.pointer("/reminders/notifications").and_then(Value::as_bool).unwrap_or(false);
-        let notify_on = logic::terminal_notify_on(self.prefs.get(logic::TERMINAL_NOTIFY_PREF).map(String::as_str));
         let alerts = card()
-            .child(self.toggle_row("settings-notifications".into(), true, self.text("notifications"), None, notifications, cx, |this, on, cx| this.edit_config(&["reminders", "notifications"], json!(on), cx)))
-            .child(self.toggle_row("settings-terminal-notify".into(), false, self.text("terminalNotify"), Some(self.text("terminalNotifyHint")), notify_on, cx, |this, on, cx| this.set_terminal_notify(on, cx)));
+            .child(self.toggle_row("settings-notifications".into(), false, self.text("notifications"), None, notifications, cx, |this, on, cx| this.edit_config(&["reminders", "notifications"], json!(on), cx)));
 
         div()
             .flex()

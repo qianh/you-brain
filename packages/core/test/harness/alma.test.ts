@@ -78,6 +78,26 @@ describe("Alma 手机通道", () => {
       await expect(session.fetch("/api/check",{target:"alma",method:"GET",headers:[]})).rejects.toThrow();
     } finally { client.closeAll(); host.closeAll(); await server.stop(true); }
   });
+  it("拒绝已下线的终端目标，不能回落到 T3 或 Alma", async () => {
+    const { host, client, session } = await pair();
+    try {
+      // An older client can still send this wire value.
+      const target = "tty7" as never;
+      await expect(session.fetch("/api/deck/tty7/sessions", { target, method: "GET", headers: [] }))
+        .rejects.toThrow("不支持的隧道目标");
+      const socket = session.socket("/api/deck/tty7/terminal", [], target);
+      const result = await new Promise<string>((resolve) => {
+        socket.addEventListener("open", () => resolve("opened"));
+        socket.addEventListener("error", () => resolve("rejected"));
+        socket.addEventListener("close", () => resolve("rejected"));
+      });
+      expect(result).toBe("rejected");
+    } finally {
+      client.closeAll();
+      host.closeAll();
+    }
+  });
+
   it("拒绝无远程查看许可、非回环地址及缺失的 Alma 路由", async () => {
     for (const fixture of [
       await pair(), await pair(async () => ({origin:"http://127.0.0.1:2",authorized:()=>true}),false),

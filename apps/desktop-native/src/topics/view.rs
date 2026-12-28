@@ -496,7 +496,7 @@ fn empty(icon_name: &str, title: String, body: Option<String>, actions: Vec<AnyE
 impl Topics {
     // ---- 页头 ----
 
-    fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook")),
             ("items".to_string(), if self.language == Language::Zh { "记忆条目".into() } else { "Remembered".into() })];
@@ -529,7 +529,7 @@ impl Topics {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("topicsBook")))
+            .child(div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("topicsBook")))
             .child(div().flex_none().flex().flex_row().items_center().gap(px(8.0)).child(self.reorganize_button(cx)).child(switcher))
     }
 
@@ -1082,7 +1082,7 @@ impl Render for Topics {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .size_full()
-            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
+            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .flex()
@@ -1090,7 +1090,6 @@ impl Render for Topics {
             .gap(px(16.0))
             .px(px(PAGE_PAD))
             .py(px(12.0))
-            .child(self.memory_tabs(cx).flex_none())
             .child(self.header(cx).flex_none())
             .child(body)
             .children(self.edit_dialogs(window, cx))

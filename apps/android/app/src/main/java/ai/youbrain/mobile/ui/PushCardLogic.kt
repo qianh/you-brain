@@ -12,23 +12,10 @@ internal data class PushBodySummary(
     val hasExtraOrRichContent: Boolean,
 )
 
-internal fun summarizePushBody(body: String, kind: String): PushBodySummary {
+internal fun summarizePushBody(body: String): PushBodySummary {
     val trimmed = body.trim()
     if (trimmed.isEmpty()) {
         return PushBodySummary(previewText = "", hasExtraOrRichContent = false)
-    }
-
-    if (kind == "tty7") {
-        val nonEmptyLines = trimmed
-            .lineSequence()
-            .map { it.trimEnd() }
-            .filter { it.isNotBlank() }
-            .take(PREVIEW_BUFFER_LINES + 1)
-            .toList()
-        return PushBodySummary(
-            previewText = nonEmptyLines.take(PREVIEW_BUFFER_LINES).joinToString("\n"),
-            hasExtraOrRichContent = nonEmptyLines.size > PUSH_PREVIEW_MAX_LINES,
-        )
     }
 
     val blocks = parseMarkdown(trimmed)

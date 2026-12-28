@@ -33,7 +33,7 @@ import {
   setLlmApiKey,
   type SecretBackend,
 } from "@you-brain/core/auth";
-import { captureSourceFilters, discoverSessions, getAdapter } from "@you-brain/core/adapters";
+import { almaCaptureRoots, captureSourceFilters, discoverSessions, getAdapter, standaloneAlmaRoots } from "@you-brain/core/adapters";
 import {
   applyClientIntegrations,
   planClientIntegrations,
@@ -353,7 +353,7 @@ export async function runSetup(flags: SetupFlags, hooks: SetupHooks = {}): Promi
     if (config.role === "server") {
       io.log("服务器模式：跳过首次回填（本机没有会话）。");
     } else {
-      await configureBackfill(flags, shared, config.displayName, paths.stateFile, io);
+      await configureBackfill(flags, shared, config, paths.stateFile, io);
     }
     progress.backfill = true;
     await saveProgress(paths.dataDir, progress);
@@ -651,15 +651,20 @@ async function configureSources(
     }
   } else if (flags.yes) {
     for (const id of SESSION_SOURCES) {
-      const roots = getAdapter(id)?.defaultRoots(homeDir) ?? [];
+      // Alma resolves its embedded and standalone profiles on each device.
+      const roots = id === "alma" ? [] : getAdapter(id)?.defaultRoots(homeDir) ?? [];
       sources[id] = { ...sources[id], enabled: true, paths: roots };
     }
   } else {
     requireTty("采集来源", io);
     for (const id of SESSION_SOURCES) {
-      const enabled = await confirm(`采集 ${id}？`, true, io);
+      const enabled = await confirm(id === "alma" ? "采集内嵌和独立安装的 Alma 会话？" : `采集 ${id}？`, true, io);
       if (!enabled) {
         sources[id] = { ...sources[id], enabled: false };
+        continue;
+      }
+      if (id === "alma") {
+        sources.alma = { ...sources.alma, enabled: true, paths: [] };
         continue;
       }
       const defaults = (getAdapter(id)?.defaultRoots(homeDir) ?? []).join(",");
@@ -859,13 +864,13 @@ function displayPath(path: string, homeDir: string): string {
 async function configureBackfill(
   flags: SetupFlags,
   shared: SharedConfig,
-  device: string,
+  config: LocalConfig,
   stateFile: string,
   io: SetupIo,
 ): Promise<void> {
   const enabled = SESSION_SOURCES.filter((id) => shared.capture.sources[id].enabled);
   const discovered = await discoverSessions({
-    device,
+    device: config.displayName,
     includeSubagents: shared.capture.includeSubagents,
     keepToolCalls: shared.capture.keepToolCalls,
     redact: shared.capture.redact,
@@ -880,6 +885,9 @@ async function configureBackfill(
       pi: shared.capture.sources.pi.paths,
       t3: shared.capture.sources["t3-code"].paths,
       zcode: shared.capture.sources.zcode.paths,
+      alma: almaCaptureRoots(io.paths.dataDir, config.account, shared.capture.sources.alma.paths.length
+        ? shared.capture.sources.alma.paths
+        : standaloneAlmaRoots(io.homeDir, io.platform, io.env)),
     },
   });
   const counts = new Map<string, number>();

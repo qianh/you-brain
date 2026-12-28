@@ -1,15 +1,14 @@
 //! `;;` 引用选择器和指挥台深链（6.3）。
 //!
 //! 选择器第一步沿用网页的（`/deck-part?part=ref`）：透明网页盖在窗口上，只画弹框和遮罩；选中的
-//! `@/path/...md` 由这里写进终端或 T3。敲 `;;` 打开后直接关掉不留下分号；在选择器里又敲一个分号才把 `;;` 写回会话。
+//! `@/path/...md` 由这里写进 T3。敲 `;;` 打开后直接关掉不留下分号；在选择器里又敲一个分号才把 `;;` 写回会话。
 //!
 //! T3 的页面经 daemon 转发加载时带着注入脚本（`packages/core/src/deck/t3/inject.ts`），它只和父窗口
 //! 用 postMessage 说话；原生壳里 T3 是顶层页面，[`T3_HOST_SHIM`] 给它补一个「父窗口」，把消息转成 IPC。
 //!
-//! DSH 的两个插件（`sidecars/dsh-host/plugins`：引用预览里「打开实时终端」、跟随主题）同样只认父窗口，
+//! DSH 的主题插件同样只认父窗口，
 //! 由 [`DSH_HOST_SHIM`] 补上。
 
-use std::collections::HashSet;
 
 use gpui_kit::*;
 use gpui_webview::WebView;
@@ -17,23 +16,13 @@ use serde_json::{Value, json};
 
 use super::endpoints::LOCAL_ID;
 use super::t3::PartMessage;
-use super::{Deck, Page, Pane, sessions};
+use super::{Deck, Page, Pane};
 use futures::channel::mpsc::UnboundedSender;
 
-/// 选中的引用写到哪里。
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum RefTarget {
-    Terminal(u32),
-    Conversations,
-    /// T3 标签的 id。
-    T3(String),
-}
-
 pub(super) struct Picker {
-    target: RefTarget,
-    /// 敲分号打开时敲的那两个字符，要打分号本身时写回去（T3 的由注入脚本自己记着，这里是空串）。
-    /// 按钮和快捷键打开时为 `None`。
-    typed: Option<String>,
+    tab: String,
+    /// 选择器由 T3 输入框里的分号触发。
+    typed: bool,
     /// 选中的引用；等选择器关掉、焦点回到原处后再写，T3 输入框才能接住。
     text: Option<String>,
     webview: Entity<WebView>,
@@ -63,12 +52,10 @@ impl T3Message {
     }
 }
 
-/// DSH 插件发来的消息（网页 `terminalReferenceMessage`、`isDshThemeRequest`）。
+/// DSH 插件向父窗口请求主题。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DshMessage {
-    Ready,
     ThemeRequest,
-    Open { pane: u32, workspace_id: String, tab_id: String },
 }
 
 impl DshMessage {
@@ -77,15 +64,8 @@ impl DshMessage {
             return None;
         }
         let message = value.get("message")?;
-        let text = |key: &str| message.get(key)?.as_str().filter(|text| !text.is_empty()).map(str::to_string);
         match message.get("type")?.as_str()? {
-            "u-brain:terminal-reference:ready" => Some(Self::Ready),
             "u-brain:theme:request" => Some(Self::ThemeRequest),
-            "u-brain:terminal-reference:open" => Some(Self::Open {
-                pane: u32::try_from(message.get("pane")?.as_u64()?).ok()?,
-                workspace_id: text("workspaceId")?,
-                tab_id: text("tabId")?,
-            }),
             _ => None,
         }
     }
@@ -98,9 +78,7 @@ pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
             let text = value.get("text")?.as_str()?;
             (!text.is_empty() && text.len() <= 4096).then(|| PartMessage::RefInsert(text.to_string()))
         }
-        "missions-open" => Some(PartMessage::OpenMissions),
         "ref-close" => Some(PartMessage::RefClose { literal: value.get("literal").and_then(Value::as_bool).unwrap_or(false) }),
-        "ref-open-terminal" => Some(PartMessage::RefOpenTerminal(u32::try_from(value.get("pane")?.as_u64()?).ok()?)),
         _ => None,
     }
 }
@@ -224,7 +202,6 @@ pub(super) fn build_dsh_webview(
 /// 深链（网页 `/deck?…`）要做的事。
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Link {
-    pub pane: Option<u32>,
     pub view: Option<Page>,
     pub mission: Option<String>,
     /// T3 会话地址和所在设备（None 为本机）。
@@ -240,7 +217,7 @@ pub(super) fn parse_link(path: &str) -> Link {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = decode_query(value);
         match key {
-            "pane" if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => link.pane = value.parse().ok(),
+            "pane" if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => link.view = Some(Page::Missions),
             "mission" if value.len() == 36 && value.bytes().enumerate().all(|(i, byte)| {
                 if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
             }) => link.mission = Some(value),
@@ -329,89 +306,38 @@ impl Deck {
     }
 
     /// 打开选择器。T3 已经接上注入脚本时选中后直接填进输入框，否则只能复制到剪贴板。
-    pub(super) fn open_reference(&mut self, target: RefTarget, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_reference(&mut self, tab: String, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some() {
             return;
         }
-        let mode = match &target {
-            RefTarget::Conversations => return,
-            RefTarget::Terminal(_) => "terminal",
-            RefTarget::T3(tab) if self.t3_ready.contains(tab) => "t3-insert",
-            RefTarget::T3(_) => "t3",
-        };
-        let query = format!("part=ref&mode={mode}{}", if typed.is_some() { "&from=1" } else { "" });
+        let mode = if self.t3_ready.contains(&tab) { "t3-insert" } else { "t3" };
+        let query = format!("part=ref&mode={mode}{}", if typed { "&from=1" } else { "" });
         let url = self.part_url(&query);
         match super::t3::build_part_webview(&url, &self.web_origin, self.part_sender.clone(), true, window, cx) {
             Ok(webview) => {
                 webview.focus_handle(cx).focus(window, cx);
-                self.picker = Some(Picker { target, typed, text: None, webview });
+                self.picker = Some(Picker { tab, typed, text: None, webview });
             }
             Err(error) => self.show_toast(error, true, cx),
         }
         cx.notify();
     }
 
-    pub(super) fn show_conversations(&mut self, pane: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_some() {
-            return;
-        }
-        let mut query = "part=agents".to_string();
-        // 独立终端窗口没有指挥台页签，仍在会话面板内打开任务。
-        if !self.terminal_window {
-            query.push_str("&docked=1");
-        }
-        if let Some(id) = pane {
-            query.push_str(&format!("&pane={id}"));
-            if let Some(device) = self.session_device() {
-                query.push_str(&format!("&device={}", super::encode_query(device)));
-            }
-        }
-        let url = self.part_url(&query);
-        match super::t3::build_part_webview(&url, &self.web_origin, self.part_sender.clone(), false, window, cx) {
-            Ok(webview) => {
-                webview.focus_handle(cx).focus(window, cx);
-                self.picker = Some(Picker { target: pane.map(RefTarget::Terminal).unwrap_or(RefTarget::Conversations), typed: None, text: None, webview });
-            }
-            Err(error) => self.show_toast(error, true, cx),
-        }
-        cx.notify();
-    }
-
-    /// 选择器关掉：焦点回到终端或 T3，再写入选中的引用。分号只是唤起手势，没选就什么都不写；
-    /// `literal` 表示是真要打分号，这时把敲的两个写回去。
     fn close_reference(&mut self, literal: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.take() else { return };
-        let text = match picker.text {
-            Some(text) => Some((text, false)),
-            None => picker.typed.filter(|_| literal).map(|typed| (typed, true)),
-        };
-        match picker.target {
-            RefTarget::Conversations => self.focus.focus(window, cx),
-            RefTarget::Terminal(pane) => {
-                if let Some((terminal, _)) = self.terminals.get(&pane) {
-                    terminal.focus_handle(cx).focus(window, cx);
-                    if let Some((text, raw)) = text {
-                        terminal.update(cx, |terminal, cx| terminal.paste_text(&text, raw, cx));
-                    }
-                }
-            }
-            RefTarget::T3(tab) => {
-                if let Some(webview) = self.t3_panes.get(&tab).and_then(Pane::webview).cloned() {
-                    webview.focus_handle(cx).focus(window, cx);
-                    // macOS 上只移 GPUI 焦点，键盘进不了网页，要让网页自己接过去。选择器的网页视图
-                    // 稍后才拆掉，拆的时候 GPUI 把所有网页视图摘下来重挂、键盘随之丢掉，所以等拆完再接。
-                    let page = webview.clone();
-                    cx.spawn(async move |_, cx| {
-                        cx.background_executor().timer(PICKER_TEARDOWN).await;
-                        let _ = page.update(cx, |page, _| page.focus());
-                    })
-                    .detach();
-                    match text {
-                        Some((text, false)) => self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:insert", "text": text }), cx),
-                        Some((_, true)) => self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:passthrough" }), cx),
-                        None => {}
-                    }
-                }
+        let tab = picker.tab;
+        if let Some(webview) = self.t3_panes.get(&tab).and_then(Pane::webview).cloned() {
+            webview.focus_handle(cx).focus(window, cx);
+            // macOS 上等选择器拆掉再让网页接键盘，避免重挂时丢掉焦点。
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(PICKER_TEARDOWN).await;
+                let _ = webview.update(cx, |page, _| page.focus());
+            })
+            .detach();
+            if let Some(text) = picker.text {
+                self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:insert", "text": text }), cx);
+            } else if picker.typed && literal {
+                self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:passthrough" }), cx);
             }
         }
         cx.notify();
@@ -425,16 +351,8 @@ impl Deck {
                 }
             }
             PartMessage::RefClose { literal } => self.close_reference(literal, window, cx),
-            PartMessage::OpenMissions => {
-                self.close_reference(false, window, cx);
-                self.switch_page(Page::Missions, window, cx);
-            }
-            PartMessage::RefOpenTerminal(pane) => {
-                self.close_reference(false, window, cx);
-                self.open_local_pane(pane, window, cx);
-            }
             PartMessage::T3 { tab, message } => self.handle_t3_message(tab, message, window, cx),
-            PartMessage::Dsh { uri, message } => self.handle_dsh_message(&uri, message, window, cx),
+            PartMessage::Dsh { uri, message } => self.handle_dsh_message(&uri, message, cx),
         }
     }
 
@@ -452,29 +370,11 @@ impl Deck {
         )
     }
 
-    /// 栏上的「@ 引用」和 ⌘⇧2：整屏终端开着时引用写进当前终端（只限本机），否则写进 T3。
+    /// 栏上的「@ 引用」和 ⌘⇧2：把引用写进当前 T3。
     pub fn open_reference_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen_shown() {
-            if let (Some(pane), None) = (self.tabs.active, self.session_device()) {
-                self.open_reference(RefTarget::Terminal(pane), None, window, cx);
-            }
-        } else if self.page == Page::T3 {
+        if self.page == Page::T3 {
             let tab = self.active_tab().id;
-            self.open_reference(RefTarget::T3(tab), None, window, cx);
-        }
-    }
-
-    /// 终端里敲 `;;` 只在本机、跑着 AI CLI 的会话里打开选择器（网页同样的条件）。
-    pub(super) fn sync_reference_keys(&mut self, cx: &mut Context<Self>) {
-        let local = self.session_device().is_none();
-        let agents: HashSet<u32> = self
-            .view
-            .as_ref()
-            .map(|view| view.sessions.iter().filter(|session| session.agent.is_some()).map(|session| session.pane).collect())
-            .unwrap_or_default();
-        for (pane, (terminal, _)) in &self.terminals {
-            let enabled = local && agents.contains(pane);
-            terminal.update(cx, |terminal, _| terminal.reference_enabled = enabled);
+            self.open_reference(tab, false, window, cx);
         }
     }
 
@@ -488,8 +388,8 @@ impl Deck {
             T3Message::ThemeRequest => self.push_t3_theme(Some(&tab), cx),
             T3Message::Open | T3Message::Shortcut => {
                 // 只理会正在显示的那个 T3。
-                if self.visible && self.page == Page::T3 && !self.screen_shown() && self.active_tab().id == tab {
-                    self.open_reference(RefTarget::T3(tab), (message == T3Message::Open).then(String::new), window, cx);
+                if self.visible && self.page == Page::T3 && self.active_tab().id == tab {
+                    self.open_reference(tab, message == T3Message::Open, window, cx);
                 } else if message == T3Message::Open {
                     self.send_to_t3(&tab, &json!({ "type": "u-brain:t3-ref:passthrough" }), cx);
                 }
@@ -529,21 +429,13 @@ impl Deck {
 
     // ---- DSH 插件 ----
 
-    fn handle_dsh_message(&mut self, uri: &str, message: DshMessage, window: &mut Window, cx: &mut Context<Self>) {
-        // 旧 DSH 端口上的页面不能打开终端。
+    fn handle_dsh_message(&mut self, uri: &str, message: DshMessage, cx: &mut Context<Self>) {
         let current = matches!(&self.dsh, Pane::Ready { url, .. } if split_origin(url).map(|(origin, _)| origin) == split_origin(uri).map(|(origin, _)| origin));
         if !current {
             return;
         }
         match message {
-            DshMessage::Ready => self.send_to_dsh(&json!({ "type": "u-brain:terminal-reference:host" }), cx),
             DshMessage::ThemeRequest => self.push_dsh_theme(cx),
-            DshMessage::Open { pane, workspace_id, tab_id } => {
-                if !self.panel_open {
-                    self.toggle_panel(cx);
-                }
-                self.open_session(pane, Some((workspace_id, tab_id)), window, cx);
-            }
         }
     }
 
@@ -592,46 +484,6 @@ impl Deck {
         if let Some((thread, device)) = link.thread {
             self.open_thread(thread, device, window, cx);
         }
-        if let Some(pane) = link.pane {
-            self.open_local_pane(pane, window, cx);
-        }
-    }
-
-    /// 打开本机某个会话的整屏终端：停在远端设备时先换回本机；会话已经不在时提示。
-    pub(super) fn open_local_pane(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_session(pane, None, window, cx);
-    }
-
-    /// `expect` 是引用记下的工作区和标签：序号被别的会话顶用时当作已经不在（网页 `resolveOpenRequest`）。
-    fn open_session(&mut self, pane: u32, expect: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tty7_device().is_some() {
-            let local = self.t3_tabs().remove(0);
-            self.select_tab(local, window, cx);
-        }
-        let client = self.endpoint.client();
-        let read = cx.background_executor().spawn(async move { client.get_json("/api/deck/tty7/sessions") });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let view = result.ok().map(|body| sessions::parse_view(&body));
-                let live = view.as_ref().is_some_and(|view| {
-                    view.available
-                        && view.sessions.iter().any(|session| {
-                            session.pane == pane
-                                && expect.as_ref().is_none_or(|(workspace, tab)| session.workspace_id == *workspace && session.tab_id == *tab)
-                        })
-                });
-                if !live {
-                    let text = this.t3_texts().reference_missing;
-                    this.show_toast(text.to_string(), true, cx);
-                    return;
-                }
-                if this.session_device().is_none() {
-                    this.open_pane(pane, window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     /// TODO「在 T3 中打开」：换到对应设备的 T3，把会话地址加载进去。
@@ -691,8 +543,8 @@ mod tests {
         let id = "fa216bda-7ef0-4409-a2c5-7f9aea78df76";
         assert_eq!(parse_link(&format!("/deck?mission={id}")).mission.as_deref(), Some(id));
         assert_eq!(parse_link("/deck?mission=foo%26x=b").mission, None);
-        assert_eq!(parse_link("/deck?pane=12").pane, Some(12));
-        assert_eq!(parse_link("/deck?pane=1x").pane, None);
+        assert_eq!(parse_link("/deck?pane=12").view, Some(Page::Missions));
+        assert_eq!(parse_link("/deck?pane=1x").view, None);
         assert_eq!(parse_link("/deck?view=missions").view, Some(Page::Missions));
         assert_eq!(parse_link("/deck?view=dsh").view, Some(Page::Dsh));
         assert_eq!(
@@ -732,8 +584,6 @@ mod tests {
         assert!(parse_ref_message(&json!({"type": "ref-insert", "text": ""})).is_none());
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose { literal: false })));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close", "literal": true})), Some(PartMessage::RefClose { literal: true })));
-        assert!(matches!(parse_ref_message(&json!({"type": "missions-open"})), Some(PartMessage::OpenMissions)));
-        assert!(matches!(parse_ref_message(&json!({"type": "ref-open-terminal", "pane": 7})), Some(PartMessage::RefOpenTerminal(7))));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:t3-ref:open"}})), Some(T3Message::Open));
         assert_eq!(T3Message::parse(&json!({"type": "t3-host", "message": {"type": "x"}})), None);
         assert_eq!(T3Message::parse(&json!({"type": "rd-back"})), None);
@@ -742,14 +592,7 @@ mod tests {
     #[test]
     fn parses_dsh_plugin_messages() {
         let host = |message| DshMessage::parse(&json!({"type": "dsh-host", "message": message}));
-        assert_eq!(host(json!({"type": "u-brain:terminal-reference:ready"})), Some(DshMessage::Ready));
         assert_eq!(host(json!({"type": "u-brain:theme:request"})), Some(DshMessage::ThemeRequest));
-        assert_eq!(
-            host(json!({"type": "u-brain:terminal-reference:open", "pane": 7, "workspaceId": "w", "tabId": "t"})),
-            Some(DshMessage::Open { pane: 7, workspace_id: "w".to_string(), tab_id: "t".to_string() })
-        );
-        assert_eq!(host(json!({"type": "u-brain:terminal-reference:open", "pane": -1, "workspaceId": "w", "tabId": "t"})), None);
-        assert_eq!(host(json!({"type": "u-brain:terminal-reference:open", "pane": 7, "workspaceId": "", "tabId": "t"})), None);
         // T3 的消息不会被当成 DSH 的。
         assert_eq!(DshMessage::parse(&json!({"type": "t3-host", "message": {"type": "u-brain:theme:request"}})), None);
     }

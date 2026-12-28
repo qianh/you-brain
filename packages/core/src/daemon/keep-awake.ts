@@ -30,7 +30,7 @@ function defaultSpawn(command: string, args: readonly string[]): ChildProcess {
 
 /**
  * macOS 下通过 `caffeinate -s -w <pid>` 在接通电源时阻止系统空闲休眠（允许屏幕正常熄灭，断电后允许正常休眠），
- * 确保插电息屏后中转连接、T3 与 tty7 终端仍可被其他设备调用。
+ * 确保插电息屏后中转连接、T3 与 Alma 仍可被其他设备调用。
  * `-w <pid>` 保证 daemon 异常退出时系统自动释放断言，不残留僵尸进程。
  */
 export function startKeepAwake(options: KeepAwakeOptions = {}): KeepAwakeHandle {

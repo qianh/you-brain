@@ -10,7 +10,7 @@ import { Page, PageHeader } from "../components/page.js";
 import { MemoryTabs } from "./memory-tabs.js";
 import { Segmented } from "../components/segmented.js";
 import { SkeletonRow, SkeletonStat } from "../components/skeleton.js";
-import { StatBlock, StatGrid } from "../components/stat.js";
+import { StatBlock } from "../components/stat.js";
 import { useToast } from "../components/toast.js";
 import { useDelayed } from "../components/use-delayed.js";
 import { useRelativeTime } from "../components/use-relative-time.js";
@@ -20,6 +20,7 @@ import { useRoute } from "../router.js";
 import { ReminderList } from "./reminders/list.js";
 import { isRecallReminder, reminderToTaskInput } from "./reminders/model.js";
 import { isUnreachableError } from "./status/logic.js";
+import { GlassScene, SessionActivity } from "./today/glass-scene.js";
 import { TodayGroups } from "./today/groups.js";
 import { StartGuide } from "./today/guide.js";
 import { countBySource, filterSessions, type ModeStorage } from "./today/model.js";
@@ -130,23 +131,8 @@ export function TodayPage() {
         {today ? (
           <>
             <StartGuide steps={steps} variant="page" onOpen={(section) => navigate(settingsHref(section))} />
-            <div className="today-workspace">
-            <div className="today-summary">
-            <Card>
-              <StatGrid>
-                <StatBlock
-                  value={formatCount(stats.sessions, language)}
-                  label={t("todayStatSessions")}
-                  hint={t("todayStatSources", { count: stats.sources })}
-                  zero={stats.sessions === 0}
-                  english={language === "en"}
-                  {...(sessions.length > 0
-                    ? {
-                        onSelect: () =>
-                          sessionsRef.current?.scrollIntoView({ block: "start" }),
-                      }
-                    : {})}
-                />
+            <div className="today-glass">
+              <GlassScene kind="water">
                 <StatBlock
                   value={formatCount(stats.topics, language)}
                   label={t("todayStatTopics")}
@@ -163,6 +149,22 @@ export function TodayPage() {
                   english={language === "en"}
                   onSelect={() => navigate(topicHref("active"))}
                 />
+              </GlassScene>
+              <GlassScene kind="rain">
+                <StatBlock
+                  value={formatCount(stats.sessions, language)}
+                  label={t("todayStatSessions")}
+                  hint={t("todayStatSources", { count: stats.sources })}
+                  zero={stats.sessions === 0}
+                  english={language === "en"}
+                  {...(sessions.length > 0
+                    ? {
+                        onSelect: () =>
+                          sessionsRef.current?.scrollIntoView({ block: "start" }),
+                      }
+                    : {})}
+                />
+                <SessionActivity sessions={sessions} date={today.date} timeZone={timeZone} />
                 <StatBlock
                   value={syncValue}
                   label={t("todayStatSync")}
@@ -172,19 +174,20 @@ export function TodayPage() {
                   english={language === "en"}
                   onSelect={() => navigate("/status")}
                 />
-              </StatGrid>
-              {backfill ? (
-                <p className="today-backfill" role="status">
-                  <span className="today-backfill-label">{t("todayBackfillLabel")}</span>
-                  {backfillUpload > 0 ? (
-                    <span>{t("todayBackfillUpload", { count: backfillUpload })}</span>
-                  ) : null}
-                  {backfillParsed > 0 ? (
-                    <span>{t("todayBackfillParsed", { count: backfillParsed })}</span>
-                  ) : null}
-                </p>
-              ) : null}
-            </Card>
+              </GlassScene>
+            </div>
+            {backfill ? (
+              <p className="today-backfill" role="status">
+                <span className="today-backfill-label">{t("todayBackfillLabel")}</span>
+                {backfillUpload > 0 ? (
+                  <span>{t("todayBackfillUpload", { count: backfillUpload })}</span>
+                ) : null}
+                {backfillParsed > 0 ? (
+                  <span>{t("todayBackfillParsed", { count: backfillParsed })}</span>
+                ) : null}
+              </p>
+            ) : null}
+            <div className="today-workspace">
             {reminders.length > 0 ? (
               <div className="today-reminders">
                 <div className="today-reminders-head">
@@ -230,7 +233,6 @@ export function TodayPage() {
                 </div>
               </div>
             ) : null}
-            </div>
             {sessions.length === 0 ? (
               <EmptyState
                 icon="sparkles"

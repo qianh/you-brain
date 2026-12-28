@@ -65,7 +65,7 @@ impl LoopbackClient {
             .map_err(|_| ClientError::BadBody)
     }
 
-    /// 终端会话提醒（`GET /api/deck/notices`）。
+    /// 外部任务提醒（`GET /api/deck/notices`）。
     pub fn deck_notices(&self) -> Result<DeckNotices, ClientError> {
         parse_deck_notices(&self.get_text("/api/deck/notices")?).map_err(|_| ClientError::BadBody)
     }

@@ -67,20 +67,8 @@ export function searchHref(q: string): string {
   return `/search?q=${encodeURIComponent(q)}`;
 }
 
-/** 指挥台地址；带 `pane` 时直达对应 tty7 会话的整屏终端。 */
-export function deckPaneHref(pane: number): string {
-  return `/deck?pane=${encodeURIComponent(String(pane))}`;
-}
-
 export function deckMission(value: unknown): { id: string } | null {
   return typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value) ? { id: value } : null;
-}
-
-export function parseDeckPane(href: string): number | null {
-  const raw = readQuery(href, "pane");
-  if (raw === null || !/^\d+$/u.test(raw)) return null;
-  const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
 export function deckT3ThreadHref(threadUrl: string, deviceId?: string | null): string {

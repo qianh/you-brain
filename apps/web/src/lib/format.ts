@@ -12,6 +12,7 @@ const SOURCE_LABELS: Record<string, string> = {
   "t3-code": "T3 Code",
   zcode: "ZCode",
   dsh: "DeepSeek Harness",
+  alma: "Alma",
 };
 
 export function sourceLabel(source: string): string {

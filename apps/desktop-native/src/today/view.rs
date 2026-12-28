@@ -328,7 +328,7 @@ fn chip(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
+    crate::deck::ui::card(p)
 }
 
 fn dot(on: bool, p: Palette) -> Div {
@@ -359,14 +359,14 @@ impl Today {
                     .flex_col()
                     .gap(px(2.0))
                     .min_w_0()
-                    .child(div().text_size(px(17.0)).line_height(px(21.25)).font_weight(FontWeight::SEMIBOLD).child(self.text("today")))
+                    .child(div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("today")))
                     .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(description)),
             )
-            .child(div().flex_none().h(px(21.25)).flex().items_center().child(switcher))
+            .child(div().flex_none().h(px(28.0)).flex().items_center().child(switcher))
     }
 
     /// 记忆入口下的今日 / 话题册分段（`MemoryTabs`）。
-    fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn memory_tabs(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let tabs = [("today".to_string(), self.text("navToday")), ("topics".to_string(), self.text("topicsBook")),
             ("items".to_string(), if self.language == Language::Zh { "记忆条目".into() } else { "Remembered".into() })];
@@ -961,7 +961,7 @@ impl Render for Today {
         self.visible_keys.borrow_mut().clear();
         let wide = window.viewport_size().width >= px(1260.0);
         let mut side = None;
-        let mut children: Vec<AnyElement> = vec![self.memory_tabs(cx).flex_none().into_any_element(), self.header(cx).flex_none().into_any_element()];
+        let mut children: Vec<AnyElement> = vec![self.header(cx).flex_none().into_any_element()];
         self.sessions_at = None;
         if self.offline && self.day.is_none() {
             let reconnect = button("today-reconnect", self.text("statusReconnect"), Variant::Primary, false, p).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element();
@@ -1005,7 +1005,7 @@ impl Render for Today {
             .id("today-page")
             .relative()
             .size_full()
-            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
+            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .track_focus(&self.focus)

@@ -1,7 +1,6 @@
-import { AgentWorkspace } from "./agent-workspace.js";
 import { lazy, Suspense, useEffect, useState } from "react";
 
-import { EMBEDDED, postToShell } from "../lib/embedded.js";
+import { postToShell } from "../lib/embedded.js";
 import { deckMission, readQuery } from "../lib/route.js";
 import { parseThemeChoice } from "../lib/theme.js";
 import { PageActiveContext } from "../page-active.js";
@@ -20,10 +19,10 @@ export function parseDeckPartCommand(detail: unknown): DeckPartCommand | null {
   return detail === "muse-settings" || detail === "muse-reconnect" || detail === "reload" ? detail : null;
 }
 
-export type DeckPartReferenceMode = "terminal" | "t3" | "t3-insert";
+export type DeckPartReferenceMode = "t3" | "t3-insert";
 
 export function parseReferenceMode(raw: string | null): DeckPartReferenceMode {
-  return raw === "t3" || raw === "t3-insert" ? raw : "terminal";
+  return raw === "t3-insert" ? raw : "t3";
 }
 
 /**
@@ -65,19 +64,10 @@ export function DeckPartPage() {
     };
   }, [setChoice]);
 
-  if (part === "missions") {
+  if (part === "missions" || part === "agents") {
     return <PageActiveContext.Provider value={active}>
       <Suspense fallback={null}><Missions target={mission} reloadVersion={reloadCount}/></Suspense>
     </PageActiveContext.Provider>;
-  }
-  if (part === "agents") {
-    const pane = readQuery(href, "pane");
-    const device = readQuery(href, "device");
-    const workspace = <AgentWorkspace tasks={mission ?? (readQuery(href, "view") === "missions")} {...(pane && /^\d+$/.test(pane) ? { initial: { pane: Number(pane), device } } : {})}
-      {...(EMBEDDED && readQuery(href, "docked") === "1" ? { onOpenMissions: () => postToShell({ type: "missions-open" }) } : {})}
-      onClose={() => postToShell({ type: "ref-close" })} />;
-    // This picker covers the native title bar, unlike the other embedded deck panes.
-    return EMBEDDED && /Mac/.test(navigator.platform) ? <div className="agent-mac-window">{workspace}</div> : workspace;
   }
   if (part === "ref") {
     return <DeckPartReference mode={parseReferenceMode(readQuery(href, "mode"))} fromAt={readQuery(href, "from") === "1"} />;
@@ -117,7 +107,7 @@ export function DeckPartPage() {
 }
 
 /**
- * 引用选择器：网页透明，只画弹框和遮罩。选中的引用（`ref-insert`）由外壳写进终端或 T3；
+ * 引用选择器：网页透明，只画弹框和遮罩。选中的引用（`ref-insert`）由外壳写进 T3；
  * 关掉（`ref-close`）后外壳收起这个网页；带 `literal` 表示是真要打分号，外壳把敲的 `;;` 写回去。
  */
 function DeckPartReference({ mode, fromAt }: { mode: DeckPartReferenceMode; fromAt: boolean }) {
@@ -133,7 +123,6 @@ function DeckPartReference({ mode, fromAt }: { mode: DeckPartReferenceMode; from
         mode={mode}
         onClose={() => close(false)}
         onInsert={(text) => postToShell({ type: "ref-insert", text })}
-        onOpenTerminal={(pane) => postToShell({ type: "ref-open-terminal", pane })}
         {...(fromAt ? { onPassthrough: () => close(true) } : {})}
       />
     </div>

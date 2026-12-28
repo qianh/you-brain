@@ -142,7 +142,8 @@ mod tests {
     fn enabled_list_follows_the_fixed_source_order() {
         assert_eq!(source_enabled(&json!({})), None);
         let list = source_enabled(&json!({ "capture": { "sources": { "codex": { "enabled": true }, "pi": { "enabled": false } } } })).unwrap();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 11);
+        assert_eq!(list.last(), Some(&("alma".to_string(), false)));
         assert_eq!(list[0], ("claude-code".to_string(), false));
         assert_eq!(list[1], ("codex".to_string(), true));
     }

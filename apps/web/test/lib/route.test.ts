@@ -2,14 +2,12 @@ import { describe, expect, it, test } from "bun:test";
 
 import {
   MEMORY_NAV,
-  deckPaneHref,
   deckT3ThreadHref,
   isMemoryPath,
   isNavActive,
   isPrimaryNavActive,
   memoryHref,
   deckMission,
-  parseDeckPane,
   primaryNavTarget,
   parseAppLocation,
   readQuery,
@@ -50,12 +48,6 @@ describe("routes", () => {
     expect(readQuery("/_design?open=palette&pq=话题", "open")).toBe("palette");
     expect(readQuery("/_design?open=palette&pq=话题", "pq")).toBe("话题");
     expect(readQuery("/today", "open")).toBe(null);
-    expect(deckPaneHref(7)).toBe("/deck?pane=7");
-    expect(parseDeckPane("/deck?pane=7")).toBe(7);
-    expect(parseDeckPane("/deck?pane=0")).toBe(0);
-    expect(parseDeckPane("/deck?pane=-1")).toBeNull();
-    expect(parseDeckPane("/deck?pane=abc")).toBeNull();
-    expect(parseDeckPane("/deck")).toBeNull();
   });
 
   test("任务提醒只定位合法任务编号", () => {

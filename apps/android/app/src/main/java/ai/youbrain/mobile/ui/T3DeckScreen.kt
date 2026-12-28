@@ -99,11 +99,6 @@ fun T3DeckScreen(
     modifier: Modifier = Modifier,
     /** 全屏 T3 的细栏「返回」；为 null 时不显示返回。 */
     onBack: (() -> Unit)? = null,
-    /** 更多菜单「打开这台设备的终端」。 */
-    onOpenDeviceTerminal: ((String) -> Unit)? = null,
-    /** 折叠屏展开时「并排终端」开关；为 null 时不显示。 */
-    splitTerminal: Boolean = false,
-    onToggleSplitTerminal: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val c = IosTheme.colors
@@ -321,24 +316,6 @@ fun T3DeckScreen(
                             }
                         }
                     }
-                    if (onToggleSplitTerminal != null) {
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (splitTerminal) c.accentSoft else c.s2)
-                                .clickable(onClick = onToggleSplitTerminal)
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (splitTerminal) "收起终端" else "并排终端",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (splitTerminal) c.accentText else c.label,
-                            )
-                        }
-                    }
                     Box {
                         Box(
                             modifier = Modifier.size(44.dp).clip(CircleShape).clickable { showMoreMenu = true },
@@ -364,12 +341,6 @@ fun T3DeckScreen(
                                 UMenuItem(label = "强制刷新（重建隧道、清缓存）", enabled = !isActiveRefreshing, onClick = {
                                     showMoreMenu = false
                                     triggerHardRefresh(activeId)
-                                })
-                            }
-                            if (activeId != null && onOpenDeviceTerminal != null && activeHasViewT3) {
-                                UMenuItem(label = "打开这台设备的终端", onClick = {
-                                    showMoreMenu = false
-                                    onOpenDeviceTerminal(activeId)
                                 })
                             }
                             if (activeDevice != null && activeDevice.online && activeHasRd) {

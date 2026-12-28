@@ -16,7 +16,7 @@ export interface TelegramRelayDevice {
   dispatch?: unknown;
 }
 
-export type MobilePushKind = "tty7" | "t3" | "dispatch" | "reminder" | "notice";
+export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice";
 export type MobilePushStatus = "done" | "waiting" | "failed" | "info";
 
 export interface NotifyRelayInput {

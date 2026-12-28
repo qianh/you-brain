@@ -3,7 +3,6 @@ package ai.youbrain.mobile.ui.components
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,19 +40,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -159,7 +152,7 @@ fun IosNavigationBar(
     }
 }
 
-/** 主导航五个入口：收件箱（首页）、会话、TODO、邮箱、主控。设置从收件箱右上角或导航栏底部进入。 */
+/** 主导航由手机底栏和平板侧栏共用，设置从「消息」页右上角进入。 */
 data class MainNavItem(
     val tab: AppTab,
     val label: String,
@@ -168,117 +161,28 @@ data class MainNavItem(
 )
 
 fun mainNavItems(inboxBadge: Int, todoBadge: Int): List<MainNavItem> = listOf(
-    MainNavItem(AppTab.AGENT, "自主任务", IosIcons.Sparkles),
-    MainNavItem(AppTab.PUSHES, "收件箱", IosIcons.Inbox, inboxBadge),
+    MainNavItem(AppTab.AGENT, "Alma", IosIcons.Sparkles),
+    MainNavItem(AppTab.PUSHES, "消息", IosIcons.Inbox, inboxBadge),
     MainNavItem(AppTab.T3, "会话", IosIcons.TerminalWindow),
     MainNavItem(AppTab.TODOS, "TODO", IosIcons.CheckCircle, todoBadge),
     MainNavItem(AppTab.MAIL, "邮箱", IosIcons.Envelope),
 )
 
 @Composable
-fun IosTabBar(
-    currentTab: AppTab,
-    items: List<MainNavItem>,
-    onSelectTab: (AppTab) -> Unit,
-) {
-    val c = IosTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(c.chromeBg),
-    ) {
-        HorizontalDivider(thickness = 1.dp, color = c.border)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .height(56.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEach { item ->
-                IosTabItem(
-                    selected = currentTab == item.tab,
-                    icon = item.icon,
-                    label = item.label,
-                    badgeCount = item.badgeCount,
-                    onClick = { onSelectTab(item.tab) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun IosTabItem(
-    selected: Boolean,
-    icon: ImageVector,
-    label: String,
-    badgeCount: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = IosTheme.colors
-    val tint by animateColorAsState(
-        targetValue = if (selected) c.label else c.secondaryLabel,
-        animationSpec = AlmaMotion.snappy(),
-        label = "tabTint",
-    )
-    val pillBg by animateColorAsState(
-        targetValue = if (selected) c.cardBg else Color.Transparent,
-        animationSpec = AlmaMotion.snappy(),
-        label = "tabPill",
-    )
-    Column(
-        modifier = modifier
-            .height(54.dp)
-            .almaPressable(scale = 0.94f, dim = 0.8f, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            contentAlignment = Alignment.TopEnd,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(pillBg)
-                .then(if (selected) Modifier.border(almaHairlineWidth, c.border, CircleShape) else Modifier)
-                .padding(horizontal = 12.dp, vertical = 3.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = tint,
-                modifier = Modifier.size(20.dp),
-            )
-            NavBadge(count = badgeCount, modifier = Modifier.offset(x = 8.dp, y = (-4).dp))
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = tint,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun NavBadge(count: Int, modifier: Modifier = Modifier) {
+internal fun NavBadge(count: Int, modifier: Modifier = Modifier) {
     if (count <= 0) return
     val c = IosTheme.colors
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
             .clip(CircleShape)
-            .background(c.warn)
+            .background(c.dangerText)
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (count > 99) "99+" else "$count",
-            color = Color.White,
+            color = if (c.isDark) c.groupedBg else Color.White,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -286,11 +190,7 @@ private fun NavBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
-/** 宽度 ≥600dp（折叠屏展开、平板）：页面仍是单栏，只是 T3 里多一个「并排终端」开关。 */
-@Composable
-fun isWideLayout(): Boolean = LocalConfiguration.current.screenWidthDp >= 600
-
-/** 设计稿里的大标题页头：小字状态行 + 30sp 标题 + 右侧动作。 */
+/** 设计稿里的大标题页头：小字状态行 + 标题 + 右侧动作。 */
 @Composable
 fun UPageHeader(
     title: String,
@@ -311,8 +211,8 @@ fun UPageHeader(
             caption?.invoke()
             Text(
                 text = title,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 27.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = c.label,
                 letterSpacing = (-0.3).sp,
                 maxLines = 1,
@@ -417,7 +317,7 @@ fun UCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IosTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -588,7 +488,7 @@ fun USheetOption(
     }
 }
 
-/** 浮动菜单项（终端/T3 的「更多」菜单）。 */
+/** 浮动菜单项（T3 的「更多」菜单）。 */
 @Composable
 fun UMenuItem(label: String, onClick: () -> Unit, enabled: Boolean = true, destructive: Boolean = false) {
     val c = IosTheme.colors
@@ -622,37 +522,17 @@ fun IosSegmentedControl(
 ) {
     val c = IosTheme.colors
     val index = items.indexOfFirst { it.first == selectedKey }
-    var width by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
-    val padPx = with(density) { 4.dp.roundToPx() }
-    val segmentPx = ((width - padPx).coerceAtLeast(0) / items.size.coerceAtLeast(1)).toFloat()
-    val segmentWidth = with(density) { segmentPx.toDp() }
-    val thumbX by animateFloatAsState(
-        targetValue = segmentPx * index.coerceAtLeast(0),
-        animationSpec = AlmaMotion.snappy(),
-        label = "segThumbX",
-    )
+    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp)
-            .clip(CircleShape)
+            .height(38.dp)
+            .clip(shape)
             .background(c.s2)
-            .border(almaHairlineWidth, c.border, CircleShape)
-            .onSizeChanged { width = it.width }
-            .padding(2.dp),
+            .border(almaHairlineWidth, c.border, shape)
+            .padding(3.dp),
     ) {
-        if (index >= 0 && width > 0) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer { translationX = thumbX }
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .almaLift(if (c.isDark) 0.dp else 2.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(if (c.isDark) c.s3 else c.cardBg),
-            )
-        }
+        SlidingPlate(index, items.size, if (c.isDark) c.s3 else c.cardBg, compact = true)
         Row(modifier = Modifier.fillMaxSize()) {
             items.forEachIndexed { i, (key, label) ->
                 val selected = i == index

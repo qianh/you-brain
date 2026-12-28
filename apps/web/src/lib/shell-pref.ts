@@ -1,7 +1,6 @@
 import { DECK_RENDERER_KEY, parseDeckRenderer, setDeckRenderer } from "./deck-renderer.js";
 import { DECK_VIEW_ENABLED_KEYS, setDeckViewEnabled } from "./deck-view.js";
 import { prefs } from "./prefs.js";
-import { TERMINAL_NOTIFY_KEY } from "./terminal-notify.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
 import { TODAY_RENDERER_KEY, parseTodayRenderer, setTodayRenderer } from "./today-renderer.js";
 import { SEARCH_RENDERER_KEY, parseSearchRenderer, setSearchRenderer } from "./search-renderer.js";
@@ -47,11 +46,6 @@ export function applyShellPref(key: string, value: string): void {
       return;
     case QUOTA_DISPLAY_KEY:
       prefs.setItem(key, value);
-      return;
-    case TERMINAL_NOTIFY_KEY:
-      // 空值表示原生设置页删掉了这个键（回到默认的开）。
-      if (value === "") prefs.removeItem(key);
-      else prefs.setItem(key, value);
       return;
     default:
   }

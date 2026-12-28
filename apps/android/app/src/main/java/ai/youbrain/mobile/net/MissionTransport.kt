@@ -24,7 +24,7 @@ internal suspend fun missionRequest(
         first.fetch(path, method, headers, bytes, target = TUNNEL_TARGET_DEVICE)
     } catch (t: Throwable) {
         currentCoroutineContext().ensureActive()
-        if (t.message?.contains("无效的设备总览请求") == true) error("该执行端版本不支持自主任务，请更新电脑端")
+        if (t.message?.contains("无效的设备总览请求") == true) error("该执行端版本不支持 Alma，请更新电脑端")
         if (input != null) error("操作结果尚未确认，请刷新核对，不要重复提交")
         if (!first.closed) throw t
         tunnelClient.session(deviceId).fetch(path, method, headers, null, target = TUNNEL_TARGET_DEVICE)

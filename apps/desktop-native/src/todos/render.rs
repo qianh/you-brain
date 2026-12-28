@@ -9,6 +9,8 @@ use super::view::{Confirm, Menu, Tab, Todos};
 use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
 use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
 use crate::theme::Palette;
+use crate::motion::{self, Motion};
+use std::time::Instant;
 
 pub(super) const MONO: &str = "Menlo";
 const PAGE_PAD: f32 = 20.0;
@@ -57,6 +59,33 @@ pub(super) fn priority_badge(priority: u8, p: Palette) -> Div {
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(format!("P{priority}"))
+}
+
+/// 后片、任务纸页、半透明前片。只画当前项目中未完成的任务，最多三张。
+fn project_folder(p: Palette, enabled: bool, count: usize, open: f32) -> Div {
+    let tint = if enabled { p.success_text } else { p.accent };
+    let mut stack = div().relative().w(px(54.0)).h(px(48.0)).flex_none()
+        .child(div().absolute().left(px(4.0)).bottom(px(26.0)).w(px(21.0)).h(px(12.0))
+            .rounded_t(px(5.0)).bg(color(alpha(tint, 0x92))))
+        .child(div().absolute().left(px(4.0)).bottom(px(2.0)).w(px(46.0)).h(px(32.0))
+            .rounded(px(6.0)).bg(color(alpha(tint, 0x92))));
+    for i in 0..count.min(3) {
+        let side = match (count, i) { (1, _) | (_, 2) => 0.0, (_, 0) => -1.0, _ => 1.0 };
+        let x = 14.0 + side * (5.0 + 9.0 * open);
+        let y = 9.0 + open * if side == 0.0 { 13.0 } else { 7.0 };
+        let angle = radians((side * (8.0 + 15.0 * open)).to_radians());
+        for (inset, ink) in [(1.0, p.border_strong), (0.0, if p.theme.is_dark() { p.text_2 } else { p.surface })] {
+            stack = stack.child(svg().path(crate::assets::SHEET).absolute()
+                .left(px(x - inset)).bottom(px(y - inset))
+                .w(px(26.0 + 2.0 * inset)).h(px(30.0 + 2.0 * inset))
+                .text_color(color(ink)).with_transformation(Transformation::rotate(angle)));
+        }
+    }
+    stack.child(div().absolute().left(px(2.0 - open)).bottom(px(1.0))
+        .w(px(50.0 + 2.0 * open)).h(px(26.0 - open * 7.0))
+        .rounded(px(6.0)).border_1().border_color(color(0xffffff77))
+        .bg(linear_gradient(165.0, linear_color_stop(color(alpha(p.surface, 0xbd)), 0.0),
+            linear_color_stop(color(alpha(tint, 0xc2)), 1.0))))
 }
 
 impl Todos {
@@ -751,23 +780,27 @@ impl Todos {
         }
     }
 
-    fn projects_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn projects_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let empty = Vec::new();
         let tasks = self.board().map_or(&empty, |board| &board.tasks);
         let projects = self.board().map_or(&[][..], |board| board.projects.as_slice());
         let connection_error = self.board().is_some_and(|board| board.connection_error.is_some());
         let can_write = self.can_write();
-        let available = f32::from(window.viewport_size().width) - crate::topbar::RAIL_WIDTH - PAGE_PAD * 2.0;
-        let columns = (((available + 16.0) / (280.0 + 16.0)).floor() as usize).max(1);
-        let width = (available - 16.0 * (columns as f32 - 1.0)) / columns as f32;
-        let mut grid = div().flex().flex_row().flex_wrap().gap(px(16.0));
+        let available = crate::topbar::workspace_width(window, cx) - PAGE_PAD * 2.0;
+        let columns = (((available + 16.0) / (280.0 + 16.0)).floor() as usize).min(projects.len()).max(1);
+        let mut grid = div().grid().grid_cols(columns as u16).gap(px(16.0));
+        let reduced = motion::reduced();
+        let now = Instant::now();
         for project in projects {
             let unfinished = logic::project_tasks(tasks, &project.id);
             let current = unfinished.first().copied();
             let queued = tasks.iter().filter(|task| task.project_id.as_deref() == Some(project.id.as_str()) && task.status == Status::Queued).count();
             let selected = self.project == project.id;
             let pick = project.id.clone();
+            let fan = window.use_keyed_state(SharedString::from(format!("todos-fan-{}", project.id)), cx, |_, _| Motion::default());
+            let frame = fan.read(cx).frame(now);
+            if frame.running { window.request_animation_frame(); }
             let head = div()
                 .id(SharedString::from(format!("todos-project-{}", project.id)))
                 .flex()
@@ -783,17 +816,13 @@ impl Todos {
                     this.tab = Tab::Tasks;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(36.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.0))
-                        .bg(color(if project.enabled { p.success_soft } else { p.accent_soft }))
-                        .child(icon("folder", 16.0, if project.enabled { p.success_text } else { p.accent })),
-                )
+                .on_hover(move |inside, _, cx| {
+                    fan.update(cx, |fan, cx| {
+                        fan.move_to(if *inside { 1.0 } else { 0.0 }, Instant::now(), reduced);
+                        cx.notify();
+                    });
+                })
+                .child(project_folder(p, project.enabled, unfinished.len() + queued, frame.value))
                 .child(
                     div()
                         .flex_1()
@@ -893,8 +922,8 @@ impl Todos {
                 .child(action);
             grid = grid.child(
                 div()
-                    .w(px(width))
-                    .h(px(184.0))
+                    .min_w_0()
+                    .h(px(206.0))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
@@ -1121,7 +1150,7 @@ impl Render for Todos {
         div()
             .relative()
             .size_full()
-            .bg(color(if p.theme.is_dark() { p.bg } else { p.surface }))
+            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .child(

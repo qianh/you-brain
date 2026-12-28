@@ -36,10 +36,10 @@ describe("submitRename", () => {
   });
 
   test("onSubmit 抛错时返回错误，由调用方恢复原值并显示", async () => {
-    const result = await submitRename("旧名", "新名", async () => { throw new Error("tty7 拒绝了"); });
+    const result = await submitRename("旧名", "新名", async () => { throw new Error("服务拒绝了"); });
     expect(result.submitted).toBe(false);
     expect(result.error).toBeInstanceOf(Error);
-    expect((result.error as Error).message).toBe("tty7 拒绝了");
+    expect((result.error as Error).message).toBe("服务拒绝了");
   });
 });
 

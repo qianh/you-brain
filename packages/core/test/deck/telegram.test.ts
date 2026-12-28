@@ -4,10 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 
 import { MemorySecretStore } from "../../src/auth/secret-store.js";
-import type { SessionNotice, SessionNoticeList } from "../../src/deck/session-notices.js";
-import { TelegramBridge, noticeText, type TelegramDispatchPort } from "../../src/deck/telegram/bridge.js";
+import { TelegramBridge, type TelegramDispatchPort } from "../../src/deck/telegram/bridge.js";
 import type { TelegramUpdate } from "../../src/deck/telegram/api.js";
-import type { Tty7Session, Tty7SendInput, Tty7SessionsView } from "../../src/deck/tty7.js";
 
 const TOKEN = "123456789:AAbbccddeeffgghhiijjkkllmmnnooppqq";
 const OWNER = 1001;
@@ -69,38 +67,6 @@ class FakeTelegram {
   }
 }
 
-function session(pane: number, status: Tty7Session["status"], cwd = `/w/${pane}`): Tty7Session {
-  return {
-    pane,
-    workspaceId: "ws",
-    workspaceName: "ws",
-    tabId: `t${pane}`,
-    tabLabel: null,
-    agent: "Claude",
-    cwd,
-    hibernated: false,
-    status,
-    statusMessage: null,
-    model: null,
-  };
-}
-
-function notice(seq: number, pane: number, extra: Partial<SessionNotice> = {}): SessionNotice {
-  return {
-    seq,
-    pane,
-    kind: "waiting",
-    status: "open",
-    sessionName: `dir${pane}`,
-    agent: "Claude",
-    cwd: `/w/${pane}`,
-    title: `dir${pane} 在等你回复`,
-    body: "要不要继续？",
-    at: "2026-11-19T00:00:00.000Z",
-    ...extra,
-  };
-}
-
 async function until(check: () => boolean, label: string): Promise<void> {
   for (let index = 0; index < 200; index += 1) {
     if (check()) return;
@@ -109,51 +75,41 @@ async function until(check: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out: ${label}`);
 }
 
+function recordReplies(bridge: TelegramBridge) {
+  const sends: Array<{ threadId: string; text: string }> = [];
+  bridge.attachT3({
+    status: () => "completed",
+    answer: async () => "",
+    send: async (threadId, text) => {
+      sends.push({ threadId, text });
+      return "started";
+    },
+  });
+  return sends;
+}
+
 async function setup(options: { token?: string | null; dispatch?: TelegramDispatchPort } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "ub-telegram-"));
   const telegram = new FakeTelegram();
-  const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
-  let sessions: Tty7Session[] = [];
-  const sends: Tty7SendInput[] = [];
-  const dismissed: number[] = [];
   const store = new MemorySecretStore(options.token === undefined ? null : options.token);
   const clock = { now: Date.parse("2026-11-19T10:00:00Z") };
   const bridge = new TelegramBridge({
     configPath: join(dir, "deck", "telegram.json"),
     token: store,
-    notices: () => list,
-    sessions: async (): Promise<Tty7SessionsView> => ({
-      available: true,
-      detail: "",
-      workspaces: [],
-      sessions,
-      harnesses: [],
-      appearance: null,
-    }),
-    send: async (input) => {
-      sends.push(input);
-    },
-    dismiss: (input) => {
-      if (input.pane !== undefined) dismissed.push(input.pane);
-    },
     fetch: telegram.fetch,
     now: () => clock.now,
     pollTimeoutSec: 0,
     retryMs: [5],
     ...(options.dispatch ? { dispatch: options.dispatch } : {}),
   });
+  const sends = recordReplies(bridge);
   return {
     clock,
+    sends,
     dir,
     telegram,
-    list,
     bridge,
     store,
-    sends,
-    dismissed,
-    setSessions: (next: Tty7Session[]) => {
-      sessions = next;
-    },
   };
 }
 
@@ -170,12 +126,6 @@ async function paired(notifications = true, dispatch?: TelegramDispatchPort) {
   return ctx;
 }
 
-function push(ctx: Awaited<ReturnType<typeof setup>>, item: SessionNotice): void {
-  ctx.list.notices.push(item);
-  ctx.list.latest = item.seq;
-  ctx.bridge.noticesChanged();
-}
-
 describe("TelegramBridge", () => {
   it("defaults to off, persists the device switch, and never backfills disabled notices", async () => {
     const ctx = await paired(false);
@@ -183,7 +133,6 @@ describe("TelegramBridge", () => {
     try {
       expect(ctx.bridge.status().notificationsEnabled).toBe(false);
       expect(ctx.bridge.bound()).toBe(true);
-      push(ctx, notice(1, 3));
       ctx.bridge.pushT3(thread);
       await ctx.bridge.flush();
       expect(ctx.telegram.sent).toHaveLength(0);
@@ -195,25 +144,20 @@ describe("TelegramBridge", () => {
       ctx.bridge.stop();
       await ctx.bridge.start();
       expect(ctx.bridge.status().notificationsEnabled).toBe(true);
-      ctx.bridge.noticesChanged();
       await ctx.bridge.flush();
       expect(ctx.telegram.sent).toHaveLength(0);
-      push(ctx, notice(2, 3));
+      ctx.bridge.pushT3(thread);
       await ctx.bridge.flush();
+      expect(ctx.telegram.sent.map((item) => item.chat_id)).toEqual([OWNER]);
       const pushedId = 500 + ctx.telegram.nextId - 1;
-      ctx.bridge.pushT3(thread);
-      await ctx.bridge.flush();
-      expect(ctx.telegram.sent.map((item) => item.chat_id)).toEqual([OWNER, OWNER]);
 
-      ctx.setSessions([session(3, "waiting")]);
       expect((await ctx.bridge.action({ action: "set-notifications", enabled: false })).notificationsEnabled).toBe(false);
-      push(ctx, notice(3, 3));
       ctx.bridge.pushT3(thread);
       await ctx.bridge.flush();
-      expect(ctx.telegram.sent).toHaveLength(2);
+      expect(ctx.telegram.sent).toHaveLength(1);
       ctx.telegram.say(OWNER, "继续", pushedId);
       await until(() => ctx.sends.length === 1, "reply still works with notifications off");
-      expect(ctx.sends[0]).toEqual({ pane: 3, text: "继续", enter: true });
+      expect(ctx.sends[0]).toEqual({ threadId: "t-1", text: "继续" });
     } finally {
       ctx.bridge.stop();
     }
@@ -283,86 +227,9 @@ describe("TelegramBridge", () => {
     ctx.bridge.stop();
   });
 
-  it("pushes new waiting notices and AI done notices, but not plain-script done", async () => {
-    const ctx = await paired();
-    push(ctx, notice(1, 3));
-    push(ctx, notice(2, 4, { kind: "done", title: "dir4 已完成" }));
-    push(ctx, notice(3, 5, { kind: "done", agent: null, title: "dir5 已完成" }));
-    await ctx.bridge.flush();
-    expect(ctx.telegram.sent.map((item) => item.text)).toEqual([
-      noticeText("waiting", "dir3 在等你回复", "要不要继续？"),
-      noticeText("done", "dir4 已完成", "要不要继续？"),
-    ]);
-    expect(ctx.telegram.sent[0]!.chat_id).toBe(OWNER);
-    ctx.bridge.noticesChanged();
-    await ctx.bridge.flush();
-    expect(ctx.telegram.sent).toHaveLength(2);
-    ctx.bridge.stop();
-  });
-
-  it("still pushes a notice that was born closed because the session is open on the computer", async () => {
-    const ctx = await paired();
-    push(ctx, notice(1, 3, { status: "closed" }));
-    await ctx.bridge.flush();
-    expect(ctx.telegram.sent.map((item) => item.text)).toEqual([noticeText("waiting", "dir3 在等你回复", "要不要继续？")]);
-    ctx.bridge.stop();
-  });
-
-  it("replying to an AI done notice sends the next instruction", async () => {
-    const ctx = await paired();
-    ctx.setSessions([session(4, "done")]);
-    push(ctx, notice(1, 4, { kind: "done", title: "dir4 已完成" }));
-    await ctx.bridge.flush();
-    const pushedId = 500 + ctx.telegram.nextId - 1;
-    ctx.telegram.say(OWNER, "继续做第二步", pushedId);
-    await until(() => ctx.sends.length === 1, "sent to tty7");
-    expect(ctx.sends[0]).toEqual({ pane: 4, text: "继续做第二步", enter: true });
-    expect(ctx.dismissed).toEqual([4]);
-    ctx.bridge.stop();
-  });
-
-  it("types a reply into the session and closes the notice", async () => {
-    const ctx = await paired();
-    ctx.setSessions([session(3, "waiting")]);
-    push(ctx, notice(1, 3));
-    await ctx.bridge.flush();
-    const pushedId = 500 + ctx.telegram.nextId - 1;
-
-    ctx.telegram.say(OWNER, "1", pushedId);
-    await until(() => ctx.sends.length === 1, "sent to tty7");
-    expect(ctx.sends[0]).toEqual({ pane: 3, text: "1", enter: true });
-    expect(ctx.dismissed).toEqual([3]);
-    await until(() => ctx.telegram.sent.some((item) => item.text.includes("已发送到「dir3」")), "ack");
-    ctx.bridge.stop();
-  });
-
-  it("refuses to type into a working, closed or reused session", async () => {
-    const ctx = await paired();
-    push(ctx, notice(1, 3));
-    await ctx.bridge.flush();
-    const pushedId = 500 + ctx.telegram.nextId - 1;
-
-    ctx.setSessions([session(3, "working")]);
-    ctx.telegram.say(OWNER, "go", pushedId);
-    await until(() => ctx.telegram.sent.some((item) => item.text.includes("正在执行")), "working");
-
-    ctx.setSessions([session(3, "waiting", "/other")]);
-    ctx.telegram.say(OWNER, "go", pushedId);
-    await until(() => ctx.telegram.sent.some((item) => item.text.includes("已经关闭")), "reused pane");
-
-    ctx.telegram.say(OWNER, "go", 9999);
-    await until(() => ctx.telegram.sent.some((item) => item.text.includes("不是可回复的提醒")), "unknown");
-
-    ctx.telegram.say(OWNER, "/help");
-    await until(() => ctx.telegram.sent.some((item) => item.text.includes("dir3 在等你回复")), "help lists waiting");
-    expect(ctx.sends).toEqual([]);
-    ctx.bridge.stop();
-  });
-
   it("accepts replies to a pushed notice for 1 hour, even after a restart", async () => {
     const ctx = await paired();
-    ctx.setSessions([session(3, "waiting")]);
-    push(ctx, notice(1, 3));
+    ctx.bridge.pushT3({ threadId: "t-1", title: "任务", kind: "done", link: null });
     await ctx.bridge.flush();
     const pushedId = 500 + ctx.telegram.nextId - 1;
     ctx.bridge.stop();
@@ -376,34 +243,21 @@ describe("TelegramBridge", () => {
     }
     expect(saved.sent?.some((item) => item.messageId === pushedId)).toBe(true);
 
-    const sends: Tty7SendInput[] = [];
     const again = new TelegramBridge({
       configPath: join(ctx.dir, "deck", "telegram.json"),
       token: ctx.store,
-      notices: () => ctx.list,
-      sessions: async () => ({
-        available: true,
-        detail: "",
-        workspaces: [],
-        sessions: [session(3, "waiting")],
-        harnesses: [],
-        appearance: null,
-      }),
-      send: async (input) => {
-        sends.push(input);
-      },
-      dismiss: () => undefined,
       fetch: ctx.telegram.fetch,
       now: () => ctx.clock.now,
       pollTimeoutSec: 0,
       retryMs: [5],
     });
+    const sends = recordReplies(again);
     await again.start();
 
     ctx.clock.now += 59 * 60_000;
     ctx.telegram.say(OWNER, "重启后也能回", pushedId);
     await until(() => sends.length === 1, "delivered within 1 hour after restart");
-    expect(sends[0]).toEqual({ pane: 3, text: "重启后也能回", enter: true });
+    expect(sends[0]).toEqual({ threadId: "t-1", text: "重启后也能回" });
 
     ctx.clock.now += 2 * 60_000;
     ctx.telegram.say(OWNER, "太晚了", pushedId);
@@ -412,35 +266,12 @@ describe("TelegramBridge", () => {
     again.stop();
   });
 
-  it("sends a plain message to the most recently pushed session", async () => {
-    const ctx = await paired();
-    ctx.setSessions([session(3, "done"), session(4, "waiting")]);
-    push(ctx, notice(1, 3, { kind: "done", title: "dir3 已完成" }));
-    await ctx.bridge.flush();
-    const first = 500 + ctx.telegram.nextId - 1;
-    push(ctx, notice(2, 4));
-    await ctx.bridge.flush();
-
-    ctx.telegram.say(OWNER, "我收到了");
-    await until(() => ctx.sends.length === 1, "plain to latest");
-    expect(ctx.sends[0]).toEqual({ pane: 4, text: "我收到了", enter: true });
-
-    // 回复了较早的提醒，之后直接发的消息就跟着去那个会话。
-    ctx.telegram.say(OWNER, "第一个", first);
-    await until(() => ctx.sends.length === 2, "reply to first");
-    ctx.telegram.say(OWNER, "接着说", undefined);
-    await until(() => ctx.sends.length === 3, "plain follows reply");
-    expect(ctx.sends.map((item) => item.pane)).toEqual([4, 3, 3]);
-    ctx.bridge.stop();
-  });
-
   it("does not guess a target when nothing was pushed recently", async () => {
     const ctx = await paired();
     ctx.telegram.say(OWNER, "在吗");
     await until(() => ctx.telegram.sent.some((item) => item.text.includes("直接发消息")), "help without recent");
 
-    ctx.setSessions([session(3, "waiting")]);
-    push(ctx, notice(1, 3));
+    ctx.bridge.pushT3({ threadId: "t-1", title: "任务", kind: "done", link: null });
     await ctx.bridge.flush();
     ctx.clock.now += 2 * 60 * 60_000 + 1;
     const before = ctx.telegram.sent.length;
@@ -462,10 +293,6 @@ describe("TelegramBridge", () => {
     const again = new TelegramBridge({
       configPath: join(ctx.dir, "deck", "telegram.json"),
       token: ctx.store,
-      notices: () => ctx.list,
-      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-      send: async () => undefined,
-      dismiss: () => undefined,
       fetch: ctx.telegram.fetch,
       pollTimeoutSec: 0,
     });
@@ -510,7 +337,6 @@ describe("TelegramBridge", () => {
     ctx.telegram.say(OWNER, "批准");
     await until(() => ctx.telegram.sent.some((item) => item.text.includes("要到 T3 里操作")), "waiting refused");
     expect(sent).toHaveLength(2);
-    expect(ctx.sends).toEqual([]);
     ctx.bridge.stop();
   });
 
@@ -602,10 +428,6 @@ describe("TelegramBridge", () => {
       relayToken,
       dispatchIdentity: { ensure: async () => ({ publicKey: "pk", privateKey: "sk" }) } as never,
       deviceId: "stable-dev-id-1234",
-      notices: () => ({ epoch: "e1", latest: 0, notices: [] }),
-      sessions: async () => ({ available: true, detail: "", workspaces: [], sessions: [], harnesses: [], appearance: null }),
-      send: async () => undefined,
-      dismiss: () => undefined,
       relayFetch: async () => new Response(JSON.stringify({ token: "ubd_token_123" }), { status: 200 }),
     });
     try {

@@ -1,26 +1,72 @@
-.deck-missions { position:relative; min-width:0; }
-.ms-alma-shell { position:fixed; inset:0; z-index:1250; background:var(--canvas, var(--surface)); color:var(--text); display:flex; flex-direction:column; height:100%; width:100%; min-height:0; min-width:0; overflow:hidden; font-size:14px; line-height:1.6; }
-.deck-missions > .ms-alma-shell { position:absolute; z-index:auto; border-radius:10px; }
-.ms-alma-shell > nav { display:flex; align-items:center; gap:6px; min-height:36px; padding:4px 10px; background:var(--canvas, var(--surface)); border-bottom:0; flex:none; overflow:auto; }
-.ms-alma-seg { display:inline-flex; align-items:center; gap:2px; padding:0; border-radius:7px; background:transparent; border:0; }
-.ms-alma-shell > nav button { display:inline-flex; align-items:center; gap:5px; padding:4px 9px; min-height:26px; font:inherit; font-size:12.5px; color:var(--text-3); border-radius:7px; white-space:nowrap; cursor:pointer; transition:background var(--ease-color), color var(--ease-color), transform 110ms ease; }
-.ms-alma-shell > nav button:hover { background:var(--hover); color:var(--text); }
-.ms-alma-shell > nav button:active { transform:scale(0.97); }
-.ms-alma-seg button:hover { background:var(--hover); color:var(--text); }
-.ms-alma-seg [aria-pressed=true] { background:var(--surface-2); color:var(--text); font-weight:500; box-shadow:none; }
-.ms-alma-seg [aria-pressed=true]:hover { background:var(--surface-2); }
-.ms-alma-spacer { flex:1; min-width:8px; }
-.ms-alma-action { color:var(--text-3); }
-.ms-alma-shell > iframe { flex:1; width:100%; min-height:0; border:0; }
-.ms-alma-shell > [role=status], .ms-alma-shell > [role=alert], .ms-alma-shell-phones { padding:20px; }
-.ms-alma-shell > [role=alert] { color:var(--warn-text); background:var(--surface-2); }
-.ms-alma-shell-phones { overflow:auto; width:100%; max-width:790px; align-self:center; }
-.ms-alma-shell-phones h3 { font-size:16px; margin:4px 0 10px; }
-.ms-alma-shell-phones p { margin:10px 0; line-height:1.6; color:var(--text-2); }
-.ms-alma-shell-phones button { font:inherit; font-size:13px; color:inherit; background:var(--surface); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-weight:520; }
-.ms-alma-shell-phones button:hover:enabled { background:var(--hover); }
-.ms-alma-shell-phones button:disabled { cursor:default; opacity:.53; }
-.ms-alma-shell-phones button.ms-primary { background:var(--accent-solid); color:var(--on-accent); border-color:transparent; font-weight:600; }
-.ms-alma-shell-phones button.ms-primary:hover:enabled { background:var(--accent-solid); filter:brightness(.93); }
-.ms-card { padding:14px 18px; border:1px solid var(--border); border-radius:14px; margin:12px 0; }
-.ms-row { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0 0; }
+.deck-missions { position: relative; min-width: 0; }
+.ms-alma-shell {
+  position: fixed; inset: 0; z-index: 1250; display: flex; flex-direction: column;
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--canvas); color: var(--text);
+}
+.deck-missions > .ms-alma-shell {
+  position: absolute; z-index: auto; border-radius: 12px; border: 1px solid var(--panel-edge);
+}
+.ms-tools {
+  display: flex; align-items: center; gap: 3px; flex: none;
+  color: var(--text-2); background: transparent;
+}
+.ms-alma-shell > .ms-tools {
+  justify-content: flex-end; padding: 4px 10px; border-bottom: 1px solid var(--border);
+}
+.ms-tools button, .ms-alma-shell-phones button {
+  display: inline-flex; align-items: center; gap: 7px; justify-content: center;
+  min-width: 34px; min-height: 34px; padding: 4px 9px; border-radius: var(--r-ctl);
+  color: inherit; font-size: var(--fs-sm); font-weight: 500; cursor: pointer;
+  transition: background-color var(--ease-color), color var(--ease-color), transform var(--ease-pop);
+}
+.ms-tools button { white-space: nowrap; }
+.ms-tools button:hover { background: var(--accent-soft); color: var(--accent); }
+.ms-tools button:active, .ms-alma-shell-phones button:active:enabled { transform: scale(.96); }
+.ms-alma-shell > iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.ms-connect, .ms-inline-error {
+  display: flex; gap: 14px; padding: var(--sp-4);
+  align-items: center; justify-content: center; color: var(--text-2);
+}
+.ms-connect { flex: 1; flex-direction: column; text-align: center; overflow: auto; }
+.ms-connect strong { color: var(--text); font-size: var(--fs-lg); }
+.ms-connect p { margin-top: 4px; max-width: 56ch; }
+.ms-inline-error { flex-wrap: wrap; }
+.ms-inline-error > svg, .ms-connect > svg { color: var(--warn-text); }
+
+.ms-alma-shell-phones {
+  align-self: center; min-height: 0; overflow: auto;
+  width: 100%; max-width: 760px; padding: clamp(18px, 4vw, 42px);
+}
+.ms-alma-shell-phones header, .ms-access-title, .ms-row, .ms-access-empty {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.ms-alma-shell-phones header { justify-content: space-between; }
+.ms-alma-shell-phones h2 { font-size: var(--fs-xl); letter-spacing: -.02em; }
+.ms-access-title svg { color: var(--accent); }
+.ms-alma-shell-phones p { margin-top: 12px; line-height: 1.65; color: var(--text-2); }
+.ms-alma-shell-phones .ms-permission {
+  margin: 10px 0 24px; border-left: 2px solid var(--accent);
+  padding: 8px 12px; background: var(--accent-soft); border-radius: 0 9px 9px 0;
+}
+.ms-alma-shell-phones button { background: var(--surface); border: 1px solid var(--border); }
+.ms-alma-shell-phones button:hover:enabled { background: var(--hover); }
+.ms-alma-shell-phones button:disabled { cursor: default; opacity: .52; }
+.ms-alma-shell-phones button.ms-primary { background: var(--accent-solid); color: var(--on-accent); border-color: transparent; }
+.ms-alma-shell-phones button.ms-primary:hover:enabled { background: color-mix(in srgb, var(--accent-solid), var(--text) 10%); }
+.ms-alma-shell-phones button.ms-revoke, .ms-alma-shell-phones [role="alert"] { color: var(--danger-text); }
+.ms-card {
+  padding: 18px; background: var(--surface); border: 1px solid var(--panel-edge);
+  box-shadow: var(--lift); border-radius: var(--r-card); margin-top: 12px;
+}
+.ms-card code { font-size: var(--fs-lg); letter-spacing: .12em; color: var(--accent); user-select: all; }
+.ms-row { margin-top: 12px; }
+.ms-access-empty { flex-direction: column; color: var(--text-3); padding-block: 50px; text-align: center; }
+@media (max-width: 650px) {
+  .dsh-deck-actions .ms-native span { display: none; }
+  .ms-tools button { padding-inline: 6px; min-width: 36px; min-height: 38px; }
+}
+@media (max-width: 480px) {
+  .dsh-deck-actions .ms-access span { display: none; }
+  .dsh-deck-actions .ms-tools { gap: 0; }
+  .ms-tools { flex-wrap: wrap; }
+}

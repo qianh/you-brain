@@ -23,7 +23,7 @@ describe("Command palette topics", () => {
   });
 
   test("ignores case", () => {
-    expect(matchTopics([topic("TTY7 Gateway", "", null)], "tty7")).toHaveLength(1);
+    expect(matchTopics([topic("Alma Gateway", "", null)], "alma")).toHaveLength(1);
   });
 
   test("flattens excerpts to one line", () => {

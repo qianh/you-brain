@@ -19,6 +19,7 @@ import { usePageActive } from "../page-active.js";
 import { formatRelative } from "../lib/format.js";
 import { useRoute } from "../router.js";
 import { canAskT3ToCommit, canMergeWith, mergeCandidates, projectTasks, TASK_PRIORITY_KEYS, TASK_STATUS_KEYS, taskCounts, taskStatusLabel, taskThreadHref, taskWorktreeHint, visibleTasks } from "./tasks/logic.js";
+import { ProjectFolder } from "./tasks/project-folder.js";
 import { ProjectPicker, type ProjectChoice } from "./tasks/project-picker.js";
 import { clipboardTaskImages, TaskAttachmentCard, TaskImagePreview } from "./tasks/images.js";
 import { MeetingImportDialog } from "./tasks/meeting-import.js";
@@ -118,7 +119,7 @@ export function TasksPage() {
   const [project, setProject] = useState("all");
   const [status, setStatus] = useState("all");
   const [tab, setTab] = useState<"tasks" | "projects">("tasks");
-  const [editor, setEditor] = useState<{ task: DevelopmentTask | null } | null>(null);
+  const [editor, setEditor] = useState<{ task: DevelopmentTask | null; projectId?: string } | null>(null);
   const [meetingImport, setMeetingImport] = useState(false);
   const [reviewing, setReviewing] = useState<DevelopmentTask | null>(null);
   const [viewingImages, setViewingImages] = useState<DevelopmentTask | null>(null);
@@ -345,17 +346,18 @@ export function TasksPage() {
         {projects.map((item) => {
           const unfinished = projectTasks(tasks, item.id);
           const current = unfinished[0];
-          const queued = tasks.filter((task) => task.projectId === item.id && task.status === "queued").length;
-          // 卡片固定三段:头部(名称+路径+排队数)、正文(当前任务/待领取/空闲,固定两行高)、底栏(状态+按钮),高度一致。
+          const waiting = visibleTasks(tasks, item.id, "queued");
+          const queued = waiting.length;
           return <section className={`tasks-project${project === item.id ? " is-selected" : ""}${item.enabled ? " is-enabled" : ""}`} key={item.id}>
-            <button type="button" className="tasks-project-name" aria-pressed={project === item.id} title={item.cwd} onClick={() => { setProject(item.id); setTab("tasks"); }}>
-              <span className="tasks-project-icon"><Icon name="folder" /></span>
-              <span className="tasks-project-title">
-                <strong>{item.name}</strong>
-                <small>{item.cwd}</small>
-              </span>
-              <span className={`tasks-project-queue${queued > 0 ? " has-items" : ""}`} title={t("tasksProjectQueued", { count: queued })}>{queued}</span>
-            </button>
+            <ProjectFolder
+              project={item}
+              sheets={[...unfinished, ...waiting].slice(0, 3)}
+              queued={queued}
+              selected={project === item.id}
+              canWrite={canWrite}
+              onOpen={() => { setProject(item.id); setTab("tasks"); }}
+              onAdd={() => setEditor({ task: null, projectId: item.id })}
+            />
             <div className="tasks-project-body">
               {current
                 ? <p className={`tasks-project-current is-${current.status}`}><span className="tasks-project-current-label">{t(current.status === "review" ? "tasksProjectReview" : current.status === "failed" ? "tasksProjectFailed" : TASK_STATUS_KEYS[current.status])}</span><span className="tasks-project-current-title" title={current.title}>{current.title}{unfinished.length > 1 ? ` +${unfinished.length - 1}` : ""}</span></p>
@@ -468,7 +470,7 @@ export function TasksPage() {
       key={`${deviceKey}:${editor.task?.id ?? "new"}`}
       task={editor.task}
       projects={projects}
-      initialProject={project}
+      initialProject={editor.projectId ?? project}
       deviceId={activeDeviceId}
       deviceName={activeDevice?.name ?? null}
       busy={busy}

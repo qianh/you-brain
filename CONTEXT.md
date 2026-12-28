@@ -8,7 +8,7 @@
 
 | 类别 | 含义 | 来源 |
 |---|---|---|
-| **会话原文** | 一次 AI 对话的完整内容（只保留可见文本和图片，已脱敏） | 本地 CLI 采集、浏览器插件上报、指挥台（dsh 会话文件）、GUI App 桥回收（Grok Bot 等） |
+| **会话原文** | 一次 AI 对话的完整内容（只保留可见文本和图片，已脱敏） | 本地 CLI 采集、内嵌和独立 Alma、浏览器插件上报、指挥台（dsh 会话文件）、GUI App 桥回收（Grok Bot 等） |
 | **知识库** | 用户主动写下的笔记集合，当前指 Notion workspace | 用户授权的 Notion 集成 |
 
 - 两类都是**数字分身的输入来源**。
@@ -57,7 +57,7 @@
 
 > 状态：2026-11-03 起使用 **DeepSeek Harness（dsh）**，2026-11-14 增加 **DSH / T3** 页面切换，2026-11-18 增加 **Muse** 页面切换。旧的自研指挥台（主控、对话页、周期任务、执行者目录）已删除。决定见 ADR-0003、ADR-0004。
 
-指挥台主体可切换 **T3 / DSH / Muse** 三个视图，**首次使用默认 T3**，之后记住上次选择；切换时保留各边页面状态（2026-11-13，ADR-0004）。Muse 视图经 Muse Gadget 协议（Noise XX）直连用户的 Muse 云端 VM（macOS 原生蓝牙配对或导入已有凭据，存 `<dataDir>/deck/muse/`），支持与手机/桌面 Muse App 主对话双向实时同步，以及创建互不干扰的独立子会话（Side Chat）。tty7 会话列表收进工具栏右上角的终端按钮（有会话等你回复时显示数量角标），展开后在右侧显示，收起后不占宽度。T3 首次选中时加载，连接本机独立服务（默认 `http://127.0.0.1:3773/`，可在连接设置修改），不额外托管 T3 进程；iframe 经 daemon 的 T3 转发加载（只监听本机，端口优先为 T3 端口 + 10000，HTTP 与 WebSocket 原样转发、沿用 T3 的登录 Cookie），转发只在首页插入 U-Brain 脚本，用于多巴胺底色和输入框 @ 引用；转发起不来时直连 T3。页面选择、服务根地址等界面偏好由 daemon 保存在数据目录的 `ui-prefs.json`，随首屏注入页面，重装、重启和端口变化后保留（ADR-0005）；daemon 的 `/api/deck/t3` 只检查本机公开页面，不代表 T3 账号已登录。dsh 是“一切皆插件”的 agent 运行时，对话、模型选择、子代理、自动化任务（定时/周期）都由它承担；U-Brain 的 daemon 只做三件 dsh 做不了的事：
+指挥台主体可切换 **Alma / T3 / DSH / Muse** 四个视图，**首次使用默认 Alma**，之后记住上次选择；切换时保留各边页面状态（2026-11-13，ADR-0004）。Muse 视图经 Muse Gadget 协议（Noise XX）直连用户的 Muse 云端 VM（macOS 原生蓝牙配对或导入已有凭据，存 `<dataDir>/deck/muse/`），支持与手机/桌面 Muse App 主对话双向实时同步，以及创建互不干扰的独立子会话（Side Chat）。终端从 Alma 内部进入。U-Brain 独立管理 Herdr，其他界面也可复用同一账号的连接。T3 首次选中时加载，连接本机独立服务（默认 `http://127.0.0.1:3773/`，可在连接设置修改），不额外托管 T3 进程；iframe 经 daemon 的 T3 转发加载（只监听本机，端口优先为 T3 端口 + 10000，HTTP 与 WebSocket 原样转发、沿用 T3 的登录 Cookie），转发只在首页插入 U-Brain 脚本，用于多巴胺底色和输入框 @ 引用；转发起不来时直连 T3。页面选择、服务根地址等界面偏好由 daemon 保存在数据目录的 `ui-prefs.json`，随首屏注入页面，重装、重启和端口变化后保留（ADR-0005）；daemon 的 `/api/deck/t3` 只检查本机公开页面，不代表 T3 账号已登录。dsh 是“一切皆插件”的 agent 运行时，对话、模型选择、子代理、自动化任务（定时/周期）都由它承担；U-Brain 的 daemon 只做三件 dsh 做不了的事：
 
 - **托管 dsh 进程**：随 U-Brain 启动、崩溃自动拉起（dsh 的定时任务只在它运行时才触发）。运行时（Node 24 + 裁剪后的依赖）随 App 打包，用户机器上不需要 Node。
 - **订阅登录**：dsh 后端支持订阅（OAuth）登录但界面没有入口，由 daemon 驱动登录引擎，完成后重启 dsh 让它挂上新的模型路由。
@@ -70,11 +70,12 @@
 | 其他 CLI | dsh 子代理提供者：claude-code / codex 用官方原生包（打包版为控制体积不带原生载荷，不挂载），gemini（`--acp`）/ opencode（`acp`）走 ACP |
 | GUI App（Grok Bot、Muse） | dsh 插件 `u-brain-bridge`（工具 `gui_app_list` / `gui_app_ask` / `gui_app_replies`），回调 daemon 的 `/api/deck/bridge/*` |
 | U-Brain 自己的能力（搜索、话题、今日、分身、知识库） | `you-brain mcp`，打包版自动挂给 dsh |
-| 指挥台及 AI CLI 里 @ 引用 U-Brain 内容（终端会话、会话原文、话题、知识库页面） | DSH 用 `u-brain-reference` 插件（浏览器半边注册 @ 菜单，宿主半边代理 daemon 并在 `agent/pre-step` 展开为 `form: recall` 上下文，单条 ≤48k 字符、最多 3 条，终端读取最近 400 行快照，支持预览、刷新及打开原终端）；T3 与整屏终端通过 U-Brain 引用选择器经 `/api/references/*` 将快照物化到 `~/.you-brain/references/*.md` 并插入 `@/path/...md`：在 T3 输入框或 AI CLI 会话的整屏终端里快速连续输入 `;;`（或全角 `；；`，间隔不超过 0.6 秒）即弹出，`@` 仍归 T3 / CLI 自己的文件菜单（单个分号照常输入；按 Esc 关掉后不留下分号，在选择器里再敲一个分号才输入 `;;` 本身；普通 Shell 不拦截），也可点顶部 `@ 引用` 或按 `⌘⇧2` / `Ctrl+Shift+2`；T3 直连（未走转发）时退回复制到剪贴板；独立 AI CLI 与 T3 亦可使用 `you-brain mcp` 暴露的 `you-brain://{kind}/{id}` 原生 MCP 资源、`search_references` / `get_reference` 工具、`you-brain-ref` 技能及 `you-brain ref` CLI 解析 `@` 引用 |
-| 手机远程（Telegram） | daemon 内的 Telegram 桥（2026-11-19）：Bot Token 存钥匙串，设置「集成 → Telegram」生成 10 分钟有效的绑定链接，只认绑定的私聊；tty7 会话「等你回复」及 AI 会话（agent 非空）的「已完成」推送到 Telegram（普通脚本的已完成不推；电脑上正在整屏看的会话也推，只是桌面不弹），回复那条提醒即把文字加回车输入该会话；直接发消息则发给 2 小时内最近推送或回复过的会话。T3 会话同样接入：Telegram 已绑定时 daemon 每 15 秒经 T3 MCP `t3_thread_list`（allProjects）看顶层会话，执行中 → 做完一轮 / 等你处理（waiting）/ 失败时推送（做完带最后一条回答与 T3 链接，snoozed 不推）；回复经 `t3_thread_send` 的 queue 模式排进会话、不打断，waiting 的授权或提问仍需到 T3 处理（会话已关闭、pane 被复用或正在执行时拒绝），并关闭桌面提醒。long polling 收消息，进度存 `<dataDir>/deck/telegram.json` 避免重启后重放。Muse 主对话不能实时推到手机锁屏（2026-11-19 实测），所以不走 Muse。多台设备共用一个 Bot 时用中转（`services/telegram-relay`，Cloudflare Workers + Durable Objects 免费套餐）：Telegram webhook 只到中转，各设备 daemon 用中转密钥连出站 WebSocket；推送经中转发出并记下归属设备，回复按被回复的消息回到那台设备，直接发的消息给最近推送或被回复的设备；绑定在中转里做一次，所有设备共用；用中转时本机不再 long polling，Bot Token 只设在中转 |
+| 指挥台及 AI CLI 里 @ 引用 U-Brain 内容（含 Alma 的会话原文、话题、知识库页面） | DSH 用 `u-brain-reference` 插件，T3 的引用选择器通过 `/api/references/*` 将快照写到 `~/.you-brain/references/*.md`，并插入 `@/path/...md`。在 T3 输入框中快速输入 `;;` 或 `；；`，也可点顶部「@ 引用」。T3 直连时退回复制到剪贴板。AI CLI 和 T3 还可以使用 `you-brain mcp` 的 `you-brain://{kind}/{id}` 资源、`search_references` / `get_reference` 工具、`you-brain-ref` 技能及 `you-brain ref` CLI |
+| 手机远程（Telegram） | daemon 内的 Telegram 桥（2026-11-19）：Bot Token 存钥匙串，设置「集成 → Telegram」生成 10 分钟有效的绑定链接，只认绑定的私聊。Telegram 已绑定时 daemon 每 15 秒经 T3 MCP `t3_thread_list`（allProjects）看顶层会话，执行中 → 做完一轮 / 等你处理（waiting）/ 失败时推送（做完带最后一条回答与 T3 链接，snoozed 不推）；回复经 `t3_thread_send` 的 queue 模式排进会话、不打断，waiting 的授权或提问仍需到 T3 处理。long polling 收消息，进度存 `<dataDir>/deck/telegram.json` 避免重启后重放。Muse 主对话不能实时推到手机锁屏（2026-11-19 实测），所以不走 Muse。多台设备共用一个 Bot 时用中转（`services/telegram-relay`，Cloudflare Workers + Durable Objects 免费套餐）：Telegram webhook 只到中转，各设备 daemon 用中转密钥连出站 WebSocket；推送经中转发出并记下归属设备，回复按被回复的消息回到那台设备，直接发的消息给最近推送或被回复的设备；绑定在中转里做一次，所有设备共用；用中转时本机不再 long polling，Bot Token 只设在中转 |
 | 更多插件 | 用户把 cordis 补丁放进 `<dataDir>/deck/dsh/user.patch.yml`，原样加载 |
 | Magpie 模型网关（magpie.app） | 设置选供应商 `magpie`（OpenAI 兼容，缺省 `http://127.0.0.1:3425/v1`，本机调用不需要 Key）：daemon 自己的 LLM 走网关任意模型；指挥台在补丁里挂 `llm-pi-ai` 的 magpie 路由，模型目录启动时从网关 `/v1/models` 现拉（网关没开就不挂），模型设置变更时重启 dsh 生效 |
-| tty7 里的终端会话（Claude Code、Codex 等 AI CLI 及普通 Shell 脚本） | **tty7 会话面板**（指挥台右侧，U-Brain 自己的界面，不经 dsh）：列出和新建会话仍调 CLI；交互视图用 xterm，经同源 WebSocket 直连原 pane 的真实终端流，逐键输入、实时输出、尺寸租约，不挤掉原窗口，关闭视图不结束会话。2026-11-15 起终端由弹窗改为**整屏**：顶部一行，含返回、本次打开过的会话标签（跨项目、可关闭、双击改名并写回 tty7）、全部会话下拉（可筛选、可新建）和字号调节；字体、字号、行高默认跟随 tty7 的配置并用 GPU 渲染。会话从工作中变成等你回复或已完成时（含已装 hooks 的 AI CLI、未装 hooks 的 AI CLI 及普通 Shell 脚本的交互提示/长任务完成），由 daemon 监视并经桌面壳弹系统通知加**置顶弹框**（设置里可关，正整屏看着的会话不弹；弹框展示终端末尾快照，支持直接输入回车发往原会话、一键跳转 `/deck?pane=N` 打开整屏终端，会话在外部继续推进或查看后自动收口）。接口 `/api/deck/tty7/*`、`/api/deck/notices`、`/api/deck/notices/dismiss`；见 ADR-0004 |
+| 终端会话 | 桌面、Web 和 Android 统一从 Alma 访问。daemon 的 `HerdrRuntime` 按账号分配连接并按需启动 Herdr Core，保留旧版内嵌 Alma 的地址规则。切换界面或重启 daemon 不结束 Herdr 进程。手机使用 `target="alma"`，需要执行设备单独授权。已移除独立 tty7 面板、终端 API、通知及快捷回复 |
+| Alma 会话采集 | `alma` 来源只读当前账号内嵌资料和独立版的 `chat_threads.db`。macOS 默认在 `~/Library/Application Support/alma`，Linux 查看 XDG 配置和数据目录，也可通过 `ALMA_DATA_DIR` 指定。按会话 ID 去重，跳过隐身、自动化和不可见内容。聊天沿现有 Drive 管线进入每日数字分身。Herdr 内的 AI CLI 由原采集器负责 |
 | 会话进数字资产 | `dsh` 采集来源读 dsh 的会话文件（`<dsh home>/sessions/**/session.v4.jsonl.zstd`），与其他来源同一管线 |
 
 - 历史上的 `deck` 来源（旧指挥台直落的会话）保留在数字资产里，不再产生新的。
@@ -105,7 +106,7 @@ daemon 启动后每五分钟从钉钉的全部可访问听记列表增量检查�
 - **发起端 / 目标端**：一台设备两种角色都可以有。发起端签名指令并记录发出的派活（`outbox`）；目标端验签、按本机策略判断后调用本机 T3。
 - **目标端策略**：`enabled`（默认关）、允许的发起设备（按本机确认过的公钥）、允许的项目、权限上限 `maxMode`（`auto-accept-edits` < `auto` < `full-access`，默认 `auto`；没有 `approval-required`）。实际权限取请求值与上限的较小者，被降级时结果里标明。
 - **指令**：第一期只有 T3：`t3.projects` / `t3.start` / `t3.followup` / `t3.read` / `t3.threads`；只能读写账本里由派活创建的会话。目标离线立即失败，不排队；指令 60 秒内有效，幂等由目标端账本保证。
-- **界面与工具**：设置「集成」里有入网入口和「跨设备派活」区；`you-brain mcp` 提供 `list_devices` / `dispatch_to_device` / `get_dispatch_result` / `send_to_dispatch`，技能 `you-brain-dispatch` 约束主控的用法；指挥台可添加多个 T3 端点（经隧道映射到本机回环），每个端点的转发用 Cookie 名前缀隔离登录；同账号其他设备的 T3 经**T3 隧道**（端到端加密、经中转）自动列进设备栏，目标设备的策略有 `viewT3`（查看 T3/终端）与 `remoteDesktop`（远程桌面操作，见 `docs/rea/uu-remote.md`），均与接收派活独立；开启 `remoteDesktop` 的桌面设备在指挥台设备切换栏与手机端应用均提供远程桌面入口，经中转完成签名信令后建立端到端加密 WebRTC 实时桌面与键鼠/触控通道。
+- **界面与工具**：设置「集成」里有入网入口和「跨设备派活」区；`you-brain mcp` 提供 `list_devices` / `dispatch_to_device` / `get_dispatch_result` / `send_to_dispatch`，技能 `you-brain-dispatch` 约束主控的用法；指挥台可添加多个 T3 端点（经隧道映射到本机回环），每个端点的转发用 Cookie 名前缀隔离登录；同账号其他设备的 T3 经**T3 隧道**（端到端加密、经中转）自动列进设备栏，目标设备的策略有 `viewT3`（查看 T3，手机访问 Alma 还需单独授权）与 `remoteDesktop`（远程桌面操作，见 `docs/rea/uu-remote.md`），均与接收派活独立；开启 `remoteDesktop` 的桌面设备在指挥台设备切换栏与手机端应用均提供远程桌面入口，经中转完成签名信令后建立端到端加密 WebRTC 实时桌面与键鼠/触控通道。
 - **设备浏览器**（2026-11-30）：目标设备策略 `browse`（默认关，与 `viewT3`、`remoteDesktop` 独立）开启后，发起端指挥台设备栏该设备旁出现浏览器按钮，点开在本机拉起一个独立的 Chrome（也认 Chromium / Edge / Brave；每台设备一个配置目录，配置名为设备名、主题色按设备区分，登录态保留）。这个窗口的代理是本机回环上按设备固定的 SOCKS5 端口，带 `<-loopback>`，所以 `localhost`、`127.0.0.1` 也走代理；每条连接经 T3 隧道（`ws-open` 的 `target: "net"`，正文是原始 TCP 字节）交给目标设备，由它用自己的网络连接并解析域名。地址栏地址不改写，origin、Cookie、CORS、OAuth 回调与在目标设备上访问一致。本机服务用平时的浏览器访问，按窗口区分而不是按地址区分。目标设备离线或 U-Brain 未运行时请求直接失败，不退回本机网络；页面里的 WebRTC UDP 被禁止直连。隧道握手时开了 `viewT3` 或 `browse` 任一项即可，每条流再分别检查；策略收回后已有隧道会话立刻断开。独立配置目录拿不到主浏览器的书签和插件，所以首次启动（窗口没开着）时从同一种浏览器最近使用的配置读书签（本地 `Bookmarks` 与账号 `AccountBookmarks` 合并，只收 http/https）写进设备配置，并打开书签栏，栏首是「设备首页」；只导入一次，设备配置里原本有书签就跳过，之后用户的增删不被覆盖。不带地址打开时，开始页是配置目录里的 `u-brain-start.html`，每次重新生成：列出对端正在运行的开发服务（复用设备总览的 `services`，同受 `browse` 控制，5 秒读不到就注明原因）和主浏览器的最新书签（可筛选）。插件不同步：复制插件会被 Chrome 校验后停用，品牌版 Chrome 也已不支持 `--load-extension`。
 
 ## 提醒
@@ -113,7 +114,7 @@ daemon 启动后每五分钟从钉钉的全部可访问听记列表增量检查�
 - **聊到时提醒**：本人在任何入口聊到一个已有话题时，U-Brain 自己弹出的一句话：话题记忆或**历史会话**里有一条对眼下有用的旧事——可能是个提醒（没做完、和定过的决定相反、期限快到），也可能是个提示（以前做过或卡住过，历史里有线索）或建议（历史指向更好的下一步）。不是对话里的助手说的，所以所有入口都一样。大多数时候不说话。
 - 两个提醒类型：新提醒一律 `recall`，弹系统通知加**置顶弹框**；`recall_quiet` 是旧数据保留的类型，照常显示、不再产生。
 - **重要 / 一般**：模型判断要说时同时给出档位。重要的提醒不受时间、冷却和当天条数限制，一定送到；一般的受限制，晚到也照常弹通知。
-- **弹框**（2026-11-17 起，2026-11-18 合并终端会话提醒）：桌面壳收到新的聊到时提醒或待处理终端会话提醒时弹同一个置顶小窗，醒目、不自动消失，不是只有顶部栏图标或一闪而过的系统横幅。弹框按到达顺序排队展示（聊到时提醒可直接回复、转 TODO、确认或忽略；终端提醒可看屏幕快照、直接发指令回原会话、一键打开终端或确认关闭）；不处理就一直在那里，处理完自动换下一条，没有剩余自动收起。点关闭（Esc）只是收起，待处理条目仍留在队列里。
+- **弹框** 使用同一个置顶小窗，按到达顺序显示聊到时提醒、Grok Bot 任务和重要邮件。处理完自动换下一条，队列清空后收起。按 Esc 收起时，待处理条目留在队列里。
 - **弹框回复**：回复的那句话随提醒一起记录（提醒关成已完结，话题状态不变），显示在记忆页的提醒卡片里；下次同一话题再判断时，模型能看到这些回复，不会对同一件旧事反复提醒。回复只存本机。
 - **过时自动关闭**：同一话题发出新提醒时，还开着（未处理）的旧聊到时提醒自动关成已完结；旧提醒发出后没人复核，靠下一次提起来收口。
 - **已考虑**：同一个会话在同一个话题上只判断一次。模型出错不算考虑过，会自动重试。

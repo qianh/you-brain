@@ -9,7 +9,6 @@ import { Spinner } from "../components/spinner.js";
 import { useToast } from "../components/toast.js";
 import { useDaemon } from "../daemon-context.js";
 import { modLabel, shortcutMod } from "../lib/shortcuts.js";
-import { isReferenceTriggerChar } from "./deck-terminal-input.js";
 import { PortraitMarkdown } from "./portrait/markdown-view.js";
 import {
   flattenReferenceGroups,
@@ -26,7 +25,6 @@ type PreviewState = {
 } | null;
 
 const KIND_ICON: Record<ReferenceKind, IconName> = {
-  tty7: "terminal",
   session: "clock",
   topic: "book",
   kb: "file",
@@ -38,18 +36,16 @@ export function DeckReferencePicker({
   onClose,
   onInsert,
   onCopied,
-  onOpenTerminal,
   onPassthrough,
 }: {
   open: boolean;
-  /** terminal / t3-insert：选中后直接填进去（onInsert）；t3：T3 没走转发时只能复制到剪贴板。 */
-  mode: "terminal" | "t3" | "t3-insert";
-  /** 由终端或 T3 里敲 `;;` 打开时提供：搜索框空着再敲一个分号，表示要输入 `;;` 本身。 */
+  /** t3-insert：选中后直接填进去（onInsert）；t3：T3 没走转发时只能复制到剪贴板。 */
+  mode: "t3" | "t3-insert";
+  /** 由T3 里敲 `;;` 打开时提供：搜索框空着再敲一个分号，表示要输入 `;;` 本身。 */
   onPassthrough?: () => void;
   onClose: () => void;
   onInsert?: (mentionText: string, label: string) => void;
   onCopied?: () => void;
-  onOpenTerminal?: (pane: number) => void;
 }) {
   const { client, t } = useDaemon();
   const { push } = useToast();
@@ -65,7 +61,6 @@ export function DeckReferencePicker({
   const mod = shortcutMod(typeof navigator === "undefined" ? "" : navigator.platform);
 
   const kindTitle = (kind: ReferenceKind): string => {
-    if (kind === "tty7") return t("deckRefKindTty7");
     if (kind === "session") return t("deckRefKindSession");
     if (kind === "topic") return t("deckRefKindTopic");
     return t("deckRefKindKb");
@@ -248,11 +243,11 @@ export function DeckReferencePicker({
       placement="top"
       className="deck-ref-dialog"
       title={t("deckRefDialogTitle")}
-      description={t(mode === "terminal" ? "deckRefDialogDescTerminal" : mode === "t3-insert" ? "deckRefDialogDescT3Insert" : "deckRefDialogDescT3")}
+      description={t(mode === "t3-insert" ? "deckRefDialogDescT3Insert" : "deckRefDialogDescT3")}
       footer={
         <>
           <Button variant="ghost" data-cancel="" onClick={onClose}>
-            {t("deckTty7Cancel")}
+            {t("cancel")}
           </Button>
           <Button
             variant="primary"
@@ -269,7 +264,7 @@ export function DeckReferencePicker({
         <SearchField
           value={query}
           onChange={(value) => {
-            if (onPassthrough && query === "" && isReferenceTriggerChar(value)) {
+            if (onPassthrough && query === "" && (value === ";" || value === "；")) {
               onPassthrough();
               return;
             }
@@ -361,22 +356,6 @@ export function DeckReferencePicker({
                     >
                       {t("deckRefRefresh")}
                     </Button>
-                    {preview.content?.terminal && onOpenTerminal ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={<Icon name="terminal" />}
-                        onClick={() => {
-                          const pane = preview.content?.terminal?.pane;
-                          if (pane !== undefined) {
-                            onClose();
-                            onOpenTerminal(pane);
-                          }
-                        }}
-                      >
-                        {t("deckRefOpenTerminal")}
-                      </Button>
-                    ) : null}
                   </div>
                 </div>
                 {preview.loading ? (
@@ -388,8 +367,6 @@ export function DeckReferencePicker({
                   <p className="deck-ref-preview-error" role="alert">
                     {preview.error}
                   </p>
-                ) : preview.candidate.kind === "tty7" ? (
-                  <pre className="deck-ref-preview-body">{preview.content?.text}</pre>
                 ) : (
                   <div className="deck-ref-preview-body is-markdown">
                     <PortraitMarkdown source={preview.content?.text ?? ""} />

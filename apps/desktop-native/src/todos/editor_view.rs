@@ -155,7 +155,7 @@ impl Todos {
         for entry in item.entries() {
             if let ClipboardEntry::Image(image) = entry {
                 taken = true;
-                if let Ok((mime, bytes)) = crate::terminal::extras::uploadable(image.format.mime_type(), image.bytes.clone()) {
+                if let Ok((mime, bytes)) = uploadable(image.format.mime_type(), image.bytes.clone()) {
                     let extension = if mime == "image/jpeg" { "jpg" } else { mime.rsplit('/').next().unwrap_or("png") };
                     items.push((format!("clipboard.{extension}"), mime, bytes));
                 }
@@ -871,5 +871,44 @@ impl OwnedRow {
             (Self::Create(name), PickerRow::Create(other)) => name == other,
             _ => false,
         }
+    }
+}
+
+/// daemon 只收这几种；网页版由浏览器读剪贴板时已转好，原生这边要自己转。
+const UPLOADABLE: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// macOS 截图放进剪贴板的常常只有 TIFF：daemon 不收的格式先转成 PNG。
+fn uploadable(content_type: &str, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+    if UPLOADABLE.contains(&content_type) {
+        return Ok((content_type.to_string(), bytes));
+    }
+    let image = image::load_from_memory(&bytes).map_err(|_| format!("不支持的图片类型：{content_type}"))?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| format!("图片转 PNG 失败：{error}"))?;
+    Ok(("image/png".to_string(), png))
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::uploadable;
+
+    #[test]
+    fn tiff_becomes_png_and_png_passes_through() {
+        let pixel = image::RgbaImage::from_pixel(2, 2, image::Rgba([16, 16, 20, 255]));
+        let mut tiff = Vec::new();
+        image::DynamicImage::ImageRgba8(pixel)
+            .write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff)
+            .unwrap();
+        let (kind, png) = uploadable("image/tiff", tiff).unwrap();
+        assert_eq!(kind, "image/png");
+        assert!(png.starts_with(b"\x89PNG"));
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
+
+        let (kind, same) = uploadable("image/png", png.clone()).unwrap();
+        assert_eq!((kind.as_str(), same), ("image/png", png));
+        assert!(uploadable("image/tiff", b"not an image".to_vec()).unwrap_err().contains("image/tiff"));
     }
 }

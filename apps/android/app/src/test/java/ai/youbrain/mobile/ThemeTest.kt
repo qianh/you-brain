@@ -39,20 +39,14 @@ class ThemeTest {
     }
 
     @Test
-    fun terminalAndT3UseTheSharedPaletteWithoutChangingT3Preferences() {
-        assertEquals(Color(0xFF101210), resolveThemeColors(ThemeMode.EBONY, false).terminal.background)
-        assertEquals(false, resolveThemeColors(ThemeMode.PORCELAIN, true).terminal.isDark)
-        assertEquals(true, resolveThemeColors(ThemeMode.IRIS, false).terminal.isDark)
+    fun t3UsesTheSharedPaletteWithoutChangingT3Preferences() {
         for (mode in ThemeMode.entries) {
             val colors = resolveThemeColors(mode, false)
-            val terminal = colors.terminal
-            assertTrue("$mode terminal", contrast(terminal.background, terminal.foreground) >= 4.5f)
             val script = colors.t3ThemeScript()
             assertTrue(script.contains("toggle('dark', ${colors.isDark})"))
             assertTrue(script.contains("--background:#"))
             assertTrue(!script.contains("localStorage"))
         }
-        assertEquals(12, atelier.map { resolveThemeColors(it, true).terminal }.distinct().size)
     }
 
     @Test
@@ -73,11 +67,26 @@ class ThemeTest {
 
     @Test
     fun brandFollowsSystemAndContrastsWithOnboardingBackground() {
-        assertEquals(Color(0xFF101011), resolveThemeColors(ThemeMode.SYSTEM, false).brand)
-        assertEquals(Color.White, resolveThemeColors(ThemeMode.SYSTEM, true).brand)
+        assertEquals(Color(0xFF162E43), resolveThemeColors(ThemeMode.SYSTEM, false).brand)
+        assertEquals(Color(0xFFF5F5FB), resolveThemeColors(ThemeMode.SYSTEM, true).brand)
         ThemeMode.entries.forEach { mode ->
             val colors = resolveThemeColors(mode, false)
             assertTrue("$mode brand", contrast(colors.brand, colors.groupedBg) >= 4.5f)
+        }
+    }
+
+    @Test
+    fun navigationAndButtonsStayReadableInBothAppearances() {
+        for (dark in listOf(false, true)) {
+            val c = resolveThemeColors(ThemeMode.SYSTEM, dark)
+            assertEquals(dark, c.isDark)
+            assertEquals(dark, c.compactRail)
+            assertTrue(contrast(c.railActiveInk, c.railActive) >= 4.5f)
+            assertTrue(contrast(c.onAccent, c.accentSolid) >= 4.5f)
+            for (bg in listOf(c.railStart, c.chromeBg, c.railEnd)) {
+                assertTrue(contrast(c.label, bg) >= 4.5f)
+                assertTrue(contrast(c.secondaryLabel, bg) >= 4.5f)
+            }
         }
     }
 

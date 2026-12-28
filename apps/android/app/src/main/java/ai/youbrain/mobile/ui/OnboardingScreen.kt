@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -50,6 +52,7 @@ import ai.youbrain.mobile.R
 import ai.youbrain.mobile.ui.components.IosHairline
 import ai.youbrain.mobile.ui.components.IosIcons
 import ai.youbrain.mobile.ui.components.IosInsetGroup
+import ai.youbrain.mobile.ui.components.tideBackground
 import ai.youbrain.mobile.ui.components.IosRow
 import ai.youbrain.mobile.ui.components.ThemePicker
 import ai.youbrain.mobile.ui.theme.IosTheme
@@ -103,6 +106,7 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 680.dp).fillMaxWidth()
                 .padding(padding)
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -112,7 +116,8 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                    .tideBackground().padding(horizontal = 10.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -121,7 +126,7 @@ fun OnboardingScreen(
                         painter = painterResource(R.drawable.ic_ubrain_brand),
                         contentDescription = null,
                         tint = c.brand,
-                        modifier = Modifier.size(68.dp),
+                        modifier = Modifier.size(58.dp),
                     )
                     ThemePicker(themeMode, onThemeChange) { open ->
                         Row(
@@ -142,7 +147,7 @@ fun OnboardingScreen(
                     color = c.label,
                 )
                 Text(
-                    text = "端到端加密查看全部设备 T3、实时接收快捷回复推送，并与主控 Agent 持续会话派活。",
+                    text = "连接电脑上的 Alma 和 T3，接收任务提醒，或与主控助手对话。",
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     color = c.secondaryLabel,

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { applyCaptureRedaction } from "../capture/redact.js";
 import type { NormalizedSession, SessionSource } from "../domain/session.js";
 import { allowCapturePath } from "./filter.js";
+import { almaAdapter, parseAlmaSession } from "./alma.js";
 import { parseClaudeSession } from "./claude.js";
 import { parseCodexSession } from "./codex.js";
 import { parseCursorSession } from "./cursor.js";
@@ -24,6 +25,9 @@ import type {
   DiscoveryStatus,
 } from "./types.js";
 
+export { almaAdapter, parseAlmaSession };
+export { parseAlmaPath } from "./alma.js";
+export { almaCaptureRoots, almaSessionsRoot, standaloneAlmaRoots } from "../harness/alma-data.js";
 export { parseClaudeSession, claudeAdapter } from "./claude.js";
 export { parseCodexSession, codexAdapter } from "./codex.js";
 export { parseCursorSession, cursorAdapter } from "./cursor.js";
@@ -141,6 +145,7 @@ export async function discoverSessions(
     zcode: emptyStatus(),
     grokBot: emptyStatus(),
     dsh: emptyStatus(),
+    alma: emptyStatus(),
     deck: emptyStatus(),
   };
   const output: DiscoveryResult = {
@@ -169,6 +174,7 @@ export async function discoverSessions(
   };
   const work: Array<{
     name: keyof typeof status;
+    stamp?: string;
     path: string;
     parse: () => Promise<AdapterResult>;
   }> = [];
@@ -386,11 +392,21 @@ export async function discoverSessions(
     );
   }
 
+  if (!stopped() && options.sources.includes("alma")) {
+    const filter = options.sourceFilters?.alma;
+    for await (const file of almaAdapter.discover(options.paths.alma ?? [])) {
+      if (stopped()) break;
+      if (filter && !allowCapturePath(file.path, filter.include, filter.exclude)) continue;
+      status.alma.discovered++;
+      work.push({ ...file, name: "alma", parse: () => parseAlmaSession(file.path, parserOptions) });
+    }
+  }
+
   const retainSessions = options.retainSessions !== false;
   for (const item of work) {
     if (stopped()) break;
     try {
-      if (options.skipFile && (await options.skipFile(item.path))) continue;
+      if (options.skipFile && (await options.skipFile(item.path, item.stamp))) continue;
       let result = await item.parse();
       if (result.session && options.redact !== undefined) {
         const redacted = applyCaptureRedaction(result.session, {
@@ -410,7 +426,7 @@ export async function discoverSessions(
         output.skippedNoise += 1;
       }
       if (result.session) status[item.name].captured += 1;
-      if (options.onParsed) await options.onParsed(item.path, result.session);
+      if (options.onParsed) await options.onParsed(item.path, result.session, item.stamp);
       if (result.session && retainSessions) output.sessions.push(result.session);
     } catch (error) {
       if (stopped() || isAbortError(error)) break;
@@ -453,6 +469,8 @@ export async function parseSourceFile(
       return parseGrokBotBlob(path, options);
     case "dsh":
       return parseDshSession(path, options);
+    case "alma":
+      return parseAlmaSession(path, options);
     case "deck":
       // 指挥台会话是程序内直产的，没有可扫描的文件。
       return { session: null, skippedSubagent: false, malformedLines: 0 };

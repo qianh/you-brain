@@ -444,13 +444,13 @@ impl Render for CommandPalette {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .min_h(px(34.0))
+                .min_h(px(38.0))
                 .px(px(10.0))
                 .py(px(5.0))
-                .rounded(px(7.0))
+                .rounded(px(9.0))
                 .cursor_pointer()
                 .text_color(color(colors.text))
-                .when(active, |row| row.bg(color(colors.surface_2)))
+                .when(active, |row| row.bg(color(colors.accent_soft)))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.active.as_ref() != Some(&id) {
                         this.active = Some(id.clone());
@@ -504,7 +504,7 @@ impl Render for CommandPalette {
             .w(px(width))
             .flex()
             .flex_col()
-            .rounded(px(12.0))
+            .rounded(px(16.0))
             .border_1()
             .border_color(color(colors.border))
             .bg(color(colors.surface))

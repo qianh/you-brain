@@ -9,7 +9,7 @@
   grid-template-rows: minmax(0, 1fr);
   /* main-bleed 退掉了 main 的 padding:页面自己负责窗口边缘 12
      (侧栏/正文首尾 padding 各 12),高度只扣顶栏。 */
-  height: calc(100vh - var(--h-topbar));
+  height: var(--work-area);
   overflow: hidden;
   background: var(--surface);
   border-top: 1px solid var(--border);
@@ -493,7 +493,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - var(--h-topbar) - 150px - var(--outline-shift, 0px));
+  max-height: calc(var(--work-area) - 150px - var(--outline-shift, 0px));
   overflow-y: auto;
   scrollbar-width: none;
   border-radius: 12px;

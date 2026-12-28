@@ -36,7 +36,7 @@ internal class AlmaBackend(private val repo: UBrainRepository, private val id: S
         val current = repo.almaSession(id)
         // Older peers route unknown targets to T3. Never send them an Alma request.
         if (verified !== current) {
-            check(repo.supportsAlma(id)) { "请更新电脑端并在自主任务的手机授权中开启 Alma" }
+            check(repo.supportsAlma(id)) { "请更新电脑端并在 Alma 的手机授权中开启访问" }
             verified = current
         }
         checkRunning()

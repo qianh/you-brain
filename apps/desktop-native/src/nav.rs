@@ -91,10 +91,7 @@ pub fn page_title(path: &str, zh: bool) -> &'static str {
     match pathname(path) {
         "/deck" => pick("指挥台", "Command Deck"),
         "/todos" => pick("TODO", "TODO"),
-        "/today" => pick("今日", "Today"),
-        "/memory-items" => pick("记忆条目", "Remembered"),
-        "/topics" => pick("话题册", "Topics"),
-        "/topics/history" => pick("话题历史", "Topic history"),
+        "/today" | "/memory-items" | "/topics" | "/topics/history" => pick("记忆", "Memory"),
         "/status" => pick("运行状态", "Status"),
         "/search" => pick("搜索", "Search"),
         "/settings" => pick("设置", "Settings"),
@@ -159,6 +156,8 @@ mod tests {
         assert_eq!(rail_active("/deck?pane=3"), Some(0));
         assert_eq!(rail_active("/today"), Some(3));
         assert_eq!(rail_active("/topics/history"), Some(3));
+        assert_eq!(page_title("/today", true), "记忆");
+        assert_eq!(page_title("/topics/history", false), "Memory");
         assert_eq!(rail_active("/settings?section=memory"), None);
         assert_eq!(rail_active("/mail?account=a&id=7"), Some(4));
         assert_eq!(page_title("/mail?id=7", true), "邮箱");

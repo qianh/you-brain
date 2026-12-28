@@ -52,17 +52,17 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 .settings-stack > .section[id]:focus { outline: none; }
 .settings-stack > .section[id]:focus > .section-head .section-title { color: var(--accent); }
 @media (min-width: 760px) {
-  .settings-nav { padding-right: 16px; border-right: 1px solid var(--border); max-height: calc(100dvh - var(--h-topbar) - var(--sp-6)); overflow: auto; }
-  .settings-nav-list .settings-nav-item { min-height: 30px; font-size: var(--fs-base); }
+  .settings-nav { padding-right: 16px; border-right: 1px solid var(--border); max-height: calc(var(--work-area) - var(--sp-6)); overflow: auto; }
+  .settings-nav-list .settings-nav-item { min-height: 35px; font-size: var(--fs-base); }
 }
 
 .settings-nav-item {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
   color: var(--text-2);
   font-size: var(--fs-base);
   font-weight: 400;
@@ -77,11 +77,11 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 .settings-nav-item:hover { background: var(--hover); color: var(--text); }
 .settings-nav-item:active { background: var(--pressed); }
 .settings-nav-item[aria-selected="true"] {
-  background: var(--surface-2);
-  color: var(--text);
-  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
-.settings-nav-item[aria-selected="true"] svg { color: var(--text); }
+.settings-nav-item[aria-selected="true"] svg { color: currentColor; }
 
 .settings-main {
   display: flex;
@@ -93,7 +93,7 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 .settings-main.has-dirty { padding-bottom: 84px; }
 
 @media (min-width: 960px) {
-  .settings-page.is-portrait { height: calc(100dvh - var(--h-topbar) - var(--sp-3) * 2); }
+  .settings-page.is-portrait { height: calc(var(--work-area) - var(--sp-3) * 2); }
   .settings-page.is-portrait .settings-layout {
     flex: 1;
     min-height: 0;

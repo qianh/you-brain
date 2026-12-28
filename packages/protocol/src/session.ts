@@ -13,6 +13,7 @@ export const CAPTURE_SOURCE_IDS = [
   "zcode",
   "grok-bot",
   "dsh",
+  "alma",
   "deck",
 ] as const;
 

@@ -15,7 +15,7 @@ import { Shell } from "./shell.js";
 import { ThemeProvider } from "./theme-context.js";
 
 /*
- * 页面一律按需加载：托盘面板、提醒弹窗是独立窗口，只拿自己那一页，不再带上 xterm、KaTeX 等；
+ * 页面一律按需加载：托盘面板、提醒弹窗是独立窗口，只拿自己那一页，不再带上 KaTeX 等；
  * 主窗口首屏只加载当前页，其余页面在空闲时预取（见 prefetchPages）；块加载失败的处理见 lib/load-chunk。
  */
 const loadDeck = () => import("./pages/dsh-deck.js");
@@ -50,8 +50,7 @@ const ReminderPopupPage = lazy(() =>
  */
 function prefetchPages(): () => void {
   const timer = window.setTimeout(() => {
-    const terminal = () => import("./pages/deck-tty7-terminal.js");
-    for (const load of [loadDeck, loadToday, loadTopics, loadKnowledge, loadMail, loadTasks, loadSearch, loadStatus, loadSettings, terminal]) {
+    for (const load of [loadDeck, loadToday, loadTopics, loadKnowledge, loadMail, loadTasks, loadSearch, loadStatus, loadSettings]) {
       void load().catch(() => undefined);
     }
   }, 1_500);

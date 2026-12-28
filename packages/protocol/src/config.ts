@@ -69,6 +69,7 @@ function captureSources(): Record<CaptureSourceId, CaptureSourceConfig> {
     zcode: captureSource(),
     "grok-bot": captureSource(),
     dsh: captureSource(),
+    alma: captureSource(),
     deck: captureSource(),
   };
 }
@@ -104,6 +105,7 @@ const SharedConfigObjectSchema = z.object({
       zcode: CaptureSourceConfigSchema,
       "grok-bot": CaptureSourceConfigSchema,
       dsh: CaptureSourceConfigSchema,
+      alma: CaptureSourceConfigSchema,
       deck: CaptureSourceConfigSchema,
     }),
     keepToolCalls: z.boolean(),

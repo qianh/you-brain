@@ -9,6 +9,9 @@ use gpui_kit::{AssetSource, Result, SharedString};
 pub const BRAND: &str = "brand.png";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/brand.png");
 pub const BRAND_LOCKUP: &str = "brand-lockup.svg";
+pub const BRAND_MARK: &str = "brand-mark.svg";
+pub const TIDE: &str = "tide.svg";
+pub const SHEET: &str = "task-sheet.svg";
 
 /// 图标按透明度当蒙版画，层级明暗靠 `opacity` 体现，颜色由 `text_color` 决定。
 static ARTWORK: LazyLock<HashMap<String, HashMap<String, String>>> = LazyLock::new(|| {
@@ -50,6 +53,18 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == BRAND {
             return Ok(Some(Cow::Borrowed(BRAND_PNG)));
+        }
+        if path == SHEET {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/task-sheet.svg"))));
+        }
+        if path == TIDE {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../web/src/styles/tide.svg"))));
+        }
+        if path == BRAND_MARK {
+            let mark = &ARTWORK["brand"]["small"];
+            return Ok(Some(Cow::Owned(format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" fill-rule="evenodd"><path d="{mark}"/></svg>"#
+            ).into_bytes())));
         }
         if path == BRAND_LOCKUP {
             let mark = &ARTWORK["brand"]["small"];

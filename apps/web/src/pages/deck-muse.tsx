@@ -1327,7 +1327,7 @@ export function DeckMusePanel({
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirmDeleteId(null)}>
-              {t("deckTty7Cancel")}
+              {t("cancel")}
             </Button>
             <Button variant="danger" onClick={() => void confirmDeleteOrClear()}>
               {confirmDeleteId === "main" ? t("deckMuseClearMain") : t("deckMuseDeleteSide")}
@@ -1347,7 +1347,7 @@ export function DeckMusePanel({
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirmUnpair(false)}>
-              {t("deckTty7Cancel")}
+              {t("cancel")}
             </Button>
             <Button variant="danger" onClick={() => void performUnpair()}>
               {t("deckMuseUnpair")}

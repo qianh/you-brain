@@ -1685,7 +1685,7 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
   if (path === "/api/references/content" && request.method === "GET") {
     const uri = url.searchParams.get("uri") ?? "";
     const label = url.searchParams.get("label") ?? (url.searchParams.get("q") || "模拟引用");
-    const kind = (url.searchParams.get("kind") as "tty7" | "session" | "topic" | "kb" | null) ?? "session";
+    const kind = (url.searchParams.get("kind") as "session" | "topic" | "kb" | null) ?? "session";
     const id = url.searchParams.get("id") ?? "mock";
     const text = "这是演示模式下的引用正文快照。";
     return json({
@@ -1702,7 +1702,7 @@ async function handleApi(request: Request, url: URL): Promise<Response> {
   if (path === "/api/references/materialize" && request.method === "POST") {
     const body = (await request.json().catch(() => ({}))) as { uri?: string; label?: string; kind?: string; id?: string };
     const label = body.label || "模拟引用";
-    const kind = (body.kind as "tty7" | "session" | "topic" | "kb" | undefined) ?? "session";
+    const kind = (body.kind as "session" | "topic" | "kb" | undefined) ?? "session";
     const id = body.id || "mock";
     const filePath = `/tmp/you-brain-mock/references/${kind}-mock.md`;
     const text = "这是演示模式下的引用正文快照。";

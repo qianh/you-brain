@@ -25,10 +25,10 @@ a.row, button.row, .row.is-clickable { cursor: pointer; }
 a.row:hover, button.row:hover, .row-wrap:hover > .row, .row.is-hover { background: var(--hover); }
 a.row:active, button.row:active, .row.is-active { background: var(--pressed); }
 .row:focus-visible { outline-offset: -2px; }
-.row.is-current { background: var(--surface-2); }
+.row.is-current { background: var(--accent-soft); }
 
 .row-icon, .row-lead { display: inline-flex; align-items: center; justify-content: center; width: var(--tile); flex: none; }
-.row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.row-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .row-title {
   font-size: var(--fs-base);
   font-weight: 500;

@@ -608,7 +608,7 @@ export class DispatchExecutor {
     }
   }
 
-  /** 隧道里各类流的放行情况：T3 与终端看 viewT3，设备浏览器看 browse。 */
+  /** 隧道里各类流的放行情况：T3 与 Alma 看 viewT3，设备浏览器看 browse。 */
   async tunnelPermits(): Promise<{ view: boolean; browse: boolean }> {
     const policy = await this.#policy.read();
     return { view: policy.viewT3, browse: policy.browse };

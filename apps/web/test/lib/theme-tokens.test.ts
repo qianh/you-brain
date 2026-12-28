@@ -101,3 +101,35 @@ describe("theme tokens", () => {
     });
   }
 });
+
+describe("基础主题的导航与工作区", () => {
+  const kotlin = read("apps/android/app/src/main/java/ai/youbrain/mobile/ui/theme/Theme.kt");
+  for (const theme of ["light", "dark"] as const) {
+    const vars = tokens(theme);
+    const color = (name: string): Rgba => parse(vars.get(name));
+    test(`${theme}: 渐变两端和中段的选中、未选中文字都有足够对比度`, () => {
+      for (const base of ["rail-start", "rail", "rail-end"]) {
+        expect(contrast(color("rail-text"), color(base))).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(color("rail-active-ink"), over(color("rail-active"), color(base)))).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    test(`${theme}: Android 颜色和原生桌面侧栏渐变与 Web 一致`, () => {
+      const name = theme === "light" ? "Light" : "Dark";
+      const palette = kotlin.split(`private val ${name}IosColors = IosColors(`)[1]?.split("\n)")[0] ?? "";
+      const fields = {
+        groupedBg: "bg", cardBg: "surface", chromeBg: "rail", label: "text",
+        accentSolid: "accent-solid", onAccent: "on-accent",
+        railStart: "rail-start", railEnd: "rail-end", railActive: "rail-active",
+        railActiveInk: "rail-active-ink", railWave: "rail-wave",
+      };
+      for (const [key, token] of Object.entries(fields)) {
+        const [r, g, b, a] = color(token);
+        const argb = [a * 255, r, g, b].map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+        expect(palette).toContain(`${key} = Color(0x${argb.toUpperCase()})`);
+      }
+      const rgba = (key: string) => vars.get(key)?.replace("#", "0x") + "ff";
+      expect(rust).toContain(`Resolved::${name} => (${rgba("rail-start")}, ${rgba("rail-end")})`);
+    });
+  }
+});

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { Spinner } from "../components/spinner.js";
 import type { MissionOptions } from "@you-brain/core/http/types.js";
 import { useDaemon } from "../daemon-context.js";
 import { usePageActive } from "../page-active.js";
@@ -39,23 +41,31 @@ function PhoneAccess({ options, reload }: { options: MissionOptions | undefined;
 
   return (
     <div className="ms-alma-shell-phones">
-      <h3>{t("手机授权", "Phone access")}</h3>
-      <p>
-        {t(
-          "在手机端申请授权后，点击下方刷新并核对两端 8 位识别码（申请 5 分钟有效）。授权后，该手机可通过 U-Brain 加密隧道访问本机 Alma 的全部工作区、模型、文件和 Herdr 终端。",
-          "Request access from the phone, refresh and match the 8-character code within five minutes. Authorized phones can access Alma workspaces, models, files, and Herdr terminals on this computer over the encrypted U-Brain tunnel.",
-        )}
-      </p>
-      <div className="ms-row">
+      <header>
+        <div className="ms-access-title">
+          <Icon name="shield" size={22} />
+          <h2>{t("手机授权", "Phone access")}</h2>
+        </div>
         <button type="button" disabled={busy} onClick={reload}>
+          <Icon name="refresh" size={15} />
           {t("刷新手机申请", "Refresh requests")}
         </button>
-      </div>
+      </header>
+      <p>
+        {t(
+          "在手机上申请授权，刷新后核对两端的 8 位识别码。申请在 5 分钟内有效。",
+          "Request access on your phone, then refresh and match the 8-character code on both devices within five minutes.",
+        )}
+      </p>
+      <p className="ms-permission">
+        {t(
+          "授权后，该手机可通过 U-Brain 加密隧道访问本机 Alma 的全部工作区、模型、文件和 Herdr 终端。",
+          "Authorized phones can access all Alma workspaces, models, files and Herdr terminals on this computer over the encrypted U-Brain tunnel.",
+        )}
+      </p>
       {phones.map((p) => (
         <section key={p.id} className="ms-card">
-          <b>
-            {p.name} · <code>{p.id.slice(0, 8)}</code>
-          </b>
+          <b>{p.name}</b> <code>{p.id.slice(0, 8)}</code>
           <p>
             {!p.enabled
               ? t("待核对", "Pending")
@@ -81,13 +91,19 @@ function PhoneAccess({ options, reload }: { options: MissionOptions | undefined;
                   : t("允许这台手机使用完整 Alma", "Allow full Alma access")}
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => void decide(p.id, false, false)}>
+            <button type="button" className="ms-revoke" disabled={busy} onClick={() => void decide(p.id, false, false)}>
               {p.enabled ? t("撤销手机授权", "Revoke access") : t("拒绝", "Decline")}
             </button>
           </div>
         </section>
       ))}
-      {!phones.length && <p>{t("暂无已授权或待核对的手机。", "No authorized or pending phones yet.")}</p>}
+      {!options && <div className="ms-access-empty" role="status"><Spinner />{t("正在读取申请…", "Loading requests…")}</div>}
+      {options && !phones.length && (
+        <div className="ms-access-empty">
+          <Icon name="link" size={22} />
+          <span>{t("暂无已授权或待核对的手机", "No authorized or pending phones")}</span>
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
     </div>
   );
@@ -100,6 +116,8 @@ export default function Missions(props: {
   onBack?: () => void;
   onClose?: () => void;
   reloadVersion?: number;
+  /** The Web deck has a shared toolbar. Standalone GPUI views draw their own. */
+  toolbar?: HTMLElement | null;
 }) {
   const { client } = useDaemon();
   const active = usePageActive();
@@ -107,18 +125,21 @@ export default function Missions(props: {
   const [tab, select] = useState<"alma" | "phones">("alma");
   const [origin, connect] = useState("");
   const [attempt, retry] = useState(0);
-  const [failure, report] = useState("");
+  const [connectionFailure, report] = useState("");
   const [options, configure] = useState<MissionOptions>();
-
-  const reload = () =>
-    void client
-      .missionOptions()
-      .then(configure)
-      .catch((e) => report(e instanceof Error ? e.message : String(e)));
+  const [request, refresh] = useState(0);
+  const [phoneFailure, reportPhone] = useState("");
+  const reload = () => refresh((n) => n + 1);
 
   useEffect(() => {
-    if (active && tab === "phones") reload();
-  }, [active, tab, client]);
+    if (!active || tab !== "phones") return;
+    let current = true;
+    reportPhone("");
+    void client.missionOptions()
+      .then((result) => { if (current) configure(result); })
+      .catch((e) => { if (current) reportPhone(e instanceof Error ? e.message : String(e)); });
+    return () => { current = false; };
+  }, [active, tab, client, request]);
 
   useEffect(() => {
     if (!active || tab !== "alma" || !client.openAlma) return;
@@ -139,46 +160,40 @@ export default function Missions(props: {
     };
   }, [client, active, tab, attempt, props.reloadVersion]);
 
+  const onPhones = tab === "phones";
+  const failure = onPhones ? phoneFailure : connectionFailure;
+  const accessLabel = onPhones ? t("返回 Alma", "Back to Alma") : t("手机授权", "Phone access");
+  const nativeLabel = t("打开原生窗口", "Open native window");
+  const reconnectLabel = t("重新连接", "Reconnect");
+  const tools = (
+    <nav className="ms-tools" aria-label={t("Alma 操作", "Alma controls")}>
+      {props.onBack && (
+        <button type="button" onClick={props.onBack}>
+          <Icon name="chevron-left" size={16} />{t("返回", "Back")}
+        </button>
+      )}
+      <button type="button" className="ms-access" aria-label={accessLabel} title={accessLabel}
+        onClick={() => { report(""); select(onPhones ? "alma" : "phones"); }}>
+        <Icon name={onPhones ? "chevron-left" : "shield"} size={16} />
+        <span>{accessLabel}</span>
+      </button>
+      {!onPhones && origin && (
+        <>
+          <button type="button" className="ms-native" title={nativeLabel} aria-label={nativeLabel}
+            onClick={() => void client.openAlma?.(true).catch((e) => report(String(e)))}>
+            <Icon name="external-link" size={16} /><span>{nativeLabel}</span>
+          </button>
+          <button type="button" title={reconnectLabel} aria-label={reconnectLabel}
+            onClick={() => { connect(""); retry((n) => n + 1); }}>
+            <Icon name="refresh" size={16} />
+          </button>
+        </>
+      )}
+    </nav>
+  );
   return (
     <div className="ms-alma-shell">
-      <nav aria-label="Alma">
-        {props.onBack && (
-          <button className="ms-alma-back" onClick={props.onBack}>
-            <Icon name="chevron-left" size={14} />
-            {t("返回", "Back")}
-          </button>
-        )}
-        <div className="ms-alma-seg">
-          <button aria-pressed={tab === "alma"} onClick={() => select("alma")}>
-            Alma
-          </button>
-          <button aria-pressed={tab === "phones"} onClick={() => select("phones")}>
-            {t("手机授权", "Phone access")}
-          </button>
-        </div>
-        <span className="ms-alma-spacer" />
-        {tab === "alma" && origin && (
-          <button
-            className="ms-alma-action"
-            onClick={() => void client.openAlma?.(true).catch((e) => report(String(e)))}
-          >
-            <Icon name="external-link" size={13} />
-            {t("打开原生窗口", "Open native window")}
-          </button>
-        )}
-        {tab === "alma" && origin && (
-          <button
-            className="ms-alma-action"
-            onClick={() => {
-              connect("");
-              retry((n) => n + 1);
-            }}
-          >
-            <Icon name="refresh" size={13} />
-            {t("重新连接", "Reconnect")}
-          </button>
-        )}
-      </nav>
+      {props.toolbar === undefined ? tools : props.toolbar && active && createPortal(tools, props.toolbar)}
       {origin && (
         <iframe
           title="Alma"
@@ -189,23 +204,25 @@ export default function Missions(props: {
         />
       )}
       {failure && (
-        <div role="alert">
-          {failure}{" "}
-          <button
-            onClick={() => {
-              report("");
-              if (tab === "phones") reload();
-              else retry((n) => n + 1);
-            }}
-          >
-            {t("重试", "Retry")}
+        <div role="alert" className={origin && !onPhones ? "ms-inline-error" : "ms-connect"}>
+          <Icon name="alert-circle" size={22} />
+          <div>
+            <strong>{onPhones ? t("无法读取手机申请", "Could not load phone requests") : t("未能连接 Alma", "Could not connect to Alma")}</strong>
+            <p>{failure}</p>
+          </div>
+          <button type="button" className="button primary" onClick={() => {
+            report("");
+            if (onPhones) reload();
+            else retry((n) => n + 1);
+          }}>
+            <Icon name="refresh" size={15} />{t("重试", "Retry")}
           </button>
         </div>
       )}
-      {!origin && !failure && tab === "alma" && (
-        <div role="status">{t("正在启动 Alma…", "Starting Alma…")}</div>
+      {!origin && !failure && !onPhones && (
+        <div className="ms-connect" role="status"><Spinner />{t("正在启动 Alma…", "Starting Alma…")}</div>
       )}
-      {tab === "phones" && <PhoneAccess options={options} reload={reload} />}
+      {onPhones && !failure && <PhoneAccess options={options} reload={reload} />}
     </div>
   );
 }

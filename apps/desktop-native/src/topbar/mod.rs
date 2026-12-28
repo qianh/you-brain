@@ -2,6 +2,8 @@ pub mod capsule;
 pub mod float;
 pub mod popups;
 pub mod quota;
+mod rail;
+pub(crate) use rail::{Rail, workspace_width};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,20 +31,21 @@ impl Language {
     }
 }
 
-/// 标题栏高度；独立的终端窗口顶栏也用它，红绿灯在两种窗口里位置一样（对齐 Alma 44px 极简顶栏）。
+/// 标题栏高度，与 Alma 的 44px 顶栏对齐。
 pub const HEIGHT: f32 = 44.0;
 pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 15.0);
-pub const RAIL_WIDTH: f32 = 196.0;
+pub const RAIL_WIDTH: f32 = 212.0;
 pub const RAIL_PREF: &str = "you-brain.nav.expanded";
+// 收起时整栏刚好容纳三颗系统按钮，展开后同一段留白仍归 macOS。
 const COMPACT_WIDTH: f32 = 82.0;
+const RAIL_TOGGLE_SIZE: f32 = 26.0;
 const MIN_EXPANDED: f32 = 1040.0;
 const RAIL_TEXT: u32 = 0xffffffd9;
-const RAIL_MUTED: u32 = 0xffffff99;
 const PAD_RIGHT: f32 = 12.0;
 const GAP: f32 = 8.0;
 
-pub fn expanded(width: f32, preference: Option<bool>) -> bool {
-    width >= MIN_EXPANDED && preference.unwrap_or(width >= 1100.0)
+pub fn expanded(width: f32, preference: Option<bool>, theme: Resolved) -> bool {
+    width >= MIN_EXPANDED && preference.unwrap_or(width >= 1100.0 && theme != Resolved::Dark)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,8 +70,6 @@ pub struct View<'a> {
     pub capsule: capsule::Kind,
     pub proxy: Option<ProxyBadge>,
     pub refreshing: bool,
-    /// 指挥台里等你回复的终端会话数，导航栏「指挥台」上的角标。
-    pub waiting: usize,
     /// 指挥台在显示：它自己有刷新按钮，标题栏的刷新收起来。
     pub deck: bool,
     pub measured: Rc<RefCell<Measured>>,
@@ -121,7 +122,7 @@ fn sidebar_toggle(view: &View<'_>, tint: u32, hover_tint: u32, hover_bg: u32, pr
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(26.0))
+                .size(px(RAIL_TOGGLE_SIZE))
                 .rounded(px(7.0))
                 .cursor_pointer()
                 .hover(move |button| button.bg(color(hover_bg)))
@@ -134,15 +135,15 @@ fn sidebar_toggle(view: &View<'_>, tint: u32, hover_tint: u32, hover_bg: u32, pr
     })
 }
 
-/// 标题栏（Alma 无底边极简内容顶栏）。`left`、`right` 是当前页面放进来的控件。
+/// 工作区标题栏。`left`、`right` 是当前页面放进来的控件。
 pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyElement>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
-    let canvas_bg = if palette.theme.is_dark() { palette.bg } else { palette.surface };
+    let canvas_bg = palette.canvas();
     let title = div()
         .flex_none()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color(palette.text_2))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color(palette.text))
         .whitespace_nowrap()
         .child(nav::page_title(view.path, view.language == Language::Zh));
     let wrap = |id: &'static str, element: AnyElement, cx: &mut Context<Shell>| {
@@ -150,18 +151,18 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
     };
     let left = left.map(|element| wrap("title-left", element, cx));
     let right = right.map(|element| wrap("title-right", element, cx));
-    // 侧栏收起时，展开按钮和搜索图标移到右区顶栏最左（和 Alma / macOS NavigationSplitView 一致）。
+    // 临时展开不改动标题栏或内嵌视图的布局。
     let collapsed_toggle = (!view.expanded)
         .then(|| sidebar_toggle(view, palette.text_2, palette.text, palette.surface_2, palette.surface_3, cx))
         .flatten();
-    let collapsed_search = (!view.expanded).then(|| {
+    let search = {
         measure(
             div().flex_none(),
             Float::Search,
             &view.measured,
             search_icon(view, palette.text_2, palette.text, palette.surface_2, palette.surface_3, cx),
         )
-    });
+    };
     div()
         .id("topbar")
         .flex_none()
@@ -174,6 +175,7 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
         .pl(px(12.0))
         .pr(px(PAD_RIGHT))
         .bg(color(canvas_bg))
+        .border_b_1().border_color(color(palette.border))
         .relative()
         // 空白处拖动窗口、双击缩放。
         .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, window, _| {
@@ -182,11 +184,11 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
         .on_mouse_up(MouseButton::Left, cx.listener(|shell, _, _, _| shell.release_bar()))
         .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, _| shell.drag_bar(event, window)))
         .children(collapsed_toggle)
-        .children(collapsed_search)
         .when(!view.deck, |bar| bar.child(title))
         .children(left)
         .child(div().flex_1().min_w(px(8.0)))
         .children(right)
+        .child(search)
         .when_some(view.proxy.as_ref(), |bar, badge| bar.child(control(proxy_button(badge, view, cx), cx)))
         .when(!view.deck, |bar| bar.child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx))))
 }
@@ -231,225 +233,6 @@ fn proxy_button(badge: &ProxyBadge, view: &View<'_>, cx: &mut Context<Shell>) ->
         .on_click(cx.listener(|shell, _, window, cx| shell.navigate("/settings?section=network", window, cx)))
 }
 
-/// 左侧通顶导航栏（所有主题统一采用 Alma 的通顶结构、1px 右分割线、轻平选中胶囊与底部图标行）。
-pub fn rail(view: &View<'_>, cx: &mut Context<Shell>) -> Div {
-    let palette = view.palette;
-    let active = nav::rail_active(view.path);
-    let wide = view.expanded;
-    let width = if wide { RAIL_WIDTH } else { COMPACT_WIDTH };
-    let zh = view.language == Language::Zh;
-    let short = view.height < 510.0;
-    let classic = matches!(palette.theme, Resolved::Light | Resolved::Dark);
-    let light_rail = palette.theme.light_rail();
-    let dark_theme = palette.theme.is_dark();
-    let ink = if light_rail || dark_theme { palette.text } else { 0xffffffff };
-    let idle_text = if classic || light_rail || dark_theme {
-        palette.text_2
-    } else {
-        RAIL_TEXT
-    };
-    let muted = if classic || light_rail || dark_theme {
-        palette.text_3
-    } else {
-        RAIL_MUTED
-    };
-    let active_bg = if classic {
-        palette.surface_2
-    } else if light_rail {
-        with_alpha(ink, 0x14)
-    } else {
-        with_alpha(ink, 0x1b)
-    };
-    let hover = if classic {
-        palette.hover
-    } else if light_rail {
-        with_alpha(ink, 0x0b)
-    } else {
-        with_alpha(ink, 0x11)
-    };
-    let pressed = if classic {
-        palette.surface_3
-    } else if light_rail {
-        with_alpha(ink, 0x1c)
-    } else {
-        with_alpha(ink, 0x24)
-    };
-    let divider = if light_rail || dark_theme { palette.border } else { with_alpha(ink, 0x18) };
-
-    // 侧栏顶部 44px 标题区：左侧留给红绿灯，右侧放 [panel-left] 和 [search]（和 Alma 完全一致）。
-    let header = div()
-        .id("rail-header")
-        .flex_none()
-        .w_full()
-        .h(px(HEIGHT))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .gap(px(2.0))
-        .pr(px(10.0))
-        .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, window, _| {
-            shell.press_on_bar(event, window);
-        }))
-        .on_mouse_up(MouseButton::Left, cx.listener(|shell, _, _, _| shell.release_bar()))
-        .on_mouse_move(cx.listener(|shell, event: &MouseMoveEvent, window, _| shell.drag_bar(event, window)))
-        .when(wide, |head| {
-            head.children(sidebar_toggle(view, muted, ink, hover, pressed, cx)).child(measure(
-                div().flex_none(),
-                Float::Search,
-                &view.measured,
-                search_icon(view, muted, ink, hover, pressed, cx),
-            ))
-        });
-
-    let section = |label: &'static str| {
-        div()
-            .flex_none()
-            .w_full()
-            .pl(px(14.0))
-            .pt(px(8.0))
-            .pb(px(3.0))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color(muted))
-            .child(label)
-    };
-    let mut column = div()
-        .flex_none()
-        .w(px(width))
-        .h_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(2.0))
-        .pb(px(8.0))
-        .bg(color(palette.rail))
-        .border_r_1()
-        .border_color(color(divider))
-        .child(header)
-        .when(wide && !short, |column| column.child(section(if zh { "工作区" } else { "Workspace" })));
-    for (index, tab) in nav::RAIL.iter().enumerate() {
-        let selected = active == Some(index);
-        let label = match view.language {
-            Language::Zh => tab.label_zh,
-            Language::En if index == 0 => "Deck",
-            Language::En => tab.label_en,
-        };
-        let label_tint = if selected { ink } else { idle_text };
-        let icon_tint = if selected { ink } else { muted };
-        let group: SharedString = format!("rail-{index}").into();
-        let badge = (index == 0 && view.waiting > 0).then(|| {
-            div()
-                .absolute()
-                .top(px(if wide { 7.0 } else { 2.0 }))
-                .right(px(8.0))
-                .min_w(px(16.0))
-                .h(px(16.0))
-                .px(px(4.0))
-                .rounded(px(8.0))
-                .bg(color(palette.warn))
-                .text_color(color(if dark_theme { palette.chrome } else { 0xffffffff }))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(16.0))
-                .flex()
-                .justify_center()
-                .child(if view.waiting > 9 { "9+".to_string() } else { view.waiting.to_string() })
-        });
-        let item = div()
-            .id(("rail", index))
-            .group(group.clone())
-            .relative()
-            .w(px(width - 16.0))
-            .h(px(if wide { 30.0 } else if short { 30.0 } else { 44.0 }))
-            .flex_none()
-            .flex()
-            .when(wide, |row| row.flex_row().px(px(9.0)).gap(px(8.0)))
-            .when(!wide, |row| row.flex_col().justify_center().gap(px(2.0)))
-            .items_center()
-            .rounded(px(7.0))
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .text_size(px(if wide { 13.0 } else if zh { 11.0 } else { 10.0 }))
-            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-            .text_color(color(label_tint))
-            .when(selected, |item| item.bg(color(active_bg)))
-            .when(!selected, |item| item.hover(move |item| item.bg(color(hover)).text_color(color(ink))).active(move |item| item.bg(color(pressed))))
-            .child(icon(tab.icon, if wide { 14.5 } else { 15.5 }, icon_tint).when(!selected, |icon| icon.group_hover(group, move |icon| icon.text_color(color(ink)))))
-            .when(wide || !short, |item| item.child(label))
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{label}  ⌘{}", index + 1)).build(window, cx))
-            .children(badge)
-            .on_click(cx.listener(move |shell, _, window, cx| shell.open_rail(index, window, cx)));
-        column = column.child(item);
-    }
-    if wide && view.height >= 640.0 {
-        column = column.child(div().h(px(6.0))).child(section(if zh { "快速访问" } else { "Quick access" }));
-        for (index, (target, glyph, label)) in [
-            ("/search", "search", if zh { "全局搜索" } else { "Search" }),
-            ("/today", "calendar", if zh { "今日" } else { "Today" }),
-            ("/topics", "book", if zh { "话题册" } else { "Topics" }),
-            ("/topics/history", "clock", if zh { "历史话题" } else { "History" }),
-        ].into_iter().enumerate() {
-            let current = view.path.split(['?', '#']).next() == Some(target);
-            let group: SharedString = format!("quick-{index}").into();
-            column = column.child(
-                div()
-                    .id(("quick", index))
-                    .group(group.clone())
-                    .w(px(width - 16.0))
-                    .h(px(29.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(9.0))
-                    .rounded(px(7.0))
-                    .text_size(px(13.0))
-                    .font_weight(if current { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                    .cursor_pointer()
-                    .text_color(color(if current { ink } else { idle_text }))
-                    .when(current, |row| row.bg(color(active_bg)))
-                    .when(!current, |row| row.hover(move |row| row.bg(color(hover)).text_color(color(ink))).active(move |row| row.bg(color(pressed))))
-                    .child(icon(glyph, 14.0, if current { ink } else { muted }).when(!current, |glyph| glyph.group_hover(group, move |glyph| glyph.text_color(color(ink)))))
-                    .child(label)
-                    .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(target, window, cx))),
-            );
-        }
-    }
-    column = column.child(div().flex_1());
-    let rail_palette = Palette {
-        text: ink,
-        text_2: muted,
-        text_3: muted,
-        surface_2: active_bg,
-        chrome: palette.rail,
-        hover,
-        pressed,
-        accent: ink,
-        accent_soft: active_bg,
-        success: if light_rail || dark_theme { palette.success } else { 0x5ce3aaff },
-        warn: if light_rail || dark_theme { palette.warn } else { 0xffc278ff },
-        danger: if light_rail || dark_theme { palette.danger } else { 0xff8e8eff },
-        ..palette
-    };
-    let actions = View { palette: rail_palette, measured: view.measured.clone(), proxy: view.proxy.clone(), ..*view };
-    let view = &actions;
-    // 底部操作区：展开时横向一行紧凑图标（设置最左，和 Alma 左下 ⚙ 完全一致）；收起时竖排紧凑图标。
-    let mut footer = div()
-        .flex_none()
-        .w_full()
-        .flex()
-        .when(wide, |bar| bar.flex_row().items_center().gap(px(4.0)).px(px(10.0)).pt(px(6.0)))
-        .when(!wide, |bar| bar.flex_col().items_center().gap(px(3.0)).pt(px(6.0)))
-        .child(measure(div().flex_none(), Float::Settings, &view.measured, settings_button(view, cx)))
-        .child(measure(div().flex_none(), Float::Theme, &view.measured, theme_button(view, cx)))
-        .child(measure(div().flex_none(), Float::Status, &view.measured, status_button(view, cx)));
-    if let Some(tone) = view.quota {
-        footer = footer.child(measure(div().flex_none(), Float::Quota, &view.measured, quota_button(tone, view, cx)));
-    }
-    column.child(footer)
-}
-
 /// 导航栏底部的主题快捷切换图标：悬停或点击弹出主题卡片浮层，一键即时换肤。
 fn theme_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
@@ -478,7 +261,7 @@ fn quota_button(tone: quota::Tone, view: &View<'_>, cx: &mut Context<Shell>) -> 
         .on_click(cx.listener(|shell, _, _, cx| shell.toggle_panel(Float::Quota, cx)))
 }
 
-/// Alma 风格 26×26 无边框搜索图标（位于侧栏顶部右侧，收起时位于主区顶栏左侧）。
+/// 常驻标题栏的搜索入口。
 fn search_icon(view: &View<'_>, tint: u32, hover_tint: u32, hover_bg: u32, pressed_bg: u32, cx: &mut Context<Shell>) -> Stateful<Div> {
     let current = nav::search_active(view.path);
     let icon_tint = if current { hover_tint } else { tint };
@@ -546,7 +329,7 @@ fn status_button(view: &View<'_>, cx: &mut Context<Shell>) -> Stateful<Div> {
     hoverable(button, Float::Status, cx)
 }
 
-/// 侧栏底部 26×26 无边框 ghost 图标（Alma 左下角 ⚙ 同款规格）。
+/// 侧栏底部的工具按钮。
 fn rail_icon_button(id: &'static str, palette: Palette, current: bool, glyph: Svg) -> Stateful<Div> {
     div()
         .id(id)
@@ -555,8 +338,8 @@ fn rail_icon_button(id: &'static str, palette: Palette, current: bool, glyph: Sv
         .flex()
         .items_center()
         .justify_center()
-        .size(px(26.0))
-        .rounded(px(7.0))
+        .size(px(31.0))
+        .rounded(px(9.0))
         .cursor_pointer()
         .child(glyph)
         .when(current, |button| button.bg(color(palette.surface_2)))
@@ -627,14 +410,15 @@ fn with_alpha(value: u32, alpha: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     // 不能 `use super::*`：那会把 GPUI 的 `test` 宏带进来，盖掉标准库的 `#[test]`。
-    use super::{expanded, with_alpha, Language};
+    use super::{expanded, with_alpha, Language, Resolved};
 
     #[test]
     fn navigation_respects_choice_and_reserves_working_space() {
-        assert!(expanded(1100.0, None));
-        assert!(!expanded(960.0, Some(true)));
-        assert!(!expanded(1600.0, Some(false)));
-        assert!(expanded(1080.0, Some(true)));
+        assert!(expanded(1100.0, None, Resolved::Light));
+        assert!(!expanded(1100.0, None, Resolved::Dark));
+        assert!(!expanded(960.0, Some(true), Resolved::Light));
+        assert!(!expanded(1600.0, Some(false), Resolved::Light));
+        assert!(expanded(1080.0, Some(true), Resolved::Dark));
     }
 
     #[test]

@@ -6,9 +6,8 @@ import type { HttpDeps } from "../../src/http/deps.js";
 import type { MemoryList, MemoryView } from "../../src/http/types.js";
 import { startDaemonHttp } from "../../src/http/server.js";
 
-it("对话只接收带类型的操作，记忆按状态、内容和时间分页，保留设备兼容性检查", async () => {
+it("旧终端接口已关闭，记忆按状态、内容和时间分页，保留设备兼容性检查", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ub-conversation-"));
-  const calls: unknown[] = [];
   const items = Array.from({ length: 54 }, (_, i): MemoryView => ({
     memoryId: String(i), text: "测试 " + i, scope: { type: "global" },
     topic: "Project", origin: "user", kind: "lesson", evidence: [], confidence: "high",
@@ -20,7 +19,6 @@ it("对话只接收带类型的操作，记忆按状态、内容和时间分页�
     now: () => new Date("2026-01-01T00:00:00Z"),
     devices: async () => [{ displayName: "old", lastSeenAt: "2025-12-31T00:00:00Z" }],
     memoryItems: () => items,
-    deck: { conversation: async (body: unknown, target?: string) => { calls.push({ body, target }); return { ok: true }; } },
   } as unknown as HttpDeps;
   const server = await startDaemonHttp({ dataDir: dir, deps });
   try {
@@ -28,12 +26,11 @@ it("对话只接收带类型的操作，记忆按状态、内容和时间分页�
       headers: { authorization: "Bearer " + server.token, "content-type": "application/json" },
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
     });
-    const path = "/api/deck/tty7/conversation?deviceId=remote";
-    const body = { action: "read", pane: 2, brief: true };
-    expect((await request(path)).status).toBe(405);
-    expect((await request(path, { ...body, keys: ["enter"] })).status).toBe(400);
-    expect(await (await request(path, body)).json()).toEqual({ ok: true });
-    expect(calls).toEqual([{ body, target: "remote" }]);
+    for (const route of ["sessions", "screen", "terminal", "conversation", "viewing", "start", "delete", "rename", "send", "paste-image"]) {
+      const path = "/api/deck/tty7/" + route + "?deviceId=remote";
+      expect((await request(path)).status).toBe(404);
+      expect((await request(path, { pane: 2 })).status).toBe(404);
+    }
     const memory = async (query: string) => await (await request("/api/memory/items?" + query)).json() as MemoryList;
     const all = await memory("q=project");
     expect(all.items).toHaveLength(50);

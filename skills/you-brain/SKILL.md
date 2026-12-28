@@ -27,7 +27,7 @@ you-brain 把各设备、各 AI 工具里的会话汇总到用户自己的 Googl
 ## 知识库与 @ 引用
 
 - `search_notion` / `get_notion_page`：在已同步的 Notion 知识库中搜索并读取页面 Markdown 正文。
-- `search_references` / `get_reference`：统一检索并读取可 `@` 引用的终端会话、今日/历史会话、话题与知识库页面（也可使用 `you-brain-ref` 技能或 `you-brain://` MCP 资源；无 MCP 时可用 CLI `you-brain ref`）。
+- `search_references` / `get_reference`：统一检索并读取可 `@` 引用的今日/历史会话（含 Alma）、话题与知识库页面（也可使用 `you-brain-ref` 技能或 `you-brain://` MCP 资源；无 MCP 时可用 CLI `you-brain ref`）。
 
 ## 其他
 

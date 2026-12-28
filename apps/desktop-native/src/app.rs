@@ -24,7 +24,6 @@ use crate::theme::{self, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, Language};
-use crate::terminal::{self, TerminalView};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::today::{Today, TodayEvent};
 use crate::search::SearchPage;
@@ -177,6 +176,7 @@ pub struct Shell {
     message_sender: mpsc::Sender<PageMessage>,
     theme_choice: ThemeChoice,
     rail_expanded: Option<bool>,
+    pub(crate) rail: topbar::Rail,
     pub(crate) deck_rail: rail::State,
     system_dark: bool,
     language: Language,
@@ -206,11 +206,9 @@ pub struct Shell {
     /// 当前网页的源。只收这个源发来的消息，嵌在里面的 T3、dsh 等 iframe 发来的不算。
     page_origin: Rc<RefCell<Option<String>>>,
     quitting: bool,
-    /// 开发用：设了 `U_BRAIN_NATIVE_TERMINAL` 时内容区直接显示这个会话的原生终端（原生指挥台做好前验收用）。
-    dev_terminal: Option<Entity<TerminalView>>,
     /// 原生指挥台：连上 daemon 后建好，路由在 `/deck` 时显示；主网页只承载别的页面，用到时才建。
     deck: Option<Entity<Deck>>,
-    /// 终端、远程桌面的独立窗口。
+    /// 远程桌面的独立窗口。
     windows: crate::deck::windows::Windows,
     /// 原生 TODO 页：和原生指挥台同时建好，路由在 `/todos` 且设置里选了原生时显示。
     todos: Option<Entity<Todos>>,
@@ -267,6 +265,7 @@ impl Shell {
             } else {
                 this.floats.close();
                 this.deck_rail.dismiss();
+                this.rail.reset_hover();
                 cx.notify();
             }
         })
@@ -316,6 +315,7 @@ impl Shell {
             message_sender,
             theme_choice: ThemeChoice::System,
             rail_expanded: None,
+            rail: topbar::Rail::default(),
             deck_rail: rail::State::default(),
             system_dark: is_dark(window.appearance()),
             language: Language::Zh,
@@ -337,7 +337,6 @@ impl Shell {
             palette_open: false,
             page_origin: Rc::new(RefCell::new(None)),
             quitting: false,
-            dev_terminal: None,
             deck: None,
             windows: Default::default(),
             todos: None,
@@ -368,33 +367,22 @@ impl Shell {
                 self.endpoint = Some(endpoint);
                 self.link = Link::Connected;
                 if moved {
-                    match dev_terminal_target() {
-                        Some((pane, Some(device))) => self.open_dev_terminal(pane, Some(device), window, cx),
-                        target => {
-                            self.build_deck(window, cx);
-                            self.build_todos(window, cx);
-                            self.build_settings(window, cx);
-                            self.build_today(window, cx);
-                            self.build_topics(window, cx);
-                            self.build_status(window, cx);
-                            self.build_search(window, cx);
-                            if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || (nav::is_topics(&self.path) && self.topics_native) || (nav::is_status(&self.path) && self.status_native) || (nav::is_search(&self.path) && self.search_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
-                                // 主网页已建过（daemon 换了端口）时要换到新地址。
-                                if self.webview.is_some() {
-                                    self.load_page(window, cx);
-                                }
-                            } else {
-                                self.load_page(window, cx);
-                            }
-                            self.show_route(window, cx);
-                            // 开发入口：本机会话直接在原生指挥台的整屏终端里打开。
-                            if let (Some((pane, None)), Some(deck)) = (target, self.deck.clone()) {
-                                self.path = nav::HOME.to_string();
-                                self.show_route(window, cx);
-                                deck.update(cx, |deck, cx| deck.open_pane(pane, window, cx));
-                            }
+                    self.build_deck(window, cx);
+                    self.build_todos(window, cx);
+                    self.build_settings(window, cx);
+                    self.build_today(window, cx);
+                    self.build_topics(window, cx);
+                    self.build_status(window, cx);
+                    self.build_search(window, cx);
+                    if (nav::is_deck(&self.path) && !self.deck_web) || (nav::is_todos(&self.path) && self.todos_native) || (nav::is_today(&self.path) && self.today_native) || (nav::is_topics(&self.path) && self.topics_native) || (nav::is_status(&self.path) && self.status_native) || (nav::is_search(&self.path) && self.search_native) || self.native_settings_route(&self.path) || self.webview.is_some() {
+                        // 主网页已建过（daemon 换了端口）时要换到新地址。
+                        if self.webview.is_some() {
+                            self.load_page(window, cx);
                         }
+                    } else {
+                        self.load_page(window, cx);
                     }
+                    self.show_route(window, cx);
                     self.reload(true, cx).detach();
                 }
             }
@@ -407,49 +395,6 @@ impl Shell {
     /// 当前连着的 daemon（托盘、提醒跟着它走）。
     pub fn endpoint(&self) -> Option<DaemonEndpoint> {
         self.endpoint.clone()
-    }
-
-    /// 开发用入口：读 tty7 的字体设置和用户调过的字号，再建终端；每 5 秒报一次正在看的会话。
-    fn open_dev_terminal(&mut self, pane: u32, device: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(endpoint) = self.endpoint.clone() else { return };
-        if let Some(old) = self.dev_terminal.take() {
-            drop(old);
-        }
-        eprintln!("u-brain-native: 原生终端（开发入口）%{pane}{}", device.as_deref().map(|d| format!(" @{d}")).unwrap_or_default());
-        let client = LoopbackClient::new(endpoint.port, &endpoint.token);
-        let sessions_path = terminal::extras::with_device("/api/deck/tty7/sessions", device.as_deref());
-        let read = cx.background_executor().spawn(async move {
-            let appearance = client.get_json(&sessions_path).ok().and_then(|body| body.get("appearance").cloned());
-            let stored = client.ui_pref(terminal::appearance::FONT_SIZE_KEY).ok().flatten();
-            (appearance, stored)
-        });
-        let language = self.language;
-        cx.spawn_in(window, async move |this, cx| {
-            let (tty7, stored) = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let appearance = terminal::appearance::resolve(None, tty7.as_ref());
-                let font_override = terminal::appearance::resolve(stored.as_deref(), tty7.as_ref()).font_size;
-                let font_override = stored.is_some().then_some(font_override);
-                let target = terminal::link::Target { port: endpoint.port, token: endpoint.token.clone(), pane, device_id: device.clone() };
-                let view = cx.new(|cx| TerminalView::new(target, appearance, font_override, language, cx));
-                view.focus_handle(cx).focus(window, cx);
-                this.dev_terminal = Some(view);
-                cx.notify();
-            });
-            // 告诉 daemon 正在看这个会话（这个会话完成时不弹通知）。
-            loop {
-                let viewing = this.update_in(cx, |_, window, _| terminal::extras::viewing_target(Some(pane), window.is_window_active(), true));
-                let Ok(viewing) = viewing else { break };
-                let client = LoopbackClient::new(endpoint.port, &endpoint.token);
-                let device = device.clone();
-                let _ = cx
-                    .background_executor()
-                    .spawn(async move { terminal::extras::report_viewing(&client, viewing, device.as_deref()) })
-                    .await;
-                cx.background_executor().timer(terminal::extras::VIEWING_REPORT).await;
-            }
-        })
-        .detach();
     }
 
     /// 第一次连上时建 webview；daemon 换了端口（重启过）时整页换到新地址。
@@ -637,7 +582,7 @@ impl Shell {
         }
         self.path = path.to_string();
         self.last_by_tab.remember(path);
-        if self.webview.is_none() && self.endpoint.is_some() && self.dev_terminal.is_none() {
+        if self.webview.is_none() && self.endpoint.is_some() {
             self.load_page(window, cx);
         } else {
             self.run_script(&spa_route_script(path), cx);
@@ -923,9 +868,6 @@ impl Shell {
         if let Some(topics) = &self.topics {
             topics.update(cx, |topics, cx| topics.set_language(language, cx));
         }
-        if let Some(terminal) = &self.dev_terminal {
-            terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
-        }
         cx.notify();
     }
 
@@ -977,7 +919,7 @@ impl Shell {
         self.todos = Some(todos);
     }
 
-    /// 兜底开关：换成网页画的指挥台（现有网页终端）或换回原生的。
+    /// 兜底开关：换成网页画的指挥台或换回原生的。
     fn set_deck_web(&mut self, web: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.deck_web == web {
             return;
@@ -1000,13 +942,12 @@ impl Shell {
         let endpoint = crate::deck::Endpoint { port: endpoint.port, token: endpoint.token.clone() };
         let (language, palette) = (self.language, self.palette());
         let origin = dev_web_origin().unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
-        // daemon 换了端口时指挥台要重建，开着的终端、远程桌面窗口连的是旧地址。
+        // daemon 换了端口时指挥台要重建，开着的远程桌面窗口连的是旧地址。
         self.windows.close_all(cx);
         let deck = cx.new(|cx| Deck::new(endpoint, origin, language, palette, window, cx));
         cx.observe(&deck, |_, _, cx| cx.notify()).detach();
-        // 指挥台换了设备时 TODO 分段上的设备名跟着变，网页 TODO 也换过去；终端和远程桌面开独立窗口。
+        // 指挥台换了设备时 TODO 分段上的设备名跟着变，网页 TODO 也换过去；远程桌面开独立窗口。
         cx.subscribe(&deck, |this, deck, event: &DeckEvent, cx| match event {
-            DeckEvent::OpenTerminal { device, pane } => this.windows.open_terminal(&deck, device.clone(), *pane, cx),
             DeckEvent::OpenRemote { device, name, mode } => this.windows.open_remote(&deck, device, name, *mode, cx),
             DeckEvent::Device { id, name } => {
                 this.device = name.clone();
@@ -1427,6 +1368,7 @@ impl Shell {
 
     pub(crate) fn set_rail_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         self.rail_expanded = Some(expanded);
+        self.rail.reset_hover();
         self.floats.close();
         self.save_appearance(topbar::RAIL_PREF, if expanded { "true" } else { "false" }, cx);
         cx.notify();
@@ -1474,7 +1416,6 @@ impl Shell {
         let colors = self.palette();
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
         apply_input_colors(colors, cx);
-        crate::terminal::colors::set_appearance(resolved);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
         let choice = self.theme_choice.as_str();
         let resolved_name = resolved.as_str();
@@ -1506,9 +1447,6 @@ impl Shell {
                 settings.set_palette(colors, cx);
                 settings.set_theme_choice(choice, cx);
             });
-        }
-        if let Some(terminal) = &self.dev_terminal {
-            terminal.update(cx, |terminal, cx| terminal.set_danger(colors.danger, cx));
         }
     }
 
@@ -1600,16 +1538,6 @@ fn dev_todos() -> bool {
     std::env::var("U_BRAIN_NATIVE_TODOS").is_ok_and(|value| value == "1")
 }
 
-/// `U_BRAIN_NATIVE_TERMINAL=181` 或 `181@设备编号`。
-fn dev_terminal_target() -> Option<(u32, Option<String>)> {
-    let raw = std::env::var("U_BRAIN_NATIVE_TERMINAL").ok()?;
-    let (pane, device) = match raw.split_once('@') {
-        Some((pane, device)) => (pane, Some(device.trim().to_string()).filter(|device| !device.is_empty())),
-        None => (raw.as_str(), None),
-    };
-    Some((pane.trim().trim_start_matches('%').parse().ok()?, device))
-}
-
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_millis() as i64).unwrap_or(0)
 }
@@ -1673,13 +1601,20 @@ impl Render for Shell {
         let capsule_kind = capsule::kind(self.status.as_ref());
         let count = self.status.as_ref().map(capsule::warning_count).unwrap_or(0);
         let capsule_label = capsule::label(capsule_kind, count, self.language);
-        let deck_shown = self.native_deck().filter(|_| nav::is_deck(&self.path) && self.dev_terminal.is_none()).cloned();
-        // 指挥台的页面切换、设备、引用、终端开关放进标题栏；按钮的事件仍由指挥台自己处理。
+        let deck_shown = self.native_deck().filter(|_| nav::is_deck(&self.path)).cloned();
+        // 指挥台的页面切换、设备和引用放进标题栏；按钮的事件仍由指挥台自己处理。
         let (title_left, title_right) = match &deck_shown {
             Some(deck) => deck.update(cx, |deck, cx| (Some(deck.title_left(window, cx)), Some(deck.title_right(window, cx)))),
+            None if nav::is_today(&self.path) => (
+                self.native_today().cloned().map(|page| page.update(cx, |page, cx| page.memory_tabs(cx).into_any_element())),
+                None,
+            ),
+            None if nav::is_topics(&self.path) => (
+                self.native_topics().cloned().map(|page| page.update(cx, |page, cx| page.memory_tabs(cx).into_any_element())),
+                None,
+            ),
             None => (None, None),
         };
-        let waiting = self.deck.as_ref().map(|deck| deck.read(cx).waiting()).unwrap_or(0);
         let proxy_badge = self.proxy.as_ref().map(|p| {
             let running = p.get("running").and_then(Value::as_bool).unwrap_or(false);
             let engine = p.get("engine").and_then(Value::as_str).unwrap_or("none");
@@ -1707,7 +1642,7 @@ impl Render for Shell {
         });
         let view = topbar::View {
             palette,
-            expanded: topbar::expanded(f32::from(window.viewport_size().width), self.rail_expanded),
+            expanded: topbar::expanded(f32::from(window.viewport_size().width), self.rail_expanded, palette.theme),
             height: f32::from(window.viewport_size().height),
             theme_open: self.floats.open() == Some(Float::Theme),
             width: f32::from(window.viewport_size().width),
@@ -1717,14 +1652,13 @@ impl Render for Shell {
             capsule: capsule_kind,
             proxy: proxy_badge,
             refreshing: self.refreshing,
-            waiting,
             deck: deck_shown.is_some(),
             measured: self.floats.measured.clone(),
         };
         let bar = topbar::title_bar(&view, title_left, title_right, cx);
-        let rail = topbar::rail(&view, cx);
+        let (rail_width, rail) = self.rail.render(&view, window, cx);
         let theme_choice = self.theme_choice;
-        let canvas_bg = if palette.theme.is_dark() { palette.bg } else { palette.surface };
+        let canvas_bg = palette.canvas();
         let float = self.floats.open().and_then(|float| {
             popups::render(
                 popups::Overlay {
@@ -1757,9 +1691,7 @@ impl Render for Shell {
         let topics = self.native_topics().filter(|_| nav::is_topics(&self.path));
         let status = self.native_status().filter(|_| nav::is_status(&self.path));
         let search = self.native_search().filter(|_| nav::is_search(&self.path));
-        content = if let Some(terminal) = &self.dev_terminal {
-            content.child(terminal.clone())
-        } else if let Some(deck) = deck {
+        content = if let Some(deck) = deck {
             content.child(deck.clone())
         } else if let Some(todos) = todos {
             content.child(todos.clone())
@@ -1781,7 +1713,7 @@ impl Render for Shell {
         let message =
             self.problem.clone().or_else(|| if self.webview.is_none() && deck.is_none() && todos.is_none() && today.is_none() && topics.is_none() && status.is_none() && search.is_none() && settings.is_none() { self.link_text() } else { None });
         let shortcuts = self.deck.as_ref()
-            .filter(|_| rail::visible(&self.path, self.dev_terminal.is_some()))
+            .filter(|_| rail::visible(&self.path))
             .and_then(|deck| self.deck_rail.render(palette, window.viewport_size(), deck, self.deck_web, cx));
         if shortcuts.is_none() {
             self.deck_rail.dismiss();
@@ -1828,7 +1760,7 @@ impl Render for Shell {
             .bg(rgba(canvas_bg))
             .text_color(rgba(palette.text))
             .relative()
-            .child(rail)
+            .child(div().flex_none().w(rail_width))
             .child(
                 div()
                     .flex_1()
@@ -1840,6 +1772,7 @@ impl Render for Shell {
                     .child(bar)
                     .child(content),
             )
+            .child(rail)
             .children(shortcuts)
             .children(float)
             .when(self.palette_open, |root| {

@@ -19,7 +19,6 @@ export function RemoteFrame({ source, onClose }: { source: HTMLCanvasElement; on
   const preview = useRef<HTMLCanvasElement>(null);
   const start = useRef<Point | null>(null);
   const [rect, setRect] = useState({ left: 0, top: 0, width: source.width, height: source.height });
-  const [terminals, setTerminals] = useState<{ pane: number; label: string }[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -33,10 +32,6 @@ export function RemoteFrame({ source, onClose }: { source: HTMLCanvasElement; on
     const { left, top, width, height } = rect;
     ctx.drawImage(source, left, top, width, height, left, top, width, height);
   }, [source, rect]);
-  useEffect(() => {
-    void client.deckTty7Sessions().then(({ sessions }) => setTerminals(sessions.filter((item) => !item.hibernated)
-      .map((item) => ({ pane: item.pane, label: `${item.workspaceName} · ${item.tabLabel || item.agent || item.pane}` })))).catch(() => {});
-  }, [client]);
   const point = (event: PointerEvent<HTMLCanvasElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     return { x: Math.round((event.clientX - box.left) * source.width / box.width),
@@ -87,17 +82,6 @@ export function RemoteFrame({ source, onClose }: { source: HTMLCanvasElement; on
         await navigator.clipboard.writeText(text);
         return "✓";
       })}>{t("deckRdCopyText")}</Button>}
-      {terminals.length > 0 && <select disabled={busy} style={{ maxWidth: "100%" }} value="" aria-label={t("deckRdTerminal")} onChange={(event) => {
-        const pane = Number(event.target.value);
-        void run(async () => {
-          const { path } = await client.deckTty7PasteImage(await png());
-          await client.deckTty7Send({ pane, text: path, enter: false });
-          return t("deckRdInserted");
-        });
-      }}>
-        <option value="" disabled>{t("deckRdTerminal")}</option>
-        {terminals.map((item) => <option value={item.pane} key={item.pane}>{item.label}</option>)}
-      </select>}
     </div>
     {text && <textarea readOnly rows={5} style={{ width: "100%", marginTop: 12 }} value={text} />}
     <div role="status">{busy ? "…" : notice}</div>

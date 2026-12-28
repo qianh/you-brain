@@ -671,15 +671,146 @@
   --bg-glow-3: transparent;
 }
 
+/* 外框、工具区和内容共用色阶。主题预览内的 [data-theme] 也独立取色。 */
+:root, [data-theme] {
+  --frame: 0px;
+  --frame-top: var(--frame);
+  --shadow-btn-primary: 0 1px 2px color-mix(in srgb, var(--accent-solid) 16%, transparent);
+  --work-area: calc(100dvh - var(--h-topbar) - var(--frame-top) - var(--frame));
+  --rail-start: color-mix(in srgb, var(--rail), var(--highlight) 5%);
+  --rail-end: var(--rail);
+  --rail-active: color-mix(in srgb, var(--rail-ink) 12%, transparent);
+  --rail-active-ink: var(--rail-ink);
+  --rail-wave: color-mix(in srgb, var(--rail-ink) 10%, transparent);
+  --dock-field: linear-gradient(140deg, var(--rail-start), var(--chrome) 68%);
+  --dock-glass: linear-gradient(155deg, var(--rail-start), var(--rail) 58%, var(--rail-end));
+  --dock-edge: color-mix(in srgb, var(--rail-ink) 15%, transparent);
+  --dock-sheen: color-mix(in srgb, var(--rail-ink) 6%, transparent);
+  --dock-shadow: var(--shadow-pop);
+  --panel-edge: color-mix(in srgb, var(--border) 80%, transparent);
+  --lift: 0 1px 3px color-mix(in srgb, var(--text) 6%, transparent);
+  --glass: color-mix(in srgb, var(--canvas) 88%, transparent);
+}
+
+[data-theme="light"] {
+  --chrome: #dce9f3;
+  --rail: #dceaf5;
+  --highlight: #175983;
+  --bg: #f1f6fa;
+  --surface: #ffffff;
+  --surface-2: #ebf2f7;
+  --surface-3: #deebf3;
+  --hover: rgba(26, 85, 121, 0.055);
+  --pressed: rgba(26, 85, 121, 0.098);
+  --border: #dbe5ed;
+  --border-strong: #afc4d4;
+  --text: #162e43;
+  --text-2: #425b70;
+  --text-3: #536d80;
+  --accent: #165f8e;
+  --accent-solid: #176590;
+  --accent-soft: rgba(23, 101, 144, 0.09);
+  --on-accent: #ffffff;
+  --scrim: rgba(14, 36, 60, 0.329);
+  --canvas: #f9fcfe;
+  --rail-ink: #162e43;
+  --rail-text: #334f63;
+  --rail-start: #cee3f5;
+  --rail-end: #c6e5e1;
+  --rail-active: rgba(255, 255, 255, 0.859);
+  --rail-active-ink: #104f7c;
+  --rail-wave: rgba(255, 255, 255, 0.6);
+  --dock-field:
+    radial-gradient(ellipse 128px 126px at 19px 21%, #fff9 0 11%, transparent 70%),
+    radial-gradient(ellipse 130px 98px at 159px 34%, #5aa4d654, transparent),
+    radial-gradient(ellipse 82px 65px at 30px 66%, #fff8, transparent),
+    radial-gradient(ellipse 162px 124px at 194px 72%, #4caaa7a1, transparent),
+    linear-gradient(143deg, #c0d8f2, #cee8e7 36%, var(--chrome) 70%);
+  --dock-glass: linear-gradient(168deg, #ffffff70, #f1f9ff3d 33%, #b3d9d72b 80%, #ffffff40);
+  --dock-edge: #ffffffba;
+  --dock-sheen: #ffffff34;
+  --dock-shadow: 0 18px 42px -12px #143d662e, 0 3px 8px #214f6612, inset 0 1px #fff8;
+  --kn-h1: #162e43;
+  --kn-h2: #162e43;
+  --kn-h3: #425b70;
+  --kn-h4: #536d80;
+  --kn-strong: #162e43;
+  --kn-em: #425b70;
+  --kn-quote: #425b70;
+  --kn-link: #165f8e;
+  --scrollbar: #b7cbd9;
+  --scrollbar-hover: #7799ae;
+  --shadow-pop: 0 15px 44px rgba(20, 55, 80, 0.13), 0 2px 6px rgba(20, 55, 80, 0.06);
+  --shadow-slider: 0 1px 4px rgba(20, 55, 80, 0.1), 0 0 0 1px rgba(20, 55, 80, 0.05);
+  --lift: 0 1px 2px rgba(20, 55, 80, 0.04), 0 5px 15px rgba(20, 55, 80, 0.025);
+}
+
+[data-theme="dark"] {
+  --chrome: #11121a;
+  --rail: #222133;
+  --highlight: #ded7ff;
+  --bg: #171821;
+  --surface: #1e202b;
+  --surface-2: #282a39;
+  --surface-3: #323449;
+  --hover: rgba(222, 215, 255, 0.063);
+  --pressed: rgba(222, 215, 255, 0.125);
+  --border: #333645;
+  --border-strong: #53566b;
+  --text: #f5f5fb;
+  --text-2: #c4c7da;
+  --text-3: #a3a9c1;
+  --accent: #c5bbff;
+  --accent-solid: #cfc6ff;
+  --accent-soft: rgba(197, 187, 255, 0.125);
+  --on-accent: #211b39;
+  --scrim: rgba(8, 8, 19, 0.627);
+  --canvas: #191a24;
+  --rail-ink: #f5f5fb;
+  --rail-text: #c9c8df;
+  --rail-start: #37304f;
+  --rail-end: #191b28;
+  --rail-active: #d6ceff;
+  --task-paper: #e5e3f5;
+  --task-mark: #504378;
+  --rail-active-ink: #211b39;
+  --rail-wave: rgba(212, 202, 255, 0.165);
+  --dock-field:
+    radial-gradient(ellipse 104px 97px at 213px 9%, #ec9c4e32 0 23%, transparent 70%),
+    radial-gradient(ellipse 102px 94px at 30px 13%, #be93ff56 0 29%, transparent 71%),
+    radial-gradient(ellipse 229px 180px at 92px 25%, #623baf80, transparent 82%),
+    radial-gradient(ellipse 116px 102px at 3px 78%, #ec9f502e 0 27%, transparent 63%),
+    radial-gradient(ellipse 152px 122px at 166px 76%, #8c3f9375, transparent 86%),
+    linear-gradient(118deg, #281d4a, #17132e 29%, var(--chrome) 70%);
+  --dock-glass: radial-gradient(ellipse 220px 244px at 60% -4%, #bba6ff4f, transparent 94%),
+    linear-gradient(168deg, #584c9fa6, #231b4bab 38%, #0c0921d9 83%, #120e24e6);
+  --dock-edge: #e7e2ff40;
+  --dock-sheen: #efeaff0d;
+  --dock-shadow: 0 26px 42px -12px #0804158c, 0 5px 14px #0703214f, inset 0 1px #ffffff38;
+  --kn-h1: #f5f5fb;
+  --kn-h2: #f5f5fb;
+  --kn-h3: #c4c7da;
+  --kn-h4: #a3a9c1;
+  --kn-strong: #f5f5fb;
+  --kn-em: #c4c7da;
+  --kn-quote: #c4c7da;
+  --kn-link: #c5bbff;
+  --scrollbar: #53576e;
+  --scrollbar-hover: #858aaa;
+  --shadow-pop: 0 18px 54px rgba(4, 4, 16, 0.44), 0 2px 6px rgba(4, 4, 16, 0.2);
+  --shadow-slider: 0 0 0 1px rgba(222, 215, 255, 0.08), 0 2px 6px rgba(4, 4, 16, 0.2);
+  --lift: 0 2px 5px rgba(4, 4, 16, 0.14);
+}
+
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --fs-micro: 10px;
-  --fs-sm: 12px;
-  --fs-base: 13px;
+  --fs-micro: 11px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
   --fs-md: 14px;
   --fs-lg: 15px;
-  --fs-xl: 20px;
+  --fs-xl: 22px;
   --fs-stat: 24px;
   --fs-read: 15px;
   --lh-micro: 1.3;
@@ -699,22 +830,22 @@
   --sp-6: 24px;
   --sp-8: 32px;
   --sp-10: 40px;
-  --r-card: 12px;
-  --r-ctl: 7px;
+  --r-card: 14px;
+  --r-ctl: 9px;
   --r-chip: 6px;
   --r-tile: 8px;
   --r-pill: 999px;
-  --r-dialog: 12px;
+  --r-dialog: 16px;
   --r-banner: 10px;
-  --r-pop: 11px;
+  --r-pop: 14px;
   --r-panel: 12px;
-  --h-ctl: 30px;
-  --h-ctl-sm: 26px;
+  --h-ctl: 34px;
+  --h-ctl-sm: 30px;
   --h-ctl-lg: 36px;
-  --h-row: 44px;
-  --h-row-1: 34px;
+  --h-row: 48px;
+  --h-row-1: 38px;
   --h-row-compact: 30px;
-  --h-topbar: 44px;
+  --h-topbar: 52px;
   --h-banner: 40px;
   --h-chip: 20px;
   --h-capsule: 22px;
@@ -726,9 +857,68 @@
   --read-max: 748px;
   --ease-color: 130ms cubic-bezier(0.23, 1, 0.32, 1);
   --ease-pop: 180ms cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-spring: 280ms cubic-bezier(0.25, 0.9, 0.3, 1);
+  --ease-spring: 220ms cubic-bezier(0.25, 0.9, 0.3, 1);
   --ease-exit: 110ms cubic-bezier(0.23, 1, 0.32, 1);
   --dur-spin: 0.8s;
   --dur-shimmer: 1.4s;
   --dur-arrive: 1.2s;
+}
+
+/* 阅读区。其他配色从原主题取色，雾蓝和深夜分别对应清晨与暮色。 */
+:root, [data-theme] {
+  --pane-scene: url("../assets/winter-dawn.webp") center 49% / cover no-repeat;
+  --pane-wash: linear-gradient(160deg, color-mix(in srgb, var(--rail-start) 92%, transparent),
+    color-mix(in srgb, var(--canvas) 78%, transparent) 55%, color-mix(in srgb, var(--rail-end) 84%, transparent));
+  --pane-glass: linear-gradient(130deg, color-mix(in srgb, var(--surface) 86%, transparent),
+    color-mix(in srgb, var(--surface) 68%, transparent));
+  --pane-paper: color-mix(in srgb, var(--canvas) 74%, transparent);
+  --pane-glow: color-mix(in srgb, var(--surface) 40%, transparent);
+  --pane-selected: color-mix(in srgb, var(--surface) 67%, transparent);
+  --pane-edge: color-mix(in srgb, var(--border-strong) 61%, transparent);
+  --pane-shine: color-mix(in srgb, var(--surface) 70%, transparent);
+  --pane-rule: color-mix(in srgb, var(--text) 13%, transparent);
+  --pane-bevel: inset 2px 3px 9px -5px var(--pane-shine), inset -1px -3px 6px -4px #10234533;
+  --pane-depth: 0 2px 5px #1015340e, 0 14px 28px -14px #17254233;
+  --pane-lens-shadow: 1px 2px 3px -1px #10284838, 3px 12px 22px -12px #102d4c4a;
+  --pane-focus-shadow: 0 2px 5px #13274129, inset 0 1px var(--pane-edge);
+  --pane-ink: var(--text-2);
+  --pane-muted: var(--text-3);
+  --pane-accent: var(--accent);
+  --pane-success: var(--success-text);
+  --pane-warn: var(--warn-text);
+  --pane-danger: var(--danger-text);
+}
+[data-theme="light"] {
+  --pane-wash: linear-gradient(164deg, #d0ebffda, #ace5f1ab 45%, #d0f1edbc 62%, #94d6dba8);
+  --pane-glass: linear-gradient(130deg, #ffffffbd, #f8fcff91 55%, #f4fffd91);
+  --pane-paper: #fbfeffac;
+  --pane-glow: #ffffff45;
+  --pane-selected: linear-gradient(110deg, #ffffffb8, #f9ffff85);
+  --pane-edge: #ffffffb8;
+  --pane-shine: #fffffff2;
+  --pane-rule: #224d7126;
+  --pane-ink: #213e54;
+  --pane-muted: #294860;
+  --pane-accent: #07476e;
+  --pane-success: #195239;
+  --pane-warn: #663b16;
+  --pane-danger: #902025;
+}
+[data-theme="dark"] {
+  --pane-wash: linear-gradient(158deg, #16132b4f, #211c4659 40%, #12112199 92%);
+  --pane-lens-shadow: 1px 2px 4px -1px #04092173, 3px 14px 26px -12px #06092299;
+  --pane-glass: linear-gradient(147deg, #30314abb, #1d2038af 56%, #121329b5);
+  --pane-paper: #151729ad;
+  --pane-glow: #d6ddff14;
+  --pane-selected: linear-gradient(105deg, #090f275e, #090e2840);
+  --pane-edge: #e2e7ff42;
+  --pane-shine: #f9f9ff69;
+  --pane-rule: #e6deff2b;
+  --pane-depth: 0 3px 12px #1012242b, 0 16px 30px -14px #07092585;
+  --pane-ink: #e6e9fa;
+  --pane-muted: #e3e6fa;
+  --pane-accent: #e1dcff;
+  --pane-success: #bbf3d5;
+  --pane-warn: #ffdfb3;
+  --pane-danger: #ffc8c4;
 }

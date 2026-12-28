@@ -10,6 +10,7 @@ mod deck;
 mod drag;
 #[cfg(target_os = "macos")]
 mod mac;
+mod motion;
 mod nav;
 mod notify;
 #[cfg(target_os = "macos")]
@@ -19,7 +20,6 @@ mod popup;
 mod shortcut;
 mod single_instance;
 mod system;
-mod terminal;
 mod today;
 mod topics;
 mod todos;
@@ -123,11 +123,6 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None)]);
         cx.bind_keys(app::key_bindings());
         cx.bind_keys(palette::key_bindings());
-        cx.bind_keys(terminal::key_bindings());
-        // 打字时藏起指针是 GPUI 的默认行为；tty7 里关掉了就跟着关。
-        if !terminal::tty7::load_prefs().hide_mouse_while_typing {
-            cx.set_cursor_hide_mode(gpui_kit::CursorHideMode::Never);
-        }
         install_menus(cx);
 
         let (bounds, display_id) = window_state::restore(&data_dir, cx)
@@ -153,7 +148,7 @@ fn main() {
             })
         })
         .expect("打开主窗口失败");
-        // 菜单里的撤销、重做走 GPUI 动作，转给主窗口；最小化作用在当前窗口上（终端、远程桌面也是独立窗口）。
+        // 菜单里的撤销、重做走 GPUI 动作，转给主窗口；最小化作用在当前窗口上（远程桌面也是独立窗口）。
         let edit = std::rc::Rc::new({
             let shell = shell.clone();
             move |command: EditCommand, cx: &mut App| {

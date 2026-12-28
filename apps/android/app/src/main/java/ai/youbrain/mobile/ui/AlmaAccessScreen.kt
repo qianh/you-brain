@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -38,11 +40,13 @@ import ai.youbrain.mobile.net.AppUiState
 import ai.youbrain.mobile.net.UBrainRepository
 import ai.youbrain.mobile.net.supportsAlma
 import ai.youbrain.mobile.ui.theme.IosTheme
+import ai.youbrain.mobile.ui.components.tideBackground
+import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 /**
- * 轻量 Alma 入口与电脑端手机授权页：替代旧版自主任务界面。
+ * Alma 入口与电脑端手机授权页。
  */
 @Composable
 internal fun AlmaAccessScreen(
@@ -80,6 +84,7 @@ internal fun AlmaAccessScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 680.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -89,7 +94,7 @@ internal fun AlmaAccessScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Alma", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = c.label)
+            Text("Alma", fontSize = 27.sp, fontWeight = FontWeight.SemiBold, color = c.label)
             TextButton(onClick = onSwitchAgent) {
                 Text("主控助手")
             }
@@ -98,9 +103,9 @@ internal fun AlmaAccessScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(c.cardBg, RoundedCornerShape(14.dp))
-                .border(1.dp, c.border, RoundedCornerShape(14.dp))
-                .padding(16.dp),
+                .clip(RoundedCornerShape(20.dp))
+                .tideBackground()
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -111,7 +116,7 @@ internal fun AlmaAccessScreen(
             )
             Text(
                 text = if (nativeAlma) {
-                    "旧版自主任务已移除。选择一台在线电脑并完成手机授权后，即可直接进入完整 Alma（含工作区、模型、文件与 Herdr 终端）。"
+                    "选择一台在线电脑并完成手机授权，即可在 Alma 中使用这台电脑的工作区、模型、文件和终端。"
                 } else {
                     "当前系统版本不支持内置 Alma 客户端，可点右上角「主控助手」或切换到其他标签继续使用。"
                 },
@@ -123,9 +128,9 @@ internal fun AlmaAccessScreen(
                 Button(
                     onClick = onOpenAlma,
                     enabled = !connecting,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accentSolid, contentColor = c.onAccent),
                 ) {
-                    Text(if (connecting) "正在连接 Alma…" else "打开 Alma  ↗")
+                    Text(if (connecting) "正在连接 Alma…" else "打开 Alma")
                 }
             }
         }
@@ -184,7 +189,7 @@ internal fun AlmaAccessScreen(
                     }
 
                     Text(
-                        "点击「申请授权」后，在电脑端 U-Brain「自主任务 → 手机授权」刷新并核对下方 8 位识别码（5 分钟内有效）。",
+                        "点击「申请授权」后，在电脑端 U-Brain「Alma → 手机授权」刷新并核对下方 8 位识别码（5 分钟内有效）。",
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = c.secondaryLabel,

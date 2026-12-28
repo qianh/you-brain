@@ -13,10 +13,8 @@ import {
   type T3ThreadBrief,
   type T3ThreadConversation,
 } from "../../src/deck/t3/automation.js";
-import type { SessionNotice, SessionNoticeList } from "../../src/deck/session-notices.js";
 import { TelegramBridge } from "../../src/deck/telegram/bridge.js";
 import type { RelaySocketLike } from "../../src/deck/telegram/relay.js";
-import type { Tty7SendInput, Tty7Session } from "../../src/deck/tty7.js";
 import {
   DeviceIdentity,
   DispatchExecutor,
@@ -346,7 +344,7 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
     expect(badReply.ok).toBe(false);
   });
 
-  test("未绑定 Telegram 时已入网的 TelegramBridge 也能向手机推送全量消息（tty7 / t3 / dispatch / reminder）并接受快捷回复", async () => {
+  test("未绑定 Telegram 时已入网的 TelegramBridge 也能向手机推送全量消息（t3 / dispatch / reminder）并接受快捷回复", async () => {
     const dir = await mkdtemp(join(tmpdir(), "ub-mobile-push-"));
     tempDirs.push(dir);
 
@@ -396,8 +394,6 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
     sockets.push(phoneSock);
     await core.connected("device-phone", "Android");
 
-    const list: SessionNoticeList = { epoch: "e1", latest: 0, notices: [] };
-    const sends: Tty7SendInput[] = [];
     const t3Sends: Array<{ threadId: string; text: string }> = [];
     const relayToken = new MemorySecretStore("ubd_test_token_123456");
 
@@ -406,31 +402,6 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
       token: new MemorySecretStore(null),
       relayToken,
       dispatchIdentity: new DeviceIdentity({ store: new MemorySecretStore(null) }),
-      notices: () => list,
-      sessions: async () => ({
-        available: true,
-        detail: "",
-        workspaces: [],
-        sessions: [
-          {
-            pane: 1,
-            workspaceId: "ws",
-            workspaceName: "ws",
-            tabId: "t1",
-            tabLabel: null,
-            agent: "Claude",
-            cwd: "/repo",
-            hibernated: false,
-            status: "idle",
-            statusMessage: null,
-            model: null,
-          } satisfies Tty7Session,
-        ],
-        harnesses: [],
-        appearance: null,
-      }),
-      send: async (input) => void sends.push(input),
-      dismiss: () => undefined,
       relayFetch: async (url) => {
         if (url.endsWith("/enroll")) return Response.json({ token: "ubd_test_token_123456" });
         return Response.json({ ok: true, botConfigured: false });
@@ -473,42 +444,21 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
     expect(bridge.mobileConnected()).toBe(true);
     expect(bridge.bound()).toBe(false);
 
-    // 1. tty7 提醒
-    const n1: SessionNotice = {
-      seq: 1,
-      pane: 1,
-      kind: "waiting",
-      status: "open",
-      sessionName: "repo",
-      agent: "Claude",
-      cwd: "/repo",
-      title: "终端等你输入",
-      body: "Confirm deploy?",
-      at: "2026-11-23T00:00:00.000Z",
-    };
-    list.notices.push(n1);
-    list.latest = 1;
-    bridge.noticesChanged();
-    // 2. T3 提醒
+    // 1. T3 提醒
     bridge.pushT3({ threadId: "th-1", title: "修复编译", kind: "done", link: "http://127.0.0.1:3773/env/th-1" });
-    // 3. 派活提醒
+    // 2. 派活提醒
     bridge.pushDispatch({ dispatchId: "d-1", deviceName: "Mac", title: "跑单测", kind: "done", body: "全部通过" });
-    // 4. U-Brain 记忆/早报提醒
+    // 3. U-Brain 记忆/早报提醒
     bridge.pushReminder({ reminderId: "rem-1", kind: "morning", text: "今天 2 条待办" });
 
     await bridge.flush();
-    for (let i = 0; i < 100 && phoneFrames.filter((f) => f.t === "push").length < 4; i += 1) {
+    for (let i = 0; i < 100 && phoneFrames.filter((f) => f.t === "push").length < 3; i += 1) {
       await new Promise((r) => setTimeout(r, 5));
     }
     const pushes = phoneFrames.filter((f) => f.t === "push").map((f) => f.item as { kind: string; replyToken?: string; body: string });
-    expect(pushes.map((p) => p.kind)).toEqual(["tty7", "t3", "dispatch", "reminder"]);
+    expect(pushes.map((p) => p.kind)).toEqual(["t3", "dispatch", "reminder"]);
 
-    // 快捷回复 tty7 与 T3
-    const r1 = await bridge.deliverMobileReply(pushes[0]!.replyToken!, "yes");
-    expect(r1.ok).toBe(true);
-    expect(sends).toEqual([{ pane: 1, text: "yes", enter: true }]);
-
-    const r2 = await bridge.deliverMobileReply(pushes[1]!.replyToken!, "继续优化");
+    const r2 = await bridge.deliverMobileReply(pushes[0]!.replyToken!, "继续优化");
     expect(r2.ok).toBe(true);
     expect(t3Sends).toEqual([{ threadId: "th-1", text: "继续优化" }]);
 

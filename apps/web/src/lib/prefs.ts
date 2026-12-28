@@ -51,16 +51,10 @@ const PREF_KEYS: ReadonlySet<string> = new Set([
   "you-brain.deck.dsh-enabled",
   "you-brain.deck.muse-enabled",
   "you-brain.deck.rail-top",
-  "you-brain.deck.tty7-open",
   "you-brain.deck.t3-url",
   "you-brain.deck.t3-endpoints",
   "you-brain.deck.t3-active",
-  "you-brain.deck.tty7-harness",
   "you-brain.deck.renderer",
-  "you-brain.deck.tty7-active-only",
-  "you-brain.deck.tty7-expanded",
-  "you-brain.deck.tty7-group-colors",
-  "you-brain.deck.tty7-order",
   "you-brain.quota-display",
   "you-brain.mail.collapsed",
   "you-brain:knowledge:collapsed:v1",
@@ -75,7 +69,6 @@ const PREF_KEYS: ReadonlySet<string> = new Set([
 
 const PREF_PREFIXES: readonly string[] = [
   "you-brain:knowledge:db-view:",
-  "you-brain.deck.terminal-",
   "you-brain.memory.",
 ];
 

@@ -27,42 +27,6 @@ afterEach(async () => {
 
 function basePorts(overrides: Partial<ReferencePorts> = {}): ReferencePorts {
   return {
-    tty7Sessions: async () => ({
-      available: true,
-      detail: "",
-      workspaces: [{ id: "ws-1", name: "开发", attached: true }],
-      sessions: [
-        {
-          pane: 139,
-          workspaceId: "ws-1",
-          workspaceName: "开发",
-          tabId: "tab-0",
-          tabLabel: "旧任务",
-          agent: "Claude Code",
-          cwd: "/projects/other",
-          hibernated: true,
-          status: "idle",
-          statusMessage: null,
-          model: null,
-        },
-        {
-          pane: 140,
-          workspaceId: "ws-1",
-          workspaceName: "开发",
-          tabId: "tab-1",
-          tabLabel: "修复引用",
-          agent: "Codex",
-          cwd: "/projects/you-brain",
-          hibernated: false,
-          status: "working",
-          statusMessage: null,
-          model: "gpt-5",
-        },
-      ],
-      harnesses: [],
-      appearance: null,
-    }),
-    tty7Screen: async (pane) => ({ pane, text: "line 1\nline 2\n最新输出" }),
     today: async () => ({
       date: "2026-11-18",
       timeZone: "Asia/Shanghai",
@@ -232,29 +196,29 @@ describe("@you-brain/core reference", () => {
     expect(parseQueryWithKindPrefix("@知识库:合同")).toEqual({ kind: "kb", query: "合同" });
     expect(parseQueryWithKindPrefix("@会话：Magpie")).toEqual({ kind: "session", query: "Magpie" });
     expect(parseQueryWithKindPrefix("@话题:T3")).toEqual({ kind: "topic", query: "T3" });
-    expect(parseQueryWithKindPrefix("@终端:%140")).toEqual({ kind: "tty7", query: "%140" });
     expect(parseQueryWithKindPrefix("@法务合同比对")).toEqual({ query: "法务合同比对" });
   });
 
-  it("空查询返回 tty7、今日会话、话题及最近知识库页面，并隔离单域失败", async () => {
+  it("空查询返回今日会话、话题及最近知识库页面，并隔离单域失败", async () => {
     const ports = basePorts({
       topics: async () => {
         throw new Error("topics unavailable");
       },
     });
     const candidates = await listReferenceCandidates({}, ports);
-    expect(candidates.map((item) => item.kind)).toEqual(["tty7", "tty7", "session", "kb"]);
-    expect(candidates[0]?.label).toBe("修复引用 · Codex · %140");
-    expect(candidates[3]?.label).toBe("影之刃零攻略.md");
+    expect(candidates.map((item) => item.kind)).toEqual(["session", "kb"]);
+    expect(candidates[1]?.label).toBe("影之刃零攻略.md");
   });
 
-  it("阅读长终端快照与 Markdown 正文时保留尾部/边界截断并带安全声明", async () => {
+  it("引用 Alma 长会话时保留首尾并带安全声明，知识库保留 Markdown", async () => {
     const bigTail = "x".repeat(MAX_REFERENCE_CHARS + 500) + "TAIL_MARKER";
     const ports = basePorts({
-      tty7Screen: async (pane) => ({ pane, text: bigTail }),
+      sessionContent: async () => ({
+        source: "alma", conversationId: "chat", content: bigTail, updatedAt: "2026-11-18T10:00:00Z",
+      }),
     });
-    const tty7Id = encodeReferenceId({ pane: 140 });
-    const term = await readReferenceContent({ kind: "tty7", id: tty7Id }, ports);
+    const id = encodeReferenceId({ source: "alma", conversationId: "chat" });
+    const term = await readReferenceContent({ kind: "session", id }, ports);
     expect(term.error).toBeUndefined();
     expect(term.text.length).toBeLessThanOrEqual(MAX_REFERENCE_CHARS);
     expect(term.text).toContain("TAIL_MARKER");
@@ -264,7 +228,7 @@ describe("@you-brain/core reference", () => {
     expect(kb.text).toContain("# 合同核查\n\n- 违约金条款");
   });
 
-  it("resolveReference 支持前缀与 %pane 简写，并能物化到 references/ 且清理旧文件", async () => {
+  it("resolveReference 支持前缀，并能物化到 references/ 且清理旧文件", async () => {
     const dir = await mkdtemp(join(tmpdir(), "you-brain-ref-"));
     roots.push(dir);
     const ports = basePorts();
@@ -272,9 +236,6 @@ describe("@you-brain/core reference", () => {
     const byPrefix = await resolveReference({ query: "@知识库:合同" }, ports);
     expect(byPrefix.content?.kind).toBe("kb");
     expect(byPrefix.content?.title).toBe("法务合同比对");
-
-    const byPane = await resolveReference({ uri: "%140" }, ports);
-    expect(byPane.content?.terminal?.pane).toBe(140);
 
     const refsDir = join(dir, "references");
     const stale = await materializeReference(byPrefix.content!, dir);

@@ -32,6 +32,7 @@ describe("adapter registry", () => {
       "zcode",
       "grok-bot",
       "dsh",
+      "alma",
     ]);
     expect(claudeAdapter.defaultRoots("/Users/me")).toEqual([
       "/Users/me/.claude/projects",

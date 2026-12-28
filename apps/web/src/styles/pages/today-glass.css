@@ -1,0 +1,144 @@
+.today-glass {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.glass-scene {
+  isolation: isolate;
+  position: relative;
+  display: grid;
+  place-items: center;
+  container-type: inline-size;
+  overflow: hidden;
+  border-radius: 19px;
+  color: #fff;
+  background: #5b5041;
+  box-shadow: 0 6px 19px -11px rgb(12 17 28 / 38%);
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+.glass-rain { background: #203356; }
+.glass-photo, .glass-pane canvas, .glass-pane::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.glass-photo { z-index: -2; object-fit: cover; }
+.glass-water .glass-photo { transform: translateX(7%) scale(1.16); filter: brightness(.85) saturate(.64); }
+.glass-rain .glass-photo { filter: saturate(.8); }
+.glass-pane {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin: clamp(18px, 5.4cqw, 35px) 0;
+  width: clamp(min(230px, 88%), 58cqw, 322px);
+  min-height: clamp(211px, 50cqw, 275px);
+  padding: clamp(9px, 3cqw, 16px);
+  overflow: hidden;
+  border-radius: 17px;
+  background: linear-gradient(90deg, rgb(6 5 8 / 94%) 12%, rgb(10 9 10 / 84%) 37%, rgb(14 12 11 / 10%) 60%);
+  box-shadow: 3px 16px 31px -9px #08061580, 1px 3px 8px -2px #100d1a6b;
+}
+.glass-rain .glass-pane {
+  width: clamp(min(179px, 85%), 37cqw, 206px);
+  border-radius: 21px;
+  background: linear-gradient(165deg, rgb(194 219 255 / 24%), rgb(36 57 89 / 24%) 37%, #090d15e8 64%, #0c1017f0);
+}
+.glass-pane:not(:has(canvas[data-ready])) { backdrop-filter: blur(2px) saturate(1.2); }
+.glass-pane canvas { z-index: -1; opacity: 0; }
+.glass-pane canvas[data-ready] { opacity: 1; }
+.glass-pane:has(canvas[data-ready="canvas"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: inherit;
+  pointer-events: none;
+}
+.glass-rain .glass-pane:has(canvas[data-ready="canvas"])::before {
+  background: linear-gradient(175deg, transparent 29%, #090c12eb 64%, #0d111aee);
+}
+.glass-pane:not(:has(canvas[data-ready="webgl"]))::after {
+  content: "";
+  border-radius: inherit;
+  background:
+    radial-gradient(84% 2px at 12% 0, #fffe, transparent 87%),
+    radial-gradient(3px 75% at 0 14%, #fff9, transparent 75%),
+    radial-gradient(2px 44% at 100% 63%, #c5eaff78, transparent);
+  box-shadow: inset 1px 1px 2px #e2e9ff3b, inset -1px -2px 4px -1px #070d233b;
+}
+.glass-pane .stat {
+  position: relative;
+  padding: 5px;
+  gap: 3px;
+  border: none;
+  border-radius: 8px;
+  color: inherit;
+  text-shadow: 0 1px 4px #0009;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.glass-pane .stat-select:hover { background: #ffffff14; }
+.glass-pane .stat-select:active { background: #ffffff22; }
+.glass-pane .stat-select:focus-visible { outline-color: white; }
+.glass-pane .stat strong {
+  font-size: clamp(25px, 5.7cqw, 32px);
+  font-weight: 540;
+  letter-spacing: -.035em;
+  color: white;
+  line-height: 1.1;
+}
+.glass-pane .stat span, .glass-pane .stat small {
+  font-size: 12px;
+  font-weight: 520;
+  color: inherit;
+  line-height: 1.4;
+}
+.glass-pane .stat small { color: #ffffffce; font-size: 11px; }
+.glass-water .stat { width: max(44%, 99px); }
+.glass-water .stat:first-of-type strong { color: #ffda94; }
+.glass-water .stat + .stat::before {
+  content: "";
+  position: absolute;
+  top: -11%;
+  left: 5px;
+  right: 12px;
+  height: 1px;
+  background: linear-gradient(90deg, #ffffff82, #fff2);
+}
+/* Keep the sky and the drops visible around the label. Anchor its shading to
+   the text block so it still follows a wrapped hint and the canvas fallback. */
+.glass-rain canvas + .stat { isolation: isolate; }
+.glass-rain canvas + .stat::before {
+  content: "";
+  position: absolute;
+  inset: -21px -8px -29px -19px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 69% 50% at 30% 50%, #08142d70 23%, #08142d66 53%, transparent);
+}
+.glass-rain canvas + .stat small { color: white; }
+.glass-rain .stat:last-child strong { font-size: 17px; letter-spacing: -.01em; }
+.session-activity {
+  position: relative;
+  margin: auto 5px;
+  padding: 5px 0 0;
+  color: #f6f9ff;
+  text-shadow: 0 1px 4px #0009;
+}
+.session-activity svg { display: block; width: 100%; height: 31px; overflow: visible; }
+.session-activity div {
+  display: flex;
+  justify-content: space-between;
+  color: #ffffffbf;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 759px) {
+  .today-glass { grid-template-columns: minmax(0, 1fr); }
+  .glass-pane { min-height: 213px; margin-block: 18px; }
+}

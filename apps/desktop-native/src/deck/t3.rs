@@ -50,15 +50,18 @@ impl Tab {
     }
 }
 
+fn touch_recent(recent: &mut Vec<String>, id: &str, max: usize) {
+    recent.retain(|item| item != id);
+    recent.insert(0, id.to_string());
+    recent.truncate(max);
+}
+
 /// 嵌入的网页发给外壳的消息。
 pub(super) enum PartMessage {
     /// 引用选择器选中了一条（`@/path/...md `）。
     RefInsert(String),
     /// 引用选择器关掉了。`literal`：在选择器里又敲了一个分号，是真要打分号。
     RefClose { literal: bool },
-    /// 引用选择器预览里点「打开终端」。
-    RefOpenTerminal(u32),
-    OpenMissions,
     /// T3 注入脚本的消息（哪个标签的）。
     T3 { tab: String, message: super::reference::T3Message },
     /// DSH 插件的消息（`uri` 是发消息的页面）。
@@ -133,7 +136,6 @@ pub(super) struct T3Texts {
     pub rename_unsupported: &'static str,
     pub muse_settings: &'static str,
     pub muse_reconnect: &'static str,
-    pub reference_missing: &'static str,
 }
 
 pub(super) fn texts(language: Language) -> &'static T3Texts {
@@ -145,7 +147,7 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         cancel: "取消",
         address: "T3 服务地址",
         remote_section: "远端 T3 端点",
-        device_hint: "同一账号下已入网的设备，只要在「设置 → 派活」里打开了「允许其他设备查看本机 T3 与终端会话」并勾选了本机，就会自动出现在上面的标签栏里，切换时右侧终端会话也会同步切到该设备，不用另外映射端口。",
+        device_hint: "同一账号下已互信且允许查看 T3 的设备会自动出现在这里，无需映射端口。",
         tunnel_hint: "远端 T3 请先用 ssh -L 本地端口:127.0.0.1:远端T3端口 服务器 或 Tailscale 映射到本机回环端口，再在此添加。",
         remove_endpoint: "删除端点",
         remote_empty: "还没有添加远端端点。",
@@ -182,7 +184,6 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_unsupported: "本机还没连上中转，暂时不能改名",
         muse_settings: "配对设置",
         muse_reconnect: "重新连接 Muse",
-        reference_missing: "引用的原终端会话已关闭或已更换，请重新选择会话。",
     };
     const EN: T3Texts = T3Texts {
         local: "This Mac",
@@ -192,7 +193,7 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         cancel: "Cancel",
         address: "T3 server address",
         remote_section: "Remote T3 endpoints",
-        device_hint: "Devices on the same account that have enabled \"Let other devices view this device's T3 and terminal sessions\" under Settings → Dispatch (and allowed this device) appear in the tab bar automatically and sync the terminal sidebar; no port mapping needed.",
+        device_hint: "Trusted devices on this account appear here when T3 access is enabled. No port mapping is needed.",
         tunnel_hint: "For a remote T3, forward it to a local loopback port first with ssh -L localPort:127.0.0.1:remoteT3Port host or Tailscale, then add it here.",
         remove_endpoint: "Remove endpoint",
         remote_empty: "No remote endpoints added yet.",
@@ -229,7 +230,6 @@ pub(super) fn texts(language: Language) -> &'static T3Texts {
         rename_unsupported: "Not connected to the relay yet, so renaming isn’t available",
         muse_settings: "Pairing & settings",
         muse_reconnect: "Reconnect Muse",
-        reference_missing: "The referenced terminal session has closed or changed. Select the session again.",
     };
     match language {
         Language::Zh => &ZH,
@@ -316,18 +316,6 @@ impl Deck {
         tabs.iter().find(|tab| tab.id == self.t3_active).cloned().unwrap_or_else(|| tabs[0].clone())
     }
 
-    /// 右侧终端会话跟着哪台设备：停在 T3 且选了在线、开了 T3 的远端设备时是它，否则本机。
-    pub(super) fn tty7_device(&self) -> Option<String> {
-        // 终端窗口固定在打开它时的设备上，不跟主窗口切。
-        if self.terminal_window {
-            return self.session_device().map(str::to_string);
-        }
-        if self.page != Page::T3 {
-            return None;
-        }
-        self.active_tab().device().filter(|device| device.online && device.can_t3).map(|device| device.id.clone())
-    }
-
     /// 当前应该露出来的网页视图（只露一个）。
     pub(super) fn shown_webview(&self) -> Option<Entity<WebView>> {
         match self.page {
@@ -389,10 +377,6 @@ impl Deck {
     }
 
     pub(super) fn resolve_startup_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 终端窗口不改全局当前设备。
-        if self.terminal_window {
-            return;
-        }
         if let Some(id) = self.active_device.clone() {
             let online = self.devices.iter().any(|device| device.id == id && device.online);
             if !online {
@@ -460,10 +444,9 @@ impl Deck {
         self.handle_ref_message(message, window, cx);
     }
 
-    /// 换了端点或设备后：加载要显示的页面、右侧会话跟着换、更新网页视图。
+    /// 换了端点或设备后：加载要显示的页面、更新网页视图。
     pub(super) fn after_t3_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_page(window, cx);
-        self.sync_device_sessions(window, cx);
         self.sync_webviews(window, cx);
         cx.notify();
     }
@@ -478,7 +461,7 @@ impl Deck {
                 return;
             }
         }
-        super::tabs::touch_recent_str(&mut self.t3_recent, &tab.id, T3_MOUNTED_MAX);
+        touch_recent(&mut self.t3_recent, &tab.id, T3_MOUNTED_MAX);
         let recent = self.t3_recent.clone();
         self.t3_panes.retain(|id, _| recent.contains(id));
         self.t3_ready.retain(|id| recent.contains(id));
@@ -538,7 +521,6 @@ impl Deck {
     fn retry_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab();
         self.t3_panes.remove(&tab.id);
-        self.reset_remote_poll_backoff();
         self.ensure_t3(window, cx);
         self.sync_webviews(window, cx);
     }
@@ -1153,7 +1135,7 @@ impl Deck {
                     .pb(px(4.0))
                     .text_size(px(11.0))
                     .text_color(color(palette.text_3))
-                    .child(if zh { "切换设备（右侧终端会话跟着切）" } else { "Switch device (terminal sessions follow)" }),
+                    .child(if zh { "切换设备" } else { "Switch device" }),
             );
         for (index, tab) in self.t3_tabs().into_iter().enumerate() {
             let selected = tab.id == shown;

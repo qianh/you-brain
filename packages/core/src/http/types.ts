@@ -1529,66 +1529,20 @@ export const DeckDshLoginBodySchema = z.object({
 
 export type DeckDshLoginBody = z.infer<typeof DeckDshLoginBodySchema>;
 
-// ---- tty7 会话桥（ADR-0004）：指挥台直接指挥 tty7 里的终端会话 ----
-
-export type { ConversationRequest, ConversationResult, ConversationView } from "../deck/conversation.js";
 export type { IntegrationRequest, MissionOptions, PhoneAccess } from "../harness/types.js";
 export type { ReviewPair, ReviewRequest, ReviewResult } from "../memory/review.js";
 export type MemoryView = import("../memory/fold.js").MemoryItemView & { source?: string; topic?: string };
 export interface MemoryList { items: MemoryView[]; total: number; gate: MemoryGateView }
-export type DeckTty7SessionsResponse = import("../deck/tty7.js").Tty7SessionsView;
-export type DeckTty7ScreenResponse = import("../deck/tty7.js").Tty7ScreenView;
-export type DeckTty7StartResponse = import("../deck/tty7.js").Tty7StartResult;
-export type DeckTerminalSize = import("../deck/tty7-terminal.js").TerminalSize;
-/** 粘贴的图片落盘后的绝对路径；CLI 按路径读图。 */
-export type DeckTty7PasteImageResponse = { path: string };
-
-export const DeckTty7DeleteBodySchema = z.object({ pane: z.number().int().nonnegative() }).strict();
-
-export const DeckTty7RenameBodySchema = z
-  .object({ pane: z.number().int().nonnegative(), name: z.string().trim().min(1).max(80) })
-  .strict();
-
-/** 网页正在整屏看哪个会话；null 表示没在看。 */
-export const DeckTty7ViewingBodySchema = z.object({ pane: z.number().int().nonnegative().nullable() }).strict();
-
-/** 关闭一条终端会话提醒（按序号或按会话编号）；mute=true 表示忽略，这个会话之后不再提醒。 */
 export const DeckNoticeDismissBodySchema = z
   .object({
-    seq: z.number().int().positive().optional(),
-    pane: z.number().int().nonnegative().optional(),
+    seq: z.number().int().positive(),
     mute: z.boolean().optional(),
   })
-  .strict()
-  .refine((body) => body.seq !== undefined || body.pane !== undefined, {
-    message: "需要提供 seq 或 pane",
-  });
-
-export const DeckTty7SendBodySchema = z
-  .object({
-    pane: z.number().int().nonnegative(),
-    text: z.string().max(100_000).optional(),
-    enter: z.boolean().optional(),
-    keys: z.array(z.string().min(1).max(12)).max(16).optional(),
-  })
   .strict();
-
-export const DeckTty7StartBodySchema = z
-  .object({
-    cwd: z.string().min(1).max(4_096),
-    harness: z.string().min(1).max(40),
-    workspace: z.string().min(1).max(80).optional(),
-  })
-  .strict();
-
-export type DeckTty7RenameBody = z.infer<typeof DeckTty7RenameBodySchema>;
-export type DeckTty7ViewingBody = z.infer<typeof DeckTty7ViewingBodySchema>;
 export type DeckNoticeDismissBody = z.infer<typeof DeckNoticeDismissBodySchema>;
-/** 终端会话提醒列表；桌面壳按 epoch + seq 取新条目，弹框按 status=open 展示待处理条目。 */
+/** 外部任务提醒列表；桌面壳按 epoch + seq 取新条目，弹框按 status=open 展示待处理条目。 */
 export type DeckSessionNotice = import("../deck/session-notices.js").SessionNotice;
 export type DeckNoticesResponse = import("../deck/session-notices.js").SessionNoticeList;
-export type DeckTty7SendBody = z.infer<typeof DeckTty7SendBodySchema>;
-export type DeckTty7StartBody = z.infer<typeof DeckTty7StartBodySchema>;
 
 /** 订阅登录状态：各供应商是否已登录、是否在等浏览器授权。 */
 export interface DeckDshLoginResponse {
@@ -1687,9 +1641,9 @@ export const UiPrefsPatchBodySchema = z
   })
   .strict();
 
-// ---- 跨端 @ 引用（T3 / 终端 / MCP / Skill 共用） ----
+// ---- 跨端 @ 引用（T3 / MCP / Skill 共用） ----
 
-export const ReferenceKindSchema = z.enum(["tty7", "session", "topic", "kb"]);
+export const ReferenceKindSchema = z.enum(["session", "topic", "kb"]);
 export type ReferenceKind = z.infer<typeof ReferenceKindSchema>;
 
 export interface ReferenceCandidateView {
@@ -1716,7 +1670,6 @@ export interface ReferenceContentView {
   text: string;
   wrappedText: string;
   error?: string;
-  terminal?: { pane: number; workspaceId: string; tabId: string };
 }
 
 export const ReferenceMaterializeBodySchema = z

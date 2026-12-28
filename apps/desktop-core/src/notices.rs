@@ -1,4 +1,4 @@
-//! 终端会话提醒：daemon 把「会话等你回复 / 已完成」记成带序号的条目，
+//! 外部任务提醒：daemon 把「会话等你回复 / 已完成」记成带序号的条目，
 //! 壳每次刷新时取一次，只处理自己还没弹过的待处理（open）条目：发系统通知并拉起置顶弹框。
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct DeckNotice {
     pub seq: u64,
     pub open: bool,
     pub kind: NotificationKind,
-    /// 是否需要拉起置顶提醒弹框：终端提醒默认拉起；邮件类仅经筛选的重要邮件（带 `mailId`）拉起。
+    /// 是否需要拉起置顶提醒弹框：任务提醒默认拉起；邮件类仅经筛选的重要邮件（带 `mailId`）拉起。
     pub popup: bool,
     pub title: String,
     pub body: String,

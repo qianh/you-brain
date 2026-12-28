@@ -527,7 +527,7 @@ export const EventFrameSchema = z.discriminatedUnion("kind", [
 
 export type EventFrame = z.infer<typeof EventFrameSchema>;
 
-export const MobilePushKindSchema = z.enum(["tty7", "t3", "dispatch", "reminder", "notice"]);
+export const MobilePushKindSchema = z.enum(["t3", "dispatch", "reminder", "notice"]);
 export type MobilePushKind = z.infer<typeof MobilePushKindSchema>;
 
 export const MobilePushStatusSchema = z.enum(["done", "waiting", "failed", "info"]);

@@ -118,7 +118,7 @@ export interface RelayStateDevice {
   dispatch?: unknown;
 }
 
-export type MobilePushKind = "tty7" | "t3" | "dispatch" | "reminder" | "notice";
+export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice";
 export type MobilePushStatus = "done" | "waiting" | "failed" | "info";
 
 export interface MobilePushItem {
@@ -149,7 +149,7 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 8_000;
 const PUSH_LIST_DEFAULT = 100;
 const PUSH_LIST_MAX = 200;
-const MOBILE_PUSH_KINDS = new Set<MobilePushKind>(["tty7", "t3", "dispatch", "reminder", "notice"]);
+const MOBILE_PUSH_KINDS = new Set<MobilePushKind>(["t3", "dispatch", "reminder", "notice"]);
 const MOBILE_PUSH_STATUSES = new Set<MobilePushStatus>(["done", "waiting", "failed", "info"]);
 /** 交给路由设备判断时带上多少条最近的推送，以及多久以前的不再算。 */
 const CANDIDATES_MAX = 8;
@@ -480,7 +480,8 @@ export class RelayCore {
       this.#get<MobilePushItem[]>("pushes"),
       this.#get<number>("pushSeq"),
     ]);
-    const list = (pushes ?? []).filter((item) => item.seq > sinceSeq).slice(-limit);
+    // 旧版本写入的终端推送留在历史里，补拉只返回当前支持的类型。
+    const list = (pushes ?? []).filter(item => item.seq > sinceSeq && MOBILE_PUSH_KINDS.has(item.kind)).slice(-limit);
     return { items: list, latestSeq: latestSeq ?? 0 };
   }
 
@@ -668,7 +669,7 @@ export class RelayCore {
     await this.broadcast();
     await this.#reply(
       message,
-      "✅ 已绑定 U-Brain（中转）。\n\n各台设备上的终端会话等你回复、或 AI 会话做完一轮时，会推送到这里；直接发消息会发给最近推送过来的会话，要指定别的会话就长按那条提醒选「回复」。",
+      "✅ 已绑定 U-Brain（中转）。\n\n各台设备的 T3 和派活提醒会推送到这里。直接发消息会发给最近推送的会话。要指定会话，长按对应的提醒并选择「回复」。",
     );
   }
 }

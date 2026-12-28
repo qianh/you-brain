@@ -538,49 +538,28 @@ describe("local MCP services", () => {
       expect(offlineRead.isError).not.toBe(true);
       expect(textOf(offlineRead)).toContain("这是离线也能读取的知识库正文");
 
-      // Daemon online -> proxies to daemon HTTP endpoints (including tty7)
+      // Daemon online -> proxies to daemon HTTP endpoints
       const daemon = await startDaemonHttp({
         dataDir,
         deps: {
           today: async () => ({ date: "2026-07-20", timeZone: "UTC", sessions: [] }),
-          search: async (q: { query: string }) => ({ query: q.query, indexStatus: "fresh", searchMode: "keyword", results: [], warnings: [] }),
+          search: async (q: { query: string }) => ({
+            query: q.query, indexStatus: "fresh", searchMode: "keyword", warnings: [],
+            results: [{ source: "alma", conversationId: "chat", excerpt: "Alma 在线会话" }],
+          }),
+          sessionContent: async () => ({ source: "alma", conversationId: "chat", content: "Alma 会话正文" }),
           topics: async () => ({ topics: [] }),
           topic: async () => null,
-          deck: {
-            tty7Sessions: async () => ({
-              available: true,
-              detail: "",
-              workspaces: [{ id: "ws", name: "dev", attached: true }],
-              sessions: [
-                {
-                  pane: 88,
-                  workspaceId: "ws",
-                  workspaceName: "dev",
-                  tabId: "tab",
-                  tabLabel: "在线终端",
-                  agent: "Claude Code",
-                  cwd: "/repo",
-                  hibernated: false,
-                  status: "waiting",
-                  statusMessage: null,
-                  model: null,
-                },
-              ],
-              harnesses: [],
-              appearance: null,
-            }),
-            tty7Screen: async (pane: number) => ({ pane, text: "live terminal text" }),
-          },
         } as unknown as HttpDeps,
       });
       try {
-        const onlineList = await call(services, "search_references", { query: "%88", kinds: ["tty7"] });
+        const onlineList = await call(services, "search_references", { query: "Alma", kinds: ["session"] });
         expect(onlineList.isError).not.toBe(true);
-        expect(textOf(onlineList)).toContain("在线终端 · Claude Code · %88");
+        expect(textOf(onlineList)).toContain("Alma 在线会话");
 
-        const onlineRead = await call(services, "get_reference", { uri: "%88" });
+        const onlineRead = await call(services, "get_reference", { query: "@会话:Alma" });
         expect(onlineRead.isError).not.toBe(true);
-        expect(textOf(onlineRead)).toContain("live terminal text");
+        expect(textOf(onlineRead)).toContain("Alma 会话正文");
       } finally {
         await daemon.stop();
       }

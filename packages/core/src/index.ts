@@ -52,7 +52,6 @@ export {
   MAX_REFERENCE_CHARS,
   REFERENCE_KINDS,
   REFERENCE_WARNING,
-  TERMINAL_REFERENCE_LINES,
   decodeReferenceId,
   encodeReferenceId,
   formatReferenceMention,

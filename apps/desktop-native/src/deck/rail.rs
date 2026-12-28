@@ -10,8 +10,8 @@ const WIDTH: f32 = 56.0;
 const PEEK: f32 = 10.0;
 pub(crate) const TOP_PREF: &str = "you-brain.deck.rail-top";
 
-pub(crate) fn visible(path: &str, dev_terminal: bool) -> bool {
-    !dev_terminal && !nav::is_deck(path)
+pub(crate) fn visible(path: &str) -> bool {
+    !nav::is_deck(path)
 }
 
 fn stored_top(value: Option<&str>) -> f32 {
@@ -86,9 +86,7 @@ impl State {
                     .when(selected, |item| item.bg(color(palette.accent_soft)))
                     .when(focused == Some(page), |item| item.border_1().border_color(color(palette.accent)))
                     .hover(move |item| item.bg(color(palette.hover)))
-                    .child(if page == Page::Missions {
-                        if deck.language == crate::topbar::Language::Zh { "任务" } else { "Tasks" }
-                    } else { page.label(deck.language) })
+                    .child(page.label())
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.navigate(&format!("/deck?view={}", page.id()), window, cx);
                     })));
@@ -129,13 +127,12 @@ mod tests {
     use super::{Page, State, panel_top, stored_top, visible};
 
     #[test]
-    fn shortcuts_are_global_except_on_the_deck_and_standalone_terminal() {
+    fn shortcuts_are_global_except_on_the_deck() {
         for path in ["/todos", "/today", "/topics", "/topics/history?id=1", "/knowledge", "/settings", "/search", "/status"] {
-            assert!(visible(path, false), "{path}");
+            assert!(visible(path), "{path}");
         }
-        assert!(!visible("/deck", false));
-        assert!(!visible("/deck?view=muse", false));
-        assert!(!visible("/todos", true));
+        assert!(!visible("/deck"));
+        assert!(!visible("/deck?view=muse"));
     }
 
     #[test]

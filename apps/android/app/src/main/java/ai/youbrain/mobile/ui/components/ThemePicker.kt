@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -103,12 +104,12 @@ fun ThemePicker(
 @Composable
 private fun ThemeSwatch(mode: ThemeMode, systemDark: Boolean, selected: Boolean, onClick: () -> Unit) {
     val preview = resolveThemeColors(mode, systemDark)
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .clip(shape)
-            .background(preview.cardBg)
-            .border(if (selected) 1.5.dp else almaHairlineWidth, if (selected) preview.brand else preview.border, shape)
+            .background(Brush.linearGradient(listOf(preview.railStart, preview.cardBg, preview.railEnd)))
+            .border(if (selected) 1.5.dp else almaHairlineWidth, if (selected) preview.accent else preview.border, shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(14.dp),
     ) {

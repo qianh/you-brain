@@ -5,7 +5,7 @@ import type {
   UpdateRolesBody,
   IntegrationRequest, ReviewRequest, ReviewResult, MissionOptions
 } from "@you-brain/core/http/types.js";
-import type { ConversationRequest, ConversationResult, MemoryList, MemoryActionBody, MemoryRememberBody, SessionContentView } from "@you-brain/core/http/types.js";
+import type { MemoryList, MemoryActionBody, MemoryRememberBody, SessionContentView } from "@you-brain/core/http/types.js";
 import type {
   MailAccountInput,
   MailAccountPatch,
@@ -140,13 +140,6 @@ import type {
   DispatchTrustDeviceBody,
   DispatchRenameDeviceBody,
   DispatchTurnResponse,
-  DeckTty7PasteImageResponse,
-  DeckTty7ScreenResponse,
-  DeckTty7SendBody,
-  DeckTty7SessionsResponse,
-  DeckTty7StartBody,
-  DeckTty7StartResponse,
-  DeckTerminalSize,
   LlmModelsView,
   ReferenceCandidatesResponse,
   ReferenceContentView,
@@ -302,8 +295,6 @@ export interface BrowserDaemon
     listener: (event: DeckMuseStreamEvent) => void,
     options?: { signal?: AbortSignal },
   ): Promise<void>;
-  /** tty7 会话桥：列会话、看屏幕、发指令、新开会话；粘贴图片落盘换路径。传 deviceId 时经隧道操作对端设备。 */
-  conversation(body: ConversationRequest, deviceId?: string | null): Promise<ConversationResult>;
   missionIntegration(input: IntegrationRequest): Promise<Record<string, never>>;
   openAlma?(native?: boolean): Promise<{origin: string}>;
   missionOptions(): Promise<MissionOptions>;
@@ -319,11 +310,6 @@ export interface BrowserDaemon
   memoryItems(filter: string, q: string, offset: number): Promise<MemoryList>;
   memoryAction(body: MemoryActionBody): Promise<unknown>;
   memorySource(source: string, sessionKey: string): Promise<SessionContentView>;
-  deckTty7Sessions(deviceId?: string | null): Promise<DeckTty7SessionsResponse>;
-  deckTty7Delete(pane: number, deviceId?: string | null): Promise<{ ok: true }>;
-  deckTty7Rename(pane: number, name: string, deviceId?: string | null): Promise<{ ok: true }>;
-  /** 告诉 daemon 正在整屏看哪个会话（null 表示没在看），这个会话的完成提醒会被跳过。 */
-  deckTty7Viewing(pane: number | null, deviceId?: string | null): Promise<{ ok: true }>;
   deckNotices(): Promise<DeckNoticesResponse>;
   mailNotices(): Promise<MailNotices>;
   mailNoticeDismiss(body: { seq: number; mailId?: number }): Promise<{ ok: true }>;
@@ -372,11 +358,6 @@ export interface BrowserDaemon
   deckNoticeDismiss(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
   deckGrokBotFollowup(taskId: string, body: { message: string; waitSeconds?: number }): Promise<unknown>;
   deckGrokBotOpen(): Promise<{ ok: true }>;
-  deckTty7Screen(pane: number, lines?: number, deviceId?: string | null): Promise<DeckTty7ScreenResponse>;
-  deckTty7Send(body: DeckTty7SendBody, deviceId?: string | null): Promise<{ ok: true }>;
-  deckTty7Start(body: DeckTty7StartBody, deviceId?: string | null): Promise<DeckTty7StartResponse>;
-  deckTty7PasteImage(data: Blob, deviceId?: string | null): Promise<DeckTty7PasteImageResponse>;
-  deckTty7Terminal(pane: number, size: DeckTerminalSize, deviceId?: string | null): WebSocket;
   taskBoard(deviceId?: string | null): Promise<TaskBoard>;
   meetingImport(): Promise<MeetingImportView>;
   listDingTalkMinutes(query?: string, cursor?: string, weekEndingAt?: string): Promise<DingTalkMinutesPage>;
@@ -624,7 +605,6 @@ export function createBrowserDaemon(options?: {
       request<DeckMuseSendResponse>("POST", "/api/deck/muse/send", body),
     deckMuseStream: (listener, streamOptions) =>
       readMuseEvents(fetchImpl, token, listener, streamOptions?.signal),
-    conversation: (body, deviceId) => request<ConversationResult>("POST", withDeviceId("/api/deck/tty7/conversation", deviceId), body),
     missionIntegration: input => request("POST", "/api/missions/integrations", input),
     openAlma: (native = false) => request("POST", "/api/missions/alma", { native }),
     missionOptions: () => request("GET", "/api/missions/options"),
@@ -648,14 +628,6 @@ export function createBrowserDaemon(options?: {
     memoryItems: (filter, q, offset) => request<MemoryList>("GET", "/api/memory/items?" + new URLSearchParams({filter, q, offset: String(offset)})),
     memoryAction: (body) => request("POST", "/api/memory/action", body),
     memorySource: (source, sessionKey) => request<SessionContentView>("GET", "/api/session-content?" + new URLSearchParams({source, sessionKey})),
-    deckTty7Sessions: (deviceId) =>
-      request<DeckTty7SessionsResponse>("GET", withDeviceId("/api/deck/tty7/sessions", deviceId)),
-    deckTty7Delete: (pane: number, deviceId) =>
-      request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/delete", deviceId), { pane }),
-    deckTty7Rename: (pane: number, name: string, deviceId) =>
-      request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/rename", deviceId), { pane, name }),
-    deckTty7Viewing: (pane: number | null, deviceId) =>
-      request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/viewing", deviceId), { pane }),
     deckNotices: () => request<DeckNoticesResponse>("GET", "/api/deck/notices"),
     mailNotices: () => request<MailNotices>("GET", "/api/mail/notices"),
     mailNoticeDismiss: (body) => request<{ ok: true }>("POST", "/api/mail/notices/dismiss", body),
@@ -727,26 +699,6 @@ export function createBrowserDaemon(options?: {
     deckGrokBotFollowup: (taskId: string, body: { message: string; waitSeconds?: number }) =>
       request<unknown>("POST", `/api/deck/grok-bot/tasks/${encodeURIComponent(taskId)}/followup`, body),
     deckGrokBotOpen: () => request<{ ok: true }>("POST", "/api/deck/grok-bot/open"),
-    deckTty7Screen: (pane: number, lines?: number, deviceId?: string | null) =>
-      request<DeckTty7ScreenResponse>(
-        "GET",
-        withDeviceId(`/api/deck/tty7/screen?pane=${pane}${lines === undefined ? "" : `&lines=${lines}`}`, deviceId),
-      ),
-    deckTty7Send: (body: DeckTty7SendBody, deviceId) =>
-      request<{ ok: true }>("POST", withDeviceId("/api/deck/tty7/send", deviceId), body),
-    deckTty7Start: (body: DeckTty7StartBody, deviceId) =>
-      request<DeckTty7StartResponse>("POST", withDeviceId("/api/deck/tty7/start", deviceId), body),
-    deckTty7PasteImage: (data: Blob, deviceId) =>
-      request<DeckTty7PasteImageResponse>("POST", withDeviceId("/api/deck/tty7/paste-image", deviceId), data),
-    deckTty7Terminal(pane, size, deviceId) {
-      const url = new URL("/api/deck/tty7/terminal", baseUrl);
-      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(url);
-      socket.binaryType = "arraybuffer";
-      const payload = deviceId ? { type: "connect", token, pane, size, deviceId } : { type: "connect", token, pane, size };
-      socket.addEventListener("open", () => socket.send(JSON.stringify(payload)), { once: true });
-      return socket;
-    },
     putNotionKey: async (body: NotionKeyPutBody) => {
       await request("PUT", "/api/secrets/notion", body);
     },
@@ -865,12 +817,6 @@ export function createBrowserDaemon(options?: {
       request<{ ok: true }>("DELETE", `/api/proxy/connections/${encodeURIComponent(id)}`),
     proxyCloseAllConnections: () => request<{ ok: true }>("DELETE", "/api/proxy/connections"),
   };
-}
-
-function withDeviceId(path: string, deviceId: string | null | undefined): string {
-  if (!deviceId) return path;
-  const sep = path.includes("?") ? "&" : "?";
-  return `${path}${sep}deviceId=${encodeURIComponent(deviceId)}`;
 }
 
 function queryString(query: TopicsQuery | undefined): string {

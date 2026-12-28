@@ -263,6 +263,22 @@ export function groupSessionsByHour<T extends TimedSession>(
   return groups;
 }
 
+/** End-of-hour totals for the local day. Stop at the last observed hour. */
+export function sessionActivity(sessions: readonly TimedSession[], date: string, timeZone: string) {
+  const counts: number[] = [];
+  let total = 0;
+  for (const group of groupSessionsByHour(sessions, timeZone, "")) {
+    if (!group.key.startsWith(date + "-")) continue;
+    counts[Number(group.key.slice(-2))] = group.sessions.length;
+    total += group.sessions.length;
+  }
+  let sum = 0;
+  return Array.from(counts, (count, i) => {
+    sum += count ?? 0;
+    return { hour: i + 1, fraction: sum / total };
+  });
+}
+
 export function latestMoment(sessions: readonly TimedSession[]): string | null {
   let best: string | null = null;
   let bestStamp = Number.NEGATIVE_INFINITY;

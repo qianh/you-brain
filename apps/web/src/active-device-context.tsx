@@ -4,7 +4,7 @@ import type { BrowserDaemon } from "./api/client.js";
 import { prefs } from "./lib/prefs.js";
 import { pageHidden } from "./lib/visibility.js";
 
-/** 全局当前工作设备（指挥台 T3 / 终端 与 TODO 双向共享）；"local" 表示本机，其余为同账号远端设备 ID。 */
+/** 全局当前工作设备（指挥台 T3 与 TODO 双向共享）；"local" 表示本机，其余为同账号远端设备 ID。 */
 export const ACTIVE_DEVICE_KEY = "you-brain.active-device";
 const DEVICE_POLL_MS = 20_000;
 

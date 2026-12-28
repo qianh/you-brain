@@ -44,7 +44,7 @@ export interface DispatchSectionProps {
   initialPolicyError?: string | null;
 }
 
-/** 跨设备派活设置：仅保留本机接收派活开关与远程查看 T3/终端会话开关。 */
+/** 跨设备派活设置：仅保留本机接收派活开关与远程查看 T3/Alma 开关。 */
 export function DispatchSection(props: DispatchSectionProps = {}) {
   const daemon = useDaemon();
   const client = props.client ?? daemon.client;

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { planSleep, prepareSleep, type SleepMode, type SleepStatus } from "../memory/sleep.js";
-import { watch, type FSWatcher } from "node:fs";
+import { watch } from "node:fs";
 import { foldEventsCached } from "../topics/book-cache.js";
-import { access, chmod, readFile, unlink } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -29,6 +29,7 @@ import {
   captureSourceFilters,
   dshSessionsRoot,
   getAdapter,
+  parseAlmaPath,
   parseSourceFile,
 } from "../adapters/index.js";
 import {
@@ -298,8 +299,6 @@ import { createDingTalkMinutes } from "../tasks/dingtalk-minutes.js";
 import { createDingTalkSetup } from "../tasks/dingtalk-setup.js";
 import { TaskGit } from "../tasks/git.js";
 import { TaskService } from "../tasks/service.js";
-import { TERMINAL_NOTIFY_PREF_KEY } from "../deck/session-notices.js";
-import { createTty7TunnelHostHandler } from "../deck/tty7-tunnel.js";
 import { SEARCH_CONFIG_FILE } from "../deck/dsh/runtime.js";
 import { readSearchActive, writeSearchActive } from "../deck/dsh/search-config.js";
 import { fetchMagpieModels } from "../deck/dsh/magpie.js";
@@ -324,11 +323,12 @@ import { moveStateAside, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
 import { startKeepAwake, type KeepAwakeHandle } from "./keep-awake.js";
+import { ALMA_DATABASE, almaCaptureRoots, almaOwner, almaOwnerId, standaloneAlmaRoots, watchAlmaProfile } from "../harness/alma-data.js";
 import { AlmaRuntime } from "../harness/alma.js";
+import { HerdrRuntime } from "../herdr/runtime.js";
 import { AlmaService } from "../harness/service.js";
 import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
-import { redactText } from "../capture/redact.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -564,6 +564,8 @@ interface LiveSession {
 const REPO_HEAD_BYTES = 64 * 1024;
 
 interface CaptureFileCursor {
+  /** The revision actually written to Drive, separate from the last scan. */
+  uploadedHash?: string;
   stamp: string;
   key: string | null;
   generation: string;
@@ -625,6 +627,7 @@ function readCaptureFile(value: unknown): CaptureFileCursor | null {
   if (!value || typeof value !== "object") return null;
   const cursor = value as {
     stamp?: unknown;
+    uploadedHash?: unknown;
     key?: unknown;
     generation?: unknown;
     meta?: unknown;
@@ -637,6 +640,7 @@ function readCaptureFile(value: unknown): CaptureFileCursor | null {
     key: cursor.key as string | null,
     generation: cursor.generation,
     ...(meta ? { meta } : {}),
+    ...(typeof cursor.uploadedHash === "string" ? { uploadedHash: cursor.uploadedHash } : {}),
   };
 }
 
@@ -983,6 +987,7 @@ class ConfigPush<T> {
 }
 
 export class YouBrainDaemon {
+  #herdr: HerdrRuntime | null = null;
   #missions: AlmaService | null = null;
   #models: UnifiedModelRegistry | null = null;
   #syncingFromLegacy = false;
@@ -1099,7 +1104,7 @@ export class YouBrainDaemon {
   #filesRemoved = new Set<string>();
   /** The pre-table `capture.files` cursor is still there, to delete once its rows are written. */
   #legacyFilesCursor = false;
-  #watchers: FSWatcher[] = [];
+  #watchers: Array<{ close(): void }> = [];
   #watchTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the last scan a file change triggered started; spaces the next by watchMinGapMs. */
   #lastWatchScanAt: number | null = null;
@@ -1587,6 +1592,8 @@ export class YouBrainDaemon {
     this.#abortConsolidation();
     this.#missions?.stop();
     this.#missions = null;
+    this.#herdr?.close();
+    this.#herdr = null;
     this.#t3Watch?.stop();
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
@@ -2104,9 +2111,19 @@ export class YouBrainDaemon {
     }
     const result = await this.#uploader.upload(this.#renderUpload(live, session));
     this.#rememberUpload(live, result.fileId, result.key);
+    if (live.source === "alma") {
+      const cursor = this.#files.get(live.sourcePath);
+      if (cursor?.key === key) {
+        cursor.uploadedHash = hash;
+        this.#filesDirty.add(live.sourcePath);
+        this.#rememberCaptureFiles();
+      }
+    }
     this.#searchTextDirty = true;
     const now = this.#clock.nowMs();
     const current = this.#live.get(key) ?? live;
+    // An Alma reply can settle while Drive is writing the preceding revision.
+    if (current.source === "alma" && current.hash !== hash) return true;
     // Uploading is a sync step, nothing more: waiting for a model here made a 2,800
     // session backlog take a day and a half, because every write queued behind a
     // 30-60 second refine call. Refining runs on its own schedule (`#refineBackfill`),
@@ -2442,12 +2459,13 @@ export class YouBrainDaemon {
         cursor: roots.cursor,
         gemini: roots["gemini-cli"],
         pi: roots.pi,
-      t3: roots["t3-code"],
-      zcode: roots.zcode,
-      grokBot: roots["grok-bot"],
-      dsh: roots.dsh,
-      deck: roots.deck,
-    },
+        t3: roots["t3-code"],
+        zcode: roots.zcode,
+        grokBot: roots["grok-bot"],
+        dsh: roots.dsh,
+        alma: roots.alma,
+        deck: roots.deck,
+      },
       cursors: this.#captureCursors(),
     };
     let hits: CaptureHit[];
@@ -2523,6 +2541,7 @@ export class YouBrainDaemon {
         key: hit.key,
         generation,
         ...(known ? { meta: known } : {}),
+        ...(before?.uploadedHash ? { uploadedHash: before.uploadedHash } : {}),
       };
       if (
         !before ||
@@ -2737,7 +2756,9 @@ export class YouBrainDaemon {
       if (!cursor.key || !cursor.meta) continue;
       const at = Date.parse(cursor.meta.updatedAt);
       const stamp = Number.isNaN(at) ? this.#clock.nowMs() : at;
-      const uploaded = (this.#store?.getSession(cursor.key)?.fileId ?? null) !== null;
+      // A previous fileId alone does not cover a new turn captured before shutdown.
+      const uploaded = !!this.#store?.getSession(cursor.key)?.fileId &&
+        (cursor.meta.source !== "alma" || cursor.uploadedHash === cursor.meta.hash);
       this.#live.set(cursor.key, {
         ...cursor.meta,
         schedule: uploaded
@@ -2865,6 +2886,7 @@ export class YouBrainDaemon {
   }
 
   async #materialize(live: CaptureMeta): Promise<NormalizedSession | null> {
+    if (live.source === "alma" && !this.#canReadLocal(live, this.#roots())) return null;
     const parsed = await parseSourceFile(live.source, live.sourcePath, {
       device: live.device,
       includeSubagents: live.includeSubagents,
@@ -3830,7 +3852,7 @@ export class YouBrainDaemon {
       platform: this.#platform,
       env: this.#env,
       secrets: () => this.#secretBackend,
-      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
+      owner: () => almaOwner(this.#local.account),
       shared: () => this.#shared,
       ...(this.#options.llmTimeoutMs !== undefined ? { timeoutMs: this.#options.llmTimeoutMs } : {}),
       ...(isTestEnv ? { autoDiscover: false, migrateAlma: false } : {}),
@@ -4033,6 +4055,7 @@ export class YouBrainDaemon {
     this.#consolidationLeaseFlight = null;
     this.#local = opened.config;
     this.#drive = opened.drive;
+    await this.#rewatch();
     this.#forgetStatus();
     try {
       // Same portrait paths as start(). The consent store is file-backed, so a new instance is equivalent.
@@ -4070,6 +4093,7 @@ export class YouBrainDaemon {
   async #dropGrant(): Promise<void> {
     await takeGoogleCredential(this.#secretStore());
     this.#local = clearGoogleConnection(this.#local);
+    await this.#rewatch();
     this.#forgetStatus();
     await writeLocalConfig(this.#configFile, this.#local);
   }
@@ -4875,15 +4899,26 @@ export class YouBrainDaemon {
     watch.start();
   }
 
+  #ensureHerdr(): HerdrRuntime {
+    return this.#herdr ??= new HerdrRuntime({
+      dataDir: this.#paths.dataDir,
+      homeDir: this.#homeDir,
+      binDir: HerdrRuntime.locate(this.#options.staticDir),
+      env: this.#env,
+      ownerId: () => almaOwnerId(almaOwner(this.#local.account)),
+    });
+  }
+
   #ensureMissions(): AlmaService {
     if (this.#missions) return this.#missions;
     const registry = this.#ensureModels();
     this.#missions = new AlmaService({
+      herdr: this.#ensureHerdr(),
       almaRoot: AlmaRuntime.locate(this.#options.staticDir),
       almaParent: () => this.baseUrl,
       modelRegistry: registry,
       dataDir: this.#paths.dataDir,
-      owner: () => this.#local.account.permissionId || this.#local.account.email || "local",
+      owner: () => almaOwner(this.#local.account),
     });
     return this.#missions;
   }
@@ -5099,36 +5134,6 @@ export class YouBrainDaemon {
             return null;
           }
         },
-        tty7: createTty7TunnelHostHandler(() => {
-          const deck = this.#deck;
-          if (!deck) return null;
-          return {
-            conversation: (input) => deck.conversation(input),
-            tty7Sessions: () => deck.tty7Sessions(),
-            tty7Delete: async (pane) => {
-              await deck.tty7.delete(pane);
-              return { ok: true };
-            },
-            tty7Rename: async (body) => {
-              await deck.tty7.rename(body.pane, body.name);
-              return { ok: true };
-            },
-            tty7Viewing: async (body) => {
-              deck.setViewing(body.pane);
-              return { ok: true };
-            },
-            tty7Screen: (pane, lines) => deck.tty7.screen(pane, lines),
-            tty7Send: async (body) => {
-              await deck.tty7.send(body);
-              return { ok: true };
-            },
-            tty7Start: (body) => deck.tty7.start(body),
-            tty7PasteImage: async (data, contentType) => ({
-              path: await deck.tty7.saveImagePaste(data, contentType),
-            }),
-            tty7Terminal: (pane, size, events, _deviceId, options) => deck.tty7.openTerminal(pane, size, events, options),
-          };
-        }),
       },
     });
     this.#dispatchExecutor = executor;
@@ -5234,7 +5239,6 @@ export class YouBrainDaemon {
   }
 
   #deckOptions(): DeckServiceOptions {
-    const transcripts = new Map<string, { live: LiveSession; hash: string; at: number; value: import("../deck/conversation.js").ConversationTranscript }>();
     const paths = this.#paths;
     if (!paths) throw new YouBrainError("INVALID_INPUT", "paths is not open");
     return {
@@ -5252,35 +5256,8 @@ export class YouBrainDaemon {
         if (normalizeT3Url(upstream) !== local) return null;
         return (await this.#taskAutomation?.pairingCredential()) ?? null;
       },
-      noticesEnabled: async () => (await this.#uiPrefsStore().read())[TERMINAL_NOTIFY_PREF_KEY] !== "0",
       onNotices: () => this.changes.publish("deck", this.#clock.now().toISOString()),
       noticeLlm: async () => this.#llm,
-      transcript: async (source, id) => {
-        const key = conversationKey(source, id);
-        const live = this.#live.get(key);
-        if (!live || !this.#canReadLocal(live, this.#roots())) return null;
-        const cached = transcripts.get(key);
-        if (cached?.live === live && cached.hash === live.hash && this.#clock.nowMs() - cached.at < 30000) return cached.value;
-        const session = await this.#readLocal(live);
-        if (!session || this.#live.get(key) !== live || !this.#canReadLocal(live, this.#roots())) return null;
-        let budget = 160000;
-        const turns = [];
-        for (const turn of session.turns.slice(-80).reverse()) {
-          if (budget <= 0) break;
-          const body = turn.text || (turn.images.length ? "［图片］" : "");
-          turns.push({ role: turn.role, text: redactText(body.slice(-budget)).text });
-          budget -= body.length;
-        }
-        const store = this.#store;
-        const topicId = store?.getSession(key)?.topicId;
-        const topic = store && topicId ? foldEventsCached(store.listEvents()).memory.topics.get(topicId) : null;
-        const next = store?.listTodos().find(todo => todo.sessionKey === key && todo.status === "open")?.text ?? topic?.nextStep;
-        const value = { sessionKey: key, ...(topicId ? { topicId } : {}), turns: turns.reverse(), updatedAt: session.updatedAt, truncated: budget < 0 || turns.length < session.turns.length,
-          ...(topic ? { topic: redactText(topic.name).text } : {}), ...(next ? { next: redactText(next).text } : {}) };
-        transcripts.set(key, { live, hash: live.hash, at: this.#clock.nowMs(), value });
-        if (transcripts.size > 8) transcripts.delete(transcripts.keys().next().value!);
-        return value;
-      },
       resolveContextRef: async (uri: string) => {
         const deps = this.#cachedHttpDeps;
         if (!deps) return null;
@@ -5499,33 +5476,11 @@ export class YouBrainDaemon {
         await deck.grokBot.openApp();
         return { ok: true };
       },
-      conversation: (input, deviceId) => deck.conversation(input, deviceId),
-      tty7Sessions: (deviceId) => deck.tty7Sessions(deviceId),
-      tty7Delete: async (pane, deviceId) => {
-        await deck.tty7Delete(pane, deviceId);
-        return { ok: true };
-      },
-      tty7Rename: async (body, deviceId) => {
-        await deck.tty7Rename(body.pane, body.name, deviceId);
-        return { ok: true };
-      },
-      tty7Viewing: async (body, deviceId) => {
-        await deck.tty7Viewing(body.pane, deviceId);
-        return { ok: true };
-      },
       notices: async () => deck.noticeList(),
       noticeDismiss: async (body) => {
         deck.dismissNotice(body);
         return { ok: true };
       },
-      tty7Terminal: (pane, size, events, deviceId, options) => deck.tty7Terminal(pane, size, events, deviceId, options),
-      tty7Screen: (pane, lines, deviceId) => deck.tty7Screen(pane, lines, deviceId),
-      tty7Send: async (body, deviceId) => {
-        await deck.tty7Send(body, deviceId);
-        return { ok: true };
-      },
-      tty7Start: (body, deviceId) => deck.tty7Start(body, deviceId),
-      tty7PasteImage: (data, contentType, deviceId) => deck.tty7PasteImage(data, contentType, deviceId),
       museOverview: () => deck.muse.overview(),
       museSession: (id) => deck.muse.session(id),
       museAction: (body) => deck.muse.action(body),
@@ -5591,6 +5546,11 @@ export class YouBrainDaemon {
   #canReadLocal(live: CaptureMeta, roots: Record<SessionSource, string[]>): boolean {
     const filter = this.#shared.capture.sources[live.source];
     if (!filter.enabled || !allowCapturePath(live.sourcePath, filter.include, filter.exclude)) return false;
+    if (live.source === "alma") {
+      const target = parseAlmaPath(live.sourcePath);
+      return target?.threadId === live.conversationId &&
+        roots.alma.some(root => resolve(root, ALMA_DATABASE) === resolve(target.database));
+    }
     const path = resolve(live.sourcePath);
     return roots[live.source].some((root) => {
       const base = resolve(root);
@@ -6562,6 +6522,7 @@ export class YouBrainDaemon {
       zcode: [] as string[],
       "grok-bot": [] as string[],
       dsh: [] as string[],
+      alma: [] as string[],
       deck: [] as string[],
     };
     // 服务器上不存在这些 CLI 的会话目录。采集空转，只做提炼与沉淀。
@@ -6573,6 +6534,14 @@ export class YouBrainDaemon {
       }
       const configured = this.#shared.capture.sources[id];
       if (!configured.enabled) continue;
+      // Shared settings travel over Drive. The Alma profile is local and account-specific.
+      if (id === "alma") {
+        const standalone = configured.paths.length
+          ? configured.paths
+          : standaloneAlmaRoots(this.#homeDir, this.#platform, this.#env);
+        roots.alma = almaCaptureRoots(this.#paths.dataDir, this.#local.account, standalone);
+        continue;
+      }
       roots[id] =
         configured.paths.length > 0
           ? [...configured.paths]
@@ -6599,12 +6568,12 @@ export class YouBrainDaemon {
       for (const dir of dirs) {
         if (this.#stopped) return;
         try {
+          if (source === "alma") {
+            this.#watchers.push(watchAlmaProfile(dir, () => this.#scheduleWatch()));
+            continue;
+          }
           await access(dir);
-        } catch {
-          continue;
-        }
-        if (this.#stopped) return;
-        try {
+          if (this.#stopped) return;
           const watcher = watch(dir, { recursive: true }, () => {
             if (source === "dsh") this.#dshChanged = true;
             this.#scheduleWatch();

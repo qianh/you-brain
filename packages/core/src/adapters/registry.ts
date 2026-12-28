@@ -1,4 +1,5 @@
 import type { NormalizedSession } from "../domain/session.js";
+import { almaAdapter } from "./alma.js";
 import { claudeAdapter } from "./claude.js";
 import { codexAdapter } from "./codex.js";
 import { cursorAdapter } from "./cursor.js";
@@ -47,3 +48,4 @@ registerAdapter(t3Adapter);
 registerAdapter(zcodeAdapter);
 registerAdapter(grokBotAdapter);
 registerAdapter(dshAdapter);
+registerAdapter(almaAdapter);

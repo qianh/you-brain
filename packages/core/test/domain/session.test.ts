@@ -22,6 +22,7 @@ describe("session domain", () => {
       "zcode",
       "grok-bot",
       "dsh",
+      "alma",
       "deck",
     ]);
     expect(SessionSourceSchema.parse("gemini-cli")).toBe("gemini-cli");
@@ -30,6 +31,7 @@ describe("session domain", () => {
     expect(SessionSourceSchema.parse("zcode")).toBe("zcode");
     expect(SessionSourceSchema.parse("grok-bot")).toBe("grok-bot");
     expect(SessionSourceSchema.parse("dsh")).toBe("dsh");
+    expect(SessionSourceSchema.parse("alma")).toBe("alma");
     expect(SessionSourceSchema.parse("deck")).toBe("deck");
     expect(() => SessionSourceSchema.parse("gemini")).toThrow();
     expect(LEGACY_BACKFILL_SOURCES).toEqual([

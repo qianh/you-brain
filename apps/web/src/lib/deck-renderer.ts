@@ -4,7 +4,7 @@ import { postToShell } from "./embedded.js";
 import { prefs } from "./prefs.js";
 
 /**
- * 原生桌面壳里指挥台由谁画：原生（默认）或网页（兜底，原生终端出问题时切回现有页面）。
+ * 桌面指挥台默认使用原生界面，也可切回网页版。
  * 只对原生桌面壳有意义；普通浏览器和旧桌面壳始终是网页。
  */
 export type DeckRenderer = "native" | "web";
@@ -46,7 +46,7 @@ export function useDeckRenderer(): DeckRenderer {
   return renderer;
 }
 
-/** 这一页的指挥台要不要由网页画：原生壳里选了原生时，网页不再挂指挥台（免得在背后重复连接终端和 T3）。 */
+/** 这一页的指挥台要不要由网页画：原生壳里选了原生时，网页不再挂指挥台（避免在后台重复加载 Alma 和 T3）。 */
 export function webDrawsDeck(embedded: boolean, renderer: DeckRenderer): boolean {
   return !embedded || renderer === "web";
 }

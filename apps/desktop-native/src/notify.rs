@@ -139,7 +139,7 @@ struct Watcher {
     attention: Option<String>,
     /// 第一次刷新提醒时才读 `shell-notified.json`。
     notified: Option<Vec<String>>,
-    /// 终端会话提醒取到哪了；None 是还没取过（刚启动，不补弹之前的）。
+    /// 任务提醒取到哪了；None 是还没取过（刚启动，不补弹之前的）。
     notice_cursor: Option<NoticeCursor>,
     /// 新邮件提醒取到哪了，规则同上。
     mail_cursor: Option<NoticeCursor>,
@@ -241,7 +241,7 @@ impl Watcher {
         }
     }
 
-    /// 终端会话等你回复或已完成：拉起弹框并发系统通知。请求失败时不动位置，下次再取。
+    /// 任务等你回复或已完成：拉起弹框并发系统通知。请求失败时不动位置，下次再取。
     fn session_notices(&mut self, client: &LoopbackClient) {
         let Ok(response) = client.deck_notices() else { return };
         let (selected, next) = notices::select_notices(self.notice_cursor.as_ref(), &response);

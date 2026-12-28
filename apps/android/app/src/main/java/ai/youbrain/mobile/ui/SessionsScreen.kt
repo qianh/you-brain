@@ -1,25 +1,21 @@
 package ai.youbrain.mobile.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ai.youbrain.mobile.data.ActiveTerminalTarget
 import ai.youbrain.mobile.data.RelayDevice
 import ai.youbrain.mobile.net.AppUiState
 import ai.youbrain.mobile.net.UBrainRepository
@@ -46,16 +41,14 @@ import ai.youbrain.mobile.ui.components.UPageHeader
 import ai.youbrain.mobile.ui.components.USheetOption
 import ai.youbrain.mobile.ui.theme.IosTheme
 
-/** 「会话」页的三段：T3 / 终端 / 桌面。 */
+/** 「会话」页的两段：T3 / 桌面。 */
 enum class SessionSegment(val id: String, val label: String) {
     T3("t3", "T3"),
-    TERMINAL("term", "终端"),
     DESKTOP("desk", "桌面"),
 }
 
 /**
  * 设备选择底部弹层（会话页、T3 全屏页共用）。
- * includeAll 为 true 时第一项是「全部设备」，选中它回调 null。
  */
 @Composable
 fun DevicePickerSheet(
@@ -66,23 +59,12 @@ fun DevicePickerSheet(
     onPick: (String?) -> Unit,
     onDismiss: () -> Unit,
     subtitle: String? = null,
-    includeAll: Boolean = false,
-    allSubtitle: String? = null,
     subtitleOf: (RelayDevice) -> String = { if (it.online) "在线" else "离线" },
     enabledOf: (RelayDevice) -> Boolean = { true },
     onRename: ((RelayDevice) -> Unit)? = null,
 ) {
     val c = IosTheme.colors
     UBottomSheet(title = title, subtitle = subtitle, onDismiss = onDismiss) {
-        if (includeAll) {
-            USheetOption(
-                title = "全部设备",
-                subtitle = allSubtitle,
-                selected = selectedId == null,
-                dot = null,
-                onClick = { onPick(null) },
-            )
-        }
         devices.forEach { dev ->
             USheetOption(
                 title = state.displayName(dev),
@@ -110,8 +92,8 @@ fun DevicePickerSheet(
 }
 
 /**
- * 「会话」页：T3 / 终端 / 桌面 三段切换，设备在顶部胶囊里用底部弹层切换。
- * 折叠屏展开时同样是单栏列表；点开终端、T3、桌面后由外层全屏显示。
+ * 「会话」页：T3 和桌面切换，设备在顶部胶囊里用底部弹层切换。
+ * 折叠屏展开时同样是单栏列表；点开 T3、桌面后由外层全屏显示。
  * 选中的段、设备由外层保存，展开/合上不丢。
  */
 @Composable
@@ -120,10 +102,6 @@ fun SessionsScreen(
     repository: UBrainRepository,
     segment: SessionSegment,
     onSegmentChange: (SessionSegment) -> Unit,
-    terminalDeviceFilter: String?,
-    onTerminalDeviceFilterChange: (String?) -> Unit,
-    preferredFilterSeq: Long,
-    onOpenTerminal: (ActiveTerminalTarget) -> Unit,
     onOpenT3: (deviceId: String) -> Unit,
     onOpenRemoteDesktop: (RelayDevice, String) -> Unit,
 ) {
@@ -136,22 +114,14 @@ fun SessionsScreen(
     }
     var showSheet by remember { mutableStateOf(false) }
     var renameDevice by remember { mutableStateOf<RelayDevice?>(null) }
-    val terminalWaiting = remember(state.tty7Boards) { TerminalLogic.totalWaitingCount(state.tty7Boards) }
 
-    val pillDeviceId = if (segment == SessionSegment.TERMINAL) terminalDeviceFilter else activeDeviceId
-    val pillDevice = devices.firstOrNull { it.id == pillDeviceId }
-    val pillLabel = pillDevice?.let { state.displayName(it) } ?: if (segment == SessionSegment.TERMINAL) "全部设备" else "选择设备"
+    val pillDevice = devices.firstOrNull { it.id == activeDeviceId }
+    val pillLabel = pillDevice?.let { state.displayName(it) } ?: "选择设备"
 
     fun sessionSubtitle(dev: RelayDevice): String {
         if (!dev.online) return "离线"
         if (dev.dispatch?.viewT3 != true) return if (dev.dispatch?.remoteDesktop == true) "仅桌面画面协同" else "未开放远程查看"
-        val sessions = state.tty7Boards[dev.id]?.data?.sessions.orEmpty()
-        val waiting = sessions.count { !it.hibernated && it.status == "waiting" }
-        return when {
-            sessions.isEmpty() -> "在线"
-            waiting > 0 -> "${sessions.size} 个终端会话 · $waiting 个待回复"
-            else -> "${sessions.size} 个终端会话"
-        }
+        return "在线"
     }
 
     val header: @Composable () -> Unit = {
@@ -191,9 +161,7 @@ fun SessionsScreen(
     }
     val segs: @Composable () -> Unit = {
         IosSegmentedControl(
-            items = SessionSegment.entries.map { seg ->
-                seg.id to if (seg == SessionSegment.TERMINAL && terminalWaiting > 0) "终端 $terminalWaiting" else seg.label
-            },
+            items = SessionSegment.entries.map { it.id to it.label },
             selectedKey = segment.id,
             onSelect = { key -> SessionSegment.entries.firstOrNull { it.id == key }?.let(onSegmentChange) },
             modifier = Modifier
@@ -217,17 +185,6 @@ fun SessionsScreen(
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (segment) {
-                    SessionSegment.TERMINAL -> TerminalDeckScreen(
-                        state = state,
-                        repository = repository,
-                        isVisibleTab = true,
-                        preferredFilterDeviceId = terminalDeviceFilter,
-                        preferredFilterSeq = preferredFilterSeq,
-                        onOpenTerminal = onOpenTerminal,
-                        onOpenRemoteDesktop = { onOpenRemoteDesktop(it, "control") },
-                        useExternalFilter = true,
-                        externalFilterDeviceId = terminalDeviceFilter,
-                    )
                     SessionSegment.T3 -> DeviceEntryList(
                         state = state,
                         devices = devices,
@@ -276,21 +233,15 @@ fun SessionsScreen(
     Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) { listContent() }
 
     if (showSheet) {
-        val isTerm = segment == SessionSegment.TERMINAL
         DevicePickerSheet(
             title = "选择设备",
             state = state,
             devices = devices,
-            selectedId = pillDeviceId,
-            includeAll = isTerm,
-            allSubtitle = "跨设备查看全部终端会话",
+            selectedId = activeDeviceId,
             subtitleOf = { dev -> sessionSubtitle(dev) },
             onPick = { id ->
                 showSheet = false
-                if (isTerm) {
-                    onTerminalDeviceFilterChange(id)
-                    if (id != null) repository.selectDevice(id)
-                } else if (id != null) {
+                if (id != null) {
                     repository.selectDevice(id)
                     val dev = devices.firstOrNull { it.id == id }
                     if (segment == SessionSegment.T3 && dev?.online == true && dev.dispatch?.viewT3 == true) {
@@ -388,53 +339,6 @@ private fun DeviceEntryList(
                     }
                     if (available) {
                         Icon(IosIcons.ChevronRight, contentDescription = null, tint = c.secondaryLabel, modifier = Modifier.size(14.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 并排终端：T3 右半屏还没选会话时，列出这台设备的终端会话供选择。 */
-@Composable
-internal fun SplitTerminalPicker(
-    state: AppUiState,
-    deviceId: String,
-    onPick: (ActiveTerminalTarget) -> Unit,
-) {
-    val c = IosTheme.colors
-    val sessions = remember(state.tty7Boards, deviceId) {
-        state.tty7Boards[deviceId]?.data?.sessions.orEmpty().sortedBy { TerminalLogic.statusRank(it.status, it.hibernated) }
-    }
-    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg).statusBarsPadding().padding(16.dp)) {
-        Text("选一个终端并排显示", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.label)
-        Spacer(modifier = Modifier.height(10.dp))
-        if (sessions.isEmpty()) {
-            Text("这台设备暂时没有终端会话。", fontSize = 13.5.sp, color = c.secondaryLabel)
-        }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(sessions, key = { it.pane }) { s ->
-                val waiting = !s.hibernated && s.status == "waiting"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.cardBg)
-                        .border(1.dp, if (waiting) c.warnBorder else c.border, RoundedCornerShape(14.dp))
-                        .clickable { onPick(ActiveTerminalTarget(deviceId, s.pane, TerminalLogic.sessionTitle(s))) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (waiting) c.warn else c.success))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(TerminalLogic.sessionTitle(s), fontSize = 14.5.sp, color = c.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${TerminalLogic.projectName(s.cwd)} · ${TerminalLogic.statusLabel(s.status, s.hibernated)}",
-                            fontSize = 12.sp,
-                            color = c.secondaryLabel,
-                            maxLines = 1,
-                        )
                     }
                 }
             }

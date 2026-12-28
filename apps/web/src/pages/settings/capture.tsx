@@ -14,8 +14,6 @@ import { useRelativeTime } from "../../components/use-relative-time.js";
 import { useDaemon } from "../../daemon-context.js";
 import type { MessageKey } from "../../i18n/messages.js";
 import { formatDateTime, sourceLabel } from "../../lib/format.js";
-import { prefs } from "../../lib/prefs.js";
-import { TERMINAL_NOTIFY_KEY, terminalNotifyOn, terminalNotifyValue } from "../../lib/terminal-notify.js";
 import { readCaptureCounts } from "../status/logic.js";
 import { consolidateGate, formatConsolidationRun } from "./consolidation-status.js";
 import { isTimeOfDay, numberOrZero } from "./logic.js";
@@ -37,8 +35,6 @@ export function CaptureSection({
   const { t, language, timeZone, status, roles: savedRoles, client, reload } = useDaemon();
   const { push } = useToast();
   const [running, setRunning] = useState(false);
-  // 终端会话提醒偏好由 daemon 即时保存，不走底部保存栏。
-  const [notifyOn, setNotifyOn] = useState(() => terminalNotifyOn(prefs.getItem(TERMINAL_NOTIFY_KEY)));
 
   const counts = readCaptureCounts(status);
   const sources = CAPTURE_SOURCE_IDS.filter((source) => source !== "deck" && draft.capture.sources[source]);
@@ -119,6 +115,7 @@ export function CaptureSection({
                     {count !== undefined ? (
                       <span className="settings-quiet">{t("statusCapturedCount", { count })}</span>
                     ) : null}
+                    {source === "alma" ? <span className="settings-quiet">{t("almaCaptureHint")}</span> : null}
                   </span>
                 }
                 trailing={
@@ -234,18 +231,6 @@ export function CaptureSection({
               onChange={(checked) =>
                 onDraft({ ...draft, reminders: { ...draft.reminders, notifications: checked } })
               }
-            />
-          </SettingRow>
-          <SettingRow title={t("terminalNotify")} hint={t("terminalNotifyHint")} control="toggle">
-            <Toggle
-              checked={notifyOn}
-              label={t("terminalNotify")}
-              onChange={(checked) => {
-                const value = terminalNotifyValue(checked);
-                if (value === null) prefs.removeItem(TERMINAL_NOTIFY_KEY);
-                else prefs.setItem(TERMINAL_NOTIFY_KEY, value);
-                setNotifyOn(checked);
-              }}
             />
           </SettingRow>
         </Card>

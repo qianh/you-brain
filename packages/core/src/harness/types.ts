@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { HerdrProvider } from "../herdr/runtime.js";
 import type { LlmBackend } from "../llm/types.js";
 import type { UnifiedModelRegistry } from "../llm/registry.js";
 
@@ -40,6 +41,7 @@ export interface LegacyAlmaProvider {
 }
 
 export interface MissionPorts {
+  herdr?: HerdrProvider;
   almaRoot?: string;
   almaParent?: () => string;
   modelRegistry?: UnifiedModelRegistry;

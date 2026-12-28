@@ -1,8 +1,14 @@
+import { createContext, useContext } from "react";
+import { usePageActive } from "../page-active.js";
 import { Segmented } from "../components/segmented.js";
 import { useDaemon } from "../daemon-context.js";
 import { prefs } from "../lib/prefs.js";
 import { MEMORY_TAB_KEY } from "../lib/route.js";
 import { useRoute } from "../router.js";
+
+// Keep one tab strip mounted across lazy page switches, so the quota control
+// never moves under the pointer while a page is loading.
+export const MemoryTabsInHeader = createContext(false);
 
 /**
  * 「记忆」入口下的分段：今日 / 话题册。点击时记住停留的分段，下次点顶部「记忆」直接回到这里。
@@ -11,6 +17,9 @@ import { useRoute } from "../router.js";
 export function MemoryTabs({ current }: { current: "today" | "topics" | "items" }) {
   const { t, language } = useDaemon();
   const { navigate } = useRoute();
+  const inHeader = useContext(MemoryTabsInHeader);
+  const active = usePageActive();
+  if (inHeader || !active) return null;
   return (
     <div className="memory-tabs">
       <Segmented

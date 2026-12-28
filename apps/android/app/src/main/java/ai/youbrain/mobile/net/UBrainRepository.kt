@@ -16,10 +16,7 @@ import ai.youbrain.mobile.data.AgentSessionSummary
 import ai.youbrain.mobile.data.AppStore
 import ai.youbrain.mobile.data.CachedAgentSnapshot
 import ai.youbrain.mobile.data.ConnectionState
-import ai.youbrain.mobile.data.ConversationResponse
-import ai.youbrain.mobile.data.DeckMode
 import ai.youbrain.mobile.data.DeviceIdentityStore
-import ai.youbrain.mobile.data.DeviceTty7State
 import ai.youbrain.mobile.data.DispatchFollowupResponse
 import ai.youbrain.mobile.data.DispatchListResponse
 import ai.youbrain.mobile.data.DispatchProject
@@ -52,11 +49,6 @@ import ai.youbrain.mobile.data.T3StartResponse
 import ai.youbrain.mobile.data.TaskBoard
 import ai.youbrain.mobile.data.TaskImage
 import ai.youbrain.mobile.data.TaskReview
-import ai.youbrain.mobile.data.Tty7SessionsResponse
-import ai.youbrain.mobile.data.Tty7StartResponse
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -135,8 +127,6 @@ data class NavigationTarget(
     val tab: AppTab,
     val deviceId: String? = null,
     val threadUrl: String? = null,
-    val deckMode: DeckMode? = null,
-    val terminalPane: Int? = null,
     /** 打开邮箱时直接打开这封信（编号是 [deviceId] 那台设备上的）。 */
     val mailId: Long? = null,
     val seq: Long = 0L,
@@ -169,7 +159,6 @@ data class AppUiState(
     /** 设备 T3 与设备 TODO 共用的当前选中设备 ID。 */
     val selectedDeviceId: String? = null,
     val todoBoards: Map<String, DeviceTodoState> = emptyMap(),
-    val tty7Boards: Map<String, DeviceTty7State> = emptyMap(),
     val navTarget: NavigationTarget? = null,
     /** 电脑发来的文件的接收状态，按文件编号。 */
     val incomingFiles: Map<String, FileReceiveState> = emptyMap(),
@@ -343,7 +332,7 @@ class UBrainRepository(context: Context) {
         }
         val deviceId = identityStore.getOrCreateDeviceId()
         identity = identityStore.getOrCreateIdentity()
-        val cachedPushes = appStore.loadCachedPushes()
+        val cachedPushes = appStore.loadCachedPushes().filter { it.supported }
         val savedEnrollment = identityStore.getEnrollment()
         val initialMasterId = appStore.getSelectedMasterDeviceId()
         val initialSelectedDeviceId = appStore.getSelectedDeviceId()
@@ -600,7 +589,6 @@ class UBrainRepository(context: Context) {
                 agent = AgentUiState(),
                 selectedDeviceId = null,
                 todoBoards = emptyMap(),
-                tty7Boards = emptyMap(),
             )
         }
     }
@@ -629,8 +617,6 @@ class UBrainRepository(context: Context) {
         tab: AppTab,
         deviceId: String? = null,
         threadUrl: String? = null,
-        deckMode: DeckMode? = null,
-        terminalPane: Int? = null,
         mailId: Long? = null,
     ) {
         _uiState.update {
@@ -640,8 +626,6 @@ class UBrainRepository(context: Context) {
                     tab = tab,
                     deviceId = deviceId,
                     threadUrl = threadUrl,
-                    deckMode = deckMode,
-                    terminalPane = terminalPane,
                     mailId = mailId,
                     seq = System.nanoTime(),
                 ),
@@ -1282,18 +1266,20 @@ class UBrainRepository(context: Context) {
         val since = appStore.getLastPushSeq()
         val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 200) }.getOrNull() ?: return@withLock 0
         // 手机离线时错过的推送：最近的补弹通知，和实时收到的一样提醒。
-        val plan = planMissedPushes(pulled.items, since, System.currentTimeMillis())
-        for (item in pulled.items.sortedBy { it.seq }) {
+        val supported = pulled.items.filter { it.supported }
+        val plan = planMissedPushes(supported, since, System.currentTimeMillis())
+        for (item in supported.sortedBy { it.seq }) {
             mergePushItem(item, unread = item.seq in plan.unread, alert = item.seq in plan.alert)
         }
         // 整批处理完才推进游标：首次同步中途被杀，下次仍按首次同步处理，不会把历史当新推送弹出来。
         if (pulled.latestSeq > since) {
             appStore.setLastPushSeq(pulled.latestSeq)
         }
-        pulled.items.size
+        supported.size
     }
 
     private fun mergePushItem(item: MobilePushItem, unread: Boolean, alert: Boolean) {
+        if (!item.supported) return
         val offer = parseFileOffer(item)
         // 推送会广播给所有设备，发给别的手机的文件不在这里显示。
         if (offer != null && offer.to != _uiState.value.deviceId) return
@@ -2040,45 +2026,6 @@ class UBrainRepository(context: Context) {
         }
     }
 
-    // ─── 跨设备 tty7 终端会话（复用加密隧道 target = "tty7"） ────────────────────
-
-    suspend fun openTty7TerminalSocket(
-        deviceId: String,
-        listener: UpstreamWsListener,
-    ): UpstreamWs {
-        if (!_uiState.value.enrolled) {
-            throw IllegalStateException("设备尚未入网")
-        }
-        if (!relayClient.awaitConnected(6_000L)) {
-            throw IllegalStateException("连不上中转，请检查手机网络")
-        }
-        val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
-        if (dev != null && !dev.online) {
-            throw IllegalStateException("该设备当前离线")
-        }
-        if (dev != null && dev.dispatch?.viewT3 != true) {
-            throw IllegalStateException("该设备尚未开启「允许远程查看 T3/终端」")
-        }
-        val s1 = tunnelClient.session(deviceId)
-        return try {
-            s1.openSocket("/api/deck/tty7/terminal", emptyList(), listener, target = TUNNEL_TARGET_TTY7)
-        } catch (t: Throwable) {
-            if (s1.closed) {
-                tunnelClient.session(deviceId)
-                    .openSocket("/api/deck/tty7/terminal", emptyList(), listener, target = TUNNEL_TARGET_TTY7)
-            } else {
-                throw t
-            }
-        }
-    }
-
-    private fun updateDeviceTty7State(deviceId: String, transform: (DeviceTty7State) -> DeviceTty7State) {
-        _uiState.update { cur ->
-            val existing = cur.tty7Boards[deviceId] ?: DeviceTty7State()
-            cur.copy(tty7Boards = cur.tty7Boards + (deviceId to transform(existing)))
-        }
-    }
-
     internal suspend fun almaSession(deviceId: String): TunnelSession {
         check(_uiState.value.enrolled && managedDevices().any {
             it.id == deviceId && it.online && it.dispatch?.viewT3 == true
@@ -2178,261 +2125,4 @@ class UBrainRepository(context: Context) {
                 if (error is MailRequestException) throw error
                 throw MailUnsureException()
             }
-
-    private suspend fun fetchTty7Json(
-        deviceId: String,
-        method: String,
-        path: String,
-        body: JsonObject? = null,
-    ): Result<String> {
-        if (!_uiState.value.enrolled) {
-            return Result.failure(IllegalStateException("设备尚未入网"))
-        }
-        if (!relayClient.awaitConnected(6_000L)) {
-            return Result.failure(IllegalStateException("连不上中转，请检查手机网络"))
-        }
-        val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
-        if (dev != null && !dev.online) {
-            return Result.failure(IllegalStateException("该设备当前离线"))
-        }
-        if (dev != null && dev.dispatch?.viewT3 != true) {
-            return Result.failure(IllegalStateException("该设备尚未开启「允许远程查看 T3/终端」"))
-        }
-        val headers = if (body != null) listOf("content-type" to "application/json") else emptyList()
-        val bodyBytes = body?.let {
-            json.encodeToString(JsonObject.serializer(), it).toByteArray(Charsets.UTF_8)
-        }
-        return try {
-            val s1 = tunnelClient.session(deviceId)
-            val resp = try {
-                s1.fetch(path, method, headers, bodyBytes, target = TUNNEL_TARGET_TTY7)
-            } catch (t: Throwable) {
-                if (s1.closed && method.equals("GET", ignoreCase = true)) {
-                    tunnelClient.session(deviceId).fetch(path, method, headers, bodyBytes, target = TUNNEL_TARGET_TTY7)
-                } else {
-                    throw t
-                }
-            }
-            val hasMarker = resp.headers.any {
-                it.first.equals(TUNNEL_TTY7_HEADER, ignoreCase = true) && it.second.trim() == "1"
-            }
-            if (!hasMarker) {
-                return Result.failure(IllegalStateException("对端设备版本较旧，升级对端 U-Brain 后即可查看终端会话"))
-            }
-            val text = String(resp.body, Charsets.UTF_8)
-            if (resp.status !in 200..299) {
-                val errMsg = runCatching {
-                    json.parseToJsonElement(text).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-                return Result.failure(IllegalStateException(errMsg ?: "对端终端操作失败（HTTP ${resp.status}）"))
-            }
-            Result.success(text)
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
-    }
-
-    suspend fun loadTty7Sessions(deviceId: String, silent: Boolean = false): Result<Tty7SessionsResponse> {
-        if (!silent) {
-            updateDeviceTty7State(deviceId) { it.copy(loading = true, error = null) }
-        }
-        val raw = fetchTty7Json(deviceId, "GET", "/api/deck/tty7/sessions")
-        return raw.fold(
-            onSuccess = { text ->
-                val parsed = runCatching { json.decodeFromString(Tty7SessionsResponse.serializer(), text) }.getOrNull()
-                if (parsed == null) {
-                    val msg = "对端终端数据格式无效"
-                    updateDeviceTty7State(deviceId) { it.copy(loading = false, error = msg) }
-                    Result.failure(IllegalStateException(msg))
-                } else {
-                    updateDeviceTty7State(deviceId) {
-                        it.copy(
-                            data = parsed,
-                            loading = false,
-                            error = null,
-                            lastLoadedAt = System.currentTimeMillis(),
-                        )
-                    }
-                    Result.success(parsed)
-                }
-            },
-            onFailure = { err ->
-                val msg = err.message ?: "无法读取终端会话"
-                updateDeviceTty7State(deviceId) { it.copy(loading = false, error = msg) }
-                Result.failure(err)
-            },
-        )
-    }
-
-    suspend fun refreshAllTty7Sessions(silent: Boolean = false) {
-        if (!_uiState.value.enrolled) return
-        if (!relayClient.awaitConnected(5_000L)) return
-        val targets = managedDevices().filter { it.online && it.dispatch?.viewT3 == true }
-        if (targets.isEmpty()) return
-        coroutineScope {
-            targets.map { dev ->
-                async {
-                    val hasData = _uiState.value.tty7Boards[dev.id]?.data != null
-                    loadTty7Sessions(dev.id, silent = silent || hasData)
-                }
-            }.awaitAll()
-        }
-    }
-
-    suspend fun startTty7Session(
-        deviceId: String,
-        cwd: String,
-        harness: String,
-        workspace: String? = null,
-    ): Result<Tty7StartResponse> {
-        val cleanCwd = cwd.trim()
-        if (cleanCwd.isEmpty()) return Result.failure(IllegalArgumentException("请填写工作目录"))
-        val body = buildJsonObject {
-            put("cwd", cleanCwd)
-            put("harness", harness)
-            if (!workspace.isNullOrBlank()) put("workspace", workspace.trim())
-        }
-        val raw = fetchTty7Json(deviceId, "POST", "/api/deck/tty7/start", body)
-        return raw.fold(
-            onSuccess = { text ->
-                val parsed = runCatching { json.decodeFromString(Tty7StartResponse.serializer(), text) }.getOrNull()
-                if (parsed == null) {
-                    Result.failure(IllegalStateException("新建会话返回格式无效"))
-                } else {
-                    scope.launch { loadTty7Sessions(deviceId, silent = true) }
-                    Result.success(parsed)
-                }
-            },
-            onFailure = { Result.failure(it) },
-        )
-    }
-
-    suspend fun renameTty7Session(deviceId: String, pane: Int, name: String): Result<Unit> {
-        val body = buildJsonObject {
-            put("pane", pane)
-            put("name", name.trim())
-        }
-        return fetchTty7Json(deviceId, "POST", "/api/deck/tty7/rename", body).map {
-            scope.launch { loadTty7Sessions(deviceId, silent = true) }
-        }
-    }
-
-    suspend fun deleteTty7Session(deviceId: String, pane: Int): Result<Unit> {
-        val body = buildJsonObject {
-            put("pane", pane)
-        }
-        return fetchTty7Json(deviceId, "POST", "/api/deck/tty7/delete", body).map {
-            scope.launch { loadTty7Sessions(deviceId, silent = true) }
-        }
-    }
-
-    fun setTty7ViewingAsync(deviceId: String, pane: Int?) {
-        scope.launch {
-            val body = buildJsonObject {
-                if (pane != null) put("pane", pane) else put("pane", JsonNull)
-            }
-            runCatching { fetchTty7Json(deviceId, "POST", "/api/deck/tty7/viewing", body) }
-        }
-    }
-
-    suspend fun conversation(
-        deviceId: String,
-        pane: Int,
-        action: String = "read",
-        brief: Boolean = false,
-        stamp: String? = null,
-        index: Int? = null,
-        text: String? = null,
-        session: String? = null,
-        id: String? = null,
-    ): Result<ConversationResponse> {
-        val body = buildJsonObject {
-            put("pane", pane)
-            put("action", action)
-            if (brief) put("brief", true)
-            stamp?.let { put("stamp", it) }
-            index?.let { put("index", it) }
-            text?.let { put("text", it) }
-            session?.let { put("session", it) }
-            id?.let { put("id", it) }
-        }
-        return fetchTty7Json(deviceId, "POST", "/api/deck/tty7/conversation", body).mapCatching {
-            val response = json.decodeFromString(ConversationResponse.serializer(), it)
-            if (!response.ok) error(response.error ?: "会话操作失败")
-            response
-        }
-    }
-
-    suspend fun fetchTty7Screen(deviceId: String, pane: Int, lines: Int = 400): Result<String> {
-        val clamped = lines.coerceIn(40, 400)
-        return fetchTty7Json(deviceId, "GET", "/api/deck/tty7/screen?pane=$pane&lines=$clamped").mapCatching { raw ->
-            val obj = json.parseToJsonElement(raw).jsonObject
-            obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        }
-    }
-
-    suspend fun pasteTty7Image(
-        deviceId: String,
-        bytes: ByteArray,
-        contentType: String,
-    ): Result<String> {
-        if (!_uiState.value.enrolled) {
-            return Result.failure(IllegalStateException("设备尚未入网"))
-        }
-        if (bytes.isEmpty()) {
-            return Result.failure(IllegalArgumentException("图片内容为空"))
-        }
-        if (bytes.size > 10 * 1024 * 1024) {
-            return Result.failure(IllegalArgumentException("图片超过 10 MB 上限"))
-        }
-        if (!relayClient.awaitConnected(6_000L)) {
-            return Result.failure(IllegalStateException("连不上中转，请检查手机网络"))
-        }
-        val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
-        if (dev != null && !dev.online) {
-            return Result.failure(IllegalStateException("该设备当前离线"))
-        }
-        if (dev != null && dev.dispatch?.viewT3 != true) {
-            return Result.failure(IllegalStateException("该设备尚未开启「允许远程查看 T3/终端」"))
-        }
-        val cleanMime = contentType.substringBefore(';').trim().lowercase()
-        val headers = listOf("content-type" to cleanMime)
-        return try {
-            val s1 = tunnelClient.session(deviceId)
-            val resp = try {
-                s1.fetch("/api/deck/tty7/paste-image", "POST", headers, bytes, target = TUNNEL_TARGET_TTY7)
-            } catch (t: Throwable) {
-                if (s1.closed) {
-                    tunnelClient.session(deviceId)
-                        .fetch("/api/deck/tty7/paste-image", "POST", headers, bytes, target = TUNNEL_TARGET_TTY7)
-                } else {
-                    throw t
-                }
-            }
-            val hasMarker = resp.headers.any {
-                it.first.equals(TUNNEL_TTY7_HEADER, ignoreCase = true) && it.second.trim() == "1"
-            }
-            if (!hasMarker) {
-                return Result.failure(IllegalStateException("对端设备版本较旧，升级对端 U-Brain 后即可发送图片"))
-            }
-            val text = String(resp.body, Charsets.UTF_8)
-            if (resp.status !in 200..299) {
-                val errMsg = runCatching {
-                    json.parseToJsonElement(text).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-                return Result.failure(IllegalStateException(errMsg ?: "上传图片失败（HTTP ${resp.status}）"))
-            }
-            val remotePath = runCatching {
-                json.parseToJsonElement(text).jsonObject["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            }.getOrDefault("")
-            if (remotePath.isEmpty()) {
-                Result.failure(IllegalStateException("对端未返回图片路径"))
-            } else {
-                Result.success(remotePath)
-            }
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
-    }
 }
-

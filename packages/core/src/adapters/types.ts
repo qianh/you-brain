@@ -66,6 +66,8 @@ export interface AdapterResult {
 }
 
 export interface SourceFile {
+  /** Per-thread revision for sources that share one database. */
+  stamp?: string;
   path: string;
   source: string;
 }
@@ -99,6 +101,7 @@ export interface DiscoveryOptions {
     zcode?: string[];
     grokBot?: string[];
     dsh?: string[];
+    alma?: string[];
     /** 指挥台会话是程序内直产的，不走扫描；键存在只为类型对齐。 */
     deck?: string[];
   };
@@ -120,11 +123,12 @@ export interface DiscoveryOptions {
    */
   retainSessions?: boolean;
   /** Return true to leave this path unread. It still counts as discovered. */
-  skipFile?: (path: string) => boolean | Promise<boolean>;
+  skipFile?: (path: string, stamp?: string) => boolean | Promise<boolean>;
   /** Fired after a file is parsed, including files that yield no session. */
   onParsed?: (
     path: string,
     session: NormalizedSession | null,
+    stamp?: string,
   ) => void | Promise<void>;
 }
 
@@ -154,7 +158,8 @@ export interface DiscoveryResult {
     | "t3"
     | "zcode"
     | "grokBot"
-  | "dsh"
+    | "dsh"
+    | "alma"
     | "deck",
     DiscoveryStatus
   >;

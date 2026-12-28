@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  height: calc(100dvh - var(--h-topbar) - var(--sp-3) - var(--sp-3));
+  height: calc(var(--work-area) - var(--sp-3) - var(--sp-3));
   min-height: 420px;
 }
 
@@ -21,8 +21,11 @@
   display: grid;
   grid-template-columns: clamp(284px, 28%, 388px) minmax(0, 1fr);
   gap: 0;
-  border-block: 1px solid var(--border);
+  overflow: hidden;
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-card);
   background: var(--surface);
+  box-shadow: var(--lift);
 }
 
 .topics-grid :is(.topics-rail,.topics-detail) { border: 0; box-shadow: none; border-radius: 0; }

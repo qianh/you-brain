@@ -88,7 +88,6 @@
 .popup-source:enabled { cursor: pointer; }
 .popup-source:enabled:hover { color: var(--accent); }
 .popup-meta time { flex: none; margin-left: auto; font-size: 11px; }
-.popup-pane { flex: none; font: 11px var(--mono); }
 
 .popup-content {
   flex: 1;

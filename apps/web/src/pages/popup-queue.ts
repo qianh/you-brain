@@ -4,11 +4,11 @@ import type { TaskCreateInput } from "@you-brain/core/tasks/types.js";
 
 export type PopupItem =
   | { type: "reminder"; key: string; at: string; reminder: ReminderView }
-  | { type: "terminal"; key: string; at: string; notice: DeckSessionNotice }
+  | { type: "task"; key: string; at: string; notice: DeckSessionNotice }
   | { type: "mail"; key: string; at: string; notice: MailNotice };
 
 const TYPE_RANK: Record<PopupItem["type"], number> = {
-  terminal: 0,
+  task: 0,
   mail: 1,
   reminder: 2,
 };
@@ -43,7 +43,7 @@ export function mailNoticeToTaskInput(notice: MailNotice): TaskCreateInput {
 }
 
 /**
- * 合并待处理的「聊到时记忆提醒」、「终端会话提醒」与「重要邮件提醒」，按产生时间从新到旧排序，
+ * 合并待处理的「聊到时记忆提醒」、「任务提醒」与「重要邮件提醒」，按产生时间从新到旧排序，
  * 让刚触发弹窗的那一条总是排在第一位。
  */
 export function buildPopupQueue(
@@ -63,11 +63,12 @@ export function buildPopupQueue(
     });
   }
   for (const notice of notices) {
+    if (notice.source !== "grok-bot" || !notice.externalTarget?.taskId) continue;
     if (notice.status !== "open") continue;
     if (silentNotifications && notice.kind !== "waiting") continue;
     items.push({
-      type: "terminal",
-      key: `terminal:${notice.seq}`,
+      type: "task",
+      key: `task:${notice.seq}`,
       at: notice.at,
       notice,
     });

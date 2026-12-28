@@ -28,7 +28,7 @@ import type { DispatchEmitEvent, DispatchExecutor } from "./executor.js";
 import type { DeviceIdentity } from "./identity.js";
 import { LanListener, type LanTiming } from "./lan.js";
 import type { CommandOutcome } from "./ledger.js";
-import { PeerPins, TunnelClient, TunnelHost, type TunnelSession, type TunnelTty7Handler } from "./tunnel.js";
+import { PeerPins, TunnelClient, TunnelHost, type TunnelSession } from "./tunnel.js";
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const MAX_RESULT_BYTES = 256 * 1024;
@@ -167,11 +167,10 @@ export interface DispatchHubOptions {
   lanDirect?: boolean | { loopback?: boolean; timing?: LanTiming };
   onEvent?(entry: OutboxEntry, event: { kind: string; data: unknown }): void;
   newId?: () => string;
-  /** T3 / tty7 隧道：本机 T3 的地址、配对凭据与 tty7 处理器。缺省则本机既不开放也不发起隧道。 */
+  /** T3 与 Alma 隧道，提供本机地址、配对凭据与授权检查。缺省则本机既不开放也不发起隧道。 */
   t3Tunnel?: {
     localUrl(): Promise<string>;
     pairCredential(): Promise<string | null>;
-    tty7?: TunnelTty7Handler;
   };
 }
 
@@ -373,7 +372,6 @@ export class DispatchHub {
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,
             pairCredential: tunnel.pairCredential,
-            ...(tunnel.tty7 ? { tty7: tunnel.tty7 } : {}),
             ...(lanListener ? { lan: lanListener } : {}),
             send: sendTun,
           })

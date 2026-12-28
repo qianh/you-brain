@@ -57,43 +57,7 @@ describe("daemon requests with a crowded loopback cookie jar", () => {
     expect(new Headers(captured?.headers).get("authorization")).toBe("Bearer synthetic-test-token");
   });
 
-  test("session deletion sends only the selected pane to the authenticated daemon", async () => {
-    let capturedUrl: string | undefined;
-    let captured: RequestInit | undefined;
-    const client = createBrowserDaemon({
-      token: "synthetic-test-token",
-      fetch: (async (input, init) => {
-        capturedUrl = String(input);
-        captured = init;
-        return Response.json({ ok: true });
-      }) as typeof fetch,
-    });
-    expect(await client.deckTty7Delete(12)).toEqual({ ok: true });
-    expect(capturedUrl).toEndWith("/api/deck/tty7/delete");
-    expect(captured?.method).toBe("POST");
-    expect(captured?.body).toBe(JSON.stringify({ pane: 12 }));
-    expect(captured?.credentials).toBe("omit");
-    expect(new Headers(captured?.headers).get("authorization")).toBe("Bearer synthetic-test-token");
-  });
-
-  test("session rename posts the pane and name to the daemon", async () => {
-    let capturedUrl: string | undefined;
-    let captured: RequestInit | undefined;
-    const client = createBrowserDaemon({
-      token: "synthetic-test-token",
-      fetch: (async (input, init) => {
-        capturedUrl = String(input);
-        captured = init;
-        return Response.json({ ok: true });
-      }) as typeof fetch,
-    });
-    expect(await client.deckTty7Rename(7, "账本")).toEqual({ ok: true });
-    expect(capturedUrl).toEndWith("/api/deck/tty7/rename");
-    expect(captured?.method).toBe("POST");
-    expect(captured?.body).toBe(JSON.stringify({ pane: 7, name: "账本" }));
-  });
-
-  test("deck notices fetch, dismiss, and bounded screen preview hit authenticated routes", async () => {
+  test("deck notices fetch and dismiss hit authenticated routes", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = createBrowserDaemon({
       token: "synthetic-test-token",
@@ -104,13 +68,11 @@ describe("daemon requests with a crowded loopback cookie jar", () => {
     });
     await client.deckNotices();
     await client.deckNoticeDismiss({ seq: 3 });
-    await client.deckTty7Screen(7, 10);
     expect(calls[0]?.url).toBe("/api/deck/notices");
     expect(calls[0]?.init.method).toBe("GET");
     expect(calls[1]?.url).toBe("/api/deck/notices/dismiss");
     expect(calls[1]?.init.method).toBe("POST");
     expect(calls[1]?.init.body).toBe(JSON.stringify({ seq: 3 }));
-    expect(calls[2]?.url).toBe("/api/deck/tty7/screen?pane=7&lines=10");
   });
 
   test("API calls omit cookies while retaining Bearer auth and request bodies", async () => {
@@ -125,15 +87,15 @@ describe("daemon requests with a crowded loopback cookie jar", () => {
     const image = new Blob(["synthetic image"], { type: "image/png" });
 
     await client.status();
-    await client.deckTty7Send({ pane: 7, text: "hello", enter: true });
-    await client.deckTty7PasteImage(image);
+    await client.openAlma!(false);
+    await client.dispatchRdOcr!(image);
 
     expect(calls).toHaveLength(3);
     for (const call of calls) {
       expect(call.credentials).toBe("omit");
       expect(new Headers(call.headers).get("authorization")).toBe("Bearer synthetic-test-token");
     }
-    expect(calls[1]?.body).toBe(JSON.stringify({ pane: 7, text: "hello", enter: true }));
+    expect(calls[1]?.body).toBe(JSON.stringify({ native: false }));
     expect(calls[2]?.body).toBe(image);
   });
 

@@ -1,19 +1,11 @@
-//! 原生指挥台（对应 `apps/web/src/pages/dsh-deck.tsx`）：左边自主任务 / T3 / DSH / Muse 切换，右边 tty7 会话面板，
-//! 点会话打开盖满整个窗口的原生终端。T3、DSH 是外部页面，嵌在各自的 webview 里。
-//!
-//! 偏好（当前页面、面板开合、排序、分组展开和颜色、只看活跃、字号）和网页用同一批 ui-prefs 键，两边互通。
+//! 原生指挥台与网页共享页面偏好。Alma、T3、DSH 和 Muse 分别按需加载。
 
-mod actions;
 pub mod endpoints;
 mod overview;
-mod panel;
 pub(crate) mod rail;
 mod reference;
-mod screen;
 pub mod windows;
-pub mod sessions;
 mod t3;
-pub mod tabs;
 pub mod ui;
 
 use std::collections::{HashMap, HashSet};
@@ -21,43 +13,28 @@ use std::collections::{HashMap, HashSet};
 use futures::channel::mpsc::UnboundedSender;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::{Value, json};
 use you_brain_desktop_core::client::LoopbackClient;
 
-use crate::drag::WindowDrag;
-use crate::terminal::view::TerminalEvent;
-use crate::terminal::{self, TerminalView};
 use crate::theme::Palette;
 use crate::topbar::Language;
-use sessions::{Order, SessionsView};
-use tabs::Tabs;
 use ui::{Variant, color};
 
-const SESSIONS_POLL: Duration = Duration::from_secs(5);
-const REMOTE_POLL_MAX: Duration = Duration::from_secs(60);
 const DSH_POLL: Duration = Duration::from_secs(1);
 const DSH_CHECK: Duration = Duration::from_secs(3);
 const DEFAULT_T3_URL: &str = "http://127.0.0.1:3773/";
-/// 指挥台里 T3、DSH、Muse 网页视图的圆角。
+/// 指挥台里 Alma、T3、DSH、Muse 网页视图的圆角。
 pub(super) const WEBVIEW_RADIUS: f64 = 8.0;
 
-/// 和网页 `lib/prefs.ts`、`deck-view.ts`、`deck-tty7-*.ts` 里的键一致。
+/// 和网页 `lib/prefs.ts`、`deck-view.ts` 里的键一致。
 mod keys {
     pub const VIEW: &str = "you-brain.deck.view";
     pub const DSH_ENABLED: &str = "you-brain.deck.dsh-enabled";
     pub const MUSE_ENABLED: &str = "you-brain.deck.muse-enabled";
-    pub const PANEL_OPEN: &str = "you-brain.deck.tty7-open";
     pub const T3_URL: &str = "you-brain.deck.t3-url";
-    pub const ORDER: &str = "you-brain.deck.tty7-order";
-    pub const ACTIVE_ONLY: &str = "you-brain.deck.tty7-active-only";
-    /// 会话面板只看等你回复的（原生新加的，网页没有这一档）。
-    pub const NEEDS_ONLY: &str = "you-brain.deck.tty7-needs-only";
-    pub const EXPANDED: &str = "you-brain.deck.tty7-expanded";
-    pub const COLORS: &str = "you-brain.deck.tty7-group-colors";
     pub const T3_ENDPOINTS: &str = "you-brain.deck.t3-endpoints";
     pub const T3_ACTIVE: &str = "you-brain.deck.t3-active";
     /// 全局当前设备（和 TODO 共用；网页存在自己的本地存储里，这里存 ui-prefs，切换时互相通知）。
@@ -68,18 +45,8 @@ mod keys {
 pub enum DeckEvent {
     /// 当前设备换了（None 为本机）：外壳更新 TODO 分段上的设备名，并让网页 TODO 跟着换。
     Device { id: Option<String>, name: Option<String> },
-    /// 在独立窗口里打开一个终端会话（`device` 为 None 是本机）。
-    OpenTerminal { device: Option<String>, pane: u32 },
     /// 在独立窗口里打开一台设备的远程桌面。
     OpenRemote { device: String, name: String, mode: windows::RemoteMode },
-}
-
-/// 一台设备上整屏终端的标签和连接（切到别的设备时收起来，切回来接着用）。
-#[derive(Default)]
-struct DeviceTerminals {
-    tabs: Tabs,
-    recent: Vec<u32>,
-    terminals: HashMap<u32, (Entity<TerminalView>, Subscription)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,10 +67,9 @@ impl Page {
         }
     }
 
-    fn label(self, language: Language) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Missions if language == Language::Zh => "自主任务",
-            Self::Missions => "Agent tasks",
+            Self::Missions => "Alma",
             Self::T3 => "T3",
             Self::Dsh => "DSH",
             Self::Muse => "Muse",
@@ -143,15 +109,7 @@ impl Pane {
 }
 
 pub struct Texts {
-    pub sessions: &'static str,
-    pub new: &'static str,
-    pub cancel: &'static str,
-    pub filter: &'static str,
-    pub empty: &'static str,
-    pub other: &'static str,
     pub loading: &'static str,
-    pub unavailable: &'static str,
-    pub terminal: &'static str,
     pub reference: &'static str,
     pub reference_title: &'static str,
     pub t3_settings: &'static str,
@@ -163,17 +121,9 @@ pub struct Texts {
 
 pub fn texts(language: Language) -> &'static Texts {
     const ZH: Texts = Texts {
-        sessions: "终端会话",
-        new: "新建",
-        cancel: "取消",
-        filter: "筛选会话",
-        empty: "没有会话",
-        other: "其他",
-        loading: "正在加载终端会话…",
-        unavailable: "tty7 不可用：",
-        terminal: "终端",
+        loading: "正在加载…",
         reference: "@ 引用",
-        reference_title: "引用 U-Brain 会话、话题、知识库或终端快照（⌘⇧2）",
+        reference_title: "引用 U-Brain 会话、话题和知识库（⌘⇧2）",
         t3_settings: "连接设置",
         retry: "重试",
         dsh_starting: "正在启动 DSH…",
@@ -181,17 +131,9 @@ pub fn texts(language: Language) -> &'static Texts {
         dsh_error: "DSH 打不开：",
     };
     const EN: Texts = Texts {
-        sessions: "Terminal sessions",
-        new: "New",
-        cancel: "Cancel",
-        filter: "Filter sessions",
-        empty: "No sessions",
-        other: "Other",
-        loading: "Loading terminal sessions…",
-        unavailable: "tty7 is unavailable: ",
-        terminal: "Terminal",
+        loading: "Loading…",
         reference: "@ Reference",
-        reference_title: "Reference U-Brain sessions, topics, knowledge base, or terminal snapshots (⌘⇧2)",
+        reference_title: "Reference U-Brain sessions, topics, and knowledge base (⌘⇧2)",
         t3_settings: "Connection settings",
         retry: "Retry",
         dsh_starting: "Starting DSH…",
@@ -218,7 +160,7 @@ impl Endpoint {
 
 pub struct Deck {
     endpoint: Endpoint,
-    /// 自主任务、Muse、远程桌面等内嵌页面的源。
+    /// Alma、Muse、远程桌面等内嵌页面的源。
     web_origin: String,
     language: Language,
     palette: Palette,
@@ -228,34 +170,11 @@ pub struct Deck {
     page: Page,
     /// 指挥台是当前页面（不在别的菜单上）。
     visible: bool,
-    panel_open: bool,
-    view: Option<SessionsView>,
-    error: Option<String>,
-    order: Order,
-    filter: Entity<InputState>,
-    filter_language: Language,
-    filter_text: String,
-    active_only: bool,
-    /// 展开的组（白名单），默认全部收起。
-    expanded: Vec<String>,
-    /// 组名 → `#rrggbb`。
-    colors: HashMap<String, String>,
-    picking_color: Option<String>,
-    tabs: Tabs,
-    /// 最近用过的标签，最前面是最近的；只有这些连着。
-    recent: Vec<u32>,
-    terminals: HashMap<u32, (Entity<TerminalView>, Subscription)>,
-    /// 用户调过的终端字号；None 跟随 tty7。
-    font_override: Option<f32>,
-    /// 整屏终端顶栏的「全部会话」下拉。
-    menu_open: bool,
     /// 标题栏的设备下拉开着。
     device_menu: bool,
     overview: Option<overview::Overview>,
     /// 设备下拉刚被「点到外面」收起的时间：按的正好是下拉按钮时，这次点击不要再打开。
     device_menu_closed: Option<Instant>,
-    /// 终端会话面板只看等你回复的。
-    needs_only: bool,
     dsh: Pane,
     /// 手动添加的 T3 端点。
     endpoints: Vec<endpoints::Endpoint>,
@@ -283,9 +202,7 @@ pub struct Deck {
     theme_known: bool,
     /// `;;` 引用选择器。
     picker: Option<reference::Picker>,
-    /// 这个实例是独立的终端窗口（只画终端，固定在打开它时的设备上），不是主窗口里的指挥台。
-    terminal_window: bool,
-    /// 嵌入的网页：`muse`。
+    /// Alma 和 Muse 的内嵌页面。
     parts: HashMap<String, Entity<WebView>>,
     part_sender: UnboundedSender<t3::PartMessage>,
     settings: Option<t3::Settings>,
@@ -293,26 +210,7 @@ pub struct Deck {
     browser_opening: Option<String>,
     toast: Option<t3::Toast>,
     toast_sequence: u64,
-    /// 右侧会话和整屏终端当前对应的设备（`local` 或设备 id），其他设备的标签收在 `stash` 里。
-    sessions_key: String,
-    remote_poll_failures: u32,
-    next_remote_poll: Option<Instant>,
-    stash: HashMap<String, DeviceTerminals>,
-    drag: WindowDrag,
-    /// 指挥台自己的焦点：收起整屏终端后交给它，快捷键才找得到外壳。
     focus: FocusHandle,
-    sequence: u64,
-    renaming: Option<actions::Rename>,
-    /// 等确认删除的会话；对话框开着时 webview 要藏起来，不然会盖住它。
-    pending_delete: Option<u32>,
-    /// 删除请求进行中。
-    busy: bool,
-    /// 改名、删除失败的提示（面板顶上）。
-    notice: Option<String>,
-    creating: Option<actions::NewForm>,
-    /// 拖动排序时插入线的位置。
-    drop_target: Option<(sessions::Target, sessions::Placement)>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl Deck {
@@ -326,13 +224,6 @@ impl Deck {
     ) -> Self {
         let (part_sender, part_receiver) = futures::channel::mpsc::unbounded();
         t3::listen_parts(part_receiver, window, cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(texts(language).filter));
-        let subscription = cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.filter_text = input.read(cx).value().to_string();
-                cx.notify();
-            }
-        });
         let mut deck = Self {
             endpoint,
             web_origin,
@@ -343,26 +234,9 @@ impl Deck {
             pending_link: None,
             page: Page::Missions,
             visible: false,
-            panel_open: true,
-            view: None,
-            error: None,
-            order: Order::default(),
-            filter,
-            filter_language: language,
-            filter_text: String::new(),
-            active_only: true,
-            expanded: Vec::new(),
-            colors: HashMap::new(),
-            picking_color: None,
-            tabs: Tabs::default(),
-            recent: Vec::new(),
-            terminals: HashMap::new(),
-            font_override: None,
-            menu_open: false,
             device_menu: false,
             overview: None,
             device_menu_closed: None,
-            needs_only: false,
             dsh: Pane::Idle,
             endpoints: Vec::new(),
             devices: Vec::new(),
@@ -379,7 +253,6 @@ impl Deck {
             theme_resolved: "light".to_string(),
             theme_known: false,
             picker: None,
-            terminal_window: false,
             parts: HashMap::new(),
             part_sender,
             settings: None,
@@ -387,23 +260,9 @@ impl Deck {
             browser_opening: None,
             toast: None,
             toast_sequence: 0,
-            sessions_key: endpoints::LOCAL_ID.to_string(),
-            remote_poll_failures: 0,
-            next_remote_poll: None,
-            stash: HashMap::new(),
-            drag: WindowDrag::default(),
             focus: cx.focus_handle(),
-            sequence: 0,
-            renaming: None,
-            pending_delete: None,
-            busy: false,
-            notice: None,
-            creating: None,
-            drop_target: None,
-            _subscriptions: vec![subscription],
         };
         deck.load_prefs(window, cx);
-        deck.start_polling(window, cx);
         deck.start_device_polling(window, cx);
         deck
     }
@@ -419,47 +278,19 @@ impl Deck {
             self.overview = None;
         }
         if visible {
-            self.reset_remote_poll_backoff();
-            self.reload_sessions(cx);
             self.ensure_page(window, cx);
         }
         self.sync_webviews(window, cx);
-        self.sync_terminals(window, cx);
         cx.notify();
-    }
-
-    /// 终端画面在显示（只有独立终端窗口会）。
-    pub fn screen_shown(&self) -> bool {
-        self.visible && self.tabs.active.is_some()
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
         self.palette = palette;
-        for (terminal, _) in self.terminals.values() {
-            terminal.update(cx, |terminal, cx| terminal.set_danger(palette.danger, cx));
-        }
         cx.notify();
     }
 
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
         self.language = language;
-        for (terminal, _) in self.terminals.values() {
-            terminal.update(cx, |terminal, cx| terminal.set_language(language, cx));
-        }
-        cx.notify();
-    }
-
-    /// 打开某个会话的终端：主窗口里的指挥台请外壳开独立窗口，终端窗口里则加一个标签。
-    pub fn open_pane(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.terminal_window {
-            cx.emit(DeckEvent::OpenTerminal { device: self.session_device().map(str::to_string), pane });
-            return;
-        }
-        self.tabs.open(pane);
-        tabs::touch_recent(&mut self.recent, pane, tabs::MOUNTED_MAX);
-        self.menu_open = false;
-        self.sync_terminals(window, cx);
-        self.sync_webviews(window, cx);
         cx.notify();
     }
 
@@ -528,30 +359,10 @@ impl Deck {
         if !self.page_enabled(self.page) {
             self.page = Page::Missions;
         }
-        self.panel_open = self.pref(keys::PANEL_OPEN) != Some("0");
-        self.active_only = self.pref(keys::ACTIVE_ONLY) != Some("0");
-        self.needs_only = self.pref(keys::NEEDS_ONLY) == Some("1");
-        let mut order = sessions::read_order(self.pref(keys::ORDER));
-        if let Some(view) = self.view.as_ref().filter(|view| view.available) {
-            order = sessions::reconcile(&order, &view.sessions);
-        }
-        self.order = order;
-        self.expanded = self
-            .pref(keys::EXPANDED)
-            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
-            .unwrap_or_default();
-        self.colors = self
-            .pref(keys::COLORS)
-            .and_then(|raw| serde_json::from_str::<HashMap<String, Value>>(raw).ok())
-            .map(|map| map.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_string()))).collect())
-            .unwrap_or_default();
-        self.font_override = self
-            .pref(terminal::appearance::FONT_SIZE_KEY)
-            .and_then(|raw| raw.parse::<f32>().ok());
         self.init_t3();
     }
 
-    /// 设置里能关掉 DSH、Muse（记为 "0"）；自主任务和 T3 始终可用。
+    /// 设置里能关掉 DSH、Muse（记为 "0"）；Alma 和 T3 始终可用。
     fn page_enabled(&self, page: Page) -> bool {
         match page {
             Page::Missions | Page::T3 => true,
@@ -577,254 +388,6 @@ impl Deck {
         }
     }
 
-    // ---- 会话列表 ----
-
-    /// 每 5 秒：指挥台在前台时拉一次会话列表；告诉 daemon 正在整屏看哪个会话（这个会话完成时不弹通知），
-    /// 窗口失焦、收起整屏或切到别的菜单时报一次 null。上报失败一律静默。
-    fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let mut last: Option<u32> = None;
-            loop {
-                cx.background_executor().timer(SESSIONS_POLL).await;
-                let state = this.update_in(cx, |this, window, cx| {
-                    if this.visible && this.due_for_session_poll(Instant::now()) {
-                        this.reload_sessions(cx);
-                    }
-                    let shown = if this.screen_shown() { this.tabs.active } else { None };
-                    let device = this.session_device().map(str::to_string);
-                    (terminal::extras::viewing_target(shown, window.is_window_active(), true), this.endpoint.clone(), device)
-                });
-                let Ok((viewing, endpoint, device)) = state else { return };
-                if viewing.is_some() || last.is_some() {
-                    last = viewing;
-                    let client = endpoint.client();
-                    let _ = cx
-                        .background_executor()
-                        .spawn(async move { terminal::extras::report_viewing(&client, viewing, device.as_deref()) })
-                        .await;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn due_for_session_poll(&self, now: Instant) -> bool {
-        if self.session_device().is_none() {
-            return true;
-        }
-        self.next_remote_poll.is_none_or(|at| now >= at)
-    }
-
-    pub(super) fn reset_remote_poll_backoff(&mut self) {
-        self.remote_poll_failures = 0;
-        self.next_remote_poll = None;
-    }
-
-    /// 后发出的请求覆盖先发出的；旧响应不会把新数据冲掉。
-    pub(super) fn reload_sessions(&mut self, cx: &mut Context<Self>) {
-        self.sequence += 1;
-        let mine = self.sequence;
-        let client = self.endpoint.client();
-        let path = self.device_path("/api/deck/tty7/sessions");
-        let key = self.sessions_key.clone();
-        let read = cx.background_executor().spawn(async move { client.get_json(&path) });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if mine != this.sequence || key != this.sessions_key {
-                    return;
-                }
-                match result {
-                    Ok(body) => {
-                        let view = sessions::parse_view(&body);
-                        this.error = None;
-                        this.reset_remote_poll_backoff();
-                        this.apply_view(view, cx);
-                    }
-                    Err(error) => {
-                        this.error = Some(format!("{error:?}"));
-                        if this.session_device().is_some() {
-                            this.remote_poll_failures = this.remote_poll_failures.saturating_add(1);
-                            this.next_remote_poll = Some(Instant::now() + remote_poll_backoff(this.remote_poll_failures));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn apply_view(&mut self, view: SessionsView, cx: &mut Context<Self>) {
-        if view.available {
-            let next = sessions::reconcile(&self.order, &view.sessions);
-            if next != self.order {
-                self.order = next;
-                // 排序在偏好读到之前不写，免得把存着的顺序冲掉。
-                if self.prefs_loaded && !self.order.groups.is_empty() {
-                    let stored = sessions::write_order(&self.order);
-                    if self.pref(keys::ORDER) != Some(stored.as_str()) {
-                        self.save_pref(keys::ORDER, Some(stored), cx);
-                    }
-                }
-            }
-            // 已经不存在的会话去掉标签。
-            let live: Vec<u32> = view.sessions.iter().map(|session| session.pane).collect();
-            let before = self.tabs.clone();
-            self.tabs.prune(&live);
-            if self.tabs != before {
-                self.recent.retain(|pane| self.tabs.open.contains(pane));
-                self.terminals.retain(|pane, _| live.contains(pane));
-            }
-            if let Some(appearance) = &view.appearance {
-                let resolved = terminal::appearance::resolve(None, Some(appearance));
-                for (terminal, _) in self.terminals.values() {
-                    terminal.update(cx, |terminal, cx| terminal.set_appearance(resolved.clone(), cx));
-                }
-            }
-        }
-        self.view = Some(view);
-        self.sync_reference_keys(cx);
-    }
-
-    /// 会话相关接口带上当前设备（`?deviceId=`）。
-    fn device_path(&self, path: &str) -> String {
-        terminal::extras::with_device(path, self.session_device())
-    }
-
-    /// 右侧会话当前对应的远端设备；本机为 None。
-    fn session_device(&self) -> Option<&str> {
-        (self.sessions_key != endpoints::LOCAL_ID).then_some(self.sessions_key.as_str())
-    }
-
-    /// 停在别的设备上时，右侧会话和整屏终端换成那台设备的；原来的标签和连接收起来，切回来接着用。
-    fn sync_device_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.tty7_device().unwrap_or_else(|| endpoints::LOCAL_ID.to_string());
-        if key == self.sessions_key {
-            return;
-        }
-        for (terminal, _) in self.terminals.values() {
-            terminal.update(cx, |terminal, cx| terminal.set_active(false, window, cx));
-        }
-        let current = DeviceTerminals {
-            tabs: std::mem::take(&mut self.tabs),
-            recent: std::mem::take(&mut self.recent),
-            terminals: std::mem::take(&mut self.terminals),
-        };
-        let old = std::mem::replace(&mut self.sessions_key, key.clone());
-        self.stash.insert(old, current);
-        let next = self.stash.remove(&key).unwrap_or_default();
-        self.tabs = next.tabs;
-        self.recent = next.recent;
-        self.terminals = next.terminals;
-        self.view = None;
-        self.error = None;
-        self.renaming = None;
-        self.creating = None;
-        self.reset_remote_poll_backoff();
-        self.reload_sessions(cx);
-        self.sync_terminals(window, cx);
-    }
-
-    pub(crate) fn session(&self, pane: u32) -> Option<&sessions::Session> {
-        self.view.as_ref()?.sessions.iter().find(|session| session.pane == pane)
-    }
-
-    // ---- 终端 ----
-
-    /// 当前标签和最近用过的几个保持连接，其他的断开（切回时重连并回放）。
-    fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keep: Vec<u32> = self.recent.iter().copied().filter(|pane| self.tabs.open.contains(pane)).collect();
-        self.terminals.retain(|pane, _| keep.contains(pane));
-        let shown = self.screen_shown();
-        for &pane in &keep {
-            if !self.terminals.contains_key(&pane) {
-                let terminal = self.build_terminal(pane, window, cx);
-                self.terminals.insert(pane, terminal);
-            }
-        }
-        self.sync_reference_keys(cx);
-        for pane in keep {
-            let active = shown && self.tabs.active == Some(pane);
-            if let Some((terminal, _)) = self.terminals.get(&pane) {
-                terminal.update(cx, |terminal, cx| terminal.set_active(active, window, cx));
-                // 新建的终端本来就是「当前」，set_active 不会再聚焦，这里补上。
-                let handle = terminal.focus_handle(cx);
-                if active && !handle.is_focused(window) {
-                    handle.focus(window, cx);
-                }
-            }
-        }
-    }
-
-    fn build_terminal(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TerminalView>, Subscription) {
-        let tty7 = self.view.as_ref().and_then(|view| view.appearance.clone());
-        let appearance = terminal::appearance::resolve(None, tty7.as_ref());
-        let target = terminal::link::Target {
-            port: self.endpoint.port,
-            token: self.endpoint.token.clone(),
-            pane,
-            device_id: self.session_device().map(str::to_string),
-        };
-        let (font_override, language, danger) = (self.font_override, self.language, self.palette.danger);
-        let terminal = cx.new(|cx| {
-            let mut view = TerminalView::new(target, appearance, font_override, language, cx);
-            view.set_danger(danger, cx);
-            view
-        });
-        let subscription = cx.subscribe_in(&terminal, window, move |this, source, event: &TerminalEvent, window, cx| match event {
-            TerminalEvent::FontChanged(size) => {
-                this.font_override = *size;
-                for (terminal, _) in this.terminals.values() {
-                    if terminal != source {
-                        terminal.update(cx, |terminal, cx| terminal.set_font_override(*size, cx));
-                    }
-                }
-                cx.notify();
-            }
-            TerminalEvent::ReferenceKey(typed) => this.open_reference(reference::RefTarget::Terminal(pane), Some(typed.clone()), window, cx),
-        });
-        (terminal, subscription)
-    }
-
-    fn close_tab(&mut self, pane: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.close(pane);
-        // 最后一个标签关掉就关窗口。
-        if self.terminal_window && self.tabs.active.is_none() {
-            window.remove_window();
-            return;
-        }
-        self.recent.retain(|item| *item != pane);
-        if let Some(active) = self.tabs.active {
-            tabs::touch_recent(&mut self.recent, active, tabs::MOUNTED_MAX);
-        }
-        self.sync_terminals(window, cx);
-        self.sync_webviews(window, cx);
-        cx.notify();
-    }
-
-    /// 栏上的 A− / 字号 / A+：交给当前终端，它会保存并通知其他标签。
-    fn zoom(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
-        let current = self.tabs.active.and_then(|pane| self.terminals.get(&pane)).map(|(terminal, _)| terminal.clone());
-        match current {
-            Some(terminal) => terminal.update(cx, |terminal, cx| terminal.zoom(delta, cx)),
-            None => {
-                let base = self.font_size(cx);
-                let size = delta.map(|delta| terminal::appearance::step_font_size(base, delta));
-                self.font_override = size;
-            }
-        }
-        cx.notify();
-    }
-
-    fn font_size(&self, cx: &App) -> f32 {
-        if let Some((terminal, _)) = self.tabs.active.and_then(|pane| self.terminals.get(&pane)) {
-            return terminal.read(cx).font_size();
-        }
-        let tty7 = self.view.as_ref().and_then(|view| view.appearance.as_ref());
-        terminal::appearance::resolve(self.font_override.map(|size| size.to_string()).as_deref(), tty7).font_size
-    }
-
     // ---- 左侧页面 ----
 
     fn switch_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -836,15 +399,9 @@ impl Deck {
         self.after_t3_change(window, cx);
     }
 
-    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel_open = !self.panel_open;
-        self.save_pref(keys::PANEL_OPEN, Some(if self.panel_open { "1" } else { "0" }.to_string()), cx);
-        cx.notify();
-    }
-
     /// 当前页面第一次显示时才加载（和网页一样懒加载）。
     fn ensure_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.visible || !self.prefs_loaded || self.terminal_window {
+        if !self.visible || !self.prefs_loaded {
             return;
         }
         match self.page {
@@ -965,7 +522,6 @@ impl Deck {
         match self.page {
             Page::T3 => {
                 self.reload_t3(window, cx);
-                self.reload_sessions(cx);
             }
             Page::Missions => self.part_command("missions", "reload", cx),
             Page::Dsh => self.load_dsh(true, window, cx),
@@ -976,8 +532,8 @@ impl Deck {
     /// 只有正在显示的那个页面的 webview 露出来；别的菜单上要藏起来（原生视图会盖在 GPUI 画面上）。
     /// 弹框开着时网页视图也要藏起来，不然会盖住弹框。
     fn sync_webviews(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.pending_delete.is_some() || self.settings.is_some() || self.device_rename.is_some() || self.overview.is_some();
-        let base = self.visible && !self.screen_shown() && !dialog;
+        let dialog = self.settings.is_some() || self.device_rename.is_some() || self.overview.is_some();
+        let base = self.visible && !dialog;
         let shown = if base { self.shown_webview() } else { None };
         for webview in self.all_webviews() {
             let show = shown.as_ref() == Some(&webview);
@@ -1000,17 +556,12 @@ impl Deck {
 
     // ---- 画面 ----
 
-    /// 等你回复的终端会话数（导航栏角标、终端开关角标）。
-    pub fn waiting(&self) -> usize {
-        self.view.as_ref().map(|view| sessions::waiting_count(&view.sessions)).unwrap_or(0)
-    }
-
     // T3 的设备下拉和引用快捷键也在标题栏，窗口变窄时先收起图标和快捷键。
     fn compact_title(&self, window: &Window) -> bool {
         f32::from(window.viewport_size().width) < if self.page == Page::T3 { 1300.0 } else { 1160.0 }
     }
 
-    /// 标题栏左边（页面名之后）：自主任务 / T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
+    /// 标题栏左边（页面名之后）：Alma / T3 / DSH / Muse 切换；停在 T3 时再加设备下拉。
     pub fn title_left(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let compact = self.compact_title(window);
@@ -1021,24 +572,24 @@ impl Deck {
             for page in pages {
                 let selected = page == self.page;
                 let glyph = match page { Page::Missions => "send", Page::T3 => "code", Page::Dsh => "terminal", Page::Muse => "sparkles" };
-                let tint = if selected { palette.text } else { palette.text_3 };
+                let tint = if selected { palette.accent } else { palette.text_3 };
                 let item = div()
                     .id(("deck-page", page as usize))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(26.0))
+                    .h(px(30.0))
                     .px(px(if compact { 7.0 } else { 9.0 }))
                     .gap(px(5.0))
-                    .rounded(px(7.0))
+                    .rounded(px(9.0))
                     .text_size(px(12.5))
                     .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                     .cursor_pointer()
                     .text_color(color(tint))
-                    .when(selected, |item| item.bg(color(palette.surface_2)))
+                    .when(selected, |item| item.bg(color(palette.accent_soft)))
                     .when(!selected, |item| item.hover(move |item| item.bg(color(palette.hover)).text_color(color(palette.text))))
                     .when(!compact, |item| item.child(ui::icon(glyph, 13.5, tint)))
-                    .child(page.label(self.language))
+                    .child(page.label())
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_page(page, window, cx)));
                 tabs = tabs.child(item);
             }
@@ -1050,7 +601,7 @@ impl Deck {
         row.into_any_element()
     }
 
-    /// 标题栏右边（搜索框之前）：当前页面的操作，最后是终端会话面板开关（带等你回复的角标）。
+    /// 标题栏右边（搜索框之前）：当前页面的操作。
     pub fn title_right(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let compact = self.compact_title(window);
@@ -1099,48 +650,7 @@ impl Deck {
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reload_tip).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.reload_page(window, cx))),
         );
-        let waiting = self.waiting();
-        let open = self.panel_open;
-        let toggle = div()
-            .id("deck-panel-toggle")
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .h(px(26.0))
-            .px(px(8.0))
-            .ml(px(2.0))
-            .rounded(px(7.0))
-            .when(open, |button| button.bg(color(palette.surface_2)))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color(if open { palette.text } else { palette.text_2 }))
-            .cursor_pointer()
-            .hover(move |button| button.bg(color(palette.surface_2)).text_color(color(palette.text)))
-            .active(move |button| button.bg(color(palette.surface_3)))
-            .child(ui::icon("terminal", 14.5, if open { palette.text } else { palette.text_2 }))
-            .when(!compact, |button| button.child(texts.terminal))
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(texts.terminal).build(window, cx))
-            .when(waiting > 0, |button| {
-                button.child(
-                    div()
-                        .min_w(px(18.0))
-                        .h(px(18.0))
-                        .px(px(5.0))
-                        .rounded(px(9.0))
-                        .bg(color(palette.warn_text))
-                        .text_color(color(if palette.theme.is_dark() { palette.chrome } else { palette.surface }))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(18.0))
-                        .flex()
-                        .justify_center()
-                        .child(if waiting > 9 { "9+".to_string() } else { waiting.to_string() }),
-                )
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)));
-        actions.child(toggle).into_any_element()
+        actions.into_any_element()
     }
 
     /// 内容区没有页面时的提示（`.dsh-deck-state`）。
@@ -1203,13 +713,7 @@ impl EventEmitter<DeckEvent> for Deck {}
 
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.filter_language != self.language {
-            self.filter_language = self.language;
-            let placeholder = self.texts().filter;
-            self.filter.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
-        }
         let overlays: Vec<AnyElement> = [
-            self.delete_dialog(window, cx).map(IntoElement::into_any_element),
             self.settings_dialog(window, cx).map(IntoElement::into_any_element),
             self.overview_dialog(window, cx).map(IntoElement::into_any_element),
             self.device_rename_dialog(window, cx).map(IntoElement::into_any_element),
@@ -1219,17 +723,8 @@ impl Render for Deck {
         .into_iter()
         .flatten()
         .collect();
-        if self.screen_shown() {
-            return self.screen(window, cx).track_focus(&self.focus).font_family(".SystemUIFont").children(overlays).into_any_element();
-        }
-        if self.terminal_window {
-            // 最后一个标签关掉了，或会话都结束了：这个窗口没东西可显示。
-            window.defer(cx, |window, _| window.remove_window());
-            return div().into_any_element();
-        }
-        // 页面切换、设备、引用、终端开关都在外壳的标题栏里（`title_left`、`title_right`），这里只画内容。
         let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.content(cx));
-        let canvas_bg = if self.palette.theme.is_dark() { self.palette.bg } else { self.palette.surface };
+        let canvas_bg = self.palette.canvas();
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -1237,7 +732,6 @@ impl Render for Deck {
             .flex_row()
             .bg(color(canvas_bg))
             .child(main.px(px(6.0)).pb(px(6.0)))
-            .when(self.panel_open, |row| row.child(self.panel(window, cx)))
             .children(overlays)
             .into_any_element()
     }
@@ -1287,21 +781,10 @@ pub(super) fn encode_query(value: &str) -> String {
     out
 }
 
-/// 远端会话轮询失败时的退避间隔：10s → 20s → 40s → 60s，避免握手失败循环把中转限流打满。
-fn remote_poll_backoff(failures: u32) -> Duration {
-    if failures == 0 {
-        return SESSIONS_POLL;
-    }
-    let shift = failures.min(4);
-    let secs = SESSIONS_POLL.as_secs().saturating_mul(1_u64 << shift);
-    Duration::from_secs(secs.min(REMOTE_POLL_MAX.as_secs()))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Page, REMOTE_POLL_MAX, SESSIONS_POLL, encode_query, remote_poll_backoff, t3_frame_url};
+    use super::{Page, encode_query, t3_frame_url};
     use serde_json::json;
-    use std::time::Duration;
 
     #[test]
     fn t3_goes_through_the_forwarder() {
@@ -1316,20 +799,11 @@ mod tests {
     #[test]
     fn pages_parse_like_the_web() {
         assert_eq!(Page::parse(None), Page::Missions);
+        assert_eq!(Page::Missions.label(), "Alma");
         assert_eq!(Page::parse(Some("invalid")), Page::Missions);
         assert_eq!(Page::parse(Some("missions")), Page::Missions);
         assert_eq!(Page::parse(Some("dsh")), Page::Dsh);
         assert_eq!(Page::parse(Some("muse")), Page::Muse);
         assert_eq!(Page::parse(Some("t3")), Page::T3);
-    }
-
-    #[test]
-    fn remote_poll_backs_off_after_failures() {
-        assert_eq!(remote_poll_backoff(0), SESSIONS_POLL);
-        assert_eq!(remote_poll_backoff(1), Duration::from_secs(10));
-        assert_eq!(remote_poll_backoff(2), Duration::from_secs(20));
-        assert_eq!(remote_poll_backoff(3), Duration::from_secs(40));
-        assert_eq!(remote_poll_backoff(4), REMOTE_POLL_MAX);
-        assert_eq!(remote_poll_backoff(10), REMOTE_POLL_MAX);
     }
 }

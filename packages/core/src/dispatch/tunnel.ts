@@ -23,33 +23,19 @@ import {
   type TunnelTarget,
 } from "@you-brain/protocol";
 
-import { validTerminalSize, type TerminalConnection, type TerminalSize, type TerminalOpenOptions, type Tty7TerminalEvents } from "../deck/tty7-terminal.js";
 import { writeFileAtomic } from "../domain/atomic.js";
 import { connectLan, LanLink, lanHello, parseLanOffer, TUNNEL_LAN_CAP, type LanOffer, type LanTiming } from "./lan.js";
 import type { CommandOutcome } from "./ledger.js";
 import type { DispatchSender } from "./policy.js";
 
 /**
- * 设备间 T3 隧道（协议文档 §9）：把一台设备的指挥台里「另一台设备的 T3 与终端会话」经中转安全地搬过来。
- * 这里是传输层：通道（加密 + 保序）、目标端（把请求转给本机 T3 或 tty7）、发起端（HTTP / WebSocket 经隧道发出去）。
- * 本地转发（deck/t3/proxy.ts）与远端 tty7 桥（deck/tty7-tunnel.ts）通过 TunnelSession 的 fetch / socket / pair 使用它。
+ * 设备间 T3 隧道（协议文档 §9）：把一台设备的指挥台里「另一台设备的 T3 和 Alma」经中转安全地搬过来。
  */
 export const TUNNEL_VIRTUAL_ORIGIN = "http://t3.tunnel";
-/** 对端新版本处理 target="tty7" 时在响应头里带上此标记；旧版本转发给 T3 时不会带，用于识别旧版本。 */
-export const TUNNEL_TTY7_HEADER = "x-ubrain-tty7";
-/** 经隧道传输的实时终端二进制帧单块上限（小于 TUNNEL_CHUNK_BYTES，保证加密和 base64url 后远低于中转帧上限）。 */
-export const TUNNEL_TTY7_CHUNK_BYTES = 48 * 1024;
-/** 启用 ws-gzip 时单次尝试压缩的终端输出原始块大小（典型 ANSI/UTF-8 压缩率 8～15 倍，192 KB 压缩后约 15 KB）。 */
-const TTY7_GZIP_RAW_BLOCK_BYTES = 192 * 1024;
-/**
- * 终端输出两次发出之间的最短间隔（毫秒）：距上次发出已超过该间隔时立即发出（交互回显不加延迟），
- * 否则攒到间隔届满再合并成一帧发出；碰到控制事件时同步立即刷出。每个终端每秒最多约 30 帧数据，
- * 远低于中转的单设备限流（每分钟 12000 帧），长时间刷屏也不会被限流丢帧。
- */
-const TERMINAL_COALESCE_MS = 33;
+/** 经隧道传输的WebSocket 二进制帧单块上限（小于 TUNNEL_CHUNK_BYTES，保证加密和 base64url 后远低于中转帧上限）。 */
+export const TUNNEL_WS_CHUNK_BYTES = 48 * 1024;
 const WS_GZIP_MIN_BYTES = 512;
 const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
-const TTY7_TERMINAL_PATH = "/api/deck/tty7/terminal";
 const DEVICE_INFO_CAP = "device-info-v1";
 /** 手机看邮箱走 `device` 通道的这个前缀（见 `mail/phone.ts`）。 */
 const PHONE_MAIL_PATH = "/mailbox/";
@@ -296,19 +282,19 @@ function encodeWsFrames(id: string, data: string | Uint8Array, wsGzip: boolean):
     return [isText ? { k: "ws-msg", id, text: data } : { k: "ws-msg", id, body: b64(data) }];
   }
   const raw = isText ? Buffer.from(data, "utf8") : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  if (raw.length < WS_GZIP_MIN_BYTES && raw.length <= TUNNEL_TTY7_CHUNK_BYTES) {
+  if (raw.length < WS_GZIP_MIN_BYTES && raw.length <= TUNNEL_WS_CHUNK_BYTES) {
     return [isText ? { k: "ws-msg", id, text: data } : { k: "ws-msg", id, body: b64(raw) }];
   }
   const gz = raw.length >= WS_GZIP_MIN_BYTES ? gzipSync(raw, { level: 1 }) : null;
-  const useGzip = gz !== null && (gz.length + 16 < raw.length || (isText && raw.length > TUNNEL_TTY7_CHUNK_BYTES));
-  if (!useGzip && raw.length <= TUNNEL_TTY7_CHUNK_BYTES) {
+  const useGzip = gz !== null && (gz.length + 16 < raw.length || (isText && raw.length > TUNNEL_WS_CHUNK_BYTES));
+  if (!useGzip && raw.length <= TUNNEL_WS_CHUNK_BYTES) {
     return [isText ? { k: "ws-msg", id, text: data } : { k: "ws-msg", id, body: b64(raw) }];
   }
   const payload = useGzip ? gz! : raw;
   const out: Array<Extract<TunnelMessage, { k: "ws-msg" }>> = [];
-  const total = Math.max(1, Math.ceil(payload.length / TUNNEL_TTY7_CHUNK_BYTES));
+  const total = Math.max(1, Math.ceil(payload.length / TUNNEL_WS_CHUNK_BYTES));
   for (let index = 0; index < total; index += 1) {
-    const part = payload.subarray(index * TUNNEL_TTY7_CHUNK_BYTES, Math.min(payload.length, (index + 1) * TUNNEL_TTY7_CHUNK_BYTES));
+    const part = payload.subarray(index * TUNNEL_WS_CHUNK_BYTES, Math.min(payload.length, (index + 1) * TUNNEL_WS_CHUNK_BYTES));
     const encoded = b64(part);
     const more = index < total - 1;
     out.push({
@@ -400,18 +386,6 @@ function swapOrigin(value: string, from: string, to: string): string {
 
 // ───────────────────────────── 目标端 ─────────────────────────────
 
-export interface TunnelTty7Handler {
-  /** 处理来自远端的 tty7 HTTP 请求（仅允许 /api/deck/tty7/*）。 */
-  fetch(method: string, path: string, headers: Headers, body: Uint8Array): Promise<Response>;
-  /** 打开到本机 tty7 某 pane 的实时终端连接。 */
-  openTerminal(
-    pane: number,
-    size: TerminalSize,
-    events: Tty7TerminalEvents,
-    options?: TerminalOpenOptions,
-  ): TerminalConnection;
-}
-
 export interface TunnelHostOptions {
   deviceId: string;
   authorize(frame: CmdFrame): Promise<{ ok: true; sender: DispatchSender } | { ok: false; error: string }>;
@@ -420,8 +394,6 @@ export interface TunnelHostOptions {
   localUrl(): Promise<string>;
   /** 为对端浏览器签发一次性配对凭据；拿不到返回 null。 */
   pairCredential(): Promise<string | null>;
-  /** 本机 tty7 终端会话桥；提供后远端可通过同一条加密隧道操作本机终端会话。 */
-  tty7?: TunnelTty7Handler;
   deviceInfo?(sender: DispatchSender, resource: "thumbnail" | "services"): Promise<Response>;
   /** 手机来取发给它的文件（`/files/<id>`）；能不能取由实现方按发件记录判断。 */
   deviceFile?(sender: DispatchSender, path: string): Promise<Response>;
@@ -438,8 +410,8 @@ export interface TunnelHostOptions {
   /** 本机的局域网直连监听；提供且对端支持时，握手应答里给出地址，对端连上后这条会话改走直连。 */
   lan?: { offer(): LanOffer | null };
   /**
-   * 握手时取一次本机放行的能力：握手只要开了任一项就过，T3/终端（view）与设备浏览器（browse）在每条流上各自把关。
-   * 不提供时只放行 T3 与终端。策略变了由 `restrict` 收紧已有会话。
+   * 握手时取一次本机放行的能力：握手只要开了任一项就过，T3/Alma（view）与设备浏览器（browse）在每条流上各自把关。
+   * 不提供时只放行 T3 与 Alma。策略变了由 `restrict` 收紧已有会话。
    */
   permits?(): Promise<TunnelPermits>;
   /** 设备浏览器：替对端连本机网络上的 host:port（测试可替换）。 */
@@ -447,7 +419,7 @@ export interface TunnelHostOptions {
 }
 
 export interface TunnelPermits {
-  /** T3 与终端会话（viewT3）。 */
+  /** T3 与 Alma 会话（viewT3）。 */
   view: boolean;
   /** 设备浏览器（browse）。 */
   browse: boolean;
@@ -479,21 +451,6 @@ interface HostNet {
   closed: boolean;
 }
 
-interface HostTerminal {
-  connection?: TerminalConnection;
-  inFlight: number;
-  peerPaused: boolean;
-  activeSends: number;
-  outQueue: Array<{ message: TunnelMessage; rawBytes: number }>;
-  pendingOut: Buffer[];
-  pendingOutBytes: number;
-  flushTimer: ReturnType<typeof setTimeout> | null;
-  /** 上一次把终端输出发出去的时间，用于限制发帧频率。 */
-  lastFlushAt: number;
-  inbound: WsReassembler;
-  closed: boolean;
-}
-
 interface HostSocket {
   authorized?: () => boolean;
   socket: WebSocket;
@@ -510,7 +467,6 @@ interface HostSession {
   lan: LanLink | null;
   requests: Map<string, { method: string; path: string; headers: Headers2; parts: Buffer[]; bytes: number; target: TunnelTarget }>;
   sockets: Map<string, HostSocket>;
-  terminals: Map<string, HostTerminal>;
   nets: Map<string, HostNet>;
   permits: TunnelPermits;
   closed: boolean;
@@ -578,7 +534,6 @@ export class TunnelHost {
       lan: null,
       requests: new Map(),
       sockets: new Map(),
-      terminals: new Map(),
       nets: new Map(),
       permits,
       closed: false,
@@ -669,21 +624,6 @@ export class TunnelHost {
       }
     }
     session.sockets.clear();
-    for (const terminal of session.terminals.values()) {
-      terminal.closed = true;
-      if (terminal.flushTimer !== null) {
-        clearTimeout(terminal.flushTimer);
-        terminal.flushTimer = null;
-      }
-      terminal.outQueue.length = 0;
-      terminal.pendingOut.length = 0;
-      try {
-        terminal.connection?.close();
-      } catch {
-        // 已经关了。
-      }
-    }
-    session.terminals.clear();
     for (const net of session.nets.values()) {
       net.closed = true;
       net.socket.destroy();
@@ -701,8 +641,8 @@ export class TunnelHost {
     this.#sweeper = setInterval(() => {
       const now = Date.now();
       for (const session of [...this.#sessions.values()]) {
-        // 有心跳时死链会被及时发现，开着的 WebSocket / 终端即使长时间没有输出也不回收。
-        const busy = session.channel.heartbeat && (session.sockets.size > 0 || session.terminals.size > 0 || session.nets.size > 0);
+        // 有心跳时死链会被及时发现，开着的 WebSocket即使长时间没有输出也不回收。
+        const busy = session.channel.heartbeat && (session.sockets.size > 0 || session.nets.size > 0);
         if (!busy && now - session.channel.lastUsed > IDLE_MS) this.#close(session);
       }
     }, 60_000);
@@ -712,6 +652,11 @@ export class TunnelHost {
   async #handle(session: HostSession, message: TunnelMessage): Promise<void> {
     switch (message.k) {
       case "req": {
+        const target = message.target === undefined ? "t3" : message.target;
+        if (target !== "t3" && target !== "alma" && target !== "device") {
+          await session.channel.post({ k: "err", id: message.id, message: "不支持的隧道目标" });
+          return;
+        }
         if (message.target === "device" && (message.path.startsWith(PHONE_MAIL_PATH) || message.path.startsWith(PHONE_MISSION_PATH))) {
           const handler = message.path.startsWith(PHONE_MAIL_PATH) ? this.#options.phoneMail : this.#options.phoneMission;
           if (!handler || (message.method !== "GET" && message.method !== "POST")) {
@@ -743,7 +688,7 @@ export class TunnelHost {
           headers: message.headers,
           parts: [] as Buffer[],
           bytes: 0,
-          target: (message.target === "tty7" || message.target === "alma" || message.target === "device" ? message.target : "t3") as TunnelTarget,
+          target,
         };
         if (message.body) this.#append(session, message.id, entry, message.body);
         session.requests.set(message.id, entry);
@@ -758,14 +703,17 @@ export class TunnelHost {
         return;
       }
       case "ws-open": {
-        const target: TunnelTarget = message.target === "tty7" || message.target === "alma" || message.target === "net" ? message.target : "t3";
+        const target = message.target === undefined ? "t3" : message.target;
+        if (target !== "t3" && target !== "alma" && target !== "net") {
+          await session.channel.post({ k: "err", id: message.id, message: "不支持的隧道目标" });
+          return;
+        }
         if (!(target === "net" ? session.permits.browse : session.permits.view)) {
           const denied = target === "net" ? "本机没有开放设备浏览器" : "本机没有开放 T3 查看";
           await session.channel.post({ k: "err", id: message.id, message: denied }).catch(() => undefined);
           return;
         }
-        if (target === "tty7") await this.#openTerminal(session, message);
-        else if (target === "net") this.#openNet(session, message);
+        if (target === "net") this.#openNet(session, message);
         else await this.#openSocket(session, message);
         return;
       }
@@ -773,11 +721,6 @@ export class TunnelHost {
         const net = session.nets.get(message.id);
         if (net) {
           if (message.body !== undefined && !net.closed) net.socket.write(Buffer.from(message.body, "base64"));
-          return;
-        }
-        const terminal = session.terminals.get(message.id);
-        if (terminal) {
-          this.#handleTerminalMessage(session, message.id, terminal, message);
           return;
         }
         const entry = session.sockets.get(message.id);
@@ -795,23 +738,6 @@ export class TunnelHost {
           net.closed = true;
           session.nets.delete(message.id);
           net.socket.end();
-          return;
-        }
-        const terminal = session.terminals.get(message.id);
-        if (terminal) {
-          terminal.closed = true;
-          if (terminal.flushTimer !== null) {
-            clearTimeout(terminal.flushTimer);
-            terminal.flushTimer = null;
-          }
-          terminal.outQueue.length = 0;
-          terminal.pendingOut.length = 0;
-          session.terminals.delete(message.id);
-          try {
-            terminal.connection?.close();
-          } catch {
-            // 已经关了。
-          }
           return;
         }
         session.sockets.get(message.id)?.socket.close();
@@ -862,8 +788,8 @@ export class TunnelHost {
     });
     socket.on("data", (data: Buffer) => {
       if (net.closed || session.closed) return;
-      for (let offset = 0; offset < data.length; offset += TUNNEL_TTY7_CHUNK_BYTES) {
-        const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_TTY7_CHUNK_BYTES));
+      for (let offset = 0; offset < data.length; offset += TUNNEL_WS_CHUNK_BYTES) {
+        const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_WS_CHUNK_BYTES));
         net.inFlight += part.length;
         void session.channel
           .post({ k: "ws-msg", id: message.id, body: b64(part) })
@@ -947,7 +873,7 @@ export class TunnelHost {
         });
         if (!check()) { await response.body?.cancel(); throw new Error("Alma 访问已关闭"); }
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MISSION_PATH)) {
-        if (!this.#options.phoneMission) throw new Error("对端未开启手机自主任务");
+        if (!this.#options.phoneMission) throw new Error("对端未开启手机 Alma");
         response = await this.#options.phoneMission(session.sender, entry.method, entry.path, body);
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MAIL_PATH)) {
         if (!this.#options.phoneMail) throw new Error("对端不支持查看邮箱");
@@ -961,9 +887,6 @@ export class TunnelHost {
       } else if (entry.target === "device") {
         if (!this.#options.deviceInfo) throw new Error("对端不支持设备总览");
         response = await this.#options.deviceInfo(session.sender, entry.path === "/thumbnail" ? "thumbnail" : "services");
-      } else if (entry.target === "tty7") {
-        if (!this.#options.tty7) throw new Error("对端没有提供终端会话服务");
-        response = await this.#options.tty7.fetch(entry.method, entry.path, this.#requestHeaders(entry.headers, null), body);
       } else {
         const local = await this.#local();
         localOrigin = local.http;
@@ -980,7 +903,6 @@ export class TunnelHost {
         if (SKIP_RESPONSE_HEADERS.has(lower) || lower === "set-cookie") return;
         headers.push([name, localOrigin !== null && lower === "location" ? swapOrigin(value, localOrigin, TUNNEL_VIRTUAL_ORIGIN) : value]);
       });
-      if (entry.target === "tty7") headers.push([TUNNEL_TTY7_HEADER, "1"]);
       for (const cookie of response.headers.getSetCookie()) headers.push(["set-cookie", cookie]);
       const gzip = entry.target !== "alma" && response.body !== null && isCompressible(response.headers.get("content-type"));
       await session.channel.post({ k: "head", id, status: response.status, statusText: response.statusText, headers, ...(gzip ? { enc: "gzip" as const } : {}) });
@@ -1000,214 +922,8 @@ export class TunnelHost {
       await pipeline.post(() => session.channel.post({ k: "chunk", id, body: "", end: true }));
       await pipeline.flush();
     } catch (error) {
-      const fallback = entry.target === "tty7" ? "对端终端服务没有响应" : "本机 T3 没有响应";
+      const fallback = entry.target === "t3" ? "本机 T3 没有响应" : "对端服务没有响应";
       await session.channel.post({ k: "err", id, message: error instanceof Error ? error.message : fallback }).catch(() => undefined);
-    }
-  }
-
-  async #openTerminal(session: HostSession, message: Extract<TunnelMessage, { k: "ws-open" }>): Promise<void> {
-    try {
-      if (message.path !== TTY7_TERMINAL_PATH) throw new Error("路径不合法");
-      if (!this.#options.tty7) throw new Error("对端没有提供实时终端服务");
-      const terminal: HostTerminal = {
-        inFlight: 0,
-        peerPaused: false,
-        activeSends: 0,
-        outQueue: [],
-        pendingOut: [],
-        pendingOutBytes: 0,
-        flushTimer: null,
-        lastFlushAt: 0,
-        inbound: new WsReassembler(),
-        closed: false,
-      };
-      session.terminals.set(message.id, terminal);
-      await session.channel.post({ k: "ws-ok", id: message.id });
-    } catch (error) {
-      session.terminals.delete(message.id);
-      await session.channel
-        .post({ k: "err", id: message.id, message: error instanceof Error ? error.message : "对端终端连接失败" })
-        .catch(() => undefined);
-    }
-  }
-
-  #handleTerminalMessage(
-    session: HostSession,
-    id: string,
-    terminal: HostTerminal,
-    message: Extract<TunnelMessage, { k: "ws-msg" }>,
-  ): void {
-    if (terminal.closed || session.closed) return;
-
-    // 滑动窗口保序发送：同步调用 channel.post 锁定严格递增的帧计数器，允许最多 SEND_WINDOW 帧并发在途。
-    const pump = (): void => {
-      while (!session.closed && terminal.activeSends < SEND_WINDOW && terminal.outQueue.length > 0) {
-        const item = terminal.outQueue.shift()!;
-        terminal.activeSends += 1;
-        void session.channel
-          .post(item.message)
-          .catch(() => undefined)
-          .finally(() => {
-            terminal.activeSends = Math.max(0, terminal.activeSends - 1);
-            if (item.rawBytes > 0) {
-              terminal.inFlight = Math.max(0, terminal.inFlight - item.rawBytes);
-              if (!terminal.closed && !terminal.peerPaused && terminal.inFlight < 128 * 1024) {
-                terminal.connection?.resume();
-              }
-            }
-            pump();
-          });
-      }
-    };
-
-    const flushPendingOut = (): void => {
-      if (terminal.flushTimer !== null) {
-        clearTimeout(terminal.flushTimer);
-        terminal.flushTimer = null;
-      }
-      if (terminal.pendingOut.length === 0) return;
-      terminal.lastFlushAt = Date.now();
-      const combined = terminal.pendingOut.length === 1 ? terminal.pendingOut[0]! : Buffer.concat(terminal.pendingOut);
-      terminal.pendingOut = [];
-      terminal.pendingOutBytes = 0;
-      if (terminal.closed || session.closed) return;
-
-      if (session.wsGzip) {
-        for (let offset = 0; offset < combined.length; offset += TTY7_GZIP_RAW_BLOCK_BYTES) {
-          const block = combined.subarray(offset, Math.min(combined.length, offset + TTY7_GZIP_RAW_BLOCK_BYTES));
-          if (block.length >= WS_GZIP_MIN_BYTES) {
-            const gz = gzipSync(block, { level: 1 });
-            if (gz.length + 16 < block.length && gz.length <= TUNNEL_TTY7_CHUNK_BYTES) {
-              terminal.outQueue.push({ message: { k: "ws-msg", id, body: b64(gz), enc: "gzip" }, rawBytes: block.length });
-              continue;
-            }
-          }
-          for (let sub = 0; sub < block.length; sub += TUNNEL_TTY7_CHUNK_BYTES) {
-            const part = block.subarray(sub, Math.min(block.length, sub + TUNNEL_TTY7_CHUNK_BYTES));
-            terminal.outQueue.push({ message: { k: "ws-msg", id, body: b64(part) }, rawBytes: part.length });
-          }
-        }
-      } else {
-        for (let offset = 0; offset < combined.length; offset += TUNNEL_TTY7_CHUNK_BYTES) {
-          const part = combined.subarray(offset, Math.min(combined.length, offset + TUNNEL_TTY7_CHUNK_BYTES));
-          terminal.outQueue.push({ message: { k: "ws-msg", id, body: b64(part) }, rawBytes: part.length });
-        }
-      }
-      pump();
-    };
-
-    const sendFrame = (frame: TunnelMessage): void => {
-      if (session.closed) return;
-      flushPendingOut();
-      terminal.outQueue.push({ message: frame, rawBytes: 0 });
-      pump();
-    };
-
-    const sendControl = (payload: unknown): void => {
-      if (terminal.closed || session.closed) return;
-      sendFrame({ k: "ws-msg", id, text: JSON.stringify(payload) });
-    };
-
-    const reject = (reason: string): void => {
-      if (terminal.closed) return;
-      sendControl({ type: "error", message: reason });
-      terminal.closed = true;
-      session.terminals.delete(id);
-      try {
-        terminal.connection?.close();
-      } catch {
-        // 已经关了。
-      }
-      sendFrame({ k: "ws-close", id, code: 1008, reason: "Terminal request rejected" });
-    };
-
-    try {
-      const decoded = terminal.inbound.push(message);
-      if (!decoded) return;
-
-      if (!terminal.connection) {
-        if (decoded.kind !== "text") {
-          reject("请先发送终端连接参数");
-          return;
-        }
-        const request = JSON.parse(decoded.text) as { type?: unknown; pane?: unknown; size?: unknown; maxReplayBytes?: unknown; reflow?: unknown };
-        if (request.type !== "connect" || !Number.isSafeInteger(request.pane) || (request.pane as number) < 0 || !validTerminalSize(request.size)) {
-          reject("终端会话或尺寸不正确");
-          return;
-        }
-        const maxReplayBytes =
-          typeof request.maxReplayBytes === "number" && Number.isFinite(request.maxReplayBytes) && request.maxReplayBytes > 0
-            ? Math.floor(request.maxReplayBytes)
-            : undefined;
-        const handler = this.#options.tty7;
-        if (!handler) {
-          reject("对端没有提供实时终端服务");
-          return;
-        }
-        terminal.connection = handler.openTerminal(
-          request.pane as number,
-          request.size,
-          {
-            ready: () => sendControl({ type: "ready" }),
-            replaySize: (size) => sendControl({ type: "replaySize", size }),
-            replayEnd: () => sendControl({ type: "replayEnd" }),
-            focusable: () => sendControl({ type: "focusable" }),
-            live: () => sendControl({ type: "live" }),
-            output(bytes) {
-              if (terminal.closed || session.closed || bytes.length === 0) return;
-              const copy = Buffer.from(bytes);
-              terminal.inFlight += copy.length;
-              if (terminal.inFlight >= 512 * 1024) terminal.connection?.pause();
-              terminal.pendingOut.push(copy);
-              terminal.pendingOutBytes += copy.length;
-              if (terminal.pendingOutBytes >= TTY7_GZIP_RAW_BLOCK_BYTES) {
-                flushPendingOut();
-              } else if (terminal.flushTimer === null) {
-                const wait = TERMINAL_COALESCE_MS - (Date.now() - terminal.lastFlushAt);
-                if (wait <= 0) flushPendingOut();
-                else terminal.flushTimer = setTimeout(flushPendingOut, wait);
-              }
-            },
-            size: (size) => sendControl({ type: "size", size }),
-            lease: (by) => sendControl({ type: "lease", by }),
-            warning: (text) => sendControl({ type: "warning", message: text }),
-            exit: (code) => sendControl({ type: "exit", code }),
-            error: (text) => sendControl({ type: "error", message: text }),
-            close: () => {
-              if (terminal.closed) return;
-              flushPendingOut();
-              terminal.closed = true;
-              session.terminals.delete(id);
-              sendFrame({ k: "ws-close", id, code: 1000, reason: "Terminal stream closed" });
-            },
-          },
-          { maxReplayBytes, reflow: request.reflow === true },
-        );
-        return;
-      }
-
-      if (decoded.kind === "binary") {
-        terminal.connection.input(decoded.bytes);
-        return;
-      }
-      const request = JSON.parse(decoded.text) as { type?: unknown; size?: unknown; active?: unknown };
-      if (request.type === "resize" && validTerminalSize(request.size)) {
-        terminal.connection.resize(request.size);
-      } else if (request.type === "focus" && typeof request.active === "boolean") {
-        terminal.connection.focus?.(request.active);
-      } else if (request.type === "pause") {
-        terminal.peerPaused = true;
-        terminal.connection.pause();
-      } else if (request.type === "resume") {
-        terminal.peerPaused = false;
-        if (terminal.inFlight < 128 * 1024) terminal.connection.resume();
-      } else if (request.type === "ack") {
-        // 兼容旧客户端发送的 ack 帧：隧道层已按 inFlight 自动背压，静默忽略不报错。
-      } else {
-        reject("终端控制消息不正确");
-      }
-    } catch (error) {
-      reject(error instanceof Error ? error.message : "终端请求无效");
     }
   }
 
@@ -1338,8 +1054,8 @@ export class TunnelSocket {
   sendRaw(data: Uint8Array): Promise<void> {
     if (this.readyState !== TunnelSocket.OPEN) return Promise.reject(new Error("连接未就绪"));
     const sends: Array<Promise<void>> = [];
-    for (let offset = 0; offset < data.length; offset += TUNNEL_TTY7_CHUNK_BYTES) {
-      const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_TTY7_CHUNK_BYTES));
+    for (let offset = 0; offset < data.length; offset += TUNNEL_WS_CHUNK_BYTES) {
+      const part = data.subarray(offset, Math.min(data.length, offset + TUNNEL_WS_CHUNK_BYTES));
       sends.push(this.#outbound({ k: "ws-msg", id: this.#id, body: b64(part) }));
     }
     return Promise.all(sends).then(
@@ -1459,14 +1175,14 @@ export class TunnelSession {
     return this.#streams.size;
   }
 
-  /** 经隧道向对端的 T3 或 tty7 发一次 HTTP 请求。路径是以单 `/` 开头的绝对路径（带查询串）。 */
+  /** 经隧道向对端的 目标服务 发一次 HTTP 请求。路径是以单 `/` 开头的绝对路径（带查询串）。 */
   async fetch(path: string, init: { method: string; headers: Headers2; body?: Uint8Array; target?: TunnelTarget }): Promise<Response> {
     if (this.closed) throw new Error("隧道已关闭");
     const id = String(this.#nextId++);
     return new Promise<Response>((resolve, reject) => {
       let controller!: ReadableStreamDefaultController<Uint8Array>;
       let started = false;
-      const timeoutMsg = init.target === "tty7" ? "对端终端服务响应超时" : "对端 T3 响应超时";
+      const timeoutMsg = !init.target || init.target === "t3" ? "对端 T3 响应超时" : "对端服务响应超时";
       const sentAt = Date.now();
       const timer = setTimeout(() => {
         fail(timeoutMsg);
@@ -1547,7 +1263,7 @@ export class TunnelSession {
     await pipeline.flush();
   }
 
-  /** 经隧道打开对端 T3 或 tty7 的 WebSocket。 */
+  /** 经隧道打开对端 目标服务 的 WebSocket。 */
   socket(path: string, headers: Headers2, target?: TunnelTarget): TunnelSocket {
     const id = String(this.#nextId++);
     const socket = new TunnelSocket(
@@ -1556,7 +1272,7 @@ export class TunnelSession {
       this.wsGzip,
     );
     this.#streams.set(id, { socket, onError: (message) => socket._failed(message) });
-    // 本端主动关闭时对端不一定回 ws-close（终端就不回），在这里收掉，免得会话一直算作有流。
+    // 本端主动关闭时对端不一定回 ws-close，在这里收掉，免得会话一直算作有流。
     socket.addEventListener("close", () => {
       if (this.#streams.get(id)?.socket === socket) this.#streams.delete(id);
     });

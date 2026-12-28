@@ -4,7 +4,7 @@
   flex-direction: column;
   gap: var(--sp-5);
   min-width: 0;
-  min-height: calc(100dvh - var(--h-topbar) - var(--sp-3) - var(--sp-3));
+  min-height: calc(var(--work-area) - var(--sp-3) - var(--sp-3));
 }
 
 .search-panel {
@@ -21,7 +21,7 @@
   .search-page .search-filters {
     grid-column: 1; grid-row: 2 / span 6; position: sticky; top: calc(var(--h-topbar) + 16px);
     flex-direction: column; align-items: stretch; border-right: 1px solid var(--border); padding-right: 16px;
-    align-self: start; max-height: calc(100dvh - var(--h-topbar) - 32px); overflow-y: auto;
+    align-self: start; max-height: calc(var(--work-area) - 32px); overflow-y: auto;
   }
   .search-page .search-sources { flex-direction: column; align-items: stretch; gap: 4px; }
   .search-page .search-sources .chip { justify-content: flex-start; height: 38px; padding: 0 12px; border: 0; border-radius: 6px; font-size: 14px; }

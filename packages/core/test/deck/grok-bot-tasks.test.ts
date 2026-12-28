@@ -18,8 +18,7 @@ import {
   dispatchToGuiApp,
   recoverGrokBotReplicaUpdate,
 } from "../../src/deck/gui-bridge.js";
-import { SessionNoticeWatcher, reconcileOpenNotices } from "../../src/deck/session-notices.js";
-import { pushable } from "../../src/deck/telegram/bridge.js";
+import { SessionNoticeWatcher } from "../../src/deck/session-notices.js";
 import { createToolHandlers, type McpServices } from "../../src/mcp/server.js";
 
 describe("grok-bot metadata and rich entries", () => {
@@ -353,19 +352,9 @@ describe("GrokBotTaskManager & external notices", () => {
     }
   });
 
-  it("keeps grok-bot notices alive during tty7 reconciliation and isolates mute state", () => {
+  it("keeps grok-bot notices open and isolates mute state by task", () => {
     let emitted = 0;
     const watcher = new SessionNoticeWatcher({
-      sessions: async () => ({
-        available: true,
-        detail: "ok",
-        sessions: [],
-        workspaces: [],
-        harnesses: [],
-        appearance: { fontFamily: "Menlo", fontSize: 13, lineHeight: 1.4 },
-      }),
-      subscribe: () => () => undefined,
-      enabled: async () => true,
       onNotice: () => {
         emitted += 1;
       },
@@ -386,7 +375,6 @@ describe("GrokBotTaskManager & external notices", () => {
     expect(emitted).toBe(1);
 
     const list = watcher.list();
-    expect(reconcileOpenNotices(list.notices, [], null)).toBe(false);
     expect(list.notices[0]?.status).toBe("open");
 
     // 忽略 grok-bot 提醒只静音当前任务，不永久屏蔽同专岗后续新任务
@@ -413,10 +401,6 @@ describe("GrokBotTaskManager & external notices", () => {
         body: "应当正常推送",
       }),
     ).toBe(true);
-    // Telegram tty7 推送过滤器必须跳过 grok-bot 外部提醒，防止推到手机后回复失败
-    expect(pushable({ kind: "done", agent: "grok-bot", source: "grok-bot" })).toBe(false);
-    expect(pushable({ kind: "waiting", agent: "grok-bot", source: "grok-bot" })).toBe(false);
-    expect(pushable({ kind: "done", agent: "codex", source: "tty7" })).toBe(true);
   });
 
   it("continues collecting multi-message followups after initial done and rejects missing target agent", async () => {

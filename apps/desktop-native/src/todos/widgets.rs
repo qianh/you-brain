@@ -41,7 +41,7 @@ pub fn banner(tone: Tone, text: impl Into<SharedString>, action: Option<AnyEleme
         .when_some(action, |banner, action| banner.child(action))
 }
 
-/// 分段切换（`.segmented`）：选中项是浅色/多巴胺下白底加描边，深色下 `surface-3`。
+/// 分段切换，与网页的 .segmented 共用尺寸。
 pub fn segmented<I: Clone + PartialEq + 'static>(
     id: &'static str,
     options: &[(I, String)],
@@ -49,7 +49,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
     palette: Palette,
     on_pick: impl Fn(I, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(8.0)).border_1().border_color(color(palette.border)).bg(color(palette.surface_2));
+    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(11.0)).border_1().border_color(color(palette.border)).bg(color(palette.surface_2));
     for (index, (option, label)) in options.iter().enumerate() {
         let selected = option == value;
         let pick = option.clone();
@@ -59,19 +59,19 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
             .flex()
             .items_center()
             .justify_center()
-            .h(px(26.0))
+            .h(px(29.0))
             .px(px(10.0))
-            .rounded(px(6.0))
-            .text_size(px(12.0))
+            .rounded(px(8.0))
+            .text_size(px(13.0))
             .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(color(if selected { palette.text } else { palette.text_2 }))
+            .text_color(color(if selected { palette.accent } else { palette.text_2 }))
             .when(!selected, |item| item.hover(move |item| item.text_color(color(palette.text))))
             .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx))
             .child(label.clone());
         if selected {
-            item = item.bg(color(palette.surface)).border_1().border_color(color(palette.border));
+            item = item.bg(color(palette.surface)).shadow_sm();
         }
         row = row.child(item);
     }

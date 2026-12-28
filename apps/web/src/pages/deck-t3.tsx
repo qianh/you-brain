@@ -188,11 +188,6 @@ function DeckT3EndpointPane({
   );
 }
 
-export interface ActiveT3Device {
-  id: string;
-  name: string;
-}
-
 export interface DeckT3ThreadTarget {
   deviceId: string | null;
   url: string;
@@ -202,29 +197,20 @@ export interface DeckT3ThreadTarget {
 /** 首次切到 T3 时挂载，各端点按首次选中懒挂载并仅隐藏不卸载，保留各自会话与输入状态。 */
 export function DeckT3Panel({
   reloadVersion,
-  forceLocalVersion = 0,
   settingsOpen,
   onSettingsChange,
   onReload,
   onLocalReload,
-  onActiveDeviceChange,
-  onDevicesChange,
   frameRef,
   threadUrl,
   threadTarget = null,
   initialDeviceTabs = EMPTY_DEVICE_TABS,
 }: {
   reloadVersion: number;
-  /** 递增时强制切回本机端点（例如打开本机终端通知时）。 */
-  forceLocalVersion?: number;
   settingsOpen: boolean;
   onSettingsChange: (open: boolean) => void;
   onReload: () => void;
   onLocalReload?: () => void;
-  /** 当前激活端点是否为同账号下的远端设备；切到本机或手动地址端点时回调 null。 */
-  onActiveDeviceChange?: (device: ActiveT3Device | null) => void;
-  /** 同账号下当前在线且开放了 T3 的远端设备列表（用于预拉会话列表与保留设备显示名）。 */
-  onDevicesChange?: (devices: ActiveT3Device[]) => void;
   frameRef?: RefObject<HTMLIFrameElement | null>;
   threadUrl: string | null;
   /** 从 TODO 跳转过来的目标会话（支持本机或远端同账号设备）。 */
@@ -275,10 +261,6 @@ export function DeckT3Panel({
   activeIdRef.current = activeId;
   const rdOpenDevicesRef = useRef(rdOpenDevices);
   rdOpenDevicesRef.current = rdOpenDevices;
-  const onActiveDeviceChangeRef = useRef(onActiveDeviceChange);
-  onActiveDeviceChangeRef.current = onActiveDeviceChange;
-  const onDevicesChangeRef = useRef(onDevicesChange);
-  onDevicesChangeRef.current = onDevicesChange;
 
   const deviceTabs = useMemo<DeviceTab[]>(() => {
     const source: DeviceTab[] =
@@ -353,15 +335,12 @@ export function DeckT3Panel({
   };
 
   useEffect(() => {
-    onDevicesChangeRef.current?.(
-      deviceTabs.filter((tab) => tab.online !== false && tab.canT3).map((tab) => ({ id: tab.deviceId, name: tab.name })),
-    );
     for (const tab of deviceTabs) {
       if (tab.online !== false && tab.canT3 && warmedUrls[tab.deviceId] === undefined) warmDevice(tab.deviceId);
     }
   }, [deviceTabs]);
 
-  // 同步外部切换（例如用户在 TODO 页切换了设备）：让指挥台 T3 与终端立刻跟随。
+  // 同步外部切换（例如用户在 TODO 页切换了设备）：让指挥台 T3 立刻跟随。
   useEffect(() => {
     if (globalDeviceId !== null) {
       const targetId = `${DEVICE_ID_PREFIX}${globalDeviceId}`;
@@ -466,17 +445,6 @@ export function DeckT3Panel({
     }
     bumpReload(currentId);
   }, [reloadVersion]);
-
-  // 外部要求回到本机（例如点击本机终端通知）。
-  const prevForceLocal = useRef(forceLocalVersion);
-  useEffect(() => {
-    if (forceLocalVersion === prevForceLocal.current) return;
-    prevForceLocal.current = forceLocalVersion;
-    setActiveId(LOCAL_T3_ID);
-    selectGlobalDevice(null);
-    setVisited((current) => (current.has(LOCAL_T3_ID) ? current : new Set([...current, LOCAL_T3_ID])));
-    try { prefs.setItem(T3_ACTIVE_KEY, LOCAL_T3_ID); } catch { /* 本次切换仍可用。 */ }
-  }, [forceLocalVersion, selectGlobalDevice]);
 
   // TODO 深链：支持打开本机或指定远端设备的 T3 会话。
   const prevThreadSeq = useRef(threadTarget?.seq ?? 0);
@@ -604,21 +572,6 @@ export function DeckT3Panel({
   useEffect(() => {
     setRecentT3((current) => touchRecent(current, shownActiveId, T3_MOUNTED_MAX));
   }, [shownActiveId]);
-  const activeEntry = allEndpoints.find((item) => item.id === shownActiveId);
-  const activeDeviceId =
-    activeEntry?.deviceId !== undefined && activeEntry.online !== false && activeEntry.canT3
-      ? activeEntry.deviceId
-      : null;
-  const activeDeviceName = activeDeviceId !== null && activeEntry ? activeEntry.name : null;
-
-  useEffect(() => {
-    onActiveDeviceChangeRef.current?.(
-      activeDeviceId !== null && activeDeviceName !== null
-        ? { id: activeDeviceId, name: activeDeviceName }
-        : null,
-    );
-  }, [activeDeviceId, activeDeviceName]);
-
   return (
     <div className="deck-t3-root">
       {renameTarget ? (
@@ -807,7 +760,7 @@ export function DeckT3Panel({
         description={t("dshDeckT3SettingsHint")}
         footer={
           <>
-            <Button variant="ghost" onClick={() => onSettingsChange(false)}>{t("deckTty7Cancel")}</Button>
+            <Button variant="ghost" onClick={() => onSettingsChange(false)}>{t("cancel")}</Button>
             <Button variant="primary" type="submit" form={SETTINGS_FORM}>{t("dshDeckT3Connect")}</Button>
           </>
         }

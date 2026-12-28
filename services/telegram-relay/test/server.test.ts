@@ -559,6 +559,8 @@ describe("Bun relay server", () => {
       JSON.stringify({
         bot: { id: 77, username: "old_bot", name: "Old" },
         chat: { id: OWNER, name: "@owner" },
+        pushSeq: 1,
+        pushes: [{ seq: 1, kind: "tty7", title: "历史终端通知" }],
       }),
     );
     const telegram = startTelegram(TOKEN);
@@ -610,26 +612,31 @@ describe("Bun relay server", () => {
       expect(latestState.bot).toBeNull();
       expect(latestState.bound).toBeNull();
 
+      const old = await request(cA, { op: "notify", kind: "tty7", title: "旧客户端" });
+      expect(old.ok).toBe(false);
+      const history = await request(cB, { op: "pushes", sinceSeq: 0 });
+      expect(history.result).toEqual({ latestSeq: 1, items: [] });
+
       const notifyRes = await request(cA, {
         op: "notify",
-        kind: "tty7",
+        kind: "t3",
         status: "waiting",
-        title: "终端等你回复",
+        title: "T3 等你回复",
         body: "Continue? [y/N]",
         replyToken: "rt-1",
         telegramText: "⏳ Continue?",
       });
       expect(notifyRes.ok).toBe(true);
-      expect(notifyRes.result).toEqual({ seq: 1, messageId: null });
+      expect(notifyRes.result).toEqual({ seq: 2, messageId: null });
 
       await waitFor(() => cB.frames.some((f) => f.t === "push"), "push broadcast");
       const pushFrame = cB.frames.find((f) => f.t === "push")!;
-      expect((pushFrame.item as { title: string; replyToken: string }).title).toBe("终端等你回复");
+      expect((pushFrame.item as { title: string; replyToken: string }).title).toBe("T3 等你回复");
       expect((pushFrame.item as { replyToken: string }).replyToken).toBe("rt-1");
 
       const pull = await request(cB, { op: "pushes", sinceSeq: 0, limit: 10 });
       expect(pull.ok).toBe(true);
-      expect((pull.result as { latestSeq: number; items: unknown[] }).latestSeq).toBe(1);
+      expect((pull.result as { latestSeq: number; items: unknown[] }).latestSeq).toBe(2);
       expect((pull.result as { items: unknown[] }).items).toHaveLength(1);
 
       expect(telegram.calls).toEqual([]);

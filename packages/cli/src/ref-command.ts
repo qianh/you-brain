@@ -9,7 +9,6 @@ import type { Command } from "commander";
 import { CliError, connectDaemon, fail } from "./env.js";
 
 const KIND_LABELS: Record<ReferenceKind, string> = {
-  tty7: "终端会话",
   session: "会话",
   topic: "话题",
   kb: "知识库",
@@ -78,17 +77,11 @@ async function runSearch(query: string | undefined, opts: SearchOptions): Promis
   printCandidates(res.candidates);
 }
 
-function isDirectReferenceTarget(target: string): boolean {
-  const trimmed = target.trim();
-  if (parseReferenceUri(trimmed) !== null) return true;
-  return /^(?:(?:tty7|终端)[:：])?%?\d+$/iu.test(trimmed);
-}
-
 async function runGet(target: string, opts: GetOptions): Promise<void> {
   const kind = parseKind(opts.kind);
   const trimmed = target.trim();
   if (trimmed === "") throw new CliError("请提供引用关键词或 URI");
-  const request = isDirectReferenceTarget(trimmed)
+  const request = parseReferenceUri(trimmed) !== null
     ? { uri: trimmed }
     : { query: trimmed, ...(kind !== undefined ? { kind } : {}) };
   const client = await connectDaemon();
@@ -118,9 +111,9 @@ async function runGet(target: string, opts: GetOptions): Promise<void> {
 export function registerRefCommand(program: Command): void {
   const ref = program
     .command("ref")
-    .description("检索、读取并物化可 @ 引用的 U-Brain 会话、话题、知识库与终端会话")
+    .description("检索、读取并物化可 @ 引用的 U-Brain 会话、话题和知识库")
     .argument("[query]", "搜索关键词（省略则列出最近项）")
-    .option("--kind <kind>", "限定类型：tty7、session、topic 或 kb")
+    .option("--kind <kind>", "限定类型：session、topic 或 kb")
     .option("--limit <n>", "每类最多返回条数（1-50）")
     .option("--json", "输出 JSON")
     .action(async (query: string | undefined, opts: SearchOptions) => {
@@ -135,7 +128,7 @@ export function registerRefCommand(program: Command): void {
     .command("search")
     .description("列出可 @ 引用的候选内容")
     .argument("[query]", "搜索关键词")
-    .option("--kind <kind>", "限定类型：tty7、session、topic 或 kb")
+    .option("--kind <kind>", "限定类型：session、topic 或 kb")
     .option("--limit <n>", "每类最多返回条数（1-50）")
     .option("--json", "输出 JSON")
     .action(async (query: string | undefined, opts: SearchOptions) => {
@@ -149,8 +142,8 @@ export function registerRefCommand(program: Command): void {
   ref
     .command("get")
     .description("读取指定引用正文，或落盘生成 @/path/to/file.md")
-    .argument("<target>", "引用关键词（如 @知识库:合同）、u-brain-... URI 或 %pane")
-    .option("--kind <kind>", "限定类型：tty7、session、topic 或 kb")
+    .argument("<target>", "引用关键词（如 @知识库:合同）、u-brain-... URI")
+    .option("--kind <kind>", "限定类型：session、topic 或 kb")
     .option("--materialize", "落盘到 ~/.you-brain/references/ 并显示文件路径")
     .option("--path-only", "落盘后只打印 @/abs/path/...md")
     .option("--json", "输出 JSON")

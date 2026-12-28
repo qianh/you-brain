@@ -73,7 +73,41 @@ if (!ready) {
     // Never attach a newly paired phone to a different user's default session.
     for (const [name,key] of [["client","HERDR_SOCKET_PATH"],["core-client","HC_SOCKET"]]) {
       patch("electron/herdr/" + name + ".ts", "const out: string[] = [];",
-        `if (process.env.UBRAIN_ALMA_SESSION && process.env.${key}) return [process.env.${key}];\n    const out: string[] = [];`);
+        `if (process.env.UBRAIN_ALMA_SESSION) return process.env.${key} ? [process.env.${key}] : [];\n    const out: string[] = [];`);
+    }
+    // The Go backend probes sockets independently, both at startup and on
+    // reconnect. Keep its candidates as narrow as the Node clients above.
+    for (const [name, method, key] of [
+      ["herdrSocketCandidates", "OldSockets", "HERDR_SOCKET_PATH"],
+      ["coreSocketCandidates", "CoreSockets", "HC_SOCKET"],
+    ]) {
+      const guard = (env) => `
+    if ${env}("UBRAIN_ALMA_SESSION") != "" {
+        if s := ${env}("${key}"); s != "" { return []string{s} }
+        return nil
+    }`;
+      const initial = `func ${name}(env func(string) string, home, goos string) []string {`;
+      patch("server-go/internal/herdr/available.go", initial, initial + guard("env"));
+      const reconnect = `func (p *Probe) ${method}() []string {`;
+      patch("server-go/internal/herdr/online.go", reconnect, reconnect + guard("p.Env"));
+    }
+    // The embedded shell can connect to Core, but must never install a
+    // second copy, launch one in the login shell or restart a user's server.
+    const nodeSetup = "electron/herdr/core-setup.ts";
+    const goSetup = "server-go/internal/herdr/coresetup.go";
+    const binary = "if (env.HC_INSTALL_DIR) out.push(path.join(env.HC_INSTALL_DIR, exe));";
+    patch(nodeSetup, binary, binary + "\n    if (env.UBRAIN_ALMA_SESSION) return out;");
+    const goBinary = "func coreBinaryCandidates(env func(string) string, home, goos string) []string {";
+    patch("server-go/internal/herdr/available.go", goBinary, goBinary + `
+    if env("UBRAIN_ALMA_SESSION") != "" {
+        if dir := env("HC_INSTALL_DIR"); dir != "" { return []string{join(goos, dir, "herdr-core")} }
+        return nil
+    }`);
+    for (const method of ["install", "start", "repairLostSession"]) {
+      const node = `${method}(): Promise<boolean> {`;
+      patch(nodeSetup, node, node + "\n        if (this.env.UBRAIN_ALMA_SESSION) return Promise.resolve(false);");
+      const go = `func (s *CoreSetup) ${method[0].toUpperCase() + method.slice(1)}() bool {`;
+      patch(goSetup, go, go + '\n    if s.getenv("UBRAIN_ALMA_SESSION") != "" { return false }');
     }
     run("pnpm", ["install", "--frozen-lockfile"], root);
     run("pnpm", ["build:server"], root);

@@ -2,8 +2,6 @@ export { TELEGRAM_TOKEN_PATTERN, TelegramApi, TelegramApiError, type TelegramFet
 export {
   TelegramBridge,
   dispatchNoticeText,
-  noticeText,
-  pushable,
   t3NoticeText,
   type TelegramAction,
   type TelegramBridgeOptions,

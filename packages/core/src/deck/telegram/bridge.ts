@@ -9,8 +9,6 @@ import { YouBrainError } from "../../domain/errors.js";
 import { readJsonFile, writeJsonFile } from "../../daemon/local-state.js";
 import { phoneMailLink } from "../../mail/phone.js";
 import { phoneFileLink } from "../phone-files.js";
-import type { SessionNotice, SessionNoticeDismissInput, SessionNoticeList } from "../session-notices.js";
-import type { Tty7SendInput, Tty7SessionsView } from "../tty7.js";
 import {
   TELEGRAM_TOKEN_PATTERN,
   TelegramApi,
@@ -38,8 +36,7 @@ import {
 } from "./router.js";
 
 /**
- * Telegram 桥：把「终端会话在等你回复」推到绑定的 Telegram 私聊；
- * 在 Telegram 里回复某条提醒，文字就输入到对应的 tty7 会话（相当于在终端里打字加回车）。
+ * Telegram 桥把 T3 和跨设备任务的提醒推送到绑定的私聊。
  * 只认绑定的那个私聊；不提供任意命令。
  * 两种模式：直连（本机 long polling，一个 Bot 只能一台设备用）；中转（多台设备共用一个 Bot，
  * Telegram 只连 Cloudflare 上的中转，本机连一条出站 WebSocket，见 services/telegram-relay）。
@@ -115,11 +112,6 @@ export interface TelegramBridgeOptions {
   dispatchIdentity?: DeviceIdentity;
   /** 本机被中转配成路由设备时，按内容判断「没引用的消息」回的是哪条推送；缺省视为拿不准，直接让用户选。 */
   routeJudge?: TelegramRouteJudge;
-  notices(): SessionNoticeList;
-  sessions(): Promise<Tty7SessionsView>;
-  guardedReply?(pane: number, stamp: string, text: string): Promise<void>;
-  send(input: Tty7SendInput): Promise<void>;
-  dismiss(input: SessionNoticeDismissInput): void;
   /** 状态变了（连接、绑定），daemon 借此通知网页刷新。 */
   onChange?(): void;
   fetch?: TelegramFetch;
@@ -183,15 +175,12 @@ const DEFAULT_RETRY_MS = [3_000, 10_000, 30_000, 60_000] as const;
 /** 直接发消息时，最近会话超过这么久就不再默认发给它，免得打进早已无关的会话。 */
 export const RECENT_TARGET_TTL_MS = 2 * 60 * 60_000;
 
-/** 推送过的提醒对应的会话：tty7 终端会话或 T3 会话。 */
 type SentNotice =
-  | { kind: "tty7"; pane: number; cwd: string; name: string; stamp?: string | undefined }
   | { kind: "t3"; threadId: string; name: string }
   /** 跨设备派活出去的会话：回复经派活中枢追加给目标设备上的那个会话。 */
   | { kind: "dispatch"; dispatchId: string; name: string };
 
 const SentNoticeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("tty7"), stamp: z.string().optional(), pane: z.number().int(), cwd: z.string(), name: z.string() }),
   z.object({ kind: z.literal("t3"), threadId: z.string(), name: z.string() }),
   z.object({ kind: z.literal("dispatch"), dispatchId: z.string(), name: z.string() }),
 ]);
@@ -199,11 +188,13 @@ const SentNoticeSchema = z.discriminatedUnion("kind", [
 /** `<dataDir>/deck/telegram-replies.json`：1 小时内可回复的提醒与其会话。 */
 const RepliesSchema = z.object({
   mobile: z
-    .array(z.object({ token: z.string(), at: z.number(), target: SentNoticeSchema }))
+    .array(z.object({ token: z.string(), at: z.number(), target: SentNoticeSchema }).nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null))
     .catch([])
     .default([]),
   sent: z
-    .array(z.object({ messageId: z.number().int(), at: z.number(), target: SentNoticeSchema }))
+    .array(z.object({ messageId: z.number().int(), at: z.number(), target: SentNoticeSchema }).nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null))
     .catch([])
     .default([]),
 });
@@ -289,23 +280,6 @@ function displayName(message: TelegramMessage): string {
   return [from?.first_name, from?.last_name].filter(Boolean).join(" ") || String(message.chat.id);
 }
 
-/**
- * 推哪些提醒：「等你回复」都推；「已完成」只推 AI 会话（Claude、Codex 等，agent 非空）的——
- * AI 会话做完一轮就是在等下一条指令，普通脚本跑完不需要回复，推了只会吵。
- */
-export function pushable(notice: Pick<SessionNotice, "kind" | "agent" | "source">): boolean {
-  if (notice.source !== undefined && notice.source !== "tty7") return false;
-  return notice.kind === "waiting" || (notice.kind === "done" && notice.agent !== null);
-}
-
-export function noticeText(kind: SessionNotice["kind"], title: string, body: string): string {
-  const trimmed = body.trim();
-  const clipped = trimmed.length > BODY_MAX ? `${trimmed.slice(0, BODY_MAX)}…` : trimmed;
-  const head = kind === "waiting" ? `⏳ ${title}` : `✅ ${title}`;
-  const hint = kind === "waiting" ? "↩️ 回复这条消息，文字会输入到这个会话" : "↩️ 回复这条消息，作为下一条指令发给这个会话";
-  return [head, ...(clipped ? ["", clipped] : []), "", hint].join("\n");
-}
-
 export class TelegramBridge {
   readonly #options: TelegramBridgeOptions;
   #stored: Stored = { ...EMPTY };
@@ -318,7 +292,6 @@ export class TelegramBridge {
   #pair: { code: string; expiresAt: number; failures: number } | null = null;
   #loop: AbortController | null = null;
   #started = false;
-  #cursor: { epoch: string; seq: number } | null = null;
   readonly #sent = new Map<number, ReplyEntry>();
   readonly #mobileReplies = new Map<string, ReplyEntry>();
   #repliesChain: Promise<void> = Promise.resolve();
@@ -357,9 +330,6 @@ export class TelegramBridge {
   async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
-    // 启动时已有的提醒不补推，只推之后新出现的。
-    const list = this.#options.notices();
-    this.#cursor = { epoch: list.epoch, seq: list.latest };
     this.#stored = await readJsonFile(this.#options.configPath, (value) => StoredSchema.parse(value), { ...EMPTY });
     await this.#loadReplies();
     const relay = this.#stored.relay;
@@ -808,7 +778,7 @@ export class TelegramBridge {
         failures = 0;
         if (signal.aborted) return;
         if (updates.length === 0) continue;
-        // 先记下进度再处理：宁可漏处理一条，也不要重启后把旧回复再打进终端。
+        // 先记下进度再处理：宁可漏处理一条，也不要重启后重复发送旧回复。
         const last = updates[updates.length - 1]!.update_id;
         await this.#save({ offset: last + 1 });
         for (const update of updates) {
@@ -968,20 +938,12 @@ export class TelegramBridge {
     this.#changed();
     await this.#reply(
       message,
-      "✅ 已绑定 U-Brain。\n\n终端会话等你回复、或 AI 会话做完一轮时，会推送到这里；直接发消息会发给最近推送过来的会话，要指定别的会话就长按那条提醒选「回复」。",
+      "✅ 已绑定 U-Brain。\n\nT3 和跨设备任务的提醒会推送到这里。直接发消息会发给最近推送的会话。要指定会话，长按对应的提醒并选择「回复」。",
     );
   }
 
   #helpText(): string {
-    const waiting = this.#options
-      .notices()
-      .notices.filter((notice) => notice.status === "open" && pushable(notice))
-      .map((notice) => `· ${notice.title}`);
-    return [
-      "直接发消息，会发给最近推送过来的那个会话；要发给别的会话，长按那条提醒选「回复」。",
-      "",
-      waiting.length > 0 ? `现在等你处理的会话：\n${waiting.join("\n")}` : "现在没有等你处理的会话。",
-    ].join("\n");
+    return "直接发消息会发给最近推送的会话。要指定会话，长按对应的提醒并选择「回复」。";
   }
 
   async #deliver(message: TelegramMessage, target: SentNotice, text: string): Promise<void> {
@@ -1036,31 +998,7 @@ export class TelegramBridge {
       this.#recent = { target, at: this.#now() };
       return { ok: true, targetName: target.name, message: `✓ 已发送到派出的会话「${target.name}」` };
     }
-    let view: Tty7SessionsView;
-    try {
-      view = await this.#options.sessions();
-    } catch (error) {
-      return { ok: false, error: `读取终端会话失败：${error instanceof Error ? error.message : String(error)}` };
-    }
-    // pane 编号会被新会话复用，用目录一并核对，避免打进别的会话。
-    const session = view.sessions.find((item) => item.pane === target.pane && item.cwd === target.cwd);
-    if (!view.available || !session) {
-      return { ok: false, error: `会话「${target.name}」已经关闭，没有发送。` };
-    }
-    if (session.status === "working") {
-      return { ok: false, error: `「${target.name}」正在执行，没有在等输入；为免打断它，这条没有发送。` };
-    }
-    try {
-      if (this.#options.guardedReply) {
-        if (!target.stamp) return { ok: false, error: "这条提醒无法核对，请在原终端回复。" };
-        await this.#options.guardedReply(target.pane, target.stamp, text);
-      } else await this.#options.send({ pane: target.pane, text, enter: true });
-    } catch (error) {
-      return { ok: false, error: `发送失败：${error instanceof Error ? error.message : String(error)}` };
-    }
-    if (!this.#options.guardedReply) this.#options.dismiss({ pane: target.pane });
-    this.#recent = { target, at: this.#now() };
-    return { ok: true, targetName: target.name, message: `✓ 已发送到「${target.name}」` };
+    return { ok: false, error: "这条提醒已失效。" };
   }
 
   #registerMobileReply(target: SentNotice): string {
@@ -1308,48 +1246,6 @@ export class TelegramBridge {
       title: `📎 ${offer.name}`,
       body: "电脑发来一个文件",
       link: phoneFileLink(offer),
-    });
-  }
-
-  /** 会话提醒有变化时调用：把新出现的「等你回复」和 AI 会话「已完成」推到绑定的私聊与移动端（不论电脑上是否正在看）。 */
-  noticesChanged(): void {
-    if (!this.#started || this.#cursor === null) return;
-    const list = this.#options.notices();
-    const from = list.epoch === this.#cursor.epoch ? this.#cursor.seq : 0;
-    this.#cursor = { epoch: list.epoch, seq: Math.max(from, list.latest) };
-    // 不看 status：用户正在电脑上看的会话，提醒一出生就是已关闭（桌面不弹），Telegram 仍要推送。
-    const fresh = list.notices.filter((notice) => notice.seq > from && pushable(notice));
-    const revision = this.#notificationRevision;
-    if (fresh.length === 0 || (!this.#canNotify(revision) && !this.mobileConnected())) return;
-    this.#pushChain = this.#pushChain.then(async () => {
-      for (const notice of fresh) {
-        const sendTg = this.#canNotify(revision);
-        const sendMobile = this.mobileConnected();
-        if (!sendTg && !sendMobile) return;
-        try {
-          const target: SentNotice = { kind: "tty7", stamp: notice.stamp, pane: notice.pane, cwd: notice.cwd, name: notice.task ?? notice.sessionName };
-          if (sendMobile && this.#relay) {
-            const replyToken = this.#registerMobileReply(target);
-            const title = notice.kind === "waiting" ? `⏳ ${notice.title}` : `✅ ${notice.title}`;
-            const res = await this.#relay.notify({
-              kind: "tty7",
-              status: notice.kind,
-              title,
-              body: notice.body.trim().slice(0, BODY_MAX),
-              threadId: `pane:${notice.pane}`,
-              ...(notice.stamp ? { link: "/deck?pane=" + notice.pane + "&stamp=" + notice.stamp } : {}),
-              replyToken,
-              ...(sendTg ? { telegramText: noticeText(notice.kind, notice.title, notice.body) } : {}),
-            });
-            if (res.messageId !== null) this.#rememberSent(res.messageId, target);
-          } else if (sendTg) {
-            const sent = await this.#push(noticeText(notice.kind, notice.title, notice.body));
-            this.#rememberSent(sent, target);
-          }
-        } catch {
-          // 推送失败只丢这一条；连接状态由收消息循环反映。
-        }
-      }
     });
   }
 

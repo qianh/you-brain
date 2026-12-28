@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { conversationKey } from "@you-brain/protocol";
 
-import { discoverSessions, type DiscoveryOptions } from "../adapters/index.js";
+import { discoverSessions, parseAlmaPath, type DiscoveryOptions } from "../adapters/index.js";
 import type { CapturePathFilter } from "../adapters/filter.js";
 import type { NormalizedSession, SessionSource } from "../domain/index.js";
 import { recentDocument, type RecentDocument } from "../search/recent-sessions.js";
@@ -70,7 +70,7 @@ export async function captureFileStamp(
 ): Promise<{ stamp: string; bytes: number } | null> {
   // A row-backed source points at `<database>#<row>`. Its stamp is the database file,
   // so a changed thread row is picked up on the next scan.
-  const at = path.indexOf("#");
+  const at = parseAlmaPath(path)?.database.length ?? path.indexOf("#");
   const filePath = at > 0 ? path.slice(0, at) : path;
   const row = at > 0 ? path.slice(at + 1) : "";
   try {
@@ -134,9 +134,9 @@ export async function collectCaptureHits(
     ...(signal ? { signal } : {}),
     paths: request.paths,
     ...(request.modifiedAfter ? { modifiedAfter: request.modifiedAfter } : {}),
-    skipFile: async (path) => {
+    skipFile: async (path, stamp) => {
       release();
-      const stamped = await captureFileStamp(path);
+      const stamped = stamp ? { stamp } : await captureFileStamp(path);
       if (!stamped) return false;
       const cursor = request.cursors[path];
       if (!cursor || cursor.generation !== request.generation || cursor.stamp !== stamped.stamp) {
@@ -153,9 +153,11 @@ export async function collectCaptureHits(
       });
       return true;
     },
-    onParsed: async (path, session) => {
+    onParsed: async (path, session, stamp) => {
       release();
-      const stamped = await captureFileStamp(path);
+      const stamped = stamp
+        ? { stamp, bytes: session?.turns.reduce((n, turn) => n + Buffer.byteLength(turn.text), 0) ?? 0 }
+        : await captureFileStamp(path);
       const bytes = stamped?.bytes ?? 0;
       parsedBytes += bytes;
       if (bytes >= CAPTURE_GC_FILE_BYTES || parsedBytes >= CAPTURE_GC_BYTES) {

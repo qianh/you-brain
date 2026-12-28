@@ -173,6 +173,7 @@ export function CommandPalette({
       }
     }
     const jumps: Array<{ href: string; label: string; icon: IconName }> = [
+      { href: "/search", label: t("navSearch"), icon: "search" },
       { href: "/deck", label: t("navDeck"), icon: "command" },
       { href: "/todos", label: t("navTasks"), icon: "check-circle" },
       { href: "/knowledge", label: t("navKnowledge"), icon: "book-open" },
@@ -180,7 +181,6 @@ export function CommandPalette({
       { href: "/today", label: t("navToday"), icon: "calendar" },
       { href: "/topics", label: t("topicsBook"), icon: "book" },
       { href: settingsHref("portrait"), label: t("navPortrait"), icon: "user" },
-      { href: "/search", label: t("navSearch"), icon: "search" },
       { href: "/status", label: t("navStatus"), icon: "activity" },
       { href: settingsHref("account"), label: t("navSettings"), icon: "settings" },
       { href: settingsHref("appearance"), label: t("navAppearance"), icon: "palette" },

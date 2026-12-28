@@ -315,7 +315,7 @@ pub fn capture_tone(row: &CaptureView) -> DotTone {
     }
 }
 
-const SOURCE_ORDER: [&str; 8] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode"];
+const SOURCE_ORDER: [&str; 9] = ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "alma"];
 
 /// 已知来源在前，daemon 多报的来源在后；有设置时按设置里的来源（`captureViews`）。
 pub fn capture_views(rows: &[(String, Option<String>, Option<String>)], counts: &std::collections::HashMap<String, i64>, enabled: Option<&[(String, bool)]>) -> Vec<CaptureView> {
@@ -479,7 +479,7 @@ mod tests {
         let counts = std::collections::HashMap::from([("codex".to_string(), 7)]);
         let plain = capture_views(&rows, &counts, None);
         let names: Vec<&str> = plain.iter().map(|row| row.source.as_str()).collect();
-        assert_eq!(names, ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "mystery"]);
+        assert_eq!(names, ["claude-code", "codex", "grok-build", "cursor", "gemini-cli", "pi", "t3-code", "zcode", "alma", "mystery"]);
         assert_eq!(plain[1].count, Some(7));
         assert!(plain.iter().all(|row| row.enabled));
         let enabled = vec![("pi".to_string(), false), ("codex".to_string(), true)];

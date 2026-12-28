@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Banner } from "./components/banner.js";
 import { Button } from "./components/button.js";
 import { CommandPalette } from "./components/command-palette.js";
+import { ContentGlass } from "./components/content-glass.js";
 import { warmSearch } from "./lib/search-warm.js";
 import { BrandMark, Icon, type IconName } from "./components/icons.js";
 import { Kbd } from "./components/kbd.js";
@@ -13,6 +14,7 @@ import { themeLabel, ThemeSwitcher } from "./components/theme-switcher.js";
 import { useToast } from "./components/toast.js";
 import { QuotaStrip } from "./components/quota-strip.js";
 import { DeckRail } from "./components/deck-rail.js";
+import { MemoryTabs, MemoryTabsInHeader } from "./pages/memory-tabs.js";
 import { Tooltip } from "./components/tooltip.js";
 import { useQuota } from "./pages/panel/use-quota.js";
 import { useDaemon } from "./daemon-context.js";
@@ -23,6 +25,7 @@ import { parseThemeChoice, THEME_CHOICES } from "./lib/theme.js";
 import { useTheme } from "./theme-context.js";
 import { capsuleFromStatus, capsuleWarningCount, type CapsuleKind, type CapsuleStatus } from "./lib/health.js";
 import { prefs } from "./lib/prefs.js";
+import { useRailIndicator } from "./components/rail-indicator.js";
 import { applyShellPref } from "./lib/shell-pref.js";
 import { routeFadeAnimationEnded, useRouteEnter } from "./lib/route-fade.js";
 import { MEMORY_NAV, MEMORY_TAB_KEY, isPrimaryNavActive, primaryNavTarget, readQuery, settingsHref } from "./lib/route.js";
@@ -40,12 +43,10 @@ const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
 ];
 
 const QUICK_LINKS = [
-  { key: "navSearch", href: "/search", icon: "search" },
   { key: "navToday", href: "/today", icon: "calendar" },
   { key: "navTopicsActive", href: "/topics", icon: "book" },
   { key: "navTopicsHistory", href: "/topics/history", icon: "clock" },
 ] as const;
-
 
 function RouteFade({ pathname, children }: { pathname: string; children: ReactNode }) {
   const { entering, clear } = useRouteEnter(pathname);
@@ -83,10 +84,11 @@ export function Shell({ children }: { children: ReactNode }) {
   const { activeDevice, selectDevice } = useActiveDevice();
   const { cards: quotaCards, nowMs: quotaNow, reload: reloadQuota } = useQuota();
   const { push } = useToast();
-  const { choice, setChoice } = useTheme();
+  const { choice, resolved, setChoice } = useTheme();
   const { href, location, navigate } = useRoute();
   const [refreshing, setRefreshing] = useState(false);
-  const [compact, setCompact] = useState(() => prefs.getItem("you-brain.nav.expanded") === "false");
+  const [pinned, setPinned] = useState(() => prefs.getItem("you-brain.nav.expanded"));
+  const compact = pinned === null ? resolved === "dark" : pinned === "false";
   const overlay = devOverlayAllowed(location.pathname, import.meta.env.DEV);
   const offlineHome =
     (location.pathname === "/" || location.pathname === "/today") && status === null && isUnreachableError(error);
@@ -242,81 +244,83 @@ export function Shell({ children }: { children: ReactNode }) {
   const onSearch = location.pathname === "/search";
   const kind = shellCapsuleKind({ loading, status });
 
-  // Alma navGlide：侧栏选中项用单一白色卡片底块在条目间平滑滑移，按下即响应（对应 mg_glide.go）。
   const railRef = useRef<HTMLElement>(null);
-  const [pressedHref, setPressedHref] = useState<string | null>(null);
-  const [glide, setGlide] = useState<{ top: number; height: number; ready: boolean }>({ top: 0, height: 0, ready: false });
-  const glideTarget = pressedHref ?? (TABS.some((tab) => current === tab.href) ? current : QUICK_LINKS.find((item) => location.pathname === item.href)?.href ?? null);
-
+  const glideRef = useRef<HTMLDivElement>(null);
+  const [peeking, setPeeking] = useState(false);
+  const peekTimer = useRef<number | undefined>(undefined);
+  const closePreview = useCallback(() => {
+    window.clearTimeout(peekTimer.current);
+    setPeeking(false);
+  }, []);
+  useEffect(() => {
+    closePreview();
+    return () => window.clearTimeout(peekTimer.current);
+  }, [compact, closePreview]);
+  const toggleRail = () => {
+    prefs.setItem("you-brain.nav.expanded", String(compact));
+    setPinned(String(compact));
+    closePreview();
+  };
+  useRailIndicator(railRef, glideRef, location.pathname, compact);
+  const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
     if (EMBEDDED) return;
-    const rail = railRef.current;
-    if (!rail || !glideTarget) {
-      setGlide((prev) => (prev.height === 0 ? prev : { top: prev.top, height: 0, ready: false }));
-      return;
-    }
-    const measure = () => {
-      const target = rail.querySelector<HTMLElement>(`a[data-rail-key="${CSS.escape(glideTarget)}"]`);
-      if (!target) {
-        setGlide((prev) => (prev.height === 0 ? prev : { top: prev.top, height: 0, ready: false }));
-        return;
-      }
-      const top = target.offsetTop;
-      const height = target.offsetHeight;
-      setGlide((prev) => (prev.top === top && prev.height === height && prev.ready ? prev : { top, height, ready: prev.height > 0 }));
+    const media = matchMedia("(min-width: 1100px)");
+    const sync = () => {
+      setWide(media.matches);
+      if (!media.matches) closePreview();
     };
-    measure();
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    ro?.observe(rail);
-    return () => ro?.disconnect();
-  }, [glideTarget, compact, location.pathname]);
-
-  useEffect(() => {
-    if (!pressedHref) return;
-    const release = () => setPressedHref(null);
-    window.addEventListener("pointerup", release, { passive: true });
-    window.addEventListener("pointercancel", release, { passive: true });
-    return () => {
-      window.removeEventListener("pointerup", release);
-      window.removeEventListener("pointercancel", release);
-    };
-  }, [pressedHref]);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [closePreview]);
 
   return (
     <div className={deck ? "app app-deck" : "app"} data-compact={compact}>
       <a className="skip" href="#content">
         {t("skip")}
       </a>
-      {!EMBEDDED && <aside className="workspace-rail" id="workspace-rail" ref={railRef}>
-        <div
-          className={glide.ready ? "rail-glide is-animated" : "rail-glide"}
-          aria-hidden="true"
-          style={glide.height > 0 ? { transform: `translateY(${glide.top}px)`, height: `${glide.height}px`, opacity: 1 } : { opacity: 0 }}
-        />
+      {!EMBEDDED && <aside
+        className="workspace-rail"
+        id="workspace-rail"
+        ref={railRef}
+        data-peek={compact && peeking}
+        onPointerMove={(event) => {
+          if (compact && !peeking && event.pointerType === "mouse") {
+            window.clearTimeout(peekTimer.current);
+            if (overlayTitlebar && event.target instanceof Element && event.target.closest(".workspace-logo")) return;
+            peekTimer.current = window.setTimeout(() => setPeeking(true), 245);
+          }
+        }}
+        onPointerLeave={closePreview}
+        onFocus={(event) => {
+          if (compact && event.target.matches(":focus-visible")) setPeeking(true);
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) closePreview();
+        }}
+        onKeyDown={(event) => { if (event.key === "Escape") closePreview(); }}
+      >
+        <div className="rail-glide" aria-hidden="true" ref={glideRef} />
         <div className="workspace-logo" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
+          <a href="/today" className="brand" aria-label={t("brand")} onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            navigate("/today");
+          }}>
+            <span className="rail-monogram"><BrandMark size={23} /></span>
+            <span className="rail-label">{t("brand")}</span>
+          </a>
           <button
             type="button"
-            className="workspace-rail-btn"
+            className="icon-btn workspace-rail-btn"
             aria-label={t(compact ? "expandNav" : "collapseNav")}
             title={t(compact ? "expandNav" : "collapseNav")}
             aria-expanded={!compact}
             aria-controls="workspace-rail"
-            onClick={() => {
-              prefs.setItem("you-brain.nav.expanded", String(compact));
-              setCompact(!compact);
-            }}
+            onClick={toggleRail}
           >
-            <Icon name="panel-left" size={15} />
-          </button>
-          <button
-            type="button"
-            className="workspace-rail-btn"
-            aria-label={t("openPalette")}
-            title={`${t("searchTrigger")}  ${chord("K")}`}
-            aria-current={onSearch ? "page" : undefined}
-            onClick={() => setPalette(true)}
-          >
-            <Icon name="search" size={15} />
+            <Icon name="panel-left" size={18} />
           </button>
         </div>
         <nav aria-label={t("workspaceNav")}>
@@ -324,14 +328,12 @@ export function Shell({ children }: { children: ReactNode }) {
           {TABS.map((tab, index) => (
             <a key={tab.href} data-rail-key={tab.href} href={tabTarget(tab.href)} aria-label={t(tab.key)} title={`${t(tab.key)}  ${chord(String(index + 1))}`}
               aria-current={current === tab.href ? "page" : undefined}
-              onPointerDown={() => setPressedHref(tab.href)}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
-                setPressedHref(null);
                 navigate(tabTarget(tab.href));
               }}>
-              <Icon name={tab.icon} size={15} /><span>{t(tab.key)}</span>
+              <Icon name={tab.icon} size={18} /><span>{t(tab.key)}</span>
             </a>
           ))}
         </nav>
@@ -340,20 +342,29 @@ export function Shell({ children }: { children: ReactNode }) {
           {QUICK_LINKS.map((item) => (
             <a key={item.href} data-rail-key={item.href} href={item.href} aria-label={t(item.key)} title={t(item.key)}
               aria-current={location.pathname === item.href ? "page" : undefined}
-              onPointerDown={() => setPressedHref(item.href)}
               onClick={(event) => {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
-                setPressedHref(null);
                 navigate(item.href);
               }}>
-              <Icon name={item.icon} size={14} /><span>{t(item.key)}</span>
+              <Icon name={item.icon} size={16} /><span>{t(item.key)}</span>
             </a>
           ))}
         </nav>
         <div className="workspace-rail-foot">
+          <a data-rail-key="/status" href="/status" title={t("navStatus")} aria-label={t("navStatus")}
+            aria-current={location.pathname === "/status" ? "page" : undefined}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              navigate("/status");
+            }}>
+            <Icon name="activity" size={18} /><span>{t("navStatus")}</span>
+            <i className={`rail-health is-${kind}`} aria-hidden="true" />
+          </a>
           <a
-            className="workspace-rail-btn"
+            className="rail-settings"
+            data-rail-key="/settings"
             href="/settings"
             aria-label={t("navSettings")}
             title={`${t("navSettings")}  ${chord(",")}`}
@@ -364,20 +375,19 @@ export function Shell({ children }: { children: ReactNode }) {
               navigate(settingsHref("account"));
             }}
           >
-            <Icon name="settings" size={15} />
+            <Icon name="settings" size={18} /><span>{t("navSettings")}</span>
           </a>
         </div>
       </aside>}
       {EMBEDDED ? null : <header className={scrolled ? "topbar is-scrolled" : "topbar"} {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <div className="top-left" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
         <button type="button" className="icon-btn workspace-toggle" aria-label={t(compact ? "expandNav" : "collapseNav")}
-          title={t(compact ? "expandNav" : "collapseNav")} aria-expanded={!compact} aria-controls="workspace-rail" onClick={() => {
-            prefs.setItem("you-brain.nav.expanded", String(compact));
-            setCompact(!compact);
-          }}>
+          title={t(compact ? "expandNav" : "collapseNav")} aria-expanded={!compact} aria-controls="workspace-rail" onClick={toggleRail}>
           <Icon name="panel-left" size={18} />
         </button>
-        {deck || bleed ? <strong className="workspace-title">{t(TABS.find((tab) => tab.href === location.pathname)?.key ?? "navDeck")}</strong> : null}
+        <strong className="workspace-title">
+          {t(TABS.find((tab) => tab.href === current)?.key ?? (settings ? "navSettings" : onSearch ? "navSearch" : location.pathname === "/status" ? "navStatus" : "brand"))}
+        </strong>
         <a
           className="brand"
           aria-label={t("brand")}
@@ -390,6 +400,11 @@ export function Shell({ children }: { children: ReactNode }) {
           <BrandMark size={22} />
           <span>{t("brand")}</span>
         </a>
+        {wide && current === MEMORY_NAV && (
+          <div className="top-memory">
+            <MemoryTabs current={location.pathname === "/today" ? "today" : location.pathname === "/memory-items" ? "items" : "topics"} />
+          </div>
+        )}
         <QuotaStrip cards={quotaCards} nowMs={quotaNow} language={language} />
         </div>
         <div className="top-nav" {...(overlayTitlebar ? { "data-tauri-drag-region": "" } : {})}>
@@ -438,7 +453,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </Tooltip>
           <Tooltip content={t("navSettings")} shortcut={chord(",")}>
             <a
-              className="icon-btn"
+              className="icon-btn top-settings"
               href="/settings"
               aria-label={t("navSettings")}
               {...(settings ? { "aria-current": "page" as const } : {})}
@@ -462,13 +477,16 @@ export function Shell({ children }: { children: ReactNode }) {
               : "main main-wide"
         }
       >
+        <ContentGlass theme={resolved} deck={deck} />
         {error && !offlineHome ? (
           <Banner tone="danger" action={<Button size="sm" onClick={() => void refresh()}>{t("retry")}</Button>}>
             {error}
           </Banner>
         ) : null}
         {streamError && !offlineHome ? <Banner tone="warn">{t("streamDown")}</Banner> : null}
-        <RouteFade pathname={location.pathname}>{children}</RouteFade>
+        <MemoryTabsInHeader.Provider value={wide}>
+          <RouteFade pathname={location.pathname}>{children}</RouteFade>
+        </MemoryTabsInHeader.Provider>
       </main>
       {deck ? null : <DeckRail label={t("navDeck")} moveLabel={t("navDeckRailMove")} onOpen={(target) => navigate(target)} />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} initialQuery={preset} tabTarget={tabTarget} />

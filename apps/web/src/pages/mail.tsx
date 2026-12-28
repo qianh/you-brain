@@ -59,6 +59,15 @@ export function MailPage() {
   const { push } = useToast();
   const { href, navigate } = useRoute();
   const active = usePageActive();
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const panes = useRef<HTMLDivElement>(null);
+  const showFolders = (open: boolean) => {
+    setFoldersOpen(open);
+    // Keep keyboard focus in the visible pane when the layout is one column.
+    requestAnimationFrame(() => {
+      panes.current?.querySelector<HTMLButtonElement>(open ? ".mail-folder-back" : ".mail-folder-switch")?.focus({ preventScroll: true });
+    });
+  };
   const place = useMemo(() => parseMailPlace(href), [href]);
 
   const [overview, setOverview] = useState<MailOverview | null>(null);
@@ -400,6 +409,7 @@ export function MailPage() {
   };
 
   const go = (accountId: string | null, folder: string | null): void => {
+    if (foldersOpen) showFolders(false);
     setQuery("");
     navigate(mailHref({ accountId, folder }), "replace");
   };
@@ -459,8 +469,14 @@ export function MailPage() {
   }
 
   return (
-    <div className="mail" data-reading={place.id !== null || undefined}>
-      <nav className="mail-sidebar" aria-label={t("mailFolders")}>
+    <div className="mail" ref={panes} data-reading={place.id !== null || undefined} data-folders={foldersOpen && place.id === null || undefined}>
+      <nav className="mail-sidebar" id="mail-folders" aria-label={t("mailFolders")}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && foldersOpen && !event.defaultPrevented) showFolders(false);
+        }}>
+        <Button className="mail-folder-back" variant="ghost" icon={<Icon name="chevron-left" size={16} />} onClick={() => showFolders(false)}>
+          {t("mailBack")}
+        </Button>
         <Button
           variant="primary"
           className="mail-write"
@@ -528,6 +544,16 @@ export function MailPage() {
       </nav>
 
       <section className="mail-list" aria-label={t("mailList")}>
+        <div className="mail-phone-head">
+          <Button className="mail-folder-switch" variant="ghost" icon={<Icon name="panel-left" />}
+            aria-controls="mail-folders" aria-expanded={foldersOpen} aria-label={t("mailFolders")} onClick={() => showFolders(true)}>
+            <span>{viewedName}</span>
+          </Button>
+          <Button variant="primary" icon={<Icon name="pencil" size={15} />}
+            onClick={() => startWriting(blankCompose(place.accountId ?? accounts[0]!.id))}>
+            {t("mailWrite")}
+          </Button>
+        </div>
         <div className="mail-list-head">
           <SearchField value={query} onChange={setQuery} placeholder={t("mailSearch")} label={t("mailSearch")} onSubmit={() => void searchServer()} />
           <IconButton className={refreshing ? "is-spinning" : ""} label={t(refreshing ? "mailSyncing" : "mailRefresh")} disabled={refreshing} onClick={() => void refresh()}>

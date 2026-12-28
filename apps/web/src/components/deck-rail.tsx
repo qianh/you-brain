@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
-import { useDaemon } from "../daemon-context.js";
 import { DECK_VIEW_KEY, deckViewHref, isDeckView, isDeckViewEnabled, useEnabledDeckViews, visibleDeckView, type DeckView } from "../lib/deck-view.js";
 import { EMBEDDED, postToShell } from "../lib/embedded.js";
 import { prefs } from "../lib/prefs.js";
@@ -48,7 +47,6 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
   const [, setViewport] = useState(0);
   const current = lastDeckView();
   const views = useEnabledDeckViews();
-  const { language } = useDaemon();
   const native = EMBEDDED && "__youBrainDeckRail" in window;
 
   useEffect(() => {
@@ -111,7 +109,7 @@ export function DeckRail({ label, moveLabel, onOpen }: { label: string; moveLabe
             onOpen(deckViewHref(item.value));
           }}
         >
-          {item.value === "missions" ? (language === "en" ? "Tasks" : "任务") : item.label}
+          {item.label}
         </a>
       ))}
     </nav>

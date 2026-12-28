@@ -5,6 +5,7 @@ import { DECK_VIEWS, DECK_VIEW_ENABLED_KEYS, deckViewHref, deckViewEnabledIn, vi
 describe("deck view enable switches", () => {
   test("missions is the first tab and is available even when optional tabs are disabled", () => {
     expect(DECK_VIEWS.map(item => item.value)).toEqual(["missions", "t3", "dsh", "muse"]);
+    expect(DECK_VIEWS[0].label).toBe("Alma");
     expect(deckViewEnabledIn("missions", () => "0")).toBe(true);
     expect(deckViewHref("missions")).toBe("/deck?view=missions");
   });

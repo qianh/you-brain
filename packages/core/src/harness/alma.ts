@@ -2,13 +2,14 @@
 // WebAssembly client is built from desktop-native, not from U-Brain's layout.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, lstatSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { MissionError, type MissionPorts } from "./types.js";
+import { almaDataDir } from "./alma-data.js";
+import { herdrEnvironment } from "../herdr/runtime.js";
 import { createAlmaModels } from "./alma-models.js";
 
 async function reservePort() {
@@ -52,9 +53,12 @@ export class AlmaRuntime {
     const owner = this.owner();
     const run = async () => {
       if (owner !== this.owner()) throw new MissionError("账号已切换");
+      if (!this.ports?.herdr) throw new MissionError("Herdr 服务不可用");
+      const session = await this.ports.herdr.connect();
+      if (session.ownerId !== owner || owner !== this.owner()) throw new MissionError("账号已切换");
       if (this.active?.owner === owner) return;
       this.stop();
-      const data = join(this.dataDir, "missions", "alma", owner);
+      const data = almaDataDir(this.dataDir, owner);
       mkdirSync(data, { recursive:true, mode:0o700 });
       const port = await reservePort();
       if (owner !== this.owner()) throw new MissionError("账号已切换");
@@ -64,41 +68,18 @@ export class AlmaRuntime {
         if (process.env[key]) env[key] = process.env[key];
       }
       env.PATH = [join(homedir(),".local/bin"),join(homedir(),".cargo/bin"),"/opt/homebrew/bin","/usr/local/bin",process.env.PATH].filter(Boolean).join(delimiter);
-      const name = "ubm-" + createHash("sha256").update(data).digest("hex").slice(0,14);
-      const socket = join(env.XDG_CONFIG_HOME || join(homedir(),".config"),"herdr/sessions",name,"herdr.sock");
-      const core = resolve(this.root, "../../../../herdr-core");
-      const hc = join(core, "herdr-core");
-      let stateRoot = join(homedir(),".config","ubm");
-      // macOS also creates a longer .holder.<id>.sock beside the main socket.
-      if (Buffer.byteLength(join(stateRoot, name + ".holder.00000000.sock")) > 100) {
-        stateRoot = "/tmp/ubm-" + process.getuid?.();
-        mkdirSync(stateRoot, {recursive:true,mode:0o700});
-        const info = lstatSync(stateRoot);
-        if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077))
-          throw new MissionError("Herdr Core 临时目录权限异常");
-      }
       const parent = this.ports?.almaParent?.();
       if (parent && /^http:\/\/127\.0\.0\.1:\d+$/.test(parent)) env.UBRAIN_PARENT_ORIGIN = parent;
-      env.UBRAIN_ALMA_SESSION = name;
-      env.HC_SESSION = name;
-      env.HC_SOCKET = join(stateRoot,name + ".sock");
+      Object.assign(env, herdrEnvironment(session));
+      env.UBRAIN_ALMA_SESSION = session.name;
+      if (session.binDir) env.PATH = session.binDir + delimiter + env.PATH;
       env.ALMA_USER_DATA_DIR = data;
       env.ALMA_NATIVE_PREFS = join(data, "ui-prefs.json");
-      if (existsSync(hc)) {
-        mkdirSync(stateRoot, { recursive:true, mode:0o700 });
-        env.PATH = core + delimiter + env.PATH;
-        env.HC_INSTALL_DIR = core;
-        // The daemon owns persistent terminals and can outlive the window.
-        // Alma's setup screen still handles a failed/missing installation.
-        await promisify(execFile)(hc, ["server","start"], { cwd:homedir(), env, timeout:8000 }).catch(() => {});
-      }
-      if (owner !== this.owner()) throw new MissionError("账号已切换");
       Object.assign(env, {
         ALMA_PORT:String(port), ALMA_DATA_DIR:data, ALMA_NODE_BIN:bin,
         ALMA_NODE_SERVER:join(this.root,"lib/server.mjs"), ALMA_APP_PATH:this.root,
         ALMA_RESOURCES_PATH:join(this.root,"resources"), ALMA_WEB_DIR:join(this.root,"resources/web"),
         ALMA_NATIVE_BUNDLE:"1", ALMA_TOOL_APPROVAL:"ask", ALMA_STDIN_WATCHDOG:"1",
-        HERDR_SESSION:name, HERDR_SOCKET_PATH:socket,
       });
       const child = spawn(join(this.root, "go/alma-server"), [], { cwd:data, env, stdio:["pipe","ignore","ignore"] });
       let exited = false;

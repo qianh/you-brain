@@ -132,13 +132,13 @@ export function deriveTunnelCipher(input: {
 }
 
 /**
- * 隧道内层请求的目标服务：缺省为本机 T3；"tty7" 路由到本机 daemon 的 tty7 终端会话桥；
+ * 隧道内层请求的目标服务：缺省为本机 T3，可显式选择 Alma 或设备服务。
  * "net" 只用于 `ws-open`，`path` 是 `host:port`（IPv6 写成 `[::1]:port`），目标端用自己的网络连过去，
  * 之后 `ws-msg` 的二进制正文就是这条 TCP 连接的原始字节（设备浏览器用）。
  */
-export type TunnelTarget = "t3" | "tty7" | "net" | "device" | "alma";
+export type TunnelTarget = "t3" | "net" | "device" | "alma";
 
-/** 握手时协商的能力标记：双方都带时启用 WebSocket / 实时终端消息的 gzip 压缩与分片重组。 */
+/** 握手时协商的能力标记：双方都带时启用 WebSocket 消息的 gzip 压缩与分片重组。 */
 export const TUNNEL_WS_GZIP_CAP = "ws-gzip";
 /**
  * 握手时协商的能力标记：双方都带时互发 `ping` 心跳，久未收到对端任何帧即判定隧道已死。

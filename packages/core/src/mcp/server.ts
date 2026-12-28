@@ -314,7 +314,6 @@ const UpdateTopicSchema = z.discriminatedUnion("action", [
 ]);
 
 const KIND_LABELS: Record<ReferenceKind, string> = {
-  tty7: "终端会话",
   session: "会话",
   topic: "话题",
   kb: "知识库",
@@ -1290,7 +1289,7 @@ export function createMcpServer(services: McpServices): McpServer {
     "search_references",
     {
       description:
-        "搜索或列出可 @ 引用的 U-Brain 候选内容（tty7 终端会话、今日与历史会话、话题册、Notion 知识库页面）",
+        "搜索或列出可 @ 引用的 U-Brain 候选内容（今日与历史会话、话题册、Notion 知识库页面）",
       inputSchema: {
         query: z.string().optional(),
         kinds: z.array(ReferenceKindSchema).optional(),
@@ -1303,7 +1302,7 @@ export function createMcpServer(services: McpServices): McpServer {
     "get_reference",
     {
       description:
-        "按 uri（u-brain-... / you-brain://... / %pane）或 @ 引用关键词读取完整引用正文（支持 终端:/会话:/话题:/知识库: 前缀）",
+        "按 uri（u-brain-... / you-brain://...）或 @ 引用关键词读取完整引用正文（支持 会话:/话题:/知识库: 前缀）",
       inputSchema: {
         uri: z.string().min(1).optional(),
         query: z.string().min(1).optional(),
@@ -1432,12 +1431,12 @@ export function createMcpServer(services: McpServices): McpServer {
       },
       complete: {
         kind: (value) =>
-          (["tty7", "session", "topic", "kb"] as const).filter((kind) => kind.startsWith(value)),
+          (["session", "topic", "kb"] as const).filter((kind) => kind.startsWith(value)),
       },
     }),
     {
       title: "U-Brain 引用（会话 / 话题 / 知识库 / 终端）",
-      description: "通过 @ 在 AI CLI 中直接引用 U-Brain 的会话、话题册、Notion 知识库页面与终端快照",
+      description: "通过 @ 在 AI CLI 中直接引用 U-Brain 的会话、话题册、Notion 知识库页面",
       mimeType: "text/markdown",
     },
     async (uri) => {

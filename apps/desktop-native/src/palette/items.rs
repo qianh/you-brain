@@ -354,8 +354,8 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
         let themes = ThemeChoice::ALL.into_iter().map(|choice| {
             let (icon, title) = match choice {
                 ThemeChoice::System => ("monitor", if zh { "跟随系统主题" } else { "Follow the system theme" }.to_string()),
-                ThemeChoice::Light => ("sun", if zh { "切换到经典白 · 浅色" } else { "Switch to light" }.to_string()),
-                ThemeChoice::Dark => ("moon", if zh { "切换到经典黑 · 深色" } else { "Switch to dark" }.to_string()),
+                ThemeChoice::Light => ("sun", if zh { "切换到雾蓝 · 浅色" } else { "Switch to light" }.to_string()),
+                ThemeChoice::Dark => ("moon", if zh { "切换到深夜 · 深色" } else { "Switch to dark" }.to_string()),
                 _ => ("palette", if zh { format!("切换到{}主题", choice.label(false)) } else { format!("Switch to {}", choice.label(true)) }),
             };
             (choice.as_str(), title, icon, Run::Theme(choice))
@@ -568,7 +568,7 @@ mod tests {
     fn encodes_like_encode_uri_component() {
         assert_eq!(encode_component("a b&c/中"), "a%20b%26c%2F%E4%B8%AD");
         assert_eq!(encode_component("it's (ok)!*~"), "it's%20(ok)!*~");
-        assert_eq!(search_href("tty7 终端"), "/search?q=tty7%20%E7%BB%88%E7%AB%AF");
+        assert_eq!(search_href("alma 终端"), "/search?q=alma%20%E7%BB%88%E7%AB%AF");
     }
 
     #[test]
@@ -649,7 +649,7 @@ mod tests {
         let names = |query: &str| match_topics(&topics, query).iter().map(|topic| topic.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(" 合同 "), ["法务", "旧合同系统", "网关"]);
         assert!(names("  ").is_empty() && names("找不到").is_empty());
-        assert_eq!(match_topics(&[topic("5", "TTY7 Gateway", "", "")], "tty7").len(), 1);
+        assert_eq!(match_topics(&[topic("5", "ALMA Gateway", "", "")], "alma").len(), 1);
     }
 
     #[test]
