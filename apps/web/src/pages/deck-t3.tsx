@@ -28,6 +28,7 @@ import {
   type AddEndpointError,
   type T3Endpoint,
 } from "../lib/t3-endpoints.js";
+import { useDeckTheme } from "../lib/use-deck-theme.js";
 import { t3FrameSrc } from "../lib/t3-frame.js";
 
 const SETTINGS_FORM = "deck-t3-settings";
@@ -112,6 +113,9 @@ function DeckT3EndpointPane({
       ? { state: "ready", url: prewarmedFrameUrl, frameUrl: prewarmedFrameUrl }
       : { state: "checking" },
   );
+  const ownFrame = useRef<HTMLIFrameElement>(null);
+  const frame = frameRef ?? ownFrame;
+  useDeckTheme(frame, view.state === "ready" ? view.frameUrl ?? null : null);
   const onProbeStartRef = useRef(onProbeStart);
   onProbeStartRef.current = onProbeStart;
 
@@ -148,7 +152,7 @@ function DeckT3EndpointPane({
     <div className="deck-t3-pane" hidden={!active}>
       {view.state === "ready" ? (
         <iframe
-          ref={frameRef}
+          ref={frame}
           className="dsh-frame"
           src={t3FrameSrc(view, threadUrl, deviceId !== undefined)}
           title={`${t("dshDeckT3FrameTitle")} · ${name}`}

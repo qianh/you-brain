@@ -74,6 +74,7 @@ impl DshMessage {
 /// 选择器网页发来的消息。
 pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
     match value.get("type")?.as_str()? {
+        "missions-ready" => Some(PartMessage::MissionsReady),
         "ref-insert" => {
             let text = value.get("text")?.as_str()?;
             (!text.is_empty() && text.len() <= 4096).then(|| PartMessage::RefInsert(text.to_string()))
@@ -147,6 +148,7 @@ fn build_hosted_webview(
 ) -> Result<Entity<WebView>, String> {
     let builder = wry::WebViewBuilder::new()
         .with_url(url)
+        .with_transparent(true)
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script_for_main_only(shim, true)
         .with_ipc_handler(move |request| {
@@ -345,6 +347,11 @@ impl Deck {
 
     pub(super) fn handle_ref_message(&mut self, message: PartMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
+            PartMessage::MissionsReady => {
+                self.missions_generation += 1;
+                self.push_missions_glass(cx);
+            }
+            PartMessage::AlmaFolder(id) => self.pick_alma_folder(id, cx),
             PartMessage::RefInsert(text) => {
                 if let Some(picker) = &mut self.picker {
                     picker.text = Some(text);
@@ -408,7 +415,10 @@ impl Deck {
     /// 内嵌的 T3、DSH 同步宿主实际生效的主题（含 `system` 按系统深浅换成的 `light` / `dark`），
     /// 它们据此换配色，并把自己的明暗切到同样的深浅。
     fn theme_message(&self) -> Value {
-        json!({ "type": "u-brain:theme", "theme": self.theme_resolved })
+        json!({
+            "type": "u-brain:theme", "theme": self.theme_resolved,
+            "glass": self.guest_glass.map(|glass| glass.as_str()).unwrap_or("off"),
+        })
     }
 
     /// `tab` 为 None 时推给所有已加载的 T3。
@@ -580,6 +590,7 @@ mod tests {
 
     #[test]
     fn parses_picker_and_t3_messages() {
+        assert!(matches!(parse_ref_message(&json!({"type": "missions-ready"})), Some(PartMessage::MissionsReady)));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-insert", "text": "@/a.md "})), Some(PartMessage::RefInsert(text)) if text == "@/a.md "));
         assert!(parse_ref_message(&json!({"type": "ref-insert", "text": ""})).is_none());
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose { literal: false })));

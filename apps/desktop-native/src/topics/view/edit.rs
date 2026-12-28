@@ -1317,7 +1317,7 @@ impl Topics {
                     .rounded(px(10.0))
                     .border_1()
                     .border_color(color(p.border_strong))
-                    .bg(color(p.surface))
+                    .bg(crate::glass::floating(p))
                     .shadow(vec![BoxShadow { color: color(p.shadow_pop).into(), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
                     .text_size(px(12.0))
                     .text_color(color(p.text))

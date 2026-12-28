@@ -8,6 +8,7 @@ mod autostart;
 mod daemon_link;
 mod deck;
 mod drag;
+mod glass;
 #[cfg(target_os = "macos")]
 mod mac;
 mod motion;
@@ -130,6 +131,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
+            window_background: WindowBackgroundAppearance::Blurred,
             // 标题栏透明，红绿灯和顶栏同一行（同 Tauri 壳的 Overlay 标题栏）。
             titlebar: Some(TitlebarOptions {
                 title: Some("U-Brain".into()),
@@ -148,6 +150,12 @@ fn main() {
             })
         })
         .expect("打开主窗口失败");
+        // gpui-component 默认给 Root 铺满实色，清掉这层才能透出系统磨砂。
+        handle.downcast::<gpui_kit::base::Root>().expect("主窗口 Root")
+            .update(cx, |root, _, cx| {
+                root.style().background = Some(rgba(0).into());
+                cx.notify();
+            }).expect("设置主窗口背景失败");
         // 菜单里的撤销、重做走 GPUI 动作，转给主窗口；最小化作用在当前窗口上（远程桌面也是独立窗口）。
         let edit = std::rc::Rc::new({
             let shell = shell.clone();

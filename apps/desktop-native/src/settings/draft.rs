@@ -379,7 +379,7 @@ impl Settings {
             .rounded(px(12.0))
             .border_1()
             .border_color(color(p.border_strong))
-            .bg(color(p.surface))
+            .bg(crate::glass::floating(p))
             .shadow(vec![BoxShadow { color: color(p.shadow_pop).into(), offset: point(px(0.0), px(10.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }])
             .child(
                 div()

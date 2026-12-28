@@ -8,6 +8,7 @@ import { useDaemon } from "../../daemon-context.js";
 import { setDeckRenderer, useDeckRenderer } from "../../lib/deck-renderer.js";
 import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js";
 import { EMBEDDED } from "../../lib/embedded.js";
+import { parseGlassMode, setGlassMode, useGlassMode } from "../../lib/glass-mode.js";
 import { setSettingsRenderer, useSettingsRenderer } from "../../lib/settings-renderer.js";
 import { setTodayRenderer, useTodayRenderer } from "../../lib/today-renderer.js";
 import { setSearchRenderer, useSearchRenderer } from "../../lib/search-renderer.js";
@@ -25,6 +26,7 @@ export function AppearanceSection({
   const enabledViews = useEnabledDeckViews();
   const dshEnabled = enabledViews.some((item) => item.value === "dsh");
   const museEnabled = enabledViews.some((item) => item.value === "muse");
+  const glassMode = useGlassMode();
   const deckRenderer = useDeckRenderer();
   const todosRenderer = useTodosRenderer();
   const settingsRenderer = useSettingsRenderer();
@@ -35,6 +37,20 @@ export function AppearanceSection({
 
   return (
     <div className="settings-stack">
+      <Card>
+        <SettingRow title={t("glassMaterial")} hint={t("glassMaterialHint")} control="wide">
+          <Segmented
+            label={t("glassMaterial")}
+            labelledBy="radiogroup"
+            value={glassMode}
+            options={[
+              { value: "frosted", label: t("glassFrosted") },
+              { value: "liquid", label: t("glassLiquid") },
+            ]}
+            onChange={(value) => setGlassMode(parseGlassMode(value))}
+          />
+        </SettingRow>
+      </Card>
       <section className="settings-themes">
         <h3>{t("themeLabel")}</h3>
         <ThemeGrid />

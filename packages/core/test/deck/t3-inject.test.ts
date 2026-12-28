@@ -127,6 +127,21 @@ describe("T3 inject 主题联动", () => {
     expect(harness.storage.get("t3code:theme-appearance-mode")).toBe("dark");
   });
 
+  it("同一主题可切换玻璃，关闭透明度和旧版宿主都恢复实色", () => {
+    const h = run();
+    const send = (glass?: string) => {
+      for (const listener of h.listeners) {
+        listener({ source: h.parent, origin: "http://127.0.0.1:4100", data: { type: "u-brain:theme", theme: "aurora", glass } });
+      }
+    };
+    for (const mode of ["frosted", "liquid", "off", "liquid", undefined]) {
+      send(mode);
+      expect(h.dataset.ubGlass).toBe(mode === "off" ? undefined : mode);
+      expect(h.dataset.ubTheme).toBe("aurora");
+      expect(h.classes.has("dark")).toBe(true);
+    }
+  });
+
   it("只认父窗口发来的主题消息", () => {
     const harness = run();
     for (const listener of harness.listeners) {

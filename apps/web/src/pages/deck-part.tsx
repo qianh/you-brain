@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 
+import { applyGlassMode, parseGlassMode } from "../lib/glass-mode.js";
 import { postToShell } from "../lib/embedded.js";
 import { deckMission, readQuery } from "../lib/route.js";
 import { parseThemeChoice } from "../lib/theme.js";
@@ -35,6 +36,17 @@ export function DeckPartPage() {
   const { href } = useRoute();
   const part = readQuery(href, "part");
   const { setChoice } = useTheme();
+  useEffect(() => {
+    if (part !== "missions") return;
+    const sync = (event: Event) => {
+      const { mode, enabled } = (event as CustomEvent).detail;
+      window.dispatchEvent(new CustomEvent("you-brain:transparency", { detail: enabled }));
+      applyGlassMode(parseGlassMode(mode));
+    };
+    window.addEventListener("you-brain:deck-glass", sync);
+    postToShell({ type: "missions-ready" });
+    return () => window.removeEventListener("you-brain:deck-glass", sync);
+  }, [part]);
   const [active, setActive] = useState(true);
   const [mission, setMission] = useState(() => deckMission(readQuery(href, "mission")));
   const [museSettingsOpen, setMuseSettingsOpen] = useState(false);

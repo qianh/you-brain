@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { paneRegion } from "../../src/components/content-glass.js";
+import { glassPixelScale, paneRegion } from "../../src/components/content-glass.js";
+
+test("玻璃高光在常用 Retina 窗口按原生像素渲染，超大画布限制在 4K 预算内", () => {
+  expect(glassPixelScale(1640, 953, 2)).toBe(2);
+  expect(glassPixelScale(1920, 1080, 2)).toBe(2);
+  expect(glassPixelScale(1640, 953, 1)).toBe(1);
+  expect(glassPixelScale(1440, 900, 1.5)).toBe(1.5);
+  expect(glassPixelScale(2560, 1440, 2)).toBe(1.5);
+  expect(glassPixelScale(3840, 2160, 2)).toBe(1);
+});
 
 const view = { left: 280, top: 64, right: 1280, bottom: 764 };
 const pixels = { width: 1500, height: 1050 };

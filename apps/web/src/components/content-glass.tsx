@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { useGlassMode } from "../lib/glass-mode.js";
 import type { ResolvedTheme } from "../lib/theme.js";
 import { contentFragment } from "./content-glass-shader.js";
 import { inactiveLight } from "./glass-optics.js";
@@ -25,6 +26,12 @@ interface Region {
   panel: Quad;
   scissor: Quad;
   radius: number;
+}
+
+// Match Retina pixels through a 4K drawing buffer. Only the optical layer
+// uses this budget. Text and controls remain at the display's native density.
+export function glassPixelScale(width: number, height: number, density: number) {
+  return Math.min(density, 2, Math.sqrt((3840 * 2160) / (width * height)));
 }
 
 /** Keep the original lens shape when partially visible. Only its drawing area is
@@ -53,11 +60,11 @@ export function paneRegion(
   };
 }
 
-function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolean) {
+function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolean, liquid: boolean, native: boolean) {
   const main = canvas.closest("main");
   if (!main) return;
   const gl = canvas.getContext("webgl2", {
-    alpha: false, antialias: false, stencil: false, depth: false, powerPreference: "low-power",
+    alpha: native, antialias: false, stencil: false, depth: false, powerPreference: "low-power",
   });
   if (!gl || gl.isContextLost()) return;
   const program = glassProgram(gl, image, contentFragment);
@@ -65,10 +72,12 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
   const { loc } = program;
   const panel = loc("panel"), radius = loc("radius"), light = loc("light"), wave = loc("wave");
   gl.uniform1i(loc("night"), Number(night));
+  gl.uniform1i(loc("liquid"), Number(liquid));
+  gl.uniform1i(loc("nativeScene"), Number(native));
   // The photo pass is opaque. Fractional coverage on the rounded corners of
   // subsequent passes reveals that photo instead of a hard, aliased cutout.
   gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
   const visible = new Set<Element>();
   let view = canvas.getBoundingClientRect();
@@ -83,7 +92,7 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
     view = canvas.getBoundingClientRect();
     const { width, height } = view;
     if (!width || !height) return;
-    const scale = Math.min(devicePixelRatio, 2, Math.sqrt(2_400_000 / (width * height)));
+    const scale = glassPixelScale(width, height, devicePixelRatio);
     const w = Math.round(width * scale), h = Math.round(height * scale);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
@@ -117,8 +126,13 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
     const elapsed = Math.max(0, (now - lastPress) / 1000);
     gl.uniform2f(light, x, y);
     gl.uniform3f(wave, originX, originY, Math.min(elapsed, 2));
-    gl.uniform1f(radius, -1);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (native) {
+      // WKWebView 下方已有完整的原生雪景，透明画布只叠加弧面反光。
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    } else {
+      gl.uniform1f(radius, -1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
 
     // Scissor each draw to one visible rectangle. The fragment cost doesn't grow
     // with the length of the page, and independently scrolling reminders stay clipped.
@@ -205,6 +219,14 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
   changes.observe(main, { childList: true, subtree: true });
   const events = new AbortController();
   const options = { passive: true, signal: events.signal };
+  // Moving between screens can change the density without resizing the CSS box.
+  function watchDensity() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => {
+      watchDensity();
+      layout();
+    }, { once: true, signal: events.signal });
+  }
+  watchDensity();
   main.addEventListener("pointermove", point, options);
   main.addEventListener("pointerdown", point, options);
   main.addEventListener("pointerleave", clearLight, options);
@@ -235,9 +257,12 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
 
 export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const liquid = useGlassMode() === "liquid";
   useEffect(() => {
     const canvas = ref.current;
-    if (!canvas || deck || (theme !== "light" && theme !== "dark")) return;
+    const native = document.documentElement.hasAttribute("data-native-glass");
+    if (!canvas || deck) return;
+    if (native ? !liquid : theme !== "light" && theme !== "dark") return;
     const simple = matchMedia("(prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active)");
     const image = new Image();
     let dispose: (() => void) | undefined;
@@ -247,13 +272,16 @@ export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: bool
     };
     const start = () => {
       reset();
-      if (!simple.matches && image.naturalWidth) dispose = mount(canvas, image, theme === "dark");
+      if (!simple.matches && !document.documentElement.hasAttribute("data-reduce-transparency") && image.naturalWidth) {
+        dispose = mount(canvas, image, theme === "dark", liquid, native);
+      }
     };
     const lost = (event: Event) => {
       event.preventDefault();
       reset();
     };
     simple.addEventListener("change", start);
+    window.addEventListener("you-brain:transparency", start);
     canvas.addEventListener("webglcontextlost", lost);
     canvas.addEventListener("webglcontextrestored", start);
     image.onload = start;
@@ -261,11 +289,12 @@ export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: bool
     return () => {
       image.onload = null;
       simple.removeEventListener("change", start);
+      window.removeEventListener("you-brain:transparency", start);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", start);
       reset();
     };
-  }, [theme, deck]);
+  }, [theme, deck, liquid]);
 
   return (
     <div aria-hidden="true" className="content-backdrop">

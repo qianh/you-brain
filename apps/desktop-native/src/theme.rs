@@ -6,6 +6,32 @@ pub const THEME_PREF_KEY: &str = "you-brain-theme";
 
 use std::sync::LazyLock;
 
+pub const GLASS_PREF_KEY: &str = "you-brain.glass-mode";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassMode {
+    #[default]
+    Frosted,
+    Liquid,
+}
+
+impl GlassMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "frosted" => Some(Self::Frosted),
+            "liquid" => Some(Self::Liquid),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Frosted => "frosted",
+            Self::Liquid => "liquid",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atelier(&'static str);
 
@@ -194,6 +220,7 @@ pub fn resolve(choice: ThemeChoice, system_dark: bool) -> Resolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub theme: Resolved,
+    pub glass: GlassMode,
     /// 窗口外框（左侧导航栏、标题栏）的底色，比内容卡片深一档，把层次分开。
     pub chrome: u32,
     pub rail: u32,
@@ -264,6 +291,7 @@ pub fn palette(theme: Resolved) -> Palette {
         }
         Resolved::Light => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0xdce9f3ff,
             rail: 0xdceaf5ff,
             highlight: 0x175983ff,
@@ -297,6 +325,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Dopamine => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0xf6e1d3ff,
             rail: 0x50233eff,
             highlight: 0xffbacfff,
@@ -330,6 +359,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Celadon => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0xdde7e4ff,
             rail: 0x103835ff,
             highlight: 0x95efd0ff,
@@ -363,6 +393,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Sandstone => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0xe7ddd0ff,
             rail: 0x412d29ff,
             highlight: 0xffc391ff,
@@ -396,6 +427,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Dark => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0x11121aff,
             rail: 0x222133ff,
             highlight: 0xded7ffff,
@@ -429,6 +461,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Aurora => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0x070b14ff,
             rail: 0x06131fff,
             highlight: 0x5de5d2ff,
@@ -462,6 +495,7 @@ pub fn palette(theme: Resolved) -> Palette {
         },
         Resolved::Obsidian => Palette {
             theme,
+            glass: GlassMode::Frosted,
             chrome: 0x0a0908ff,
             rail: 0x0c0b0aff,
             highlight: 0xf4c26eff,

@@ -1,6 +1,31 @@
 .content-backdrop { display: none; }
 
-@media screen and (not (forced-colors: active)) and (not (prefers-reduced-transparency: reduce)) {
+@keyframes reveal-detail { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
+
+@media screen {
+  /* WKWebView 直接露出原生窗口的雪景。只隐藏网页自己的底图，保留卡片及工具条的玻璃层。 */
+  html[data-native-glass]:not([data-reduce-transparency]) { background: transparent; }
+  html[data-native-glass] .content-backdrop { display: none; }
+  html[data-native-glass][data-glass="liquid"]:not([data-reduce-transparency]) .content-backdrop {
+    display: block;
+    background: transparent;
+  }
+  html[data-native-glass] .content-landscape::before { display: none; }
+  html[data-theme][data-glass="liquid"]:not([data-reduce-transparency]):not(:has(.content-landscape canvas[data-ready])) {
+    --pane-glass: linear-gradient(145deg, color-mix(in srgb, var(--surface) 71%, transparent),
+      color-mix(in srgb, var(--surface) 53%, transparent));
+  }
+  html[data-theme][data-glass="liquid"]:not([data-reduce-transparency]) {
+    --pane-glass: linear-gradient(145deg, color-mix(in srgb, var(--surface) 34%, transparent),
+      color-mix(in srgb, var(--surface) 18%, transparent));
+    --pane-edge: light-dark(#ffffffe3, #ecf5ff91);
+    --pane-bevel: inset .5px 1px 1px #ffffffbf, inset -.5px -1px 1.2px #cbeaff99,
+      inset 0 -2px 3px -1px #10284535;
+    --pane-blur: 0px;
+    --scene-blur: 0px;
+  }
+
+:where(html:not([data-reduce-transparency])) {
   /* Keep the top bar and fixed full-screen views in the same stacking context. */
   .app { isolation: isolate; }
   .app > #content {
@@ -37,7 +62,7 @@
     position: absolute;
     inset: -14px;
     background: var(--pane-wash), var(--pane-scene);
-    filter: blur(5px) saturate(115%);
+    filter: blur(var(--scene-blur, 5px)) saturate(115%);
   }
   .content-landscape canvas { display: block; width: 100%; height: 100%; opacity: 0; }
   .content-landscape canvas[data-ready] { opacity: 1; }
@@ -62,10 +87,15 @@
   .main :where(.today-groups > .section, .reminder-banner, .tasks-queue, .tasks-metrics, .topics-grid,
     .memory-items, .search-stage, .search-filters, .settings-nav, .card, .portrait-side-fold,
     .mail-list, .mail-sidebar, .mail-reader, .knowledge-sidebar):not([data-refracted], [data-refracted] *) {
-    -webkit-backdrop-filter: blur(14px) saturate(120%);
-    backdrop-filter: blur(14px) saturate(120%);
+    -webkit-backdrop-filter: blur(var(--pane-blur, 6px)) saturate(120%);
+    backdrop-filter: blur(var(--pane-blur, 6px)) saturate(120%);
   }
-  #content [data-refracted] {
+  /* WebGL 已绘制折射与高光，避免在同一条弧边上再叠加 CSS 内阴影。 */
+  &[data-native-glass]:has(.content-landscape canvas[data-ready]) #content [data-refracted]:not(:focus-visible) {
+    border-color: transparent;
+    box-shadow: var(--pane-lens-shadow);
+  }
+  &:not([data-native-glass]) #content [data-refracted] {
     --pane-coat: transparent;
     border-color: transparent;
     box-shadow: var(--pane-lens-shadow);
@@ -227,7 +257,6 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     .main :is(.today-detail, .tasks-item-detail):not([hidden]) { animation: reveal-detail 250ms cubic-bezier(.25,.83,.27,1); }
-    @keyframes reveal-detail { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
   }
   @media (max-width: 759px) {
     .main .today-session-open { padding: 12px; gap: 8px; }
@@ -306,6 +335,27 @@
   .main .search-bar .field-control { background-color: var(--pane-paper); }
   .main .status-stack > .section .banner { background-color: var(--pane-paper); }
   .main .status-hero { background: linear-gradient(110deg, var(--hero-wash), transparent 90%), var(--pane-coat); }
+  /* 设置里的说明文字直接叠在玻璃上。折射由画布绘制时，只补一层薄底。 */
+  .main .settings-page {
+    --text-2: color-mix(in srgb, var(--text) 60%, var(--pane-ink));
+    --text-3: color-mix(in srgb, var(--text) 44%, var(--pane-muted));
+  }
+  .main .settings-page :is(.settings-nav, .card, .portrait-side-fold) {
+    --pane-coat: light-dark(#faffff88, color-mix(in srgb, var(--surface) 67%, transparent));
+  }
+  &[data-glass="liquid"] .main .settings-page :is(.settings-nav, .card, .portrait-side-fold) {
+    --pane-coat: light-dark(#fafdff64, color-mix(in srgb, var(--surface) 62%, transparent));
+  }
+  &:not([data-native-glass]) #content .settings-page [data-refracted] {
+    --pane-coat: light-dark(#fafdff52, color-mix(in srgb, var(--surface) 40%, transparent));
+  }
+  .main .settings-page :is(.button.secondary, .select-trigger, .chip.neutral, .settings-google) {
+    background-color: color-mix(in srgb, var(--surface-2) 34%, transparent);
+    border-color: var(--pane-rule);
+  }
+  .main .settings-page :is(.button.secondary, .select-trigger):is(:hover, :focus-visible, [aria-expanded="true"]) {
+    background-color: color-mix(in srgb, var(--surface-2) 58%, transparent);
+  }
   .main :is(.settings-save, .dispatch-confirm-bar) {
     background-color: var(--glass);
     border-color: var(--pane-edge);
@@ -320,8 +370,17 @@
     background-color: color-mix(in srgb, var(--surface) 90%, transparent);
   }
 
-  /* 指挥台的工具栏和空态属于 U-Brain。iframe、视频和远程桌面保持原样。 */
-  .boot, .deck-part, #root > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
+  /* 内嵌应用只绘制前景。视频和远程桌面继续使用自己的画面。 */
+  .ms-alma-shell > iframe, .main-deck .dsh-frame { color-scheme: inherit; }
+  .main-deck .dsh-frame, .main-deck .deck-missions > .ms-alma-shell:has(> iframe:not([hidden])) {
+    background: transparent;
+    border: 1px solid var(--pane-edge);
+    border-radius: 16px;
+    box-shadow: var(--pane-bevel), var(--pane-depth);
+    backdrop-filter: blur(var(--pane-blur)) saturate(115%);
+  }
+  &[data-native-glass] #root > .ms-alma-shell { background: transparent; }
+  .boot, .deck-part, &:not([data-native-glass]) #root > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
   .panel-page.panel-frame, .popup-page {
     background: var(--pane-wash), var(--pane-scene);
     color: var(--text);
@@ -366,4 +425,5 @@
     box-shadow: var(--pane-bevel), var(--shadow-pop);
     border-color: var(--pane-edge);
   }
+}
 }

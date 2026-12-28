@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,7 +20,7 @@ use crate::daemon_link::LinkEvent;
 use crate::deck::{rail, Deck, DeckEvent, Page};
 use crate::drag::WindowDrag;
 use crate::nav::{self, LastByTab};
-use crate::theme::{self, Palette, ThemeChoice};
+use crate::theme::{self, GlassMode, Palette, ThemeChoice};
 use crate::palette::items::Run;
 use crate::palette::{CommandPalette, PaletteEvent};
 use crate::topbar::{self, capsule, float::{Float, Floats}, popups, quota, Language};
@@ -88,6 +88,12 @@ const PAGE_REPORT_SCRIPT: &str = r#"
   };
   addEventListener("scroll", reportScroll, { passive: true });
   addEventListener("DOMContentLoaded", reportScroll);
+  // WebView 重载会重放创建时的注入脚本，此时系统透明度可能已经变了。
+  addEventListener("DOMContentLoaded", () => {
+    try {
+      window.ipc.postMessage(JSON.stringify({ type: "glass-ready", value: window.__UB_NATIVE_GLASS__ }));
+    } catch {}
+  });
   addEventListener("popstate", report);
   addEventListener("hashchange", report);
   if (document.readyState === "loading") addEventListener("DOMContentLoaded", report);
@@ -115,6 +121,8 @@ enum PageMessage {
     Route(String),
     /// 网页内容滚下去了没有。
     Scrolled(bool),
+    GlassMode(GlassMode),
+    GlassReady(bool),
     /// 网页的当前设备（id、显示名）；都为 None 是本机。
     Device { id: Option<String>, name: Option<String> },
     /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
@@ -176,6 +184,9 @@ pub struct Shell {
     message_sender: mpsc::Sender<PageMessage>,
     theme_choice: ThemeChoice,
     rail_expanded: Option<bool>,
+    glass_mode: GlassMode,
+    glass_changed: Option<Instant>,
+    transparency: bool,
     pub(crate) rail: topbar::Rail,
     pub(crate) deck_rail: rail::State,
     system_dark: bool,
@@ -289,6 +300,13 @@ impl Shell {
                         this.on_link(event, window, cx);
                     }
                     this.drain_messages(window, cx);
+                    let transparency = crate::glass::enabled();
+                    if transparency != this.transparency {
+                        this.transparency = transparency;
+                        this.run_script(&page_event("you-brain:transparency", &Value::Bool(transparency)), cx);
+                        this.sync_palette_colors(cx);
+                        cx.notify();
+                    }
                     let full_every = if this.quota_loaded() { FULL_POLL } else { FULL_POLL_UNTIL_QUOTA };
                     if since_full >= full_every {
                         since_full = Duration::ZERO;
@@ -315,6 +333,9 @@ impl Shell {
             message_sender,
             theme_choice: ThemeChoice::System,
             rail_expanded: None,
+            glass_mode: GlassMode::default(),
+            glass_changed: None,
+            transparency: crate::glass::enabled(),
             rail: topbar::Rail::default(),
             deck_rail: rail::State::default(),
             system_dark: is_dark(window.appearance()),
@@ -409,9 +430,14 @@ impl Shell {
         }
         let sender = self.message_sender.clone();
         let page_origin = self.page_origin.clone();
+        let glass = self.transparency;
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
+            .with_transparent(true)
             .with_devtools(cfg!(debug_assertions))
+            .with_initialization_script_for_main_only(
+                format!("window.__UB_NATIVE_GLASS__ = {glass};"), true,
+            )
             .with_initialization_script_for_main_only(PAGE_REPORT_SCRIPT, true)
             .with_initialization_script_for_main_only(web::SHIM, true)
             .with_ipc_handler(move |request| {
@@ -489,6 +515,12 @@ impl Shell {
                 PageMessage::Scrolled(scrolled) => {
                     changed |= self.page_scrolled != scrolled;
                     self.page_scrolled = scrolled;
+                }
+                PageMessage::GlassMode(mode) => self.select_glass(mode, cx),
+                PageMessage::GlassReady(initial) => {
+                    if initial != self.transparency {
+                        self.run_script(&page_event("you-brain:transparency", &Value::Bool(self.transparency)), cx);
+                    }
                 }
                 PageMessage::DeckRenderer(web) => self.set_deck_web(web, window, cx),
                 PageMessage::DeckRailFocus(page) => {
@@ -827,6 +859,7 @@ impl Shell {
                     deck.update(cx, |deck, cx| deck.update_view_pref(key, value, window, cx));
                 }
                 match key.as_str() {
+                    theme::GLASS_PREF_KEY => this.select_glass(GlassMode::parse(value).unwrap_or_default(), cx),
                     DECK_RENDERER_PREF => this.set_deck_web(value == "web", window, cx),
                     TODOS_RENDERER_PREF => this.set_todos_native(value == "native", window, cx),
                     SETTINGS_RENDERER_PREF => this.set_settings_native(value == "native", window, cx),
@@ -1263,6 +1296,7 @@ impl Shell {
     /// 后台读顶栏要的数据：`full` 时连同用量、界面偏好、语言一起读。
     fn reload(&mut self, full: bool, cx: &mut Context<Self>) -> Task<()> {
         let Some(endpoint) = self.endpoint.clone() else { return Task::ready(()) };
+        let started = Instant::now();
         let read = cx.background_executor().spawn(async move {
             let client = LoopbackClient::new(endpoint.port, &endpoint.token);
             let mut fetched = Fetched {
@@ -1279,11 +1313,11 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let fetched = read.await;
-            let _ = this.update(cx, |this, cx| this.apply(fetched, cx));
+            let _ = this.update(cx, |this, cx| this.apply(fetched, started, cx));
         })
     }
 
-    fn apply(&mut self, fetched: Fetched, cx: &mut Context<Self>) {
+    fn apply(&mut self, fetched: Fetched, started: Instant, cx: &mut Context<Self>) {
         if fetched.status.is_some() {
             self.status = fetched.status;
         }
@@ -1299,8 +1333,19 @@ impl Shell {
             if self.rail_expanded.is_none() {
                 self.rail_expanded = pref(topbar::RAIL_PREF).and_then(|stored| stored.parse().ok());
             }
-            if choice != self.theme_choice {
-                eprintln!("u-brain-native: 主题 {choice:?}");
+            // 网页合并写入有 300ms 延迟。丢弃本次选择之前和写入期间发起的旧查询。
+            let mode = pref(theme::GLASS_PREF_KEY).and_then(GlassMode::parse).unwrap_or_default();
+            let accept = self.glass_changed.is_none_or(|at| started.saturating_duration_since(at) >= Duration::from_secs(1));
+            let glass_changed = accept && self.glass_mode != mode;
+            if glass_changed {
+                self.glass_mode = mode;
+                self.run_script(&page_event("you-brain:set-pref", &serde_json::json!({
+                    "key": theme::GLASS_PREF_KEY, "value": mode.as_str(),
+                })), cx);
+            }
+            // 首次连接或重建指挥台时，即使偏好正好是默认值，也要完成内嵌页的主题握手。
+            let deck_needs_theme = self.deck.as_ref().is_some_and(|deck| deck.read(cx).needs_theme());
+            if choice != self.theme_choice || glass_changed || deck_needs_theme {
                 self.theme_choice = choice;
                 self.sync_palette_colors(cx);
             }
@@ -1450,8 +1495,20 @@ impl Shell {
         }
     }
 
+    fn select_glass(&mut self, mode: GlassMode, cx: &mut Context<Self>) {
+        self.glass_changed = Some(Instant::now());
+        if self.glass_mode != mode {
+            self.glass_mode = mode;
+            self.sync_palette_colors(cx);
+            cx.notify();
+        }
+    }
+
     fn palette(&self) -> Palette {
-        theme::palette(theme::resolve(self.theme_choice, self.system_dark))
+        Palette {
+            glass: self.glass_mode,
+            ..theme::palette(theme::resolve(self.theme_choice, self.system_dark))
+        }
     }
 
     fn link_text(&self) -> Option<String> {
@@ -1560,6 +1617,8 @@ fn page_message(body: &str) -> Option<PageMessage> {
     let value: Value = serde_json::from_str(body).ok()?;
     match value.get("type")?.as_str()? {
         "invoke" => bridge::parse(&value).map(PageMessage::Invoke),
+        "glass-ready" => value.get("value")?.as_bool().map(PageMessage::GlassReady),
+        "glass-mode" => GlassMode::parse(value["value"].as_str()?).map(PageMessage::GlassMode),
         "scrolled" => value.get("value")?.as_bool().map(PageMessage::Scrolled),
         "route" => normalize_app_path(value.get("path")?.as_str()?).ok().map(PageMessage::Route),
         "shortcut" => {
@@ -1655,10 +1714,9 @@ impl Render for Shell {
             deck: deck_shown.is_some(),
             measured: self.floats.measured.clone(),
         };
-        let bar = topbar::title_bar(&view, title_left, title_right, cx);
         let (rail_width, rail) = self.rail.render(&view, window, cx);
+        let bar = topbar::title_bar(&view, rail_width, title_left, title_right, cx);
         let theme_choice = self.theme_choice;
-        let canvas_bg = palette.canvas();
         let float = self.floats.open().and_then(|float| {
             popups::render(
                 popups::Overlay {
@@ -1682,8 +1740,7 @@ impl Render for Shell {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden()
-            .bg(rgba(canvas_bg));
+            .overflow_hidden();
         let deck = self.native_deck().filter(|_| nav::is_deck(&self.path));
         let todos = self.native_todos().filter(|_| nav::is_todos(&self.path));
         let settings = self.native_settings().filter(|_| self.native_settings_route(&self.path) || self.settings_web_panel());
@@ -1706,7 +1763,7 @@ impl Render for Shell {
         } else if let Some(settings) = settings {
             content.child(settings.clone())
         } else if let Some(webview) = &self.webview {
-            content.child(webview.clone())
+            content.children(crate::glass::web_frost(palette)).child(webview.clone())
         } else {
             content
         };
@@ -1757,9 +1814,10 @@ impl Render for Shell {
             .flex()
             .flex_row()
             .font_family(".SystemUIFont")
-            .bg(rgba(canvas_bg))
             .text_color(rgba(palette.text))
             .relative()
+            .child(crate::glass::backdrop(palette, window, cx))
+            .child(topbar::title_background(palette))
             .child(div().flex_none().w(rail_width))
             .child(
                 div()
@@ -1768,7 +1826,7 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .bg(rgba(canvas_bg))
+                    .relative()
                     .child(bar)
                     .child(content),
             )
@@ -1785,6 +1843,19 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{loopback_origin, page_message, Page, PageMessage, Shortcut};
+
+    #[test]
+    fn glass_mode_accepts_only_supported_values() {
+        use crate::theme::GlassMode;
+        assert_eq!(GlassMode::default(), GlassMode::Frosted);
+        assert_eq!(page_message(r#"{"type":"glass-ready","value":false}"#), Some(PageMessage::GlassReady(false)));
+        assert_eq!(page_message(r#"{"type":"glass-ready","value":"false"}"#), None);
+        for mode in [GlassMode::Frosted, GlassMode::Liquid] {
+            let body = serde_json::json!({"type":"glass-mode", "value":mode.as_str()});
+            assert_eq!(page_message(&body.to_string()), Some(PageMessage::GlassMode(mode)));
+        }
+        assert_eq!(page_message(r#"{"type":"glass-mode","value":"other"}"#), None);
+    }
 
     #[test]
     fn web_rail_messages_only_supply_focus_not_visibility_or_position() {

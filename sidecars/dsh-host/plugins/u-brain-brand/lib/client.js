@@ -53,6 +53,28 @@ window.__ModuleLoader__.load({
 				"background-color:" + p.bg + "}"
 			);
 		}
+		// 只在宿主发来材质后让主画面透光，编辑器和浮层保留原有底色。
+		const GLASS_CSS = `
+			html[data-ub-glass] {
+				color-scheme: light;
+				--ub-wash: 50%; --ub-side: 38%; --ub-bubble: 87%;
+				background: transparent !important;
+			}
+			html[data-ub-glass="liquid"] { --ub-wash: 25%; --ub-side: 24%; --ub-bubble: 74%; }
+			html[data-ub-glass] body {
+				--ub-paper: #f7fbff;
+				--dsw-specific-sidebar-fill: color-mix(in srgb, var(--ub-paper) var(--ub-side), transparent) !important;
+				--dsw-specific-input-major: color-mix(in srgb, var(--ub-paper) 91%, transparent) !important;
+				--dsw-specific-bubble: color-mix(in srgb, var(--ub-paper) var(--ub-bubble), transparent) !important;
+				background: color-mix(in srgb, var(--ub-paper) var(--ub-wash), transparent) !important;
+			}
+			html[data-ub-glass]:has(body[data-ds-dark-theme]) { color-scheme: dark; }
+			html[data-ub-glass] body[data-ds-dark-theme] { --ub-paper: #151c29; }
+			html[data-ub-glass] :is(#root, [class^="_frame_"], [class^="_backing_"],
+				[class*="_tabHost_"]:not([class*="_float_"]), [class*="_emptyTabHost_"]) {
+				background-color: transparent !important;
+			}
+		`;
 		const THEME_CSS =
 			dshThemeCss("dopamine", false, {
 				bg: "#fcefe4", surface: "#fff9f4", surface2: "#fbe7ec", surface3: "#f6d7e1", accent: "#b3235b",
@@ -126,10 +148,12 @@ window.__ModuleLoader__.load({
 			const root = document.documentElement;
 			const receiveTheme = (event) => {
 				if (event.source !== window.parent || event.data?.type !== "u-brain:theme") return;
-				const { theme, palette } = event.data;
+				const { theme, palette, glass } = event.data;
 				if (typeof theme !== "string") return;
 				const customCss = atelierCss(theme, palette);
-				style.textContent = baseCss + customCss;
+				style.textContent = baseCss + customCss + GLASS_CSS;
+				if (glass === "liquid" || glass === "frosted") root.dataset.ubGlass = glass;
+				else delete root.dataset.ubGlass;
 				if (customCss || Object.hasOwn(CUSTOM_THEMES, theme)) root.dataset.ubTheme = theme;
 				else delete root.dataset.ubTheme;
 				// 把 DSH 自己的明暗也切到宿主的深浅：上面的自定义配色只在明暗对得上时才生效，
@@ -151,6 +175,7 @@ window.__ModuleLoader__.load({
 				style.remove();
 				window.removeEventListener("message", receiveTheme);
 				delete root.dataset.ubTheme;
+				delete root.dataset.ubGlass;
 			}, "u-brain-brand: restore");
 		};
 		return module.exports;

@@ -609,7 +609,7 @@ impl Settings {
         for (index, block) in blocks.iter().enumerate() {
             prose = prose.child(self.prose_block(index, block, index.checked_sub(1).and_then(|at| blocks.get(at))));
         }
-        div().flex_1().min_h_0().min_w_0().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).overflow_hidden().child(prose)
+        crate::glass::reading_panel(p).flex_1().min_h_0().min_w_0().overflow_hidden().child(prose)
     }
 
     /// 整层 Markdown 编辑区：提示、文本框、字节数和保存按钮。
@@ -659,7 +659,7 @@ impl Settings {
             .rounded(px(14.0))
             .border_1()
             .border_color(color(p.border))
-            .bg(color(p.surface))
+            .bg(crate::glass::paper(p))
             .p(px(12.0))
             .child(self.note(self.text("portraitEditHint")))
             .child(area)
@@ -1191,7 +1191,7 @@ impl Settings {
                 }
             }
             side = side.child(self.corrections_block(&toc, window, cx)).child(self.history_block());
-            layout = layout.child(div().flex_none().h_full().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).p(px(16.0)).child(side));
+            layout = layout.child(crate::glass::reading_panel(p).flex_none().h_full().p(px(16.0)).child(side));
         }
         column = column.child(layout);
         column

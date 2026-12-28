@@ -158,7 +158,7 @@ impl Todos {
             let selected = id == self.device;
             let key = id.clone().unwrap_or_else(|| "local".to_string());
             let review = self.boards.get(&key).map_or(0, |board| board.tasks.iter().filter(|task| task.status == Status::Review).count());
-            let (fg, bg, border) = if selected { (p.accent, p.accent_soft, p.accent) } else { (p.text_2, p.surface, p.border) };
+            let (fg, bg, border) = if selected { (p.accent, p.accent_soft, p.accent) } else { (p.text_2, alpha(p.surface, 0x97), p.border) };
             let target = id.clone();
             let tab = div()
                 .id(SharedString::from(format!("todos-device-{index}")))
@@ -430,9 +430,9 @@ impl Todos {
 
         // 只有任务行滚动：卡片随剩余高度收缩，筛选栏和底部说明固定。
         let rows = div().id("todos-list").min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(body);
-        let queue = div().min_w_0().min_h_0().flex().flex_col().flex_1().border_t_1().border_color(color(p.border)).bg(color(p.surface)).child(toolbar).child(rows).child(note);
+        let queue = div().min_w_0().min_h_0().flex().flex_col().flex_1().border_t_1().border_color(color(p.border)).bg(crate::glass::paper(p)).child(toolbar).child(rows).child(note);
         let compact = f32::from(window.viewport_size().width) < 920.0;
-        let main = div().min_w_0().min_h_0().flex_1().flex().flex_col().child(self.metrics(counts, failed, compact, cx)).child(queue);
+        let main = ui::card(p).min_h_0().flex_1().child(self.metrics(counts, failed, compact, cx)).child(queue);
         if wide {
             return div().flex_1().min_h_0().flex().flex_row().gap(px(16.0)).child(self.sidebar(tasks, projects, cx)).child(main.flex_1());
         }
@@ -440,7 +440,7 @@ impl Todos {
     }
 
     /// 宽窗口的左栏：按项目筛选。
-    fn sidebar(&self, tasks: &[Task], projects: &[super::model::Project], cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sidebar(&self, tasks: &[Task], projects: &[super::model::Project], cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let pending = self.board().is_none();
         let heading = |text: String| div().px(px(10.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(text);
@@ -478,14 +478,11 @@ impl Todos {
                 })),
             );
         }
-        div()
-            .id("todos-sidebar")
+        crate::glass::panel(p)
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
-            .pr(px(12.0)).border_r_1().border_color(color(p.border))
             .min_h_0()
-            .overflow_y_scroll()
-            .child(column)
+            .child(div().id("todos-sidebar").size_full().p(px(8.0)).overflow_y_scroll().child(column))
     }
 
     /// 一行任务：操作按钮在行右侧，点一下在行下方展开详情。
@@ -656,8 +653,8 @@ impl Todos {
             let delete = if main_only {
                 ui::tool_button(id, "trash", p, p.danger_text, p.danger_soft)
             } else {
-                button_with_icon(id, "trash", self.text("tasksDelete"), Variant::Ghost, true, p)
-                    .hover(move |button| button.bg(color(p.danger_soft)).text_color(color(p.danger_text)))
+                button_with_icon(id, "trash", self.text("tasksDelete"), Variant::Ghost, true,
+                    Palette { hover: p.danger_soft, ..p })
             };
             actions = actions.child(if can_write {
                 delete.on_click(cx.listener(move |this, _, _, cx| {
@@ -921,16 +918,9 @@ impl Todos {
                 )
                 .child(action);
             grid = grid.child(
-                div()
-                    .min_w_0()
+                ui::card(p)
                     .h(px(206.0))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(px(14.0))
-                    .border_1()
-                    .border_color(color(if selected { p.accent } else { p.border }))
-                    .bg(color(p.surface))
+                    .when(selected, |card| card.border_color(color(p.accent)))
                     .hover(move |card| if selected { card } else { card.border_color(color(p.border_strong)) })
                     .child(head)
                     .child(body)
@@ -1108,7 +1098,7 @@ impl Todos {
             .rounded(px(10.0))
             .border_1()
             .border_color(color(p.border_strong))
-            .bg(color(p.surface))
+            .bg(crate::glass::floating(p))
             .text_size(px(12.0))
             .text_color(color(if toast.danger { p.danger_text } else { p.text }))
             .shadow(vec![BoxShadow {
@@ -1150,7 +1140,6 @@ impl Render for Todos {
         div()
             .relative()
             .size_full()
-            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .child(

@@ -49,7 +49,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
     palette: Palette,
     on_pick: impl Fn(I, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(11.0)).border_1().border_color(color(palette.border)).bg(color(palette.surface_2));
+    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(11.0)).border_1().border_color(color(palette.border)).bg(crate::glass::paper(palette));
     for (index, (option, label)) in options.iter().enumerate() {
         let selected = option == value;
         let pick = option.clone();
@@ -148,7 +148,7 @@ pub fn select_popup<I: Clone + PartialEq + 'static>(
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(color(palette.border_strong))
-                .bg(color(palette.surface))
+                .bg(crate::glass::floating(palette))
                 .shadow(vec![BoxShadow {
                     color: color(palette.shadow_pop).into(),
                     offset: point(px(0.0), px(10.0)),

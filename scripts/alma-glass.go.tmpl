@@ -1,0 +1,56 @@
+// Added only to the bundled Alma browser client. The standalone window and
+// mobile client do not have a U-Brain parent and keep Alma's own appearance.
+package app
+
+import (
+	"strings"
+	"syscall/js"
+
+	"github.com/egoist/mygo"
+)
+
+func BindUBrainGlass(win *mygo.Window) {
+	w := js.Global()
+	parent := w.Get("parent")
+	doc := w.Get("document")
+	ref := doc.Get("referrer").String()
+	if parent.Equal(w) || !strings.HasPrefix(ref, "http://127.0.0.1:") {
+		return
+	}
+	origin := w.Get("URL").New(ref).Get("origin").String()
+	root := doc.Get("documentElement")
+	style := doc.Call("createElement", "style")
+	style.Set("textContent", "html[data-ub-glass],html[data-ub-glass] body,html[data-ub-glass] body>.mygo-window{background:transparent!important}")
+	doc.Get("head").Call("appendChild", style)
+	w.Call("addEventListener", "message", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		e := args[0]
+		if !e.Get("source").Equal(parent) || e.Get("origin").String() != origin {
+			return nil
+		}
+		d := e.Get("data")
+		if d.Type() != js.TypeObject || d.Get("type").String() != "u-brain:alma-glass" || d.Get("dark").Type() != js.TypeBoolean {
+			return nil
+		}
+		switch d.Get("glass").String() {
+		case "liquid":
+			ubGlass = .28
+		case "frosted":
+			ubGlass = .48
+		case "off":
+			ubGlass = 0
+		default:
+			return nil
+		}
+		ubHosted = true
+		ubDark = d.Get("dark").Bool()
+		scheme := "light"
+		if ubDark {
+			scheme = "dark"
+		}
+		root.Get("style").Set("colorScheme", scheme)
+		root.Call("toggleAttribute", "data-ub-glass", ubGlass > 0)
+		win.Invalidate()
+		return nil
+	}))
+	parent.Call("postMessage", map[string]any{"type": "u-brain:alma-glass:request"}, origin)
+}

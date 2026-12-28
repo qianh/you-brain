@@ -9,7 +9,9 @@ import { checkout, here, revision } from "../apps/android/alma/source.mjs";
 if (process.platform !== "darwin") throw Error("Alma 桌面打包需要 macOS");
 const cache = resolve(here, "../../../dist/alma");
 const dest = join(cache, "Alma.app");
-const key = revision + ":" + process.arch + ":" + createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
+const glassBridge = readFileSync(new URL("./alma-glass.go.tmpl", import.meta.url));
+const folderBridge = readFileSync(new URL("./alma-folder.go.tmpl", import.meta.url));
+const key = revision + ":" + process.arch + ":" + createHash("sha256").update(readFileSync(new URL(import.meta.url))).update(glassBridge).update(folderBridge).digest("hex");
 const stamp = join(cache, "version");
 const ready = existsSync(join(dest, "Contents/Resources/alma-server/resources/web/index.html")) &&
   existsSync(join(dest, "Contents/MacOS/Alma")) && existsSync(stamp) && readFileSync(stamp, "utf8") === key;
@@ -109,6 +111,38 @@ if (!ready) {
       const go = `func (s *CoreSetup) ${method[0].toUpperCase() + method.slice(1)}() bool {`;
       patch(goSetup, go, go + '\n    if s.getenv("UBRAIN_ALMA_SESSION") != "" { return false }');
     }
+    // Only directory-only dialogs in the browser build need a host path.
+    // File uploads and the standalone Alma window keep their own pickers.
+    const web = "desktop-native/third_party/mygo/internal/web";
+    writeFileSync(join(root, web, "ubrain_folder_js.go"), folderBridge);
+    const dirsOnly = "if o != nil && o.OpenDirectories && !o.OpenFiles {";
+    patch(web + "/dialogs.go", dirsOnly, dirsOnly + "\n\t\tif !o.Multiple { uBrainPickFolder(cb); return }");
+    // Board dialogs reuse the same form storage. Reject late replies after a
+    // form reset, a newer request or an intervening workspace selection.
+    const board = "desktop-native/internal/app/bd_page.go";
+    patch("desktop-native/internal/app/bd_api.go", "type bdForm struct {", "type bdForm struct {\n\tubFolderPick *bool");
+    patch(board, "a.bdPickFolder(&f.place)", "a.bdPickFolder(f)");
+    patch(board, "func (a *App) bdPickFolder(v *string) {", `func (a *App) bdPickFolder(f *bdForm) {
+        v, previous, pick := &f.place, f.place, new(bool)
+        f.ubFolderPick = pick`);
+    patch(board, "a.update(func() { *v = path })",
+      "a.update(func() { if f.ubFolderPick == pick && f.place == previous { f.place = path } })");
+    // Alma renders text, controls and backgrounds in a single WebGL canvas.
+    // Reuse its Mica path to clear just the root and tint the two large panes.
+    writeFileSync(join(desktop, "internal/app/ubrain_glass_js.go"), glassBridge);
+    patch("desktop-native/main_js.go", "a.Attach(win)", "a.Attach(win)\n\t\tapp.BindUBrainGlass(win)");
+    const view = "desktop-native/internal/app/view.go";
+    patch(view, "func (a *App) palette(c *ui.Context) *theme.Palette {", `var ubGlass float32
+var ubDark, ubHosted bool
+
+func (a *App) palette(c *ui.Context) *theme.Palette {`);
+    patch(view, "themeSetDarkBase(a.themeSetting == themeSoftDark)", `if ubHosted { dark = ubDark }
+    themeSetDarkBase(a.themeSetting == themeSoftDark)`);
+    patch(view, "vbMica = c.Vibrancy() && !w3On()", `vbMica = (c.Vibrancy() || ubGlass > 0) && !w3On()
+    if ubGlass > 0 && vbMica { c.Root().Background(ui.Transparent) }`);
+    patch("desktop-native/internal/app/mainpane.go", "pane.Background(p.Background)", `if ubGlass > 0 && vbMica {
+            pane.Background(p.Background.Alpha(ubGlass))
+        } else { pane.Background(p.Background) }`);
     run("pnpm", ["install", "--frozen-lockfile"], root);
     run("pnpm", ["build:server"], root);
     run("go", ["run", "./cmd/almapack", "-skip-feed"], desktop);

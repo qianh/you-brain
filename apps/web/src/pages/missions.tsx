@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { almaFolderPicker } from "../lib/alma-folder.js";
+import { useDeckTheme } from "../lib/use-deck-theme.js";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Spinner } from "../components/spinner.js";
 import type { MissionOptions } from "@you-brain/core/http/types.js";
@@ -124,12 +126,32 @@ export default function Missions(props: {
   const t = useText();
   const [tab, select] = useState<"alma" | "phones">("alma");
   const [origin, connect] = useState("");
+  const frame = useRef<HTMLIFrameElement>(null);
+  useDeckTheme(frame, origin, true);
   const [attempt, retry] = useState(0);
   const [connectionFailure, report] = useState("");
+  const [folderError, setFolderError] = useState<"unavailable" | "failed" | null>(null);
   const [options, configure] = useState<MissionOptions>();
   const [request, refresh] = useState(0);
   const [phoneFailure, reportPhone] = useState("");
   const reload = () => refresh((n) => n + 1);
+
+  useEffect(() => {
+    const iframe = frame.current;
+    if (!origin || !iframe || !active || tab !== "alma") return;
+    const open = window.__TAURI__?.dialog?.open;
+    const picker = almaFolderPicker(iframe, origin, open && (() => {
+      setFolderError(null);
+      return open({ directory: true, multiple: false });
+    }), setFolderError);
+    window.addEventListener("message", picker.receive);
+    iframe.addEventListener("load", picker.cancel);
+    return () => {
+      window.removeEventListener("message", picker.receive);
+      iframe.removeEventListener("load", picker.cancel);
+      picker.cancel();
+    };
+  }, [origin, active, tab]);
 
   useEffect(() => {
     if (!active || tab !== "phones") return;
@@ -196,12 +218,22 @@ export default function Missions(props: {
       {props.toolbar === undefined ? tools : props.toolbar && active && createPortal(tools, props.toolbar)}
       {origin && (
         <iframe
+          ref={frame}
           title="Alma"
           src={origin + "/"}
           hidden={tab !== "alma"}
           allow="clipboard-read; clipboard-write; microphone; fullscreen"
           referrerPolicy="origin"
         />
+      )}
+      {folderError && !onPhones && (
+        <div role="alert" className="ms-inline-error">
+          <Icon name="alert-circle" size={20} />
+          {folderError === "unavailable"
+            ? t("请在 U-Brain 桌面端或 Alma 原生窗口选择本机目录。", "Choose a local folder in U-Brain desktop or the native Alma window.")
+            : t("无法打开文件夹选择器，请重试。", "Could not open the folder picker. Please try again.")}
+          <button type="button" className="button" onClick={() => setFolderError(null)}>{t("关闭", "Close")}</button>
+        </div>
       )}
       {failure && (
         <div role="alert" className={origin && !onPhones ? "ms-inline-error" : "ms-connect"}>

@@ -128,7 +128,12 @@ describe("u-brain-brand browser module", () => {
     for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "dark" } });
     expect(modes.at(-1)).toBe("dark");
 
+    for (const glass of ["liquid", "frosted", "off", "liquid"]) {
+      for (const listener of win.listeners) listener({ source: win.parent, data: { type: "u-brain:theme", theme: "dark", glass } });
+      expect(dataset.ubGlass).toBe(glass === "off" ? undefined : glass);
+    }
     for (const dispose of disposers) dispose();
+    expect(dataset.ubGlass).toBeUndefined();
     expect(locale.translate).toBe(original);
     expect(win.listeners).toHaveLength(0);
   });

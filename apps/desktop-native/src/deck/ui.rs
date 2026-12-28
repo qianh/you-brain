@@ -12,13 +12,7 @@ pub fn color(value: u32) -> Rgba {
 
 /// 各原生页共用网页 .card 的描边、圆角与柔和投影。
 pub fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0))
-        .border_1().border_color(color(p.border)).bg(color(p.surface))
-        .shadow(vec![BoxShadow {
-            color: color(if p.theme.is_dark() { 0x04041020 } else { 0x1437500c }).into(),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(6.0), spread_radius: px(0.0), inset: false,
-        }])
+    crate::glass::panel(p).flex().flex_col().min_w_0().overflow_hidden()
 }
 
 
@@ -111,17 +105,13 @@ pub fn modal_sized(
     if let Some(description) = parts.description {
         head = head.child(div().text_size(px(12.0)).line_height(px(18.6)).text_color(color(palette.text_2)).child(description));
     }
-    let dialog = div()
+    let dialog = crate::glass::dialog(palette)
         .id(id)
         .occlude()
         .w(px(width).min(size.width - px(32.0)))
         .max_h(size.height - px(48.0))
         .flex()
         .flex_col()
-        .rounded(px(16.0))
-        .border_1()
-        .border_color(color(palette.border_strong))
-        .bg(color(palette.surface))
         .text_color(color(palette.text))
         .text_size(px(12.0))
         .shadow(vec![BoxShadow {

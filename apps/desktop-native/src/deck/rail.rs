@@ -64,7 +64,7 @@ impl State {
         let mut panel = div().id("deck-rail").absolute().left_0().top(px(top)).occlude()
             .w(px(if open { WIDTH } else { PEEK })).h(px(height)).flex().flex_col().items_center()
             .rounded_r(px(if open { 10.0 } else { 5.0 })).border_1().border_l_0()
-            .border_color(color(palette.border_strong)).bg(color(palette.surface))
+            .border_color(color(palette.border_strong)).bg(crate::glass::floating(palette))
             .on_hover(cx.listener(|shell, hovered: &bool, _, cx| {
                 shell.deck_rail.hovered = *hovered;
                 cx.notify();

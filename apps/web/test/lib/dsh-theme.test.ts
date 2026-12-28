@@ -24,3 +24,14 @@ test("dshThemeMessage", () => {
   expect(dshThemeMessage("porcelain").palette?.dark).toBe(false);
   expect(dshThemeMessage("light").palette).toBeUndefined();
 });
+
+test("Alma 只响应对应来源的画布握手", () => {
+  const source = {} as Window;
+  const origin = "http://127.0.0.1:4100";
+  const type = "u-brain:alma-glass:request";
+  const event = { source, origin, data: { type } };
+  expect(isDshThemeRequest(event, source, origin, type)).toBe(true);
+  expect(isDshThemeRequest(event, source, origin)).toBe(false);
+  expect(isDshThemeRequest(event, source, "http://127.0.0.1:4101", type)).toBe(false);
+  expect(isDshThemeRequest(event, {} as Window, origin, type)).toBe(false);
+});

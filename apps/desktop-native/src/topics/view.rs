@@ -426,7 +426,7 @@ fn chip(text: impl Into<SharedString>, tone: Option<(u32, u32)>, p: Palette) -> 
 }
 
 fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().min_h_0().overflow_hidden().bg(color(p.surface))
+    div().flex().flex_col().min_w_0().min_h_0().overflow_hidden().bg(crate::glass::paper(p))
 }
 
 fn status_tint(status: Status, p: Palette) -> u32 {
@@ -604,7 +604,7 @@ impl Topics {
         let p = self.palette;
         let query = self.query.read(cx).value().to_string();
         let counts = logic::status_counts(&logic::visible_topics(&self.topics, self.route.zone, StatusFilter::All, &query));
-        let rail = card(p).w(px(RAIL_WIDTH)).flex_none().h_full().border_r_1().border_color(color(p.border)).bg(color(p.bg))
+        let rail = card(p).w(px(RAIL_WIDTH)).flex_none().h_full().border_r_1().border_color(color(p.border)).bg(crate::glass::toolbar(p))
             .child(div().px(px(12.0)).pt(px(12.0)).child(
                 div()
                     .id("topics-search")
@@ -616,7 +616,7 @@ impl Topics {
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(color(p.border))
-                    .bg(color(p.surface))
+                    .bg(crate::glass::paper(p))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.query.update(cx, |input, cx| input.focus(window, cx))))
                     .child(icon("search", 14.0, p.text_3))
@@ -1065,7 +1065,7 @@ impl Render for Topics {
         } else if self.route.id.is_none() && in_zone == 0 {
             div().flex_1().flex().items_center().justify_center().child(self.zone_blank(cx)).into_any_element()
         } else {
-            let mut grid = div().flex_1().min_h_0().flex().flex_row().border_t_1().border_color(color(p.border));
+            let mut grid = crate::glass::panel(p).flex_1().min_h_0().flex().flex_row().overflow_hidden();
             if !narrow || !detail_open {
                 let rail = self.list_rail(highlighted, cx);
                 grid = grid.child(if narrow { rail.w_full() } else { rail });
@@ -1082,7 +1082,6 @@ impl Render for Topics {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .size_full()
-            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .flex()

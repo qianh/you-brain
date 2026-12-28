@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::account::{self, Device, RelayPeer, Tone};
 use super::logic::Section;
+use super::render::card;
 use super::view::Settings;
 use crate::deck::ui::{self, DialogParts, Variant, alpha, button, color, field, field_label, icon};
 use crate::theme::Palette;
@@ -125,15 +126,11 @@ fn tone_chip(label: impl Into<SharedString>, tone: Tone, dot: bool, p: Palette) 
         .border_color(color(border))
         .bg(color(bg))
         .text_color(color(fg))
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .when(dot, |chip| chip.child(div().size(px(6.0)).rounded_full().bg(color(fg))))
         .child(label.into())
-}
-
-fn card(p: Palette) -> Div {
-    div().flex().flex_col().min_w_0().overflow_hidden().rounded(px(14.0)).border_1().border_color(color(p.border)).bg(color(p.surface))
 }
 
 impl Settings {
@@ -530,7 +527,7 @@ impl Settings {
                     .items_center()
                     .gap(px(8.0))
                     .child(tone_chip(self.acct_text(view.chip_key, &[]), view.chip_tone, true, p))
-                    .child(div().max_w(px(220.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.0)).font_weight(FontWeight::MEDIUM).child(email_text)),
+                    .child(div().max_w(px(220.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).child(email_text)),
             );
         let mut card = card(p).child(head);
 
@@ -563,16 +560,16 @@ impl Settings {
                     });
             }
             if let Some(message) = &acct.message {
-                actions = actions.child(div().text_size(px(11.0)).text_color(color(p.success_text)).child(message.clone()));
+                actions = actions.child(div().text_size(px(12.0)).text_color(color(p.success_text)).child(message.clone()));
             }
             if let Some(error) = &acct.action_error {
-                actions = actions.child(div().text_size(px(11.0)).text_color(color(p.danger_text)).child(error.clone()));
+                actions = actions.child(div().text_size(px(12.0)).text_color(color(p.danger_text)).child(error.clone()));
             }
             card = card.child(actions);
         }
 
         if let Some(hint) = acct.status.as_ref().and_then(account::parse_login) {
-            let mut block = div().flex().flex_col().items_start().gap(px(8.0)).px(px(16.0)).py(px(12.0)).border_t_1().border_color(color(p.border)).text_size(px(11.0)).line_height(px(16.0));
+            let mut block = div().flex().flex_col().items_start().gap(px(8.0)).px(px(16.0)).py(px(12.0)).border_t_1().border_color(color(p.border)).text_size(px(12.0)).line_height(px(16.0));
             block = block.child(div().text_color(color(p.text_2)).child(self.acct_text("loginNeedsTunnel", &[])));
             if let Some(tunnel) = hint.tunnel {
                 block = block.child(
@@ -616,7 +613,7 @@ impl Settings {
             .gap(px(12.0))
             .min_h(px(28.0))
             .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .children(hint.map(|hint| div().text_size(px(11.0)).text_color(color(p.text_3)).child(hint)))
+            .children(hint.map(|hint| div().text_size(px(12.0)).text_color(color(p.text_3)).child(hint)))
     }
 
     fn roles_section(&self, ordered: &[Device], cx: &mut Context<Self>) -> Div {
@@ -630,7 +627,8 @@ impl Settings {
         let blocked = options.is_empty();
         let current_label = main_id.as_deref().and_then(|id| options.iter().find(|(value, _)| value == id)).map_or_else(|| self.acct_text("rolePickMain", &[]), |(_, label)| label.clone());
         let open = self.account.role_menu && !blocked;
-        let trigger = select_trigger("settings-role-main", current_label, open, p);
+        let trigger = select_trigger("settings-role-main", current_label, open, p)
+            .when(open && crate::glass::enabled(), |field| field.bg(color(p.surface_3)));
         let trigger = if blocked {
             disabled(trigger)
         } else {
@@ -690,7 +688,7 @@ impl Settings {
                     .flex_col()
                     .gap(px(2.0))
                     .child(div().text_size(px(13.0)).line_height(px(18.2)).font_weight(FontWeight::MEDIUM).child(self.acct_text("roleMainTitle", &[])))
-                    .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(self.acct_text("roleMainHint", &[]))),
+                    .child(div().text_size(px(12.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(self.acct_text("roleMainHint", &[]))),
             )
             .child(select);
         div().flex().flex_col().gap(px(8.0)).child(self.section_title(self.acct_text("devicesRoles", &[]), None)).child(card(p).child(row))
@@ -853,7 +851,7 @@ impl Settings {
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .line_height(px(16.0))
                         .text_color(color(p.text_2))
                         .child(dot(online))
@@ -866,7 +864,7 @@ impl Settings {
             top = top.child(self.trust_button(index, &device.id, &device.name, cx));
         }
         let meta = format!("{} · {} · v{}", self.acct_text(account::kind_key(&device.kind), &[]), self.acct_text(account::platform_key(&device.platform), &[]), device.app_version);
-        let mut body = div().flex().flex_col().gap(px(8.0)).p(px(16.0)).size_full().child(top).child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(meta));
+        let mut body = div().flex().flex_col().gap(px(8.0)).p(px(16.0)).size_full().child(top).child(div().text_size(px(12.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(meta));
         if !device.capabilities.is_empty() {
             let mut caps = div().flex().flex_row().flex_wrap().gap(px(4.0));
             for cap in &device.capabilities {
@@ -879,7 +877,7 @@ impl Settings {
         } else {
             self.acct_text("lastActiveNever", &[])
         };
-        body = body.child(div().mt_auto().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(active));
+        body = body.child(div().mt_auto().text_size(px(12.0)).line_height(px(16.0)).text_color(color(p.text_3)).child(active));
         card(p).id(group.clone()).size_full().group(group).child(body)
     }
 
@@ -909,7 +907,7 @@ impl Settings {
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .line_height(px(16.0))
                         .text_color(color(p.text_2))
                         .child(div().flex_none().size(px(6.0)).rounded_full().bg(color(if peer.online { p.success } else { p.text_3 })))

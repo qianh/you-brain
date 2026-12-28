@@ -200,10 +200,14 @@ pub struct Deck {
     theme_resolved: String,
     /// 外壳已经告诉过指挥台主题：之前 `theme_choice` 只是占位，不能当作用户的选择写回偏好。
     theme_known: bool,
+    guest_glass: Option<crate::theme::GlassMode>,
     /// `;;` 引用选择器。
     picker: Option<reference::Picker>,
     /// Alma 和 Muse 的内嵌页面。
     parts: HashMap<String, Entity<WebView>>,
+    // 网页重载后 IPC 编号会从头开始，不能把旧对话框结果交给新页面。
+    missions_generation: u64,
+    picking_folder: bool,
     part_sender: UnboundedSender<t3::PartMessage>,
     settings: Option<t3::Settings>,
     device_rename: Option<t3::DeviceRename>,
@@ -252,8 +256,11 @@ impl Deck {
             theme_choice: "system".to_string(),
             theme_resolved: "light".to_string(),
             theme_known: false,
+            guest_glass: None,
             picker: None,
             parts: HashMap::new(),
+            missions_generation: 0,
+            picking_folder: false,
             part_sender,
             settings: None,
             device_rename: None,
@@ -282,6 +289,10 @@ impl Deck {
         }
         self.sync_webviews(window, cx);
         cx.notify();
+    }
+
+    pub fn needs_theme(&self) -> bool {
+        !self.theme_known
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
@@ -663,6 +674,12 @@ impl Deck {
         column
     }
 
+    // 玻璃画在透明 WebView 下，跟窗口共享同一张雪景和折射坐标。
+    fn guest_panel(&self, webview: &Entity<WebView>) -> Div {
+        crate::glass::panel(self.palette).flex_1().min_h_0().flex().flex_col()
+            .child(div().flex_1().min_h_0().child(webview.clone()))
+    }
+
     fn content(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let texts = self.texts();
@@ -671,17 +688,7 @@ impl Deck {
             Page::T3 => view.child(self.t3_body(cx)),
             Page::Dsh => {
                 let body: AnyElement = match &self.dsh {
-                    // DSH 页面和指挥台同色，加一圈边线把它和周围分开。
-                    Pane::Ready { webview, .. } => div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(WEBVIEW_RADIUS as f32 + 1.0))
-                        .border_1()
-                        .border_color(color(palette.border))
-                        .child(div().flex_1().min_h_0().child(webview.clone()))
-                        .into_any_element(),
+                    Pane::Ready { webview, .. } => self.guest_panel(webview).into_any_element(),
                     Pane::Failed(error) => self
                         .state(vec![(format!("{}{error}", texts.dsh_error), palette.danger, 13.0)], cx)
                         .child(
@@ -702,6 +709,7 @@ impl Deck {
                 view.child(body)
             }
             Page::Missions | Page::Muse => match self.parts.get(self.page.id()) {
+                Some(webview) if self.page == Page::Missions => view.child(self.guest_panel(webview)),
                 Some(webview) => view.child(div().flex_1().min_h_0().child(webview.clone())),
                 None => view.child(self.state(vec![(texts.loading.to_string(), palette.text_3, 13.0)], cx)),
             },
@@ -724,13 +732,11 @@ impl Render for Deck {
         .flatten()
         .collect();
         let main = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.content(cx));
-        let canvas_bg = self.palette.canvas();
         div()
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_row()
-            .bg(color(canvas_bg))
             .child(main.px(px(6.0)).pb(px(6.0)))
             .children(overlays)
             .into_any_element()

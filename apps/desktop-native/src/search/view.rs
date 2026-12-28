@@ -421,7 +421,7 @@ impl SearchPage {
             .rounded(px(10.0))
             .border_1()
             .border_color(color(if focused { p.accent } else { p.border }))
-            .bg(color(p.surface))
+            .bg(crate::glass::paper(p))
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.query.update(cx, |input, cx| input.focus(window, cx))))
             .child(icon("search", 16.0, p.text_3))
@@ -593,7 +593,8 @@ impl SearchPage {
             .border_x_1()
             .border_t_1()
             .border_color(color(p.border))
-            .bg(color(if current { p.accent_soft } else { p.surface }))
+            .bg(crate::glass::paper(p))
+            .when(current, |row| row.bg(color(p.accent_soft)))
             .cursor_pointer()
             .when(!current, |row| row.hover(move |row| row.bg(color(p.hover))))
             .when(index == 0, |row| row.rounded_t(px(14.0)))
@@ -660,7 +661,7 @@ impl Render for SearchPage {
         let query = self.result_query.clone();
         let block = |element: Div| element.flex_none().pb(px(20.0)).into_any_element();
         let fixed = window.viewport_size().height >= px(600.0);
-        let mut panel = Some(self.panel(window, cx).flex_none().p(px(PAGE_PAD)).bg(color(p.surface_2)).border_b_1().border_color(color(p.border)));
+        let mut panel = Some(self.panel(window, cx).flex_none().p(px(PAGE_PAD)).bg(crate::glass::toolbar(p)).border_b_1().border_color(color(p.border)));
         let mut children: Vec<AnyElement> = Vec::new();
         if !fixed {
             children.extend(panel.take().map(block));
@@ -691,7 +692,6 @@ impl Render for SearchPage {
             .id("search-page")
             .relative()
             .size_full()
-            .bg(color(p.canvas()))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .track_focus(&self.list_focus)

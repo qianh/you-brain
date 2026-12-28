@@ -356,7 +356,7 @@ impl Render for CommandPalette {
                     .items_center()
                     .h(px(54.0))
                     .pl(px(18.0)).pr(px(10.0))
-                    .bg(color(colors.surface))
+                    .bg(crate::glass::paper(colors))
                     .child(svg().path(assets::icon("search")).size(px(16.0)).flex_none().text_color(color(colors.text_3)))
                     .child(
                         div().flex_1().min_w_0().ml(px(6.0)).child(
@@ -492,22 +492,18 @@ impl Render for CommandPalette {
             .py(px(8.0))
             .border_t_1()
             .border_color(color(colors.border))
-            .bg(color(colors.surface_2))
+            .bg(crate::glass::paper(colors))
             .text_size(px(11.0))
             .text_color(color(colors.text_2))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("↑↓", colors)).child(texts.select))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("↵", colors)).child(texts.open))
             .child(div().flex().items_center().gap(px(4.0)).child(kbd("esc", colors)).child(texts.close));
 
-        let dialog = div()
+        let dialog = crate::glass::dialog(colors)
             .id("palette-dialog")
             .w(px(width))
             .flex()
             .flex_col()
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(color(colors.border))
-            .bg(color(colors.surface))
             .text_color(color(colors.text))
             .text_size(px(12.0))
             .shadow(vec![shadow_pop(self.theme, colors)])

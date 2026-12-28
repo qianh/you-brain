@@ -6,7 +6,7 @@ use gpui_kit::*;
 use super::logic::{self, Section};
 use super::view::Settings;
 use crate::deck::ui::{color, icon, toggle};
-use crate::theme::{self, Palette, Resolved, ThemeChoice};
+use crate::theme::{self, GlassMode, Palette, Resolved, ThemeChoice};
 use crate::todos::widgets::segmented;
 use crate::topbar::Language;
 
@@ -24,7 +24,7 @@ pub(super) const DSH_ENABLED_PREF: &str = "you-brain.deck.dsh-enabled";
 pub(super) const MUSE_ENABLED_PREF: &str = "you-brain.deck.muse-enabled";
 
 pub(super) fn card(p: Palette) -> Div {
-    crate::deck::ui::card(p)
+    crate::glass::reading_panel(p).flex().flex_col().min_w_0().overflow_hidden()
 }
 
 /// `.settings-theme` 里的迷你窗口预览：左侧外框边栏 + 顶栏 + 主卡片与色板圆点。
@@ -128,13 +128,13 @@ pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, l
 impl Settings {
     fn nav(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        let mut list = div()
+        let mut list = crate::glass::reading_panel(p)
             .id("settings-nav")
             .flex()
             .flex_col()
             .gap(px(2.0))
             .w(px(NAV_WIDTH))
-            .pr(px(16.0)).border_r_1().border_color(color(p.border))
+            .p(px(8.0))
             .flex_none()
             .track_focus(&self.nav_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -161,7 +161,9 @@ impl Settings {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(35.0))
+                    .min_h(px(35.0))
+                    .flex_none()
+                    .py(px(6.0))
                     .px(px(9.0))
                     .rounded(px(9.0))
                     .cursor_pointer()
@@ -171,7 +173,7 @@ impl Settings {
                     .when(selected, |item| item.bg(color(p.accent_soft)))
                     .when(!selected, |item| item.hover(move |item| item.bg(color(p.hover)).text_color(color(p.text))))
                     .child(icon(section.icon(), 14.5, if selected { p.accent } else { p.text_3 }))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(self.text(section.label_key())))
+                    .child(div().flex_1().min_w_0().line_height(px(18.0)).child(self.text(section.label_key())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.nav_focus, cx);
                         this.open_section(section, cx)
@@ -254,6 +256,25 @@ impl Settings {
             }
         }
 
+        let material = card(p).child(self.row(
+            true,
+            self.text("glassMaterial"),
+            Some(self.text("glassMaterialHint")),
+            segmented(
+                "settings-glass",
+                &[(GlassMode::Frosted, self.text("glassFrosted")), (GlassMode::Liquid, self.text("glassLiquid"))],
+                &p.glass,
+                p,
+                {
+                    let entity = entity.clone();
+                    move |mode, _, cx| entity.update(cx, |this, cx| {
+                        if this.palette.glass != mode {
+                            this.set_pref(theme::GLASS_PREF_KEY, Some(mode.as_str()), cx);
+                        }
+                    })
+                },
+            ),
+        ));
         let language_card = card(p).child(self.row(
             true,
             self.text("language"),
@@ -350,7 +371,7 @@ impl Settings {
                 renderer("settings-search-renderer", SEARCH_RENDERER_PREF, search_native, "native", "web", entity),
             ));
 
-        div().flex().flex_col().gap(px(24.0)).min_w_0().child(grid).child(language_card).child(views_card)
+        div().flex().flex_col().gap(px(24.0)).min_w_0().child(material).child(grid).child(language_card).child(views_card)
     }
 
     fn toast_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -370,7 +391,7 @@ impl Settings {
             .rounded(px(10.0))
             .border_1()
             .border_color(color(p.border_strong))
-            .bg(color(p.surface))
+            .bg(crate::glass::floating(p))
             .text_size(px(12.0))
             .text_color(color(if toast.danger { p.danger_text } else { p.text }))
             .shadow(vec![BoxShadow {
@@ -422,7 +443,8 @@ impl Render for Settings {
         let mut main = div().flex().flex_col().gap(px(16.0)).min_w_0().flex_1().child(self.section_head(self.section));
         if let Some(panel) = &self.web_panel {
             // WebView 自己滚动，边界从原生分区标题下方开始。
-            main = main.min_h_0().child(div().flex_1().min_h_0().min_w_0().child(panel.clone()));
+            main = main.min_h_0().child(div().relative().flex_1().min_h_0().min_w_0()
+                .children(crate::glass::web_frost(p)).child(panel.clone()));
         } else if self.config.is_none() && self.load_error.is_some() {
             main = main.child(div().text_size(px(12.0)).text_color(color(p.danger_text)).child(format!("{}：{}", self.text("fieldError"), self.load_error.clone().unwrap_or_default())));
         } else {
@@ -436,7 +458,6 @@ impl Render for Settings {
             });
         }
         let dirty = Self::section_has_draft(self.section) && self.is_dirty(cx);
-        let canvas_bg = p.canvas();
         div()
             .relative()
             .size_full()
@@ -448,7 +469,6 @@ impl Render for Settings {
                     cx.stop_propagation();
                 }
             }))
-            .bg(color(canvas_bg))
             .text_color(color(p.text))
             .font_family(".SystemUIFont")
             .child(if self.section == Section::Portrait {

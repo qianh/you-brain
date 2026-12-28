@@ -1,5 +1,6 @@
 import { DECK_RENDERER_KEY, parseDeckRenderer, setDeckRenderer } from "./deck-renderer.js";
 import { DECK_VIEW_ENABLED_KEYS, setDeckViewEnabled } from "./deck-view.js";
+import { applyGlassMode, GLASS_MODE_KEY, parseGlassMode } from "./glass-mode.js";
 import { prefs } from "./prefs.js";
 import { SETTINGS_RENDERER_KEY, parseSettingsRenderer, setSettingsRenderer } from "./settings-renderer.js";
 import { TODAY_RENDERER_KEY, parseTodayRenderer, setTodayRenderer } from "./today-renderer.js";
@@ -17,6 +18,9 @@ const QUOTA_DISPLAY_KEY = "you-brain.quota-display";
  */
 export function applyShellPref(key: string, value: string): void {
   switch (key) {
+    case GLASS_MODE_KEY:
+      applyGlassMode(parseGlassMode(value));
+      return;
     case DECK_RENDERER_KEY:
       setDeckRenderer(parseDeckRenderer(value));
       return;

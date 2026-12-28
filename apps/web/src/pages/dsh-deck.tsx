@@ -14,9 +14,8 @@ import { isTextEntry, modLabel, shortcutMod } from "../lib/shortcuts.js";
 import { PageActiveContext, usePageActive } from "../page-active.js";
 import { useRoute } from "../router.js";
 import { createDshCookiePreparer } from "../lib/dsh-cookies.js";
-import { dshThemeMessage, isDshThemeRequest } from "../lib/dsh-theme.js";
+import { useDeckTheme } from "../lib/use-deck-theme.js";
 import { t3FrameMessage } from "../lib/t3-frame.js";
-import { useTheme } from "../theme-context.js";
 import { isReferenceShortcut } from "./deck-reference-logic.js";
 import { DeckReferencePicker } from "./deck-reference-picker.js";
 import { DeckT3Panel } from "./deck-t3.js";
@@ -137,10 +136,6 @@ export function DshDeckPage() {
   const [view, setView] = useState<DshWebView>({ state: "starting" });
   const [attempt, setAttempt] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
-  // DSH 跨源读不到宿主主题，由 u-brain-brand 插件来要，宿主切主题时也主动推一次。
-  const { resolved: theme } = useTheme();
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
   const prepareCookies = useMemo(() => createDshCookiePreparer(
     typeof window === "undefined" ? undefined : window.__TAURI__?.core?.invoke,
   ), []);
@@ -179,38 +174,19 @@ export function DshDeckPage() {
   // 就绪后每 3 秒确认一次：DSH 崩溃被自动拉起、或设置页里订阅登录成功后被 daemon 重启，
   // 都会换新的端口和令牌，旧地址的 iframe 会失效，要跟着换。
   const readyUrl = view.state === "ready" ? view.url : null;
-  useEffect(() => {
-    if (readyUrl === null) return;
-    const receive = (event: MessageEvent): void => {
-      if (isDshThemeRequest(event, frame.current?.contentWindow, readyUrl)) {
-        frame.current?.contentWindow?.postMessage(dshThemeMessage(themeRef.current), new URL(readyUrl).origin);
-      }
-    };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [readyUrl]);
+  useDeckTheme(frame, readyUrl);
 
-  useEffect(() => {
-    if (readyUrl === null) return;
-    frame.current?.contentWindow?.postMessage(dshThemeMessage(theme), new URL(readyUrl).origin);
-  }, [readyUrl, theme]);
-
-  // T3 注入脚本（经 daemon 转发加载时才有）：要主题、报告就绪、在输入框里敲 ;; 时请求打开引用选择器。
+  // T3 注入脚本（经 daemon 转发加载时才有）：报告就绪、在输入框里敲 ;; 时请求打开引用选择器。
   useEffect(() => {
     const receive = (event: MessageEvent): void => {
       const message = t3FrameMessage(event, t3Frame.current);
-      if (message === "theme-request") postToT3(dshThemeMessage(themeRef.current));
-      else if (message === "ready") setT3Injected(true);
+      if (message === "ready") setT3Injected(true);
       else if (message === "open") openT3Picker(true);
       else if (message === "shortcut") openT3Picker(false);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [postToT3, openT3Picker]);
-
-  useEffect(() => {
-    postToT3(dshThemeMessage(theme));
-  }, [theme, postToT3]);
+  }, [openT3Picker]);
 
   // 切到别的菜单（常驻但隐藏）时不确认；切回时立即确认一次，地址变了就换。
   useEffect(() => {

@@ -57,16 +57,12 @@ impl Todos {
                 cx.notify();
             })));
         }
-        div()
+        crate::glass::panel(p)
             .flex_1()
             .min_w(px(COLUMN_MIN))
             .h_full()
             .flex()
             .flex_col()
-            .rounded(px(14.0))
-            .border_1()
-            .border_color(color(p.border))
-            .bg(color(p.surface_2))
             .child(header)
             .child(
                 div()
@@ -120,7 +116,17 @@ impl Todos {
                     .when(!expanded, |title| title.line_clamp(2).text_ellipsis())
                     .child(task.title.clone()),
             );
-        let card = div().flex_none().min_w_0().overflow_hidden().flex().flex_col().rounded(px(10.0)).border_1().border_color(color(p.border)).bg(color(p.surface)).hover(move |card| card.border_color(color(p.border_strong)));
+        let card = div().flex_none().min_w_0().overflow_hidden().flex().flex_col().rounded(px(11.0))
+            .border_1().border_color(color(if p.theme.is_dark() { 0xffffff29 } else { 0xffffffdf }))
+            .bg(crate::glass::paper(p))
+            .shadow(vec![BoxShadow {
+                color: color(if p.theme.is_dark() { 0x00000029 } else { 0x14375012 }).into(),
+                offset: point(px(0.0), px(2.0)), blur_radius: px(4.0), spread_radius: px(-1.0), inset: false,
+            }])
+            .hover(move |card| {
+                let surface = if crate::glass::liquid(p) { color(p.surface).alpha(0.72) } else { color(p.surface) };
+                card.border_color(color(p.border_strong)).bg(surface)
+            });
         if expanded {
             return card.child(summary).child(self.task_detail(task, 12.0)).child(self.task_actions(task, false, cx).px(px(12.0)).pb(px(8.0)));
         }

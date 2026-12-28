@@ -9,9 +9,10 @@ export function isDshThemeRequest(
   event: Pick<MessageEvent, "source" | "origin" | "data">,
   frame: Window | null | undefined,
   dshUrl: string,
+  type: "u-brain:theme:request" | "u-brain:alma-glass:request" = "u-brain:theme:request",
 ): boolean {
   if (!frame || event.source !== frame || event.origin !== new URL(dshUrl).origin) return false;
-  return event.data?.type === "u-brain:theme:request";
+  return event.data?.type === type;
 }
 
 export function dshThemeMessage(theme: ResolvedTheme) {

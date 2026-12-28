@@ -18,6 +18,7 @@ use super::ui::{self, Variant, color};
 use super::windows::RemoteMode;
 use super::{Deck, DeckEvent, Page, Pane, encode_query, keys, t3_frame_url};
 use crate::topbar::Language;
+use crate::web::bridge;
 
 const DEVICE_POLL: Duration = Duration::from_secs(20);
 /// 同时留着的 T3 页面（当前的和上一个），更早用过的切回时重新加载。
@@ -58,6 +59,8 @@ fn touch_recent(recent: &mut Vec<String>, id: &str, max: usize) {
 
 /// 嵌入的网页发给外壳的消息。
 pub(super) enum PartMessage {
+    MissionsReady,
+    AlmaFolder(u64),
     /// 引用选择器选中了一条（`@/path/...md `）。
     RefInsert(String),
     /// 引用选择器关掉了。`literal`：在选择器里又敲了一个分号，是真要打分号。
@@ -549,7 +552,7 @@ impl Deck {
             return;
         }
         let url = self.part_url(query);
-        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), false, window, cx) {
+        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), key == "missions", window, cx) {
             Ok(webview) => {
                 crate::mac::round_webview(webview.read(cx).raw(), super::WEBVIEW_RADIUS);
                 self.parts.insert(key.to_string(), webview);
@@ -568,10 +571,53 @@ impl Deck {
         }
     }
 
+    pub(super) fn pick_alma_folder(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.parts.get("missions").cloned() else { return };
+        let origin = json!(self.web_origin);
+        let reply = move |result: Result<Value, String>, cx: &mut Context<Self>| {
+            let script = bridge::settle_script(id, &result);
+            // 不向导航后变成另一来源的文档发送本机路径。
+            let guarded = format!("if (location.origin === {origin} && location.pathname === '/deck-part') {{ {script} }}");
+            let _ = view.read(cx).raw().evaluate_script(&guarded);
+        };
+        if self.picking_folder || !self.visible || self.page != Page::Missions {
+            return reply(Ok(Value::Null), cx);
+        }
+        self.picking_folder = true;
+        let generation = self.missions_generation;
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false, directories: true, multiple: false, prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match picked.await {
+                Ok(Ok(paths)) => Ok(bridge::picked(paths, false)),
+                Ok(Err(_)) => Err("无法打开目录选择器".into()),
+                Err(_) => Ok(Value::Null),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.picking_folder = false;
+                if generation == this.missions_generation {
+                    let active = this.visible && this.page == Page::Missions;
+                    reply(if active { result } else { Ok(Value::Null) }, cx);
+                }
+            });
+        }).detach();
+    }
+
+    pub(super) fn push_missions_glass(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.parts.get("missions") else { return };
+        let script = crate::app::page_event("you-brain:deck-glass", &json!({
+            "mode": self.palette.glass.as_str(), "enabled": crate::glass::enabled(),
+        }));
+        let _ = view.read(cx).raw().evaluate_script(&script);
+    }
+
     /// 主题跟着外壳换（嵌入的网页自己读不到外壳的主题切换）。`value` 是用户的选择（可能是 `system`），
     /// `resolved` 是实际生效的主题：T3、DSH 只认它，`system` 时要按系统深浅换成 `light` / `dark`。
     pub fn set_theme(&mut self, value: &str, resolved: &str, cx: &mut Context<Self>) {
-        let changed = self.theme_choice != value || self.theme_resolved != resolved || !self.theme_known;
+        let glass = crate::glass::enabled().then_some(self.palette.glass);
+        let changed = self.theme_choice != value || self.theme_resolved != resolved || !self.theme_known || glass != self.guest_glass;
+        self.guest_glass = glass;
         self.theme_choice = value.to_string();
         self.theme_resolved = resolved.to_string();
         self.theme_known = true;
@@ -584,6 +630,7 @@ impl Deck {
         if changed {
             self.push_t3_theme(None, cx);
             self.push_dsh_theme(cx);
+            self.push_missions_glass(cx);
         }
     }
 
@@ -660,7 +707,7 @@ impl Deck {
             .rounded(px(10.0))
             .border_1()
             .border_color(color(palette.border_strong))
-            .bg(color(palette.surface))
+            .bg(crate::glass::floating(palette))
             .text_size(px(12.0))
             .text_color(color(if toast.danger { palette.danger_text } else { palette.text }))
             .shadow(vec![BoxShadow {
@@ -1065,7 +1112,7 @@ impl Deck {
             .rounded(px(8.0))
             .border_1()
             .border_color(color(if self.device_menu { palette.accent } else { palette.border }))
-            .bg(color(palette.surface))
+            .bg(crate::glass::floating(palette))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color(palette.text))
@@ -1117,7 +1164,7 @@ impl Deck {
             .rounded(px(12.0))
             .border_1()
             .border_color(color(palette.border_strong))
-            .bg(color(palette.surface))
+            .bg(crate::glass::floating(palette))
             .text_size(px(12.0))
             .text_color(color(palette.text))
             .shadow(vec![BoxShadow {
@@ -1296,7 +1343,7 @@ impl Deck {
             }
         }
         match self.t3_panes.get(&tab.id) {
-            Some(Pane::Ready { webview, .. }) => div().flex_1().min_h_0().child(webview.clone()).into_any_element(),
+            Some(Pane::Ready { webview, .. }) => self.guest_panel(webview).into_any_element(),
             Some(Pane::Failed(message)) => {
                 let device = tab.device().is_some();
                 let mut lines = vec![(message.clone(), palette.danger, 13.0)];
@@ -1341,6 +1388,16 @@ impl<E: StatefulInteractiveElement> TooltipLabel for E {
     }
 }
 
+// 这里只放行来自 Alma 宿主页的单目录选择，不把主窗口的其他命令开放给内嵌应用。
+fn alma_folder_request(missions: bool, value: &Value) -> Option<PartMessage> {
+    if !missions || value.get("type")?.as_str()? != "invoke" {
+        return None;
+    }
+    let request = bridge::parse(value)?;
+    matches!(request.command, Ok(bridge::Command::PickPaths { directory: true, multiple: false }))
+        .then_some(PartMessage::AlmaFolder(request.id))
+}
+
 /// 装 `/deck-part` 的网页视图：只认同源页面发来的消息；新窗口链接交给系统浏览器。
 pub(super) fn build_part_webview(
     url: &str,
@@ -1350,10 +1407,19 @@ pub(super) fn build_part_webview(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<WebView>, String> {
+    let missions = url.starts_with(&format!("{origin}/deck-part?part=missions&"));
     let origin = origin.to_string();
-    let builder = wry::WebViewBuilder::new()
+    let mut builder = wry::WebViewBuilder::new();
+    if missions {
+        builder = builder.with_initialization_script_for_main_only(crate::web::SHIM, true);
+    }
+    let builder = builder
         .with_url(url)
         .with_transparent(transparent)
+        .with_initialization_script_for_main_only(
+            format!("if (new URLSearchParams(location.search).get('part') === 'missions') window.__UB_NATIVE_GLASS__ = {};", crate::glass::enabled()),
+            true,
+        )
         .with_devtools(cfg!(debug_assertions))
         .with_ipc_handler(move |request| {
             let uri = request.uri().to_string();
@@ -1361,7 +1427,7 @@ pub(super) fn build_part_webview(
                 return;
             }
             let Ok(value) = serde_json::from_str::<Value>(request.body()) else { return };
-            if let Some(message) = super::reference::parse_ref_message(&value) {
+            if let Some(message) = alma_folder_request(missions, &value).or_else(|| super::reference::parse_ref_message(&value)) {
                 let _ = sender.unbounded_send(message);
             }
         })
@@ -1394,7 +1460,21 @@ pub(super) fn listen_parts(
 
 #[cfg(test)]
 mod tests {
-    use super::fill;
+    use super::{PartMessage, alma_folder_request, fill};
+    use serde_json::json;
+
+    #[test]
+    fn only_alma_may_request_one_directory() {
+        let mut msg = json!({"type":"invoke", "command":"plugin:dialog|open", "id":42, "args":{"options":{"directory":true}}});
+        assert!(matches!(alma_folder_request(true, &msg), Some(PartMessage::AlmaFolder(42))));
+        assert!(alma_folder_request(false, &msg).is_none());
+        msg["args"]["options"]["multiple"] = json!(true);
+        assert!(alma_folder_request(true, &msg).is_none());
+        msg["args"]["options"] = json!({"directory":false});
+        assert!(alma_folder_request(true, &msg).is_none());
+        msg["command"] = json!("quit");
+        assert!(alma_folder_request(true, &msg).is_none());
+    }
 
     #[test]
     fn fills_placeholders() {

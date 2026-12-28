@@ -75,6 +75,20 @@ pub struct Settings {
 
 impl EventEmitter<SettingsEvent> for Settings {}
 
+// 只调整设置页的文字和控件底色，保留弹窗、下拉菜单使用的 surface。
+fn settings_palette(mut p: Palette) -> Palette {
+    if crate::glass::enabled() {
+        let ink = |value, strength| rgba(value).blend(rgba(p.text).alpha(strength)).into();
+        p.text_3 = ink(p.text_2, 0.23);
+        p.text_2 = ink(p.text_2, 0.50);
+        p.success_text = ink(p.success_text, 0.29);
+        p.accent = ink(p.accent, 0.18);
+        p.surface_2 = rgba(p.surface_2).alpha(if p.theme.is_dark() { 0.54 } else { 0.33 }).into();
+        p.surface_3 = rgba(p.surface_3).alpha(0.62).into();
+    }
+    p
+}
+
 impl Settings {
     pub fn new(endpoint: Endpoint, language: Language, palette: Palette, theme_choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.spawn_in(window, async move |this, cx| {
@@ -105,7 +119,7 @@ impl Settings {
         Self {
             endpoint,
             language,
-            palette,
+            palette: settings_palette(palette),
             theme_choice,
             visible: false,
             section: Section::Appearance,
@@ -166,7 +180,7 @@ impl Settings {
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        self.palette = palette;
+        self.palette = settings_palette(palette);
         cx.notify();
     }
 

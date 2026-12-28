@@ -36,8 +36,9 @@ pub const HEIGHT: f32 = 44.0;
 pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 15.0);
 pub const RAIL_WIDTH: f32 = 212.0;
 pub const RAIL_PREF: &str = "you-brain.nav.expanded";
-// 收起时整栏刚好容纳三颗系统按钮，展开后同一段留白仍归 macOS。
-const COMPACT_WIDTH: f32 = 82.0;
+// 标题栏为三颗系统按钮独立留位，下面的图标栏只占原来的整行点击宽度。
+const TRAFFIC_LIGHTS_WIDTH: f32 = 82.0;
+const COMPACT_WIDTH: f32 = 58.0;
 const RAIL_TOGGLE_SIZE: f32 = 26.0;
 const MIN_EXPANDED: f32 = 1040.0;
 const RAIL_TEXT: u32 = 0xffffffd9;
@@ -135,10 +136,16 @@ fn sidebar_toggle(view: &View<'_>, tint: u32, hover_tint: u32, hover_bg: u32, pr
     })
 }
 
+/// 品牌和页面控件共用贯穿窗口的标题栏底色。
+pub fn title_background(p: Palette) -> Div {
+    div().absolute().left_0().top_0().w_full().h(px(HEIGHT))
+        .bg(crate::glass::toolbar(p))
+        .border_b_1().border_color(color(0xffffff00).alpha(if p.theme.is_dark() { 0.19 } else { 0.55 }))
+}
+
 /// 工作区标题栏。`left`、`right` 是当前页面放进来的控件。
-pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyElement>, cx: &mut Context<Shell>) -> Stateful<Div> {
+pub fn title_bar(view: &View<'_>, rail_width: Pixels, left: Option<AnyElement>, right: Option<AnyElement>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let palette = view.palette;
-    let canvas_bg = palette.canvas();
     let title = div()
         .flex_none()
         .text_size(px(14.0))
@@ -172,10 +179,8 @@ pub fn title_bar(view: &View<'_>, left: Option<AnyElement>, right: Option<AnyEle
         .flex_row()
         .items_center()
         .gap(px(GAP))
-        .pl(px(12.0))
+        .pl(px(12.0 + (TRAFFIC_LIGHTS_WIDTH - f32::from(rail_width)).max(0.0)))
         .pr(px(PAD_RIGHT))
-        .bg(color(canvas_bg))
-        .border_b_1().border_color(color(palette.border))
         .relative()
         // 空白处拖动窗口、双击缩放。
         .on_mouse_down(MouseButton::Left, cx.listener(|shell, event: &MouseDownEvent, window, _| {

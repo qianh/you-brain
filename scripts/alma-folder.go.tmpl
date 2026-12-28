@@ -1,0 +1,43 @@
+//go:build js
+
+package web
+
+import (
+	"strings"
+	"syscall/js"
+)
+
+// The host opens a single native folder dialog. A fresh port per request
+// keeps the absolute path out of window messages and any replacement page.
+func uBrainPickFolder(cb func([]string, error)) {
+	w := js.Global()
+	parent := w.Get("parent")
+	ref := w.Get("document").Get("referrer").String()
+	if parent.Equal(w) || !strings.HasPrefix(ref, "http://127.0.0.1:") {
+		cb(nil, errUnsupported)
+		return
+	}
+	origin := w.Get("URL").New(ref).Get("origin").String()
+	channel := w.Get("MessageChannel").New()
+	port := channel.Get("port1")
+	var done js.Func
+	var timeout js.Value
+	done = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		w.Call("clearTimeout", timeout)
+		port.Set("onmessage", js.Null())
+		port.Call("close")
+		done.Release()
+		if len(args) > 0 {
+			path := args[0].Get("data")
+			if path.Type() == js.TypeString && strings.HasPrefix(path.String(), "/") {
+				cb([]string{path.String()}, nil)
+				return nil
+			}
+		}
+		cb(nil, nil)
+		return nil
+	})
+	port.Set("onmessage", done)
+	timeout = w.Call("setTimeout", done, 300000)
+	parent.Call("postMessage", map[string]any{"type": "u-brain:alma-pick-folder"}, origin, []any{channel.Get("port2")})
+}

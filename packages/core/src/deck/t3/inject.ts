@@ -170,6 +170,44 @@ export const T3_THEME_CSS =
     input: "rgba(235,200,140,0.22)",
   });
 
+// 主画布透出宿主的折射层。浮层、编辑器和终端沿用自己的实色背景。
+const T3_GLASS_CSS = `
+html[data-ub-glass] {
+  --ub-tint: light-dark(#f7fbff, #121827);
+  --ub-wash: 50%;
+  --ub-side: 38%;
+  --ub-edge: light-dark(#ffffff99, #e4ecff35);
+  background: transparent !important;
+}
+html[data-ub-glass="liquid"] {
+  --ub-wash: 25%;
+  --ub-side: 23%;
+  --ub-edge: light-dark(#ffffffce, #e4ecff60);
+}
+html[data-ub-glass].dark { color-scheme: dark; }
+html[data-ub-glass]:not(.dark) { color-scheme: light; }
+html[data-ub-glass][data-ub-glass] body {
+  background: color-mix(in srgb, var(--ub-tint) var(--ub-wash), transparent) !important;
+}
+html[data-ub-glass][data-ub-glass], html[data-ub-glass][data-ub-glass] [data-app-sidebar] {
+  --background: transparent !important;
+  --app-chrome-background: transparent !important;
+  --toolbar-background: color-mix(in srgb, var(--ub-tint) 42%, transparent) !important;
+  --sidebar: color-mix(in srgb, var(--ub-tint) var(--ub-side), transparent) !important;
+  --sidebar-stage-fade: transparent !important;
+  --sidebar-border: var(--ub-edge) !important;
+  --sidebar-row-selected: color-mix(in srgb, var(--ub-tint) 76%, transparent) !important;
+  --message-surface: color-mix(in srgb, var(--card) 80%, transparent) !important;
+  --surface-raised: color-mix(in srgb, var(--card) 90%, transparent) !important;
+}
+html[data-ub-glass] [role=dialog] [data-app-sidebar],
+html[data-ub-glass] [role=dialog][data-app-sidebar] { --sidebar: var(--ub-tint) !important; }
+html[data-ub-glass] [data-app-sidebar] { box-shadow: inset -1px 0 var(--ub-edge); }
+html[data-ub-glass] :is([role=dialog], [role=menu], [role=listbox], .monaco-editor, .xterm, pre, [data-testid=composer-editor]) {
+  --background: var(--ub-tint) !important;
+}
+`;
+
 export const T3_INJECT_SCRIPT = `(() => {
   if (window.parent === window || window.__uBrainT3) return;
   window.__uBrainT3 = true;
@@ -181,7 +219,7 @@ export const T3_INJECT_SCRIPT = `(() => {
   var root = document.documentElement;
   var style = document.createElement("style");
   style.setAttribute("data-u-brain", "");
-  style.textContent = ${JSON.stringify(T3_THEME_CSS)};
+  style.textContent = ${JSON.stringify(T3_THEME_CSS + T3_GLASS_CSS)};
   (document.head || root).appendChild(style);
 
   // 让 T3 自己的明暗模式跟着宿主：写它的偏好键，再补发一个 storage 事件让它重新应用（同窗口写 localStorage 不会触发该事件）。
@@ -330,6 +368,8 @@ export const T3_INJECT_SCRIPT = `(() => {
     var data = event.data;
     if (!data || typeof data.type !== "string") return;
     if (data.type === "u-brain:theme") {
+      if (data.glass === "liquid" || data.glass === "frosted") root.dataset.ubGlass = data.glass;
+      else delete root.dataset.ubGlass;
       applyHostTheme(data.theme);
     } else if (data.type === "u-brain:t3-ref:insert" && typeof data.text === "string" && data.text.length <= 4096) {
       insert(data.text);
