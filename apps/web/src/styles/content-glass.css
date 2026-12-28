@@ -18,8 +18,9 @@
   html[data-theme][data-glass="liquid"]:not([data-reduce-transparency]) {
     --pane-glass: linear-gradient(145deg, color-mix(in srgb, var(--surface) 34%, transparent),
       color-mix(in srgb, var(--surface) 18%, transparent));
-    --pane-edge: light-dark(#ffffffe3, #ecf5ff91);
-    --pane-bevel: inset .5px 1px 1px #ffffffbf, inset -.5px -1px 1.2px #cbeaff99,
+    --pane-edge: light-dark(#ffffffcf, rgba(228, 236, 255, 0.18));
+    --pane-bevel: inset .5px 1px 1px light-dark(#ffffffb8, rgba(255, 255, 255, 0.11)),
+      inset -.5px -1px 1.2px light-dark(#cbeaff88, rgba(189, 234, 255, 0.06)),
       inset 0 -2px 3px -1px #10284535;
     --pane-blur: 0px;
     --scene-blur: 0px;
@@ -379,33 +380,120 @@
     box-shadow: var(--pane-bevel), var(--pane-depth);
     backdrop-filter: blur(var(--pane-blur)) saturate(115%);
   }
-  &[data-native-glass] #root > .ms-alma-shell { background: transparent; }
-  .boot, .deck-part, &:not([data-native-glass]) #root > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
+  &[data-native-glass] :is(#root > .ms-alma-shell, .deck-part) {
+    background: transparent;
+    color: var(--text);
+    --text-2: var(--pane-ink);
+    --text-3: var(--pane-muted);
+    --accent: var(--pane-accent);
+    --border: var(--pane-rule);
+  }
+  &[data-native-glass] #root > .ms-alma-shell > .ms-tools {
+    border-bottom-color: var(--pane-rule);
+    background: color-mix(in srgb, var(--surface) 14%, transparent);
+  }
+  &[data-native-glass] #root > .ms-alma-shell .ms-connect {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  &[data-native-glass] #root > .ms-alma-shell .ms-card {
+    background: color-mix(in srgb, var(--surface) 48%, transparent);
+    border-color: var(--pane-rule);
+    box-shadow: none;
+  }
+  .boot, &:not([data-native-glass]) :is(.deck-part, #root > .ms-alma-shell:not(:has(> iframe:not([hidden])))),
   .panel-page.panel-frame, .popup-page {
     background: var(--pane-wash), var(--pane-scene);
     color: var(--text);
     --text-2: var(--pane-ink);
     --text-3: var(--pane-muted);
     --accent: var(--pane-accent);
+    --border: var(--pane-rule);
   }
   .boot, .popup-page { background: var(--pane-glass), var(--pane-wash), var(--pane-scene); }
   .main-deck .dsh-deck-toolbar { padding-bottom: 4px; }
   .main-deck .dsh-deck-toolbar .segmented { background: var(--pane-glass); box-shadow: var(--pane-bevel); }
   .main-deck .dsh-deck-toolbar .segmented-thumb { background: var(--surface); box-shadow: var(--lift); }
   .main-deck .deck-missions > .ms-alma-shell:not(:has(> iframe:not([hidden]))),
-  #root > .ms-alma-shell .ms-connect, .dsh-deck-view :is(.dsh-deck-state, .muse-deck, .rd-files),
+  &:not([data-native-glass]) #root > .ms-alma-shell .ms-connect,
+  .dsh-deck-view :is(.dsh-deck-state, .muse-deck, .rd-files),
   .deck-ref-dialog :is(.deck-ref-list, .deck-ref-preview), .panel-page :is(.card, .reminder-banner) {
     background: var(--pane-glass);
     border: 1px solid var(--pane-edge);
     box-shadow: var(--pane-bevel);
-    border-radius: 15px;
+    border-radius: 16px;
   }
-  .dsh-deck-view :is(.muse-sidebar, .muse-onboarding-card, .muse-composer) {
-    background: var(--pane-glass);
-    border-color: var(--pane-edge);
+  &[data-native-glass] .deck-part .muse-deck {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
-  .dsh-deck-view .muse-stage { background: var(--pane-paper); }
-  .dsh-deck-view :is(.muse-composer:focus-within, .muse-reader-body) { background: var(--canvas); }
+  .dsh-deck-view .muse-sidebar {
+    background: color-mix(in srgb, var(--bg) 42%, transparent);
+    border-right-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-stage {
+    background: color-mix(in srgb, var(--canvas) 44%, transparent);
+  }
+  &[data-glass="liquid"] .dsh-deck-view .muse-sidebar {
+    background: color-mix(in srgb, var(--bg) 22%, transparent);
+  }
+  &[data-glass="liquid"] .dsh-deck-view .muse-stage {
+    background: color-mix(in srgb, var(--canvas) 16%, transparent);
+  }
+  .dsh-deck-view :is(.muse-sidebar-head, .muse-stage-head) {
+    background: color-mix(in srgb, var(--surface) 12%, transparent);
+    border-bottom-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-sidebar-foot {
+    border-top-color: var(--pane-rule);
+  }
+  .dsh-deck-view :is(.muse-session-item.is-active, .muse-side-row.is-active) {
+    background: color-mix(in srgb, var(--surface) 58%, transparent);
+    border-color: var(--pane-rule);
+    box-shadow: none;
+  }
+  .dsh-deck-view .muse-bubble-user {
+    background: color-mix(in srgb, var(--accent) 18%, color-mix(in srgb, var(--surface) 56%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  .dsh-deck-view :where(.muse-onboarding-card, .muse-doc-card, .muse-file-card, .muse-browser-card, .muse-activity-bar, .muse-starter-chip, .muse-inline-doc-bar, .muse-citation-chip) {
+    background: color-mix(in srgb, var(--surface) 56%, transparent);
+    border-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-doc-paper {
+    background: color-mix(in srgb, var(--bg) 52%, transparent);
+    border-color: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+  .dsh-deck-view .muse-doc-paper-fade {
+    background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--surface) 88%, var(--bg)) 92%);
+  }
+  .dsh-deck-view .muse-composer {
+    background: color-mix(in srgb, var(--surface) 54%, transparent);
+    border-color: var(--pane-rule);
+    box-shadow: var(--lift);
+  }
+  .dsh-deck-view .muse-composer:focus-within {
+    background: color-mix(in srgb, var(--surface) 84%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .dsh-deck-view .muse-reader {
+    background: transparent;
+    border-left-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-reader-head {
+    background: color-mix(in srgb, var(--surface) 22%, transparent);
+    border-bottom-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-reader-path {
+    background: color-mix(in srgb, var(--surface-2) 32%, transparent);
+    border-bottom-color: var(--pane-rule);
+  }
+  .dsh-deck-view .muse-reader-body { background: var(--pane-paper); }
   .dsh-deck-view .deck-rd-root:not(:fullscreen, .is-fullscreen) .deck-rd-toolbar {
     background: var(--pane-glass);
     box-shadow: var(--pane-bevel);

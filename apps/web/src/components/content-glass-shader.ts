@@ -34,7 +34,7 @@ float windowReflection(vec2 st) {
   float bounce = clamp((beam - .84) / .45, 0., 1.);
   float strength = .52 * key * key + .32 * exp(-band * band) * (1. - st.y)
                  + .40 * bounce * bounce + .16 * pow(max(0., 1. - st.y), 6.);
-  return night ? .16 * strength : strength;
+  return night ? .06 * strength : strength;
 }
 
 void main() {
@@ -77,13 +77,14 @@ void main() {
     // The native window supplies the scene through the clear center. Only
     // sample the photograph for light reflected by the curved perimeter.
     float glint = exp(-length(light - p) / 76.);
-    float amount = sheen + .11 * glint + max(0., caustic);
-    vec3 reflection = vec3(.95, .99, 1.);
+    float amount = sheen + (night ? .05 : .11) * glint + max(0., caustic);
+    vec3 reflection = night ? vec3(.74, .82, .95) : vec3(.95, .99, 1.);
     if (edge.roll > 0.) {
       vec3 sky = landscape(p + offset, baseLod);
-      vec3 rim = glassLight(mix(sky, reflection, .45), edge, p, size, light, sky);
+      vec3 rim = glassLight(mix(sky, reflection, night ? .14 : .45), edge, p, size, light, sky);
+      if (night) rim = mix(sky, rim, .42);
       reflection = mix(reflection, rim, smoothstep(0., .45, edge.roll));
-      amount += edge.roll * (.63 + .27 * glint);
+      amount += edge.roll * (night ? (.24 + .14 * glint) : (.63 + .27 * glint));
     }
     pixel = vec4(reflection, clamp(amount, 0., 1.) * coverage);
     return;

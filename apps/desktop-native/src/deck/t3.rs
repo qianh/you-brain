@@ -60,6 +60,7 @@ fn touch_recent(recent: &mut Vec<String>, id: &str, max: usize) {
 /// 嵌入的网页发给外壳的消息。
 pub(super) enum PartMessage {
     MissionsReady,
+    MuseReady,
     AlmaFolder(u64),
     /// 引用选择器选中了一条（`@/path/...md `）。
     RefInsert(String),
@@ -505,7 +506,8 @@ impl Deck {
                     Some(src) => {
                         // 深链要打开某个会话时直接加载它。
                         let load = if this.thread_pending_for(&id) { this.take_thread_src(&src).unwrap_or_else(|| src.clone()) } else { src.clone() };
-                        match super::reference::build_t3_webview(&load, id.clone(), this.part_sender.clone(), window, cx) {
+                        let radius = crate::glass::webview_radius(this.palette);
+                        match super::reference::build_t3_webview(&load, id.clone(), radius, this.part_sender.clone(), window, cx) {
                         Ok(webview) => Pane::Ready { url: src, webview },
                         Err(error) => Pane::Failed(error),
                         }
@@ -552,9 +554,10 @@ impl Deck {
             return;
         }
         let url = self.part_url(query);
-        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), key == "missions", window, cx) {
+        let transparent = matches!(key, "missions" | "muse");
+        match build_part_webview(&url, &self.web_origin, self.part_sender.clone(), transparent, window, cx) {
             Ok(webview) => {
-                crate::mac::round_webview(webview.read(cx).raw(), super::WEBVIEW_RADIUS);
+                crate::mac::round_webview(webview.read(cx).raw(), crate::glass::webview_radius(self.palette));
                 self.parts.insert(key.to_string(), webview);
             }
             Err(error) => self.show_toast(error, true, cx),
@@ -604,12 +607,19 @@ impl Deck {
         }).detach();
     }
 
-    pub(super) fn push_missions_glass(&self, cx: &mut Context<Self>) {
-        let Some(view) = self.parts.get("missions") else { return };
+    pub(super) fn push_part_glass(&self, key: &str, cx: &mut Context<Self>) {
+        let Some(view) = self.parts.get(key) else { return };
         let script = crate::app::page_event("you-brain:deck-glass", &json!({
             "mode": self.palette.glass.as_str(), "enabled": crate::glass::enabled(),
         }));
         let _ = view.read(cx).raw().evaluate_script(&script);
+    }
+
+    pub(super) fn sync_webview_radii(&self, cx: &App) {
+        let radius = crate::glass::webview_radius(self.palette);
+        for webview in self.all_webviews() {
+            crate::mac::round_webview(webview.read(cx).raw(), radius);
+        }
     }
 
     /// 主题跟着外壳换（嵌入的网页自己读不到外壳的主题切换）。`value` 是用户的选择（可能是 `system`），
@@ -630,7 +640,9 @@ impl Deck {
         if changed {
             self.push_t3_theme(None, cx);
             self.push_dsh_theme(cx);
-            self.push_missions_glass(cx);
+            self.push_part_glass("missions", cx);
+            self.push_part_glass("muse", cx);
+            self.sync_webview_radii(cx);
         }
     }
 
@@ -1417,7 +1429,10 @@ pub(super) fn build_part_webview(
         .with_url(url)
         .with_transparent(transparent)
         .with_initialization_script_for_main_only(
-            format!("if (new URLSearchParams(location.search).get('part') === 'missions') window.__UB_NATIVE_GLASS__ = {};", crate::glass::enabled()),
+            format!(
+                "if (['missions', 'muse'].includes(new URLSearchParams(location.search).get('part') || '')) window.__UB_NATIVE_GLASS__ = {};",
+                crate::glass::enabled()
+            ),
             true,
         )
         .with_devtools(cfg!(debug_assertions))

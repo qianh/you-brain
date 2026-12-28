@@ -26,8 +26,6 @@ use ui::{Variant, color};
 const DSH_POLL: Duration = Duration::from_secs(1);
 const DSH_CHECK: Duration = Duration::from_secs(3);
 const DEFAULT_T3_URL: &str = "http://127.0.0.1:3773/";
-/// 指挥台里 Alma、T3、DSH、Muse 网页视图的圆角。
-pub(super) const WEBVIEW_RADIUS: f64 = 8.0;
 
 /// 和网页 `lib/prefs.ts`、`deck-view.ts` 里的键一致。
 mod keys {
@@ -297,6 +295,7 @@ impl Deck {
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
         self.palette = palette;
+        self.sync_webview_radii(cx);
         cx.notify();
     }
 
@@ -518,7 +517,8 @@ impl Deck {
             self.dsh = Pane::Ready { url, webview: webview.clone() };
             return;
         }
-        self.dsh = match reference::build_dsh_webview(&url, self.part_sender.clone(), window, cx) {
+        let radius = crate::glass::webview_radius(self.palette);
+        self.dsh = match reference::build_dsh_webview(&url, radius, self.part_sender.clone(), window, cx) {
             Ok(webview) => {
                 if let Err(error) = crate::app::prune_dsh_cookies(webview.read(cx).raw(), &url) {
                     eprintln!("u-brain-native: {error}");
@@ -709,8 +709,7 @@ impl Deck {
                 view.child(body)
             }
             Page::Missions | Page::Muse => match self.parts.get(self.page.id()) {
-                Some(webview) if self.page == Page::Missions => view.child(self.guest_panel(webview)),
-                Some(webview) => view.child(div().flex_1().min_h_0().child(webview.clone())),
+                Some(webview) => view.child(self.guest_panel(webview)),
                 None => view.child(self.state(vec![(texts.loading.to_string(), palette.text_3, 13.0)], cx)),
             },
         }

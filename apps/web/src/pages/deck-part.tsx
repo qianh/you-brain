@@ -37,14 +37,14 @@ export function DeckPartPage() {
   const part = readQuery(href, "part");
   const { setChoice } = useTheme();
   useEffect(() => {
-    if (part !== "missions") return;
+    if (part !== "missions" && part !== "muse") return;
     const sync = (event: Event) => {
       const { mode, enabled } = (event as CustomEvent).detail;
       window.dispatchEvent(new CustomEvent("you-brain:transparency", { detail: enabled }));
       applyGlassMode(parseGlassMode(mode));
     };
     window.addEventListener("you-brain:deck-glass", sync);
-    postToShell({ type: "missions-ready" });
+    postToShell({ type: part === "missions" ? "missions-ready" : "muse-ready" });
     return () => window.removeEventListener("you-brain:deck-glass", sync);
   }, [part]);
   const [active, setActive] = useState(true);

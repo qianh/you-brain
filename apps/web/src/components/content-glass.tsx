@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { useGlassMode } from "../lib/glass-mode.js";
-import type { ResolvedTheme } from "../lib/theme.js";
+import { isDarkTheme, type ResolvedTheme } from "../lib/theme.js";
 import { contentFragment } from "./content-glass-shader.js";
 import { inactiveLight } from "./glass-optics.js";
 import { glassProgram } from "./glass-program.js";
@@ -273,7 +273,7 @@ export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: bool
     const start = () => {
       reset();
       if (!simple.matches && !document.documentElement.hasAttribute("data-reduce-transparency") && image.naturalWidth) {
-        dispose = mount(canvas, image, theme === "dark", liquid, native);
+        dispose = mount(canvas, image, isDarkTheme(theme), liquid, native);
       }
     };
     const lost = (event: Event) => {

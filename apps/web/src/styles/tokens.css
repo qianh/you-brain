@@ -927,7 +927,7 @@
 html[data-native-glass][data-theme]:not([data-theme="light"], [data-theme="dark"]) {
   --pane-glass: linear-gradient(155deg, color-mix(in srgb, var(--surface) 64%, transparent),
     color-mix(in srgb, var(--surface-2) 33%, transparent));
-  --pane-shine: light-dark(#ffffffde, #ffffff47);
-  --pane-edge: light-dark(#ffffffcd, #ffffff40);
+  --pane-shine: light-dark(#ffffffde, #ffffff28);
+  --pane-edge: light-dark(#ffffffcd, #e4ecff26);
   --pane-paper: color-mix(in srgb, var(--surface) 78%, transparent);
 }

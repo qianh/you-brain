@@ -75,6 +75,7 @@ impl DshMessage {
 pub(super) fn parse_ref_message(value: &Value) -> Option<PartMessage> {
     match value.get("type")?.as_str()? {
         "missions-ready" => Some(PartMessage::MissionsReady),
+        "muse-ready" => Some(PartMessage::MuseReady),
         "ref-insert" => {
             let text = value.get("text")?.as_str()?;
             (!text.is_empty() && text.len() <= 4096).then(|| PartMessage::RefInsert(text.to_string()))
@@ -140,6 +141,7 @@ fn loopback(uri: &str) -> bool {
 /// 装了假父窗口的 webview：本机页面发给「父窗口」的消息按 `parse` 认出后交回指挥台。
 fn build_hosted_webview(
     url: &str,
+    radius: f64,
     shim: &'static str,
     sender: UnboundedSender<PartMessage>,
     parse: impl Fn(&str, &Value) -> Option<PartMessage> + 'static,
@@ -172,7 +174,7 @@ fn build_hosted_webview(
     // T3、DSH 放在指挥台内容区里，切成和它一样的圆角。
     WebView::build(builder, window, cx)
         .map(|webview| {
-            crate::mac::round_webview(webview.raw(), super::WEBVIEW_RADIUS);
+            crate::mac::round_webview(webview.raw(), radius);
             cx.new(|_| webview)
         })
         .map_err(|error| format!("网页视图创建失败：{error}"))
@@ -182,23 +184,25 @@ fn build_hosted_webview(
 pub(super) fn build_t3_webview(
     url: &str,
     tab: String,
+    radius: f64,
     sender: UnboundedSender<PartMessage>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<WebView>, String> {
     let parse = move |_: &str, value: &Value| T3Message::parse(value).map(|message| PartMessage::T3 { tab: tab.clone(), message });
-    build_hosted_webview(url, T3_HOST_SHIM, sender, parse, window, cx)
+    build_hosted_webview(url, radius, T3_HOST_SHIM, sender, parse, window, cx)
 }
 
 /// 装 DSH 的 webview：带 [`DSH_HOST_SHIM`]；消息带上页面地址，处理时只认当前这个 DSH。
 pub(super) fn build_dsh_webview(
     url: &str,
+    radius: f64,
     sender: UnboundedSender<PartMessage>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<WebView>, String> {
     let parse = |uri: &str, value: &Value| DshMessage::parse(value).map(|message| PartMessage::Dsh { uri: uri.to_string(), message });
-    build_hosted_webview(url, DSH_HOST_SHIM, sender, parse, window, cx)
+    build_hosted_webview(url, radius, DSH_HOST_SHIM, sender, parse, window, cx)
 }
 
 /// 深链（网页 `/deck?…`）要做的事。
@@ -349,8 +353,9 @@ impl Deck {
         match message {
             PartMessage::MissionsReady => {
                 self.missions_generation += 1;
-                self.push_missions_glass(cx);
+                self.push_part_glass("missions", cx);
             }
+            PartMessage::MuseReady => self.push_part_glass("muse", cx),
             PartMessage::AlmaFolder(id) => self.pick_alma_folder(id, cx),
             PartMessage::RefInsert(text) => {
                 if let Some(picker) = &mut self.picker {
@@ -591,6 +596,7 @@ mod tests {
     #[test]
     fn parses_picker_and_t3_messages() {
         assert!(matches!(parse_ref_message(&json!({"type": "missions-ready"})), Some(PartMessage::MissionsReady)));
+        assert!(matches!(parse_ref_message(&json!({"type": "muse-ready"})), Some(PartMessage::MuseReady)));
         assert!(matches!(parse_ref_message(&json!({"type": "ref-insert", "text": "@/a.md "})), Some(PartMessage::RefInsert(text)) if text == "@/a.md "));
         assert!(parse_ref_message(&json!({"type": "ref-insert", "text": ""})).is_none());
         assert!(matches!(parse_ref_message(&json!({"type": "ref-close"})), Some(PartMessage::RefClose { literal: false })));
