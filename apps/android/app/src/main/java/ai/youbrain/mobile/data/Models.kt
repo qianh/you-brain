@@ -54,6 +54,18 @@ data class RelayState(
 )
 
 @Serializable
+data class CommunityEntry(val key: String, val url: String, val title: String) {
+    fun safeLink(): Boolean = runCatching {
+        val uri = java.net.URI(url)
+        uri.scheme == "https" && uri.rawUserInfo == null && uri.port == -1 &&
+            uri.host in setOf("www.v2ex.com", "news.ycombinator.com", "huggingface.co", "aihot.news")
+    }.getOrDefault(false)
+}
+
+@Serializable
+data class CommunityLinks(val account: String, val entries: List<CommunityEntry>)
+
+@Serializable
 data class MobilePushItem(
     val seq: Long,
     val ts: Long,
@@ -66,6 +78,10 @@ data class MobilePushItem(
     val link: String? = null,
     val threadId: String? = null,
     val replyToken: String? = null,
+    val communityId: String? = null,
+    val community: CommunityLinks? = null,
+    val communityRead: Set<String> = emptySet(),
+    val readPending: Set<String> = emptySet(),
 )
 
 @Serializable

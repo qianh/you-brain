@@ -36,6 +36,7 @@ export function ReminderPopupPage() {
 
   const [language, setLanguage] = useState<Language>("zh");
   const [queue, setQueue] = useState<PopupItem[] | null>(null);
+  const [alerts, setAlerts] = useState<import("@you-brain/core/community/service.js").Alert[]>([]);
   const [offline, setOffline] = useState(false);
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -71,7 +72,8 @@ export function ReminderPopupPage() {
   const refresh = useCallback(
     async (options: { withConfig?: boolean } = {}): Promise<PopupItem[]> => {
       try {
-        const [listed, deckNotices] = await Promise.all([
+        const [community, listed, deckNotices] = await Promise.all([
+          client.communityAlerts().catch(() => []),
           client.reminders().catch(() => null),
           client.deckNotices().catch((): { notices: DeckSessionNotice[] } => ({ notices: [] })),
         ]);
@@ -86,6 +88,7 @@ export function ReminderPopupPage() {
           return [];
         }
         const merged = buildPopupQueue(listed?.reminders ?? [], deckNotices.notices, silentNotifications);
+        setAlerts(silentNotifications ? [] : community);
         setQueue(merged);
         setOffline(false);
         return merged;
@@ -120,7 +123,8 @@ export function ReminderPopupPage() {
   }, [refresh]);
 
   const current = queue?.[0] ?? null;
-  const activeKey = current?.key ?? null;
+  const alert = current ? null : alerts[0];
+  const activeKey = current?.key ?? alert?.id ?? null;
   const lastKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastKeyRef.current !== activeKey) {
@@ -131,9 +135,9 @@ export function ReminderPopupPage() {
   }, [activeKey]);
 
   useEffect(() => {
-    if (queue === null || current !== null || offline) return;
+    if (queue === null || current !== null || alert || offline) return;
     hideWindow();
-  }, [queue, current, offline, hideWindow]);
+  }, [queue, current, alert, offline, hideWindow]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -151,10 +155,7 @@ export function ReminderPopupPage() {
       setSettled(done);
       await new Promise<void>((resolve) => setTimeout(resolve, done === "todo" ? 1_350 : 850));
       setSettled(null);
-      const rest = await refresh();
-      if (rest.length === 0) {
-        hideWindow();
-      }
+      await refresh();
     },
     [hideWindow, refresh],
   );
@@ -274,10 +275,7 @@ export function ReminderPopupPage() {
       try {
         openMainAt(deckPaneHref(notice.pane));
         await client.deckNoticeDismiss({ seq: notice.seq }).catch(() => undefined);
-        const rest = await refresh();
-        if (rest.length === 0) {
-          hideWindow();
-        }
+        await refresh();
       } finally {
         setBusy(null);
       }
@@ -297,6 +295,14 @@ export function ReminderPopupPage() {
             : t("popupIgnored");
 
   const hasReplyText = reply.trim() !== "";
+  async function readAlert(id: string) {
+    try {
+      await client.communityRead([id]);
+      await refresh();
+    } catch {
+      setError("已读状态未保存，请重试");
+    }
+  }
   const issuedClock = current ? formatIssuedTime(current.at) : "";
   const tone =
     current?.type === "terminal"
@@ -313,7 +319,7 @@ export function ReminderPopupPage() {
             {current?.type === "terminal" ? <Icon name="terminal" size={14} /> : <BrandMark size={15} />}
           </span>
           <span className="popup-brand-title" data-tauri-drag-region="">
-            {current?.type === "terminal" ? t("popupTerminalTitle") : t("popupTitle")}
+            {alert ? "社区" : current?.type === "terminal" ? t("popupTerminalTitle") : t("popupTitle")}
           </span>
           {queue !== null && queue.length > 1 ? (
             <span className="popup-count">1 / {queue.length}</span>
@@ -328,6 +334,25 @@ export function ReminderPopupPage() {
         <p className="popup-state">
           <Spinner /> {t("popupOffline")}
         </p>
+      ) : alert ? (
+        <div className="popup-body">
+          <section className="popup-card">
+            <strong>{alert.title}</strong>
+            {error && <p role="alert">{error}</p>}
+            <div className="popup-text" style={{overflowY:"auto", whiteSpace:"pre-line"}}>
+              {alert.keys.length === 1 ? alert.body : alert.entries.map(entry =>
+                <p key={entry.key}><a href={entry.url} target="_blank" rel="noreferrer"
+                  onClick={() => void readAlert(entry.key)}>{entry.title} ↗</a></p>
+              )}
+            </div>
+          </section>
+          <div className="popup-actions">
+            <Button size="sm" onClick={() => void readAlert(alert.id)}>{alert.keys.length === 1 ? "已读" : "全部已读"}</Button>
+            {alert.keys.length === 1
+              ? <a href={alert.link} rel="noreferrer" target="_blank" onClick={() => void readAlert(alert.id)}>打开原帖 ↗</a>
+              : <Button size="sm" onClick={() => { openMainAt("/community"); void readAlert(alert.id); }}>查看社区精选</Button>}
+          </div>
+        </div>
       ) : current === null && queue !== null && !offline ? (
         <p className="popup-state">{t("popupEmpty")}</p>
       ) : current !== null && current.type === "terminal" ? (

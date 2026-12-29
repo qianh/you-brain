@@ -15,11 +15,13 @@ export interface TelegramRelayDevice {
   dispatch?: unknown;
 }
 
-export type MobilePushKind = "tty7" | "t3" | "dispatch" | "reminder" | "notice";
+export type MobilePushKind = "tty7" | "t3" | "dispatch" | "reminder" | "notice" | "community";
 export type MobilePushStatus = "done" | "waiting" | "failed" | "info";
 
 export interface NotifyRelayInput {
   kind: MobilePushKind;
+  communityId?: string;
+  community?: Pick<import("../../community/service.js").Alert, "entries" | "account">;
   status?: MobilePushStatus;
   title: string;
   body: string;
@@ -478,6 +480,7 @@ export class TelegramRelayClient {
   async notify(input: NotifyRelayInput): Promise<{ seq: number; messageId: number | null }> {
     return this.request<{ seq: number; messageId: number | null }>("notify", {
       kind: input.kind,
+      ...(input.communityId ? { communityId: input.communityId, community:input.community } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
       title: input.title,
       body: input.body,

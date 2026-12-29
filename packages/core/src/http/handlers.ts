@@ -240,6 +240,26 @@ export async function handleApi(
   context: ApiContext,
 ): Promise<Response> {
   const path = url.pathname;
+  if (path === "/api/storage" || path === "/api/storage/clean") {
+    const clean = path.endsWith("/clean");
+    const verb = clean ? "POST" : "GET";
+    if (request.method !== verb) return methodNotAllowed(verb);
+    const storage = context.deps.storage;
+    if (!storage) notSupported();
+    if (clean) z.strictObject({}).parse(await readJson(request));
+    return json(await storage(clean));
+  }
+  if (path === "/api/community" || path === "/api/community/alerts" || path === "/api/community/read") {
+    const community = context.deps.community;
+    if (!community) notSupported();
+    if (path.endsWith("/read")) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const {ids} = z.strictObject({ids:z.array(z.string().regex(/^[a-f0-9]{24}$/)).min(1).max(100)}).parse(await readJson(request));
+      return json(await community.read(ids));
+    }
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return json(path.endsWith("/alerts") ? community.board().alerts : community.board());
+  }
   if (path === "/api/tasks/meeting-import/dingtalk") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     const port = context.deps.meetingImport;

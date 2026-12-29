@@ -511,20 +511,30 @@ export class SqliteStore {
   listEventsByType(types: readonly EventType[]): Event[] {
     const wanted = new Set(types);
     if (wanted.size === 0) return [];
-    return this.#cachedEvents().filter((event) => wanted.has(event.type));
+    const rows = this.#cachedEvents();
+    const key = [...wanted].sort().join(",");
+    const previous = this.#lastSelection;
+    if (previous?.snapshot === this.#eventCache && previous.key === key) return previous.events.slice();
+    const events = rows.filter((event) => wanted.has(event.type));
+    this.#lastSelection = { snapshot: this.#eventCache!, key, events };
+    return events.slice();
   }
 
+  #lastSelection: { snapshot: object; key: string; events: Event[] } | null = null;
   #eventCache: { rows: Event[]; count: number; maxRowid: number } | null = null;
 
   #cachedEvents(): Event[] {
+    // Separate scalar subqueries let SQLite use Count and the last rowid directly,
+    // in one snapshot. Combining both aggregates scans every event on every read.
     const now = this.#db
       .query<{ count: number; maxRowid: number | null }, []>(
-        "SELECT COUNT(*) AS count, MAX(rowid) AS maxRowid FROM events",
+        "SELECT (SELECT COUNT(*) FROM events) AS count, (SELECT MAX(rowid) FROM events) AS maxRowid",
       )
       .get() ?? { count: 0, maxRowid: null };
     const maxRowid = now.maxRowid ?? 0;
     const cache = this.#eventCache;
     if (cache !== null && cache.count === now.count && cache.maxRowid === maxRowid) return cache.rows;
+    this.#lastSelection = null;
     if (cache !== null && now.count > cache.count && maxRowid > cache.maxRowid) {
       const added = this.#db
         .query<EventRow, [number]>("SELECT payload FROM events WHERE rowid > ?")

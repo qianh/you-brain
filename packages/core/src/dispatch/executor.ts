@@ -33,7 +33,7 @@ const RETRY_MS = [60_000, 120_000, 300_000] as const;
 const SUMMARY_LIMIT = 32_000;
 /** 中转对单条 result 帧上限为 256 KB，这里预留外层封装与转义空间。 */
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
-const UNLEDGERED_READ_KINDS = new Set<string>(["tasks.board", "tasks.review"]);
+const UNLEDGERED_READ_KINDS = new Set<string>(["tasks.board", "tasks.review", "community.sync"]);
 const CLOSED = "本机没有开启接收派活";
 const REJECTED = "本机不接受这条指令";
 
@@ -128,6 +128,7 @@ export interface DispatchExecutorOptions {
   deviceId: string;
   now?: () => number;
   t3: DispatchT3Port;
+  community?: (input: import("../community/service.js").Sync) => Promise<unknown>;
   tasksPort?: DispatchTasksPort;
   role?: "desktop" | "server";
   outboxPort?: DispatchOutboxPort;
@@ -182,6 +183,7 @@ export class DispatchExecutor {
   readonly #deviceId: string;
   readonly #now: () => number;
   readonly #t3: DispatchT3Port;
+  readonly #community: DispatchExecutorOptions["community"];
   readonly #tasks: DispatchTasksPort | undefined;
   readonly #role: "desktop" | "server" | undefined;
   readonly #outbox: DispatchOutboxPort | undefined;
@@ -206,6 +208,7 @@ export class DispatchExecutor {
     this.#deviceId = options.deviceId;
     this.#now = options.now ?? Date.now;
     this.#t3 = options.t3;
+    this.#community = options.community;
     this.#tasks = options.tasksPort;
     this.#role = options.role;
     this.#outbox = options.outboxPort;
@@ -238,7 +241,7 @@ export class DispatchExecutor {
     const from = frameFrom(frame);
     const kind = frameKind(frame);
     const policy = await this.#policy.read();
-    if (!policy.enabled && kind !== "notice.reply") return this.#reject(now, from, kind, "未开启", CLOSED);
+    if (!policy.enabled && kind !== "notice.reply" && kind !== "community.sync") return this.#reject(now, from, kind, "未开启", CLOSED);
 
     const sender = await this.#sender(policy, from);
     if (!sender) return this.#reject(now, from, kind, "发送方未允许", REJECTED);
@@ -446,6 +449,9 @@ export class DispatchExecutor {
         return this.#dispatchRefresh(command.args.dispatchId);
       case "notice.reply":
         return this.#noticeReply(command.args.replyToken, command.args.text);
+      case "community.sync":
+        if (!this.#community) throw new Error("社区主控未就绪");
+        return this.#community(command.args);
       case "tasks.board":
         return this.#tasksBoard(policy);
       case "tasks.create":

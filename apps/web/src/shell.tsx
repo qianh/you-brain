@@ -29,6 +29,7 @@ const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
   { key: "navDeck", href: "/deck", icon: "command" },
   { key: "navTasks", href: "/todos", icon: "check-circle" },
   { key: "navMemory", href: MEMORY_NAV, icon: "book" },
+  { key: "navCommunity", href: "/community", icon: "globe" },
   { key: "navKnowledge", href: "/knowledge", icon: "book-open" },
 ];
 

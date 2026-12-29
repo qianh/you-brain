@@ -15,6 +15,7 @@ export const SETTINGS_NAV: readonly SettingsNavItem[] = [
   { id: "capture", label: "navCapture", hint: "captureMemoryHint", icon: "inbox" },
   { id: "portrait", label: "portrait", hint: "portraitHint", icon: "book-open" },
   { id: "integrations", label: "navIntegrations", hint: "integrationsHint", icon: "plug" },
+  { id: "storage", label: "navStorage", hint: "storageHint", icon: "server" },
   { id: "appearance", label: "navAppearance", hint: "settingsNow", icon: "palette" },
 ];
 

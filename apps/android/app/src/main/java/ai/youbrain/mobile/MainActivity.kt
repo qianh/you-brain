@@ -160,6 +160,11 @@ class MainActivity : ComponentActivity() {
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
             )
+            "community" -> {
+                repo.navigateTo(AppTab.PUSHES)
+                intent.getStringExtra("communityId")?.let { repo.openCommunity(it) }
+                intent.removeExtra("communityId")
+            }
             "pushes" -> repo.navigateTo(AppTab.PUSHES)
         }
     }

@@ -60,6 +60,7 @@ private val KIND_FILTERS = listOf(
     "tty7" to "终端",
     "dispatch" to "派活",
     "reminder" to "提醒",
+    "community" to "社区",
 )
 
 @Composable
@@ -268,8 +269,17 @@ private fun PushCard(
             )
         }
 
+        if (item.kind == "community" && item.communityId != null) {
+            item.community?.entries?.filter { it.safeLink() }?.forEach { entry ->
+                Text(
+                    text = (if (entry.key in item.communityRead) "已读 · " else "") + entry.title + " ↗",
+                    color = c.blue,
+                    modifier = Modifier.clickable { repository.openCommunity(item.communityId, entry.key) }.padding(vertical = 6.dp),
+                )
+            }
+        }
         val hasReply = !item.replyToken.isNullOrBlank()
-        if (hasReply || canViewT3) {
+        if (hasReply || (canViewT3 && item.kind != "community")) {
             IosHairline()
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -379,6 +389,7 @@ private fun kindLabel(kind: String): String = when (kind) {
     "tty7" -> "终端会话"
     "dispatch" -> "跨设备派活"
     "reminder" -> "记忆提醒"
+    "community" -> "社区"
     else -> "通知"
 }
 

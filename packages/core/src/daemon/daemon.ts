@@ -271,6 +271,8 @@ import { allocateCopied, appendCopied } from "./events.js";
 import { moveStateAside, revokeStoredGrant, takeGoogleCredential } from "./account-switch.js";
 import { openGoogleDrive } from "./google.js";
 import { acquireDaemonLock } from "./lock.js";
+import { Community } from "../community/service.js";
+import { inspectStorage, type StorageReport } from "./storage.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -927,6 +929,8 @@ export class YouBrainDaemon {
   #notion: NotionService | null = null;
   #deck: DeckService | null = null;
   #relayAutoJoin: RelayAutoJoin | null = null;
+  #community!: Community;
+  #scanning: Promise<StorageReport> | null = null;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
   /** T3 会话监视：Telegram 已绑定时把「做完一轮 / 等你处理」推到手机。 */
@@ -1199,6 +1203,34 @@ export class YouBrainDaemon {
       this.#mountOutput();
     });
     this.#rememberDevice();
+    this.#community = new Community({
+      dir: this.#paths.dataDir,
+      account: () => this.#drive ? this.#local.account.email.trim().toLowerCase() : "",
+      main: () => this.#kind() === "server" && this.#roles.mainDevice === this.#local.deviceId,
+      model: () => this.#cliPaused() ? null : this.#llm,
+      profile: async () => {
+        const portrait = await readFile(portraitFile(this.#paths, "coding"), "utf8").catch(() => "");
+        const projects = (this.#store?.listTopics({liveOnly:true}) ?? [])
+          .sort((a,b) => (b.lastContentAt ?? "").localeCompare(a.lastContentAt ?? ""))
+          .slice(0,10).map(x => x.name);
+        return JSON.stringify({portrait:portrait.slice(0,1800),projects});
+      },
+      send: async alert => {
+        const bridge = this.#deck?.telegram;
+        if (!bridge) throw new Error("移动推送未连接");
+        await bridge.pushCommunity(alert);
+      },
+      remote: async input => {
+        const hub = this.#dispatchHub;
+        const servers = hub?.devices().filter(d => !d.self && d.enrolled && d.online && d.dispatch?.role === "server") ?? [];
+        if (!hub || !servers.length) throw new Error("社区主控离线");
+        for (const server of servers) {
+          const res = await hub.dispatch(server.id, "community.sync", input, {timeoutMs:12000});
+          if (res.ok) return res.result;
+        }
+        throw new Error("社区主控未就绪");
+      },
+    });
     await log.time("initDispatch", () => this.#initDispatch());
     const http = await log.time("http", () =>
       startDaemonHttp({
@@ -1232,6 +1264,7 @@ export class YouBrainDaemon {
     this.#lastSearch = startedAt;
     this.#lastVector = startedAt;
     this.#started = true;
+    this.#community.start();
     try {
       await this.#traced("reminders", () => this.#issueReminders());
     } catch {
@@ -1448,6 +1481,7 @@ export class YouBrainDaemon {
     if (this.#revokeJob) {
       await Promise.race([this.#revokeJob, delay(BACKGROUND_STOP_MS)]);
     }
+    await this.#community?.stop();
     this.#t3Watch?.stop();
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
@@ -3993,6 +4027,13 @@ export class YouBrainDaemon {
       },
       ...(this.#deck === null ? {} : { deck: this.#deckPort() as DeckHttpPort }),
       ...(this.#dispatchHub === null ? {} : { dispatch: this.#dispatchHttpPort() }),
+      community: this.#community,
+      storage: async clean => {
+        if (this.#scanning && !clean) return this.#scanning;
+        if (this.#scanning) throw new HttpError(409, "STORAGE_BUSY", "存储分析正在进行");
+        this.#scanning = inspectStorage(this.#paths, clean).finally(() => { this.#scanning = null; });
+        return this.#scanning;
+      },
       ...(this.#tasks === null ? {} : { tasks: this.#tasks, meetingImport: this.#tasks }),
       uiPrefs: this.#uiPrefsStore(),
       status: () => {
@@ -4167,6 +4208,7 @@ export class YouBrainDaemon {
           deviceId,
           now: () => this.#clock.nowMs(),
           t3: automation,
+          community: input => this.#community.sync(input),
           ...(tasks ? { tasksPort: tasks } : {}),
           role: this.#local.role === "server" ? "server" : "desktop",
           outboxPort: {

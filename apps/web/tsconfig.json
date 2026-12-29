@@ -20,6 +20,8 @@
     "noEmit": true,
     "useDefineForClassFields": true,
     "paths": {
+      "@you-brain/core/community/service.js": ["../../packages/core/src/community/service.ts"],
+      "@you-brain/core/daemon/storage.js": ["../../packages/core/src/daemon/storage.ts"],
       "@you-brain/core/http/client.js": ["../../packages/core/src/http/client.ts"],
       "@you-brain/core/http/types.js": ["../../packages/core/src/http/types.ts"],
       "@you-brain/core/tasks/types.js": ["../../packages/core/src/tasks/types.ts"],

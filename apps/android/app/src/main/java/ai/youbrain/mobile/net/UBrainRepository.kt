@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -124,6 +126,7 @@ data class AppUiState(
 class UBrainRepository(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val communityLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val appStore = AppStore(appContext)
@@ -269,6 +272,12 @@ class UBrainRepository(context: Context) {
             selectedTodoDeviceId = initialTodoDeviceId,
             todoBoards = cachedTodoBoards,
         )
+        scope.launch {
+            while (true) {
+                delay(60_000L)
+                syncCommunityReads()
+            }
+        }
         if (savedEnrollment != null) {
             startConnection(savedEnrollment.first, savedEnrollment.second)
         }
@@ -435,6 +444,68 @@ class UBrainRepository(context: Context) {
                 ),
             )
         }
+    }
+
+    fun openCommunity(id: String, key: String? = null) {
+        val item = _uiState.value.pushes.firstOrNull { it.kind == "community" && it.communityId == id } ?: return
+        val entries = item.community?.entries ?: return
+        // A digest opens the inbox. Only a specific article can mark its own key read.
+        val entry = (if (key == null) entries.singleOrNull() else entries.find { it.key == key }) ?: return
+        if (!entry.safeLink()) return
+        runCatching {
+            appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(entry.url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.getOrElse { return }
+        _uiState.update { state ->
+            val pushes = state.pushes.map {
+                if (it.communityId == id) it.copy(communityRead = it.communityRead + entry.key, readPending = it.readPending + entry.key)
+                else it
+            }
+            appStore.saveCachedPushes(pushes)
+            state.copy(pushes = pushes)
+        }
+        scope.launch { syncCommunityReads() }
+    }
+
+    private suspend fun syncCommunityReads(): Set<Long> = communityLock.withLock {
+        val snapshot = _uiState.value
+        if (snapshot.connectionState != ConnectionState.OK) return@withLock emptySet()
+        val groups = snapshot.pushes.filter { item ->
+            item.kind == "community" && item.community != null &&
+                (item.readPending.isNotEmpty() || item.community.entries.any { it.key !in item.communityRead })
+        }.groupBy { it.deviceId to it.community!!.account }
+        val activeSeq = mutableSetOf<Long>()
+        for ((source, items) in groups) {
+            val (device, account) = source
+            val pending = items.flatMap { it.readPending }.distinct().take(100)
+            val args = buildJsonObject {
+                put("read", JsonArray(pending.map { JsonPrimitive(it) }))
+                put("mobile", true)
+                put("account", account)
+            }
+            val result = runCatching { relayClient.dispatchCommand(device, "community.sync", args, timeoutMs = 12_000L) }.getOrNull()
+            if (result !is CommandOutcome.Ok) continue
+            val active = (result.result as? JsonObject)?.get("active") as? JsonArray ?: continue
+            val unread = active.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+            val known = items.map { it.communityId }.toSet()
+            for (item in items) {
+                if (item.community!!.entries.any { it.key in unread && it.key !in item.communityRead }) activeSeq.add(item.seq)
+            }
+            _uiState.update { state ->
+                val pushes = state.pushes.map { item ->
+                    if (item.communityId !in known || item.community?.account != account) item
+                    else {
+                        val done = item.community.entries.map { it.key }.filterNot { it in unread }
+                        item.copy(communityRead = item.communityRead + done, readPending = item.readPending - done.toSet())
+                    }
+                }
+                if (state.pushes == pushes) state else {
+                    appStore.saveCachedPushes(pushes)
+                    state.copy(pushes = pushes)
+                }
+            }
+        }
+        activeSeq
     }
 
     fun markPushesRead() {
@@ -1009,6 +1080,13 @@ class UBrainRepository(context: Context) {
         }
         if (pulled.latestSeq > since) {
             appStore.setLastPushSeq(pulled.latestSeq)
+        }
+        scope.launch {
+            val active = syncCommunityReads()
+            if (since > 0) {
+                pulled.items.filter { it.seq > since && it.seq in active }.maxByOrNull { it.seq }
+                    ?.let { onNewLivePush?.invoke(it) }
+            }
         }
         return pulled.items.size
     }

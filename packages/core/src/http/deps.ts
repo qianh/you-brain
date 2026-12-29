@@ -124,6 +124,8 @@ import type {
 
 /** Read and write ports for the local API. The daemon supplies the implementations. */
 export interface HttpDeps {
+  storage?: (clean: boolean) => Promise<import("../daemon/storage.js").StorageReport>;
+  community?: Pick<import("../community/service.js").Community, "board" | "read">;
   tasks?: TaskHttpPort;
   meetingImport?: MeetingImportHttpPort;
   today(): Promise<TodayResponse>;

@@ -64,6 +64,7 @@ struct ShellState {
     launching: Mutex<Option<u32>>,
     /// `None` until the first reminder poll loads `shell-notified.json`.
     notified: Mutex<Option<Vec<String>>>,
+    community_notified: Mutex<Option<Vec<String>>>,
     /// 终端会话提醒取到哪了；`None` 表示还没取过（壳刚启动，不补弹之前的）。
     notice_cursor: Mutex<Option<notices::NoticeCursor>>,
 }
@@ -128,6 +129,7 @@ pub fn run() {
                 launch_attempt: Mutex::new(0),
                 launching: Mutex::new(None),
                 notified: Mutex::new(None),
+                community_notified: Mutex::new(None),
                 notice_cursor: Mutex::new(None),
             });
             install_tray(app)?;
@@ -499,6 +501,25 @@ fn refresh_status(app: &tauri::AppHandle, data_dir: &std::path::Path) {
         notify_due_reminders(app, data_dir, snapshot);
     }
     notify_session_notices(app, &client);
+    if !silent_notifications(app) {
+        if let Ok(ids) = client.community_alerts() {
+            if !ids.is_empty() {
+                let state = app.state::<ShellState>();
+                let path = data_dir.join("community-notified.json");
+                let mut known = state.community_notified.lock().unwrap_or_else(|e| e.into_inner());
+                let seen = known.get_or_insert_with(|| reminders::load_notified(&path));
+                let mut fresh: Vec<_> = ids.into_iter().filter(|id| !seen.contains(id)).collect();
+                if !fresh.is_empty() {
+                    show_reminder_popup(app, NotificationKind::Routine);
+                    fresh.reverse();
+                    seen.extend(fresh);
+                    let drop_count = seen.len().saturating_sub(reminders::NOTIFIED_CAP);
+                    seen.drain(..drop_count);
+                    reminders::save_notified(&path, seen);
+                }
+            }
+        }
+    }
     if let Ok(shared) = client.shared_shortcut() {
         let local = read_shell(data_dir).shortcut;
         let next = shortcut::effective_shortcut(shared.as_deref(), local.as_deref());
@@ -654,6 +675,7 @@ fn ensure_reminder_popup(app: &tauri::AppHandle, origin: &str) {
 fn build_reminder_popup(app: &tauri::AppHandle, url: WebviewUrl) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, REMINDER_POPUP, url)
         .title("U-Brain 提醒")
+        .on_new_window(open_in_browser)
         .inner_size(POPUP_WIDTH, POPUP_HEIGHT)
         .resizable(false)
         .decorations(false)

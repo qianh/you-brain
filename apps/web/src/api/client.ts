@@ -1,3 +1,5 @@
+import type { Board, Alert } from "@you-brain/core/community/service.js";
+import type { StorageReport } from "@you-brain/core/daemon/storage.js";
 import type { DaemonClient } from "@you-brain/core/http/client.js";
 import type { DingTalkMinutesPage, MeetingImportAction, MeetingImportResult, MeetingImportView, TaskActionInput, TaskBoard, TaskCreateInput, TaskReview, TaskUpdateInput } from "@you-brain/core/tasks/types.js";
 import type {
@@ -259,6 +261,10 @@ export interface BrowserDaemon
   deckTty7Start(body: DeckTty7StartBody, deviceId?: string | null): Promise<DeckTty7StartResponse>;
   deckTty7PasteImage(data: Blob, deviceId?: string | null): Promise<DeckTty7PasteImageResponse>;
   deckTty7Terminal(pane: number, size: DeckTerminalSize, deviceId?: string | null): WebSocket;
+  storage(clean?:boolean): Promise<StorageReport>;
+  community(): Promise<Board>;
+  communityAlerts(): Promise<Alert[]>;
+  communityRead(ids:string[]): Promise<Board>;
   taskBoard(): Promise<TaskBoard>;
   meetingImport(): Promise<MeetingImportView>;
   listDingTalkMinutes(query?: string, cursor?: string): Promise<DingTalkMinutesPage>;
@@ -337,6 +343,10 @@ export function createBrowserDaemon(options?: {
 
   return {
     baseUrl,
+    storage: clean => clean ? request<StorageReport>("POST", "/api/storage/clean", {}) : request<StorageReport>("GET", "/api/storage"),
+    community: () => request<Board>("GET", "/api/community"),
+    communityAlerts: () => request<Alert[]>("GET", "/api/community/alerts"),
+    communityRead: ids => request<Board>("POST", "/api/community/read", {ids}),
     taskBoard: () => request<TaskBoard>("GET", "/api/tasks"),
     meetingImport: () => request<MeetingImportView>("GET", "/api/tasks/meeting-import"),
     listDingTalkMinutes: (query, cursor) => request<DingTalkMinutesPage>("GET", `/api/tasks/meeting-import/dingtalk?${new URLSearchParams({ ...(query ? { query } : {}), ...(cursor ? { cursor } : {}) })}`),

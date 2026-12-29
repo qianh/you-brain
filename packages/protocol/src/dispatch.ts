@@ -40,6 +40,7 @@ export const DISPATCH_KINDS = [
   "dispatch.followup",
   "dispatch.refresh",
   "notice.reply",
+  "community.sync",
   "tasks.board",
   "tasks.create",
   "tasks.update",
@@ -202,6 +203,10 @@ export const DispatchCommandSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("dispatch.followup"), args: DispatchFollowupArgsSchema }),
   z.strictObject({ kind: z.literal("dispatch.refresh"), args: DispatchRefreshArgsSchema }),
   z.strictObject({ kind: z.literal("notice.reply"), args: NoticeReplyArgsSchema }),
+  z.strictObject({ kind: z.literal("community.sync"), args: z.strictObject({
+    read: z.array(z.string().regex(/^[a-f0-9]{24}$/)).max(100),
+    revision: z.string().max(64).optional(), mobile: z.boolean().optional(), account: z.string().max(64).optional(),
+  }) }),
   z.strictObject({ kind: z.literal("tasks.board"), args: TasksBoardArgsSchema }),
   z.strictObject({ kind: z.literal("tasks.create"), args: TasksCreateArgsSchema }),
   z.strictObject({ kind: z.literal("tasks.update"), args: TasksUpdateArgsSchema }),

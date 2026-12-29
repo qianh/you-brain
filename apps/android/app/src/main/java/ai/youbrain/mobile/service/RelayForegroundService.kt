@@ -185,13 +185,14 @@ class RelayForegroundService : Service() {
 
     private fun postPushNotification(item: MobilePushItem) {
         val notificationId = (2000 + (item.seq % 10000)).toInt()
-        val targetTab = if (item.kind == "t3" || !item.threadId.isNullOrBlank()) "t3" else "pushes"
+        val targetTab = if (item.kind == "community") "community" else if (item.kind == "t3" || !item.threadId.isNullOrBlank()) "t3" else "pushes"
         val openIntent = PendingIntent.getActivity(
             this,
             notificationId,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_TAB, targetTab)
+                putExtra("communityId", item.communityId)
                 putExtra(EXTRA_DEVICE_ID, item.deviceId)
                 putExtra(EXTRA_THREAD_URL, item.link)
             },
