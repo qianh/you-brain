@@ -56,6 +56,7 @@ const SUMMARY_LIMIT = 32_000;
 const TASK_RESULT_MAX_BYTES = 190 * 1024;
 const UNLEDGERED_READ_KINDS = new Set<string>([
   "agent.models",
+  "community.sync",
   "tasks.board",
   "tasks.review",
   "tasks.blob.put",
@@ -204,6 +205,7 @@ export interface DispatchExecutorOptions {
   deviceId: string;
   now?: () => number;
   t3: DispatchT3Port;
+  community?: (input: import("../community/service.js").Sync) => Promise<unknown>;
   tasksPort?: DispatchTasksPort;
   remoteDesktopPort?: RemoteDesktopPort;
   grokBotPort?: DispatchGrokBotPort;
@@ -269,6 +271,7 @@ export class DispatchExecutor {
   readonly #deviceId: string;
   readonly #now: () => number;
   readonly #t3: DispatchT3Port;
+  readonly #community: DispatchExecutorOptions["community"];
   readonly #tasks: DispatchTasksPort | undefined;
   readonly #remoteDesktop: RemoteDesktopPort | undefined;
   readonly #grokBot: DispatchGrokBotPort | undefined;
@@ -302,6 +305,7 @@ export class DispatchExecutor {
     this.#deviceId = options.deviceId;
     this.#now = options.now ?? Date.now;
     this.#t3 = options.t3;
+    this.#community = options.community;
     this.#tasks = options.tasksPort;
     this.#remoteDesktop = options.remoteDesktopPort;
     this.#grokBot = options.grokBotPort;
@@ -385,7 +389,7 @@ export class DispatchExecutor {
       if (!policy.remoteDesktop || !this.#remoteDesktop?.supported || this.#role === "server") {
         return this.#reject(now, from, kind, "未开放远程桌面", RD_CLOSED);
       }
-    } else if (!policy.enabled && kind !== "notice.reply") {
+    } else if (!policy.enabled && kind !== "notice.reply" && kind !== "community.sync") {
       return this.#reject(now, from, kind, "未开启", CLOSED);
     }
 
@@ -761,6 +765,9 @@ export class DispatchExecutor {
         return this.#dispatchRefresh(command.args.dispatchId);
       case "notice.reply":
         return this.#noticeReply(command.args.replyToken, command.args.text);
+      case "community.sync":
+        if (!this.#community) throw new Error("社区主控未就绪");
+        return this.#community(command.args);
       case "tasks.board":
         return this.#tasksBoard(policy);
       case "tasks.create":

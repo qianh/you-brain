@@ -223,6 +223,19 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
+    // One upload can invalidate the same view repeatedly in a single burst.
+    // Bound the delay from the first event, even during continuous sync.
+    const dirty = new Set<NonNullable<Parameters<typeof reload>[0]>>();
+    let flush: ReturnType<typeof setTimeout> | undefined;
+    function queue(scope: NonNullable<Parameters<typeof reload>[0]>) {
+      dirty.add(scope);
+      flush ??= setTimeout(() => {
+        flush = undefined;
+        if (dirty.has("all")) void reload("all");
+        else for (const key of dirty) void reload(key);
+        dirty.clear();
+      }, 80);
+    }
     void (async () => {
       await reload("all");
       if (alive.current) setLoading(false);
@@ -240,7 +253,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
               setMailRevision((value) => value + 1);
               return;
             }
-            void reload(event.kind);
+            queue(event.kind);
           }, { signal: controller.signal });
           setStreamError(null);
         } catch (caught) {
@@ -254,6 +267,7 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
     })();
     return () => {
       alive.current = false;
+      clearTimeout(flush);
       controller.abort();
     };
   }, [client, reload]);

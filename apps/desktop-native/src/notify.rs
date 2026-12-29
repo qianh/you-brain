@@ -68,6 +68,7 @@ impl Notifier {
             sender,
             attention: None,
             notified: None,
+            community_notified: None,
             notice_cursor: None,
             mail_cursor: None,
             announced_failure: false,
@@ -139,6 +140,7 @@ struct Watcher {
     attention: Option<String>,
     /// 第一次刷新提醒时才读 `shell-notified.json`。
     notified: Option<Vec<String>>,
+    community_notified: Option<Vec<String>>,
     /// 任务提醒取到哪了；None 是还没取过（刚启动，不补弹之前的）。
     notice_cursor: Option<NoticeCursor>,
     /// 新邮件提醒取到哪了，规则同上。
@@ -235,6 +237,13 @@ impl Watcher {
         }
         self.session_notices(&client);
         self.mail_notices(&client);
+        if self.deliver && !self.silent.load(Ordering::SeqCst) {
+            if let Ok(ids) = client.community_alerts() {
+                if reminders::record_community_alerts(&self.data_dir, &mut self.community_notified, ids) {
+                    self.popup(NotificationKind::Routine);
+                }
+            }
+        }
         if let Ok(shared) = client.shared_shortcut() {
             let local = read_shell(&self.data_dir).shortcut;
             self.emit(Event::Shortcut(effective_shortcut(shared.as_deref(), local.as_deref())));

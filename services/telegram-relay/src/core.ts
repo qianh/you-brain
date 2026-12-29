@@ -118,8 +118,23 @@ export interface RelayStateDevice {
   dispatch?: unknown;
 }
 
-export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice";
+export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice" | "community";
 export type MobilePushStatus = "done" | "waiting" | "failed" | "info";
+
+interface CommunityLinks {
+  account: string;
+  entries: {key:string;title:string;url:string}[];
+}
+function communityLinks(value: unknown): CommunityLinks {
+  const data = value as CommunityLinks | undefined;
+  if (!data || typeof data.account !== "string" || !/^[a-f0-9]{24}$/.test(data.account) ||
+    !Array.isArray(data.entries) || data.entries.length < 1 || data.entries.length > 10) throw new Error("社区数据无效");
+  return {account:data.account, entries:data.entries.map(x=>{
+    if (typeof x?.key !== "string" || !/^[a-f0-9]{24}$/.test(x.key) || typeof x.title !== "string" ||
+      typeof x.url !== "string" || x.url.length>2000 || !/^https:\/\/(www\.v2ex\.com|news\.ycombinator\.com|huggingface\.co|aihot\.news)\//.test(x.url)) throw new Error("社区链接无效");
+    return {key:x.key,title:x.title.slice(0,110),url:x.url};
+  })};
+}
 
 export interface MobilePushItem {
   seq: number;
@@ -127,6 +142,8 @@ export interface MobilePushItem {
   deviceId: string;
   deviceName: string;
   kind: MobilePushKind;
+  communityId?: string;
+  community?: CommunityLinks;
   status?: MobilePushStatus;
   title: string;
   body: string;
@@ -149,7 +166,7 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 8_000;
 const PUSH_LIST_DEFAULT = 100;
 const PUSH_LIST_MAX = 200;
-const MOBILE_PUSH_KINDS = new Set<MobilePushKind>(["t3", "dispatch", "reminder", "notice"]);
+const MOBILE_PUSH_KINDS = new Set<MobilePushKind>(["t3", "dispatch", "reminder", "notice", "community"]);
 const MOBILE_PUSH_STATUSES = new Set<MobilePushStatus>(["done", "waiting", "failed", "info"]);
 
 const almaTarget = /^ubrain:\/\/alma\/[a-f0-9]{64}\?to=([\w-]{8,64})$/;
@@ -193,6 +210,8 @@ interface RelayRequest {
   message?: unknown;
   target?: unknown;
   kind?: unknown;
+  communityId?: unknown;
+  community?: unknown;
   status?: unknown;
   title?: unknown;
   body?: unknown;
@@ -445,8 +464,16 @@ export class RelayCore {
           ? null
           : undefined;
 
+    const communityId = kind === "community" && typeof request.communityId === "string" ? request.communityId : "";
+    if (kind === "community") {
+      if (!/^[a-f0-9]{24}$/.test(communityId)) throw new Error("社区推送编号无效");
+      const previous = (await this.#get<MobilePushItem[]>("pushes"))?.find(
+        x => x.communityId === communityId);
+      if (previous) return { seq: previous.seq, messageId: null };
+    }
     const item = await this.#appendPush(socket, {
       kind,
+      ...(communityId ? { communityId, community: communityLinks(request.community) } : {}),
       ...(status !== undefined ? { status } : {}),
       title,
       body,
@@ -500,6 +527,8 @@ export class RelayCore {
     socket: RelaySocket,
     input: {
       kind: MobilePushKind;
+      communityId?: string;
+      community?: CommunityLinks;
       status?: MobilePushStatus;
       title: string;
       body: string;
@@ -516,6 +545,7 @@ export class RelayCore {
       deviceId: socket.deviceId,
       deviceName: nameOf(devices[socket.deviceId]) ?? socket.name,
       kind: input.kind,
+      ...(input.communityId && input.community ? { communityId: input.communityId, community: input.community } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
       title: input.title,
       body: input.body,

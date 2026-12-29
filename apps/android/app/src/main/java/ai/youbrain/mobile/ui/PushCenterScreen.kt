@@ -526,6 +526,15 @@ private fun RecentRow(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PushBody(item = item, markdownMaxWidth = markdownMaxWidth)
+                if (item.kind == "community" && item.communityId != null) {
+                    item.community?.entries?.filter { it.safeLink() }?.forEach { entry ->
+                        Text(
+                            text = (if (entry.key in item.communityRead) "已读 · " else "") + entry.title + " ↗",
+                            color = c.accent,
+                            modifier = Modifier.clickable { repository.openCommunity(item.communityId, entry.key) }.padding(vertical = 6.dp),
+                        )
+                    }
+                }
                 val offer = remember(item.link) { parseFileOffer(item) }
                 if (offer != null) IncomingFileRow(item, offer, state.incomingFiles[offer.id], repository)
                 val mail = remember(item.link) { MailLogic.parseLink(item) }
@@ -534,7 +543,7 @@ private fun RecentRow(
                         SoftButton(label = "打开 Alma", onClick = { repository.navigateTo(AppTab.AGENT, item.deviceId) })
                     } else if (mail != null) {
                         SoftButton(label = "打开邮件", onClick = { repository.navigateTo(AppTab.MAIL, mail.deviceId, mailId = mail.id) })
-                    } else if (canViewT3 && offer == null) {
+                    } else if (canViewT3 && offer == null && item.kind != "community") {
                         SoftButton(
                             label = "打开 T3",
                             onClick = { onOpenDeviceT3(item.deviceId, item.link) },

@@ -15,11 +15,12 @@ pub enum Section {
     Integrations,
     Agents,
     Network,
+    Storage,
     Appearance,
 }
 
 /// 左侧导航的顺序（`SETTINGS_NAV`）。
-pub const SECTIONS: [Section; 8] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Agents, Section::Network, Section::Appearance];
+pub const SECTIONS: [Section; 9] = [Section::Account, Section::Model, Section::Capture, Section::Portrait, Section::Integrations, Section::Agents, Section::Network, Section::Storage, Section::Appearance];
 
 impl Section {
     pub fn id(self) -> &'static str {
@@ -31,6 +32,7 @@ impl Section {
             Self::Integrations => "integrations",
             Self::Agents => "agents",
             Self::Network => "network",
+            Self::Storage => "storage",
             Self::Appearance => "appearance",
         }
     }
@@ -49,6 +51,7 @@ impl Section {
             Self::Integrations => "navIntegrations",
             Self::Agents => "navAgents",
             Self::Network => "navNetwork",
+            Self::Storage => "navStorage",
             Self::Appearance => "navAppearance",
         }
     }
@@ -62,6 +65,7 @@ impl Section {
             Self::Integrations => "integrationsHint",
             Self::Agents => "agentsHint",
             Self::Network => "networkHint",
+            Self::Storage => "storageHint",
             Self::Appearance => "settingsNow",
         }
     }
@@ -75,6 +79,7 @@ impl Section {
             Self::Integrations => "plug",
             Self::Agents => "users",
             Self::Network => "globe",
+            Self::Storage => "server",
             Self::Appearance => "palette",
         }
     }
@@ -89,7 +94,7 @@ pub fn is_native(section: Section) -> bool {
 
 /// 复用原生导航和标题，只有正文需要 WebView。
 pub fn is_web_panel(section: Section) -> bool {
-    matches!(section, Section::Model | Section::Agents | Section::Network)
+    matches!(section, Section::Model | Section::Agents | Section::Network | Section::Storage)
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -481,10 +486,10 @@ mod tests {
     }
 
     #[test]
-    fn only_model_agents_and_network_use_web_content_inside_native_settings() {
+    fn web_sections_use_embedded_content_inside_native_settings() {
         for section in SECTIONS {
             let routed = section_of(&section_href(section)).unwrap();
-            assert_eq!(is_web_panel(routed), matches!(section, Section::Model | Section::Agents | Section::Network));
+            assert_eq!(is_web_panel(routed), matches!(section, Section::Model | Section::Agents | Section::Network | Section::Storage));
             assert!(is_native(routed) || is_web_panel(routed));
             assert!(!(is_native(routed) && is_web_panel(routed)));
         }

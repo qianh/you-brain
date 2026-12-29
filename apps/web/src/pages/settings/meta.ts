@@ -17,6 +17,7 @@ export const SETTINGS_NAV: readonly SettingsNavItem[] = [
   { id: "integrations", label: "navIntegrations", hint: "integrationsHint", icon: "plug" },
   { id: "agents", label: "navAgents", hint: "agentsHint", icon: "users" },
   { id: "network", label: "navNetwork", hint: "networkHint", icon: "globe" },
+  { id: "storage", label: "navStorage", hint: "storageHint", icon: "server" },
   { id: "appearance", label: "navAppearance", hint: "settingsNow", icon: "palette" },
 ];
 

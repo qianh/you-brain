@@ -6,6 +6,7 @@ export const SETTINGS_SECTIONS = [
   "integrations",
   "agents",
   "network",
+  "storage",
   "appearance",
 ] as const;
 

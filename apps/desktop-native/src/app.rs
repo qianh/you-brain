@@ -33,7 +33,7 @@ use crate::topics::{Topics, TopicsEvent};
 use crate::todos::{Todos, TodosEvent};
 use crate::web::{self, bridge};
 
-actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, CycleTheme, OpenTab1, OpenTab2, OpenTab3, OpenTab4, OpenTab5]);
+actions!(u_brain_native, [OpenPalette, Refresh, OpenSettings, CycleTheme, OpenTab1, OpenTab2, OpenTab3, OpenTab4, OpenTab5, OpenTab6]);
 
 /// 顶栏快捷键，和网页一样（`lib/shortcuts.ts`）；焦点在网页里时由网页转过来（见 `Shortcut`）。
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -47,6 +47,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-3", OpenTab3, None),
         KeyBinding::new("cmd-4", OpenTab4, None),
         KeyBinding::new("cmd-5", OpenTab5, None),
+        KeyBinding::new("cmd-6", OpenTab6, None),
     ]
 }
 
@@ -1850,6 +1851,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenTab3, window, cx| this.native_shortcut(Shortcut::Tab(2), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab4, window, cx| this.native_shortcut(Shortcut::Tab(3), window, cx)))
             .on_action(cx.listener(|this, _: &OpenTab5, window, cx| this.native_shortcut(Shortcut::Tab(4), window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab6, window, cx| this.native_shortcut(Shortcut::Tab(5), window, cx)))
             .size_full()
             .flex()
             .flex_row()

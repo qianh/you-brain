@@ -227,7 +227,9 @@ impl Rail {
             menu = menu.child(item);
         }
         column = column.child(menu);
-        if reveal > 0.0 && view.height >= 640.0 {
+        // 六个菜单加上悬停时竖排的四个工具，需为快速访问留出完整高度。
+        let links_min_height = if !view.expanded && view.quota.is_some() { 660.0 } else { 640.0 };
+        if reveal > 0.0 && view.height >= links_min_height {
             let mut links = div().w(px(row_width)).flex_none().mt(px(8.0)).pt(px(8.0))
                 .flex().flex_col().border_t_1().border_color(color(with_alpha(ink, 0x1e))).overflow_hidden()
                 .opacity(reveal).child(section(if zh { "快速访问" } else { "Quick access" }));

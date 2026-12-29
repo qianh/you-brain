@@ -72,6 +72,18 @@ data class RelayDirectory(
 )
 
 @Serializable
+data class CommunityEntry(val key: String, val url: String, val title: String) {
+    fun safeLink(): Boolean = runCatching {
+        val uri = java.net.URI(url)
+        uri.scheme == "https" && uri.rawUserInfo == null && uri.port == -1 &&
+            uri.host in setOf("www.v2ex.com", "news.ycombinator.com", "huggingface.co", "aihot.news")
+    }.getOrDefault(false)
+}
+
+@Serializable
+data class CommunityLinks(val account: String, val entries: List<CommunityEntry>)
+
+@Serializable
 data class MobilePushItem(
     val seq: Long,
     val ts: Long,
@@ -84,10 +96,14 @@ data class MobilePushItem(
     val link: String? = null,
     val threadId: String? = null,
     val replyToken: String? = null,
+    val communityId: String? = null,
+    val community: CommunityLinks? = null,
+    val communityRead: Set<String> = emptySet(),
+    val readPending: Set<String> = emptySet(),
 ) {
     // 旧版服务和本机缓存可能仍含已下线的推送，不能将其打开或回复到其他会话。
     val supported: Boolean get() = when (kind) {
-        "t3", "dispatch", "reminder", "notice" -> true
+        "t3", "dispatch", "reminder", "notice", "community" -> true
         else -> false
     }
 

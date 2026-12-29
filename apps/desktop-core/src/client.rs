@@ -60,6 +60,13 @@ impl LoopbackClient {
         }
     }
 
+    pub fn community_alerts(&self) -> Result<Vec<String>, ClientError> {
+        let items = self.get_json("/api/community/alerts")?;
+        Ok(items.as_array().ok_or(ClientError::BadBody)?.iter()
+            .filter_map(|item| item.get("id")?.as_str().map(|id| format!("community-{id}")))
+            .collect())
+    }
+
     pub fn reminders(&self) -> Result<RemindersSnapshot, ClientError> {
         parse_reminders_response(&self.get_text("/api/reminders")?)
             .map_err(|_| ClientError::BadBody)

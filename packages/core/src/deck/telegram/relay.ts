@@ -16,11 +16,13 @@ export interface TelegramRelayDevice {
   dispatch?: unknown;
 }
 
-export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice";
+export type MobilePushKind = "t3" | "dispatch" | "reminder" | "notice" | "community";
 export type MobilePushStatus = "done" | "waiting" | "failed" | "info";
 
 export interface NotifyRelayInput {
   kind: MobilePushKind;
+  communityId?: string;
+  community?: Pick<import("../../community/service.js").Alert, "entries" | "account">;
   status?: MobilePushStatus;
   title: string;
   body: string;
@@ -600,6 +602,7 @@ export class TelegramRelayClient {
     const op = input.kind === "notice" && input.link?.startsWith("ubrain://alma/") ? "notify-alma" : "notify";
     return this.request<{ seq: number; messageId: number | null }>(op, {
       kind: input.kind,
+      ...(input.communityId ? { communityId: input.communityId, community:input.community } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
       title: input.title,
       body: input.body,

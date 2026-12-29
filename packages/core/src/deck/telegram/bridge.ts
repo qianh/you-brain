@@ -1201,6 +1201,12 @@ export class TelegramBridge {
   }
 
   /** U-Brain 记忆/早报/周回顾提醒推送到移动端队列。 */
+  async pushCommunity(alert: import("../../community/service.js").Alert): Promise<void> {
+    if (!this.mobileConnected() || !this.#relay) throw new Error("移动推送未连接");
+    await this.#relay.notify({kind: "community", communityId: alert.id, community:{account:alert.account, entries:alert.entries}, status: "info",
+      title: alert.title, body: alert.body, link: alert.link});
+  }
+
   pushReminder(input: { reminderId: string; kind: string; topicName?: string | null; text: string }): void {
     if (!this.mobileConnected()) return;
     const title =

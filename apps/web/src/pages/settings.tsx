@@ -11,6 +11,7 @@ import { prefs } from "../lib/prefs.js";
 import { MEMORY_TAB_KEY, settingsSectionTarget, type SettingsSection } from "../lib/route.js";
 import { useRoute } from "../router.js";
 import { PortraitPage } from "./portrait.js";
+import { StorageSection } from "./settings/storage.js";
 import { AccountSection } from "./settings/account.js";
 import { AppearanceSection } from "./settings/appearance.js";
 import { CaptureSection } from "./settings/capture.js";
@@ -164,6 +165,7 @@ function SectionBody({
 }) {
   const { draft, rolesDraft } = draftApi;
   if (!draft || !rolesDraft) return null;
+  if (section === "storage") return <StorageSection />;
   if (section === "account") {
     return <AccountSection />;
   }

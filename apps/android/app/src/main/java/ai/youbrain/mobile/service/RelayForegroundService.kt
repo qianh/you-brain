@@ -247,6 +247,7 @@ class RelayForegroundService : Service() {
         val notificationId = (2000 + (item.seq % 10000)).toInt()
         val mailLink = ai.youbrain.mobile.ui.MailLogic.parseLink(item)
         val targetTab = when {
+            item.kind == "community" -> "community"
             almaKey != null -> "alma"
             mailLink != null -> "mail"
             item.kind == "t3" || !item.threadId.isNullOrBlank() -> "t3"
@@ -258,6 +259,7 @@ class RelayForegroundService : Service() {
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_TAB, targetTab)
+                putExtra("communityId", item.communityId)
                 putExtra(EXTRA_DEVICE_ID, item.deviceId)
                 putExtra(EXTRA_THREAD_URL, item.link)
                 if (mailLink != null) putExtra(EXTRA_MAIL_ID, mailLink.id)

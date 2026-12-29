@@ -16,13 +16,14 @@ pub const TABS: [Tab; 3] = [
     Tab { label_zh: "知识库", label_en: "Knowledge", path: "/knowledge", icon: "book-open" },
 ];
 
-/// 左侧导航栏：三个主入口，加「记忆」（今日、话题册、历史）和「邮箱」。
-pub const RAIL: [Tab; 5] = [
+/// 左侧导航栏：三个主入口，加「记忆」（今日、话题册、历史）、「邮箱」和「社区」。
+pub const RAIL: [Tab; 6] = [
     TABS[0],
     TABS[1],
     TABS[2],
     Tab { label_zh: "记忆", label_en: "Memory", path: "/today", icon: "sparkles" },
     Tab { label_zh: "邮箱", label_en: "Mail", path: "/mail", icon: "mail" },
+    Tab { label_zh: "社区", label_en: "Community", path: "/community", icon: "globe" },
 ];
 
 /// 打开窗口时默认的页面。
@@ -81,6 +82,7 @@ pub fn rail_active(path: &str) -> Option<usize> {
     active_tab(path).or_else(|| match pathname(path) {
         "/today" | "/topics" | "/topics/history" | "/memory-items" => Some(3),
         "/mail" => Some(4),
+        "/community" => Some(5),
         _ => None,
     })
 }
@@ -96,6 +98,7 @@ pub fn page_title(path: &str, zh: bool) -> &'static str {
         "/search" => pick("搜索", "Search"),
         "/settings" => pick("设置", "Settings"),
         "/mail" => pick("邮箱", "Mail"),
+        "/community" => pick("社区", "Community"),
         bare if bare.starts_with("/knowledge") => pick("知识库", "Knowledge"),
         _ => "U-Brain",
     }
@@ -177,6 +180,8 @@ mod tests {
         assert_eq!(last.target(3), "/topics/history?id=topic-7");
         assert_eq!(last.target(0), "/deck");
         assert_eq!(last.target(4), "/mail");
+        assert_eq!(last.target(5), "/community");
+        assert_eq!(rail_active(&last.target(5)), Some(5));
         last.remember("/mail?id=7");
         assert_eq!(last.target(4), "/mail?id=7");
     }

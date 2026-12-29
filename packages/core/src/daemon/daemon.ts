@@ -329,6 +329,8 @@ import { HerdrRuntime } from "../herdr/runtime.js";
 import { AlmaService } from "../harness/service.js";
 import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
+import { Community } from "../community/service.js";
+import { inspectStorage, type StorageReport } from "./storage.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -1039,6 +1041,8 @@ export class YouBrainDaemon {
   #remoteTasks: RemoteTaskQueue | null = null;
   #remoteMcp: RemoteMcpServerHandle | null = null;
   #relayAutoJoin: RelayAutoJoin | null = null;
+  #community!: Community;
+  #scanning: Promise<StorageReport> | null = null;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
   #proxy: ProxyService | null = null;
@@ -1341,6 +1345,34 @@ export class YouBrainDaemon {
       dataDir: this.#paths.dataDir,
       legacyDir: join(this.#homeDir, ".config", "sing-box"),
     });
+    this.#community = new Community({
+      dir: this.#paths.dataDir,
+      account: () => this.#drive ? this.#local.account.email.trim().toLowerCase() : "",
+      main: () => this.#kind() === "server" && this.#roles.mainDevice === this.#local.deviceId,
+      model: () => this.#cliPaused() ? null : this.#llm,
+      profile: async () => {
+        const portrait = await readFile(portraitFile(this.#paths, "coding"), "utf8").catch(() => "");
+        const projects = (this.#store?.listTopics({liveOnly:true}) ?? [])
+          .sort((a,b) => (b.lastContentAt ?? "").localeCompare(a.lastContentAt ?? ""))
+          .slice(0,10).map(x => x.name);
+        return JSON.stringify({portrait:portrait.slice(0,1800),projects});
+      },
+      send: async alert => {
+        const bridge = this.#deck?.telegram;
+        if (!bridge) throw new Error("移动推送未连接");
+        await bridge.pushCommunity(alert);
+      },
+      remote: async input => {
+        const hub = this.#dispatchHub;
+        const servers = hub?.devices().filter(d => !d.self && d.enrolled && d.online && d.dispatch?.role === "server") ?? [];
+        if (!hub || !servers.length) throw new Error("社区主控离线");
+        for (const server of servers) {
+          const res = await hub.dispatch(server.id, "community.sync", input, {timeoutMs:12000});
+          if (res.ok) return res.result;
+        }
+        throw new Error("社区主控未就绪");
+      },
+    });
     await log.time("initDispatch", () => this.#initDispatch());
     const http = await log.time("http", () =>
       startDaemonHttp({
@@ -1381,6 +1413,7 @@ export class YouBrainDaemon {
       env: this.#env,
       ...(this.#options.keepAwake !== undefined ? { enabled: this.#options.keepAwake } : {}),
     });
+    this.#community.start();
     if (this.#options.signals === true) {
       this.#onSignal = () => {
         void this.stop();
@@ -1594,6 +1627,8 @@ export class YouBrainDaemon {
     this.#missions = null;
     this.#herdr?.close();
     this.#herdr = null;
+    // 先取消社区轮询，让中转关闭时能立即释放正在等待的同步请求。
+    const communityStop = this.#community?.stop();
     this.#t3Watch?.stop();
     this.#t3Watch = null;
     this.#dispatchExecutor?.stop();
@@ -1616,6 +1651,7 @@ export class YouBrainDaemon {
       await Promise.race([Promise.allSettled(backgroundConsolidation), delay(BACKGROUND_STOP_MS)]);
     }
     this.#deck?.stop();
+    if (communityStop) await Promise.race([communityStop, delay(BACKGROUND_STOP_MS)]);
     await this.#tasks?.stop();
     await this.#taskAutomation?.close();
     await this.#proxy?.close();
@@ -4736,6 +4772,13 @@ export class YouBrainDaemon {
       },
       ...(this.#deck === null ? {} : { deck: this.#deckPort() as DeckHttpPort }),
       ...(this.#dispatchHub === null ? {} : { dispatch: this.#dispatchHttpPort() }),
+      community: this.#community,
+      storage: async clean => {
+        if (this.#scanning && !clean) return this.#scanning;
+        if (this.#scanning) throw new HttpError(409, "STORAGE_BUSY", "存储分析正在进行");
+        this.#scanning = inspectStorage(this.#paths, clean).finally(() => { this.#scanning = null; });
+        return this.#scanning;
+      },
       ...(this.#tasks === null ? {} : { tasks: this.#tasks, meetingImport: this.#tasks }),
       ...(this.#proxy === null ? {} : { proxy: this.#proxy }),
       uiPrefs: this.#uiPrefsStore(),
@@ -5023,6 +5066,7 @@ export class YouBrainDaemon {
           deviceId,
           now: () => this.#clock.nowMs(),
           t3: automation,
+          community: input => this.#community.sync(input),
           ...(tasks ? { tasksPort: tasks } : {}),
           remoteDesktopPort,
           ...(this.#platform === "darwin"

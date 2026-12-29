@@ -38,6 +38,7 @@ export function ReminderPopupPage() {
 
   const [language, setLanguage] = useState<Language>("zh");
   const [queue, setQueue] = useState<PopupItem[] | null>(null);
+  const [alerts, setAlerts] = useState<import("@you-brain/core/community/service.js").Alert[]>([]);
   const [offline, setOffline] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -84,7 +85,8 @@ export function ReminderPopupPage() {
   const refresh = useCallback(
     async (options: { withConfig?: boolean } = {}): Promise<PopupItem[]> => {
       try {
-        const [listed, deckNotices, mailNotices] = await Promise.all([
+        const [community, listed, deckNotices, mailNotices] = await Promise.all([
+          client.communityAlerts().catch(() => []),
           client.reminders().catch(() => null),
           client.deckNotices().catch((): { notices: DeckSessionNotice[] } => ({ notices: [] })),
           client.mailNotices().catch(() => null),
@@ -104,6 +106,7 @@ export function ReminderPopupPage() {
         }
         const effectiveMailNotices = mailNotices !== null ? mailNotices.notices : lastMailNoticesRef.current;
         const merged = buildPopupQueue(listed?.reminders ?? [], deckNotices.notices, silentNotifications, effectiveMailNotices);
+        setAlerts(silentNotifications ? [] : community);
         setQueue(merged);
         setOffline(false);
         return merged;
@@ -138,7 +141,8 @@ export function ReminderPopupPage() {
   }, [refresh]);
 
   const { index, current } = popupSelection(queue, selectedKey);
-  const activeKey = current?.key ?? null;
+  const alert = current ? null : alerts[0];
+  const activeKey = current?.key ?? alert?.id ?? null;
   const reply = activeKey ? drafts[activeKey] ?? "" : "";
   function editReply(value: string): void {
     if (!activeKey) return;
@@ -160,9 +164,9 @@ export function ReminderPopupPage() {
   }, [activeKey]);
 
   useEffect(() => {
-    if (queue === null || current !== null || offline) return;
+    if (queue === null || current !== null || alert || offline) return;
     hideWindow();
-  }, [queue, current, offline, hideWindow]);
+  }, [queue, current, alert, offline, hideWindow]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -180,10 +184,7 @@ export function ReminderPopupPage() {
       setSettled(done);
       await new Promise<void>((resolve) => setTimeout(resolve, done === "todo" ? 1_350 : 850));
       setSettled(null);
-      const rest = await refresh();
-      if (rest.length === 0) {
-        hideWindow();
-      }
+      await refresh();
     },
     [activeKey, hideWindow, refresh],
   );
@@ -317,10 +318,7 @@ export function ReminderPopupPage() {
           await client.deckGrokBotOpen();
         }
         await client.deckNoticeDismiss({ seq: notice.seq }).catch(() => undefined);
-        const rest = await refresh();
-        if (rest.length === 0) {
-          hideWindow();
-        }
+        await refresh();
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : t("actionFailed"));
       } finally {
@@ -344,10 +342,7 @@ export function ReminderPopupPage() {
         await client
           .mailNoticeDismiss({ seq: mailNotice.seq, ...(mailNotice.mailId !== undefined ? { mailId: mailNotice.mailId } : {}) })
           .catch(() => undefined);
-        const rest = await refresh();
-        if (rest.length === 0) {
-          hideWindow();
-        }
+        await refresh();
       } finally {
         setBusy(null);
       }
@@ -439,6 +434,14 @@ export function ReminderPopupPage() {
   const notice = current?.type === "task" ? current.notice : null;
   const mail = current?.type === "mail" ? current.notice : null;
   const reminder = current?.type === "reminder" ? current.reminder : null;
+  async function readAlert(id: string) {
+    try {
+      await client.communityRead([id]);
+      await refresh();
+    } catch {
+      setError("已读状态未保存，请重试");
+    }
+  }
   const issuedClock = current ? formatIssuedTime(current.at) : "";
   const app = notice?.source === "herdr" ? "Herdr" : "Grok Bot";
   const taskLabel = [app, notice?.source === "herdr" && notice.agent !== notice.sessionName && notice.agent,
@@ -462,7 +465,12 @@ export function ReminderPopupPage() {
   return (
     <div className="popup-page" data-tone={tone} lang={language}>
       <header className="popup-head" data-tauri-drag-region="">
-        <PopupHeading current={current} language={language} />
+        {alert ? (
+          <span className="popup-brand" data-tauri-drag-region="">
+            <Icon name="globe" size={18} />
+            {t("navCommunity")}
+          </span>
+        ) : <PopupHeading current={current} language={language} />}
         <span className="popup-pin" data-tauri-drag-region="">{t("popupPinned")}</span>
         <IconButton className="popup-close" label={t("popupHide")} shortcut="Esc" onClick={hideWindow}>
           <Icon name="x" size={14} />
@@ -474,6 +482,25 @@ export function ReminderPopupPage() {
           <Spinner /> {t("popupOffline")}
           <Button variant="ghost" size="sm" onClick={() => void refresh({ withConfig: true })}>{t("retry")}</Button>
         </p>
+      ) : alert ? (
+        <>
+          <section className="popup-content" key={alert.id}>
+            <strong>{alert.title}</strong>
+            {error && <p className="popup-error" role="alert">{error}</p>}
+            <div className="popup-text">
+              {alert.keys.length === 1 ? alert.body : alert.entries.map(entry =>
+                <p key={entry.key}><a href={entry.url} target="_blank" rel="noreferrer"
+                  onClick={() => void readAlert(entry.key)}>{entry.title} ↗</a></p>
+              )}
+            </div>
+          </section>
+          <div className="popup-actions">
+            <Button size="sm" onClick={() => void readAlert(alert.id)}>{alert.keys.length === 1 ? "已读" : "全部已读"}</Button>
+            {alert.keys.length === 1
+              ? <a href={alert.link} rel="noreferrer" target="_blank" onClick={() => void readAlert(alert.id)}>打开原帖 ↗</a>
+              : <Button size="sm" onClick={() => { openMainAt("/community"); void readAlert(alert.id); }}>查看社区精选</Button>}
+          </div>
+        </>
       ) : current === null && queue !== null && !offline ? (
         <p className="popup-state">{t("popupEmpty")}</p>
       ) : current !== null ? (

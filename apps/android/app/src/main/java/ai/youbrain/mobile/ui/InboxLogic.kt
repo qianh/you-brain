@@ -2,13 +2,14 @@ package ai.youbrain.mobile.ui
 
 import ai.youbrain.mobile.data.MobilePushItem
 
-/** 消息筛选包含需要你、全部、T3、派活和提醒。 */
+/** 消息筛选包含需要你、全部、T3、派活、提醒和社区。 */
 enum class InboxFilter(val id: String, val label: String, val kind: String?) {
     NEED("need", "需要你", null),
     ALL("all", "全部", null),
     T3("t3", "T3", "t3"),
     DISPATCH("dispatch", "派活", "dispatch"),
     REMINDER("reminder", "提醒", "reminder"),
+    COMMUNITY("community", "社区", "community"),
 }
 
 data class InboxSections(
@@ -67,6 +68,7 @@ object InboxLogic {
         "t3" -> "T3"
         "dispatch" -> "派活"
         "reminder" -> "提醒"
+        "community" -> "社区"
         else -> "通知"
     }
 

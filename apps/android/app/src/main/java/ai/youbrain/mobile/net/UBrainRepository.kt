@@ -187,6 +187,7 @@ private const val AUTO_SWITCH_RETRY_MS = 5 * 60_000L
 class UBrainRepository(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val communityLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val appStore = AppStore(appContext)
@@ -362,6 +363,12 @@ class UBrainRepository(context: Context) {
         val unfinished = appStore.unfinishedDownloads()
         discardUnfinishedDownloads(appContext, unfinished)
         unfinished.forEach { appStore.setDownloadUnfinished(it, false) }
+        scope.launch {
+            while (true) {
+                delay(60_000L)
+                syncCommunityReads()
+            }
+        }
         if (savedEnrollment != null) {
             startConnection(savedEnrollment.first, savedEnrollment.second)
         }
@@ -634,6 +641,69 @@ class UBrainRepository(context: Context) {
                 ),
             )
         }
+    }
+
+    fun openCommunity(id: String, key: String? = null) {
+        val item = _uiState.value.pushes.firstOrNull { it.kind == "community" && it.communityId == id } ?: return
+        val entries = item.community?.entries ?: return
+        // A digest opens the inbox. Only a specific article can mark its own key read.
+        val entry = (if (key == null) entries.singleOrNull() else entries.find { it.key == key }) ?: return
+        if (!entry.safeLink()) return
+        runCatching {
+            appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(entry.url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.getOrElse { return }
+        updateCommunityPushes {
+            if (it.seq == item.seq) it.copy(communityRead = it.communityRead + entry.key, readPending = it.readPending + entry.key)
+            else it
+        }
+        scope.launch { syncCommunityReads() }
+    }
+
+    // 和实时推送共用缓存写锁，避免已读同步把刚到的消息覆盖掉。
+    private fun updateCommunityPushes(transform: (MobilePushItem) -> MobilePushItem) {
+        synchronized(pushLock) {
+            val before = _uiState.value.pushes
+            val next = before.map(transform)
+            if (next == before) return
+            _uiState.update { if (it.pushes === before) it.copy(pushes = next) else it }
+            if (_uiState.value.pushes === next) appStore.saveCachedPushes(next)
+        }
+    }
+
+    private suspend fun syncCommunityReads(): Set<Long> = communityLock.withLock {
+        val snapshot = _uiState.value
+        if (snapshot.connectionState != ConnectionState.OK) return@withLock emptySet()
+        val groups = snapshot.pushes.filter { item ->
+            item.kind == "community" && item.community != null &&
+                (item.readPending.isNotEmpty() || item.community.entries.any { it.key !in item.communityRead })
+        }.groupBy { it.deviceId to it.community!!.account }
+        val activeSeq = mutableSetOf<Long>()
+        for ((source, items) in groups) {
+            val (device, account) = source
+            val pending = items.flatMap { it.readPending }.distinct().take(100)
+            val args = buildJsonObject {
+                put("read", JsonArray(pending.map { JsonPrimitive(it) }))
+                put("mobile", true)
+                put("account", account)
+            }
+            val result = runCatching { relayClient.dispatchCommand(device, "community.sync", args, timeoutMs = 12_000L) }.getOrNull()
+            if (result !is CommandOutcome.Ok) continue
+            val active = (result.result as? JsonObject)?.get("active") as? JsonArray ?: continue
+            val unread = active.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+            val known = items.map { it.communityId }.toSet()
+            for (item in items) {
+                if (item.community!!.entries.any { it.key in unread && it.key !in item.communityRead }) activeSeq.add(item.seq)
+            }
+            updateCommunityPushes { item ->
+                if (item.deviceId != device || item.communityId !in known || item.community?.account != account) item
+                else {
+                    val done = item.community.entries.map { it.key }.filterNot { it in unread }
+                    item.copy(communityRead = item.communityRead + done, readPending = item.readPending - done.toSet())
+                }
+            }
+        }
+        activeSeq
     }
 
     fun markPushesRead() {
@@ -1271,17 +1341,30 @@ class UBrainRepository(context: Context) {
         // 手机离线时错过的推送：最近的补弹通知，和实时收到的一样提醒。
         val supported = pulled.items.filter { it.forDevice(_uiState.value.deviceId) }
         val plan = planMissedPushes(supported, since, System.currentTimeMillis())
+        val communityAlerts = mutableListOf<MobilePushItem>()
         for (item in supported.sortedBy { it.seq }) {
-            mergePushItem(item, unread = item.seq in plan.unread, alert = item.seq in plan.alert)
+            mergePushItem(item, unread = item.seq in plan.unread, alert = item.seq in plan.alert) {
+                communityAlerts.add(it)
+            }
         }
         // 整批处理完才推进游标：首次同步中途被杀，下次仍按首次同步处理，不会把历史当新推送弹出来。
         if (pulled.latestSeq > since) {
             appStore.setLastPushSeq(pulled.latestSeq)
         }
+        // 没有新推送时也要补交离线已读记录。
+        scope.launch {
+            val active = syncCommunityReads()
+            communityAlerts.lastOrNull { it.seq in active }?.let { deliverAlert(it) }
+        }
         supported.size
     }
 
-    private fun mergePushItem(item: MobilePushItem, unread: Boolean, alert: Boolean) {
+    private fun mergePushItem(
+        item: MobilePushItem,
+        unread: Boolean,
+        alert: Boolean,
+        communityAlert: (MobilePushItem) -> Unit = ::deliverAlert,
+    ) {
         if (!item.forDevice(_uiState.value.deviceId)) return
         val alma = item.almaKey
         val offer = parseFileOffer(item)
@@ -1313,6 +1396,10 @@ class UBrainRepository(context: Context) {
             added
         }
         if (!isNew) return
+        if (item.kind == "community") {
+            if (alert) communityAlert(item)
+            return
+        }
         if (offer != null) {
             // 离线期间错过的也要接收，所以不看 alert。
             if (System.currentTimeMillis() - item.ts > FILE_OFFER_TTL_MS) return

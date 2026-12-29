@@ -372,6 +372,19 @@ describe("RelayCore", () => {
     }
   });
 
+  it("社区消息重试返回原序号，不重复广播", async () => {
+    const world = new World();
+    const master = await world.connect("device-vps-0001", "VPS", "enrolled");
+    const phone = await world.connect("device-phone-001", "Android", "enrolled");
+    const input = { op: "notify", kind: "community", communityId: "a".repeat(24),
+      community:{account:"c".repeat(24),entries:[{key:"b".repeat(24),title:"模拟发布",url:"https://aihot.news/items/test"}]},
+      title: "模拟发布", body: "摘要", link: "https://aihot.news/items/test" };
+    expect((await world.request(master, input)).result).toEqual({seq:1,messageId:null});
+    expect((await world.request(master, input)).result).toEqual({seq:1,messageId:null});
+    expect(phone.frames.filter(f => f.t === "push")).toHaveLength(1);
+    expect((await world.request(master, {...input, communityId:""})).ok).toBe(false);
+  });
+
   it("notify 与 pushes：未绑定 Telegram 也可入队广播并支持游标补拉，未入网连接被拒绝", async () => {
     const world = new World();
     const mac = await world.connect("device-mac-0001", "MacBook", "enrolled");

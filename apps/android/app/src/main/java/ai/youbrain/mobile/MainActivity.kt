@@ -219,6 +219,11 @@ class MainActivity : ComponentActivity() {
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
                 mailId = intent.getLongExtra(RelayForegroundService.EXTRA_MAIL_ID, -1L).takeIf { it > 0 },
             )
+            "community" -> {
+                repo.navigateTo(AppTab.PUSHES)
+                intent.getStringExtra("communityId")?.let { repo.openCommunity(it) }
+                intent.removeExtra("communityId")
+            }
             "pushes" -> repo.navigateTo(AppTab.PUSHES)
             "settings" -> repo.navigateTo(AppTab.SETTINGS)
         }
