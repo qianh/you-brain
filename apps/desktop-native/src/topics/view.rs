@@ -18,7 +18,7 @@ use super::logic::{self, Route, StatusFilter};
 use super::reorganize;
 use super::model::{self, Detail, SessionLink, Status, TopicItem, Zone};
 use crate::deck::Endpoint;
-use crate::deck::ui::{Variant, alpha, button, color, icon};
+use crate::deck::ui::{ListText, Variant, alpha, button, color, icon};
 use crate::markdown;
 use crate::settings::account::{Device, device_label, parse_devices};
 use crate::settings::capture_view::source_tile_sized;
@@ -467,7 +467,7 @@ fn section(title: String, hint: Option<String>, actions: Option<AnyElement>, bod
                 .items_baseline()
                 .gap(px(8.0))
                 .min_w_0()
-                .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .when_some(hint, |head, hint| head.child(div().text_size(px(11.0)).text_color(color(p.text_3)).whitespace_nowrap().child(hint))),
         )
         .when_some(actions, |head, actions| head.child(actions));
@@ -679,8 +679,8 @@ impl Topics {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(14.0)).line_height(px(21.0)).font_weight(FontWeight::SEMIBOLD).overflow_hidden().whitespace_nowrap().text_ellipsis().child(topic.name.clone()))
-                    .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(subline.join(" · "))),
+                    .child(div().list_title().overflow_hidden().whitespace_nowrap().text_ellipsis().child(topic.name.clone()))
+                    .child(div().list_meta().text_color(color(p.text_2)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(subline.join(" · "))),
             )
             .when(topic.status != Status::Active, |row| row.child(status_chip(self.text(topic.status.label_key()), topic.status, p)))
             .when(topic.open_todo_count > 0, |row| row.child(chip(topic.open_todo_count.to_string(), None, p)))
@@ -772,7 +772,7 @@ impl Topics {
                 .flex_col()
                 .gap(px(8.0))
                 .child(self.title_row(detail, others, window, cx))
-                .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(meta)),
+                .child(div().list_meta().text_color(color(p.text_2)).child(meta)),
         );
 
         if let Some(note) = self.history_note(detail) {
@@ -785,7 +785,7 @@ impl Topics {
         } else {
             let long = detail.summary.lines().count() > SUMMARY_LINES || detail.summary.chars().count() > SUMMARY_LINES * 36;
             let open = self.summary_open;
-            let mut text = div().text_size(px(13.0)).line_height(px(22.75)).child(detail.summary.clone());
+            let mut text = div().list_body().child(detail.summary.clone());
             if long && !open {
                 text = text.line_clamp(SUMMARY_LINES);
             }
@@ -824,8 +824,7 @@ impl Topics {
                 .py(px(12.0))
                 .rounded(px(10.0))
                 .bg(color(p.accent_soft))
-                .text_size(px(13.0))
-                .line_height(px(18.2))
+                .list_body()
                 .child(div().flex_none().mt(px(2.0)).child(icon("chevron-right", 14.0, p.accent)))
                 .child(div().flex_1().min_w_0().child(detail.next_step.clone()));
             blocks.push(section(self.text("nextStep"), None, None, next, p));
@@ -890,7 +889,7 @@ impl Topics {
                         .items_center()
                         .gap(px(8.0))
                         .min_h(px(36.0))
-                        .text_size(px(12.0))
+                        .list_body()
                         .child(mark)
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(done, |text| text.text_color(color(p.text_3)).line_through()).child(todo.text.clone()))
                         .when(todo.status == "dropped", |row| row.child(chip(self.text("todoDropped"), None, p)))
@@ -944,8 +943,7 @@ impl Topics {
                                 .flex_row()
                                 .items_start()
                                 .gap(px(6.0))
-                                .text_size(px(12.0))
-                                .line_height(px(18.6))
+                                .list_body()
                                 .when(old, |text| text.text_color(color(p.text_3)))
                                 .when(old, |text| text.child(div().flex_none().mt(px(1.0)).child(chip(self.text("supersededTag"), None, p))))
                                 .child(div().flex_1().min_w_0().child(item.text.clone())),
@@ -1028,8 +1026,8 @@ impl Topics {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(div().text_size(px(13.0)).line_height(px(18.0)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
-                    .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(subtitle)),
+                    .child(div().list_title().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+                    .child(div().list_meta().text_color(color(p.text_2)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(subtitle)),
             )
             .child(div().flex_none().text_size(px(11.0)).text_color(color(p.text_3)).whitespace_nowrap().child(self.rel(session.updated_at.as_deref())))
             .child(div().flex_none().child(drive))

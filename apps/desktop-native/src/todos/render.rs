@@ -7,7 +7,7 @@ use super::logic::{self, Counts, TasksView};
 use super::model::{Action, Phase, Status, Task, TaskVersion};
 use super::view::{Confirm, Menu, Tab, Todos};
 use super::widgets::{Tone, banner, disabled, segmented, select_popup, select_trigger};
-use crate::deck::ui::{self, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
+use crate::deck::ui::{self, ListText, DialogParts, Variant, alpha, button, button_with_icon, color, icon};
 use crate::theme::Palette;
 use crate::motion::{self, Motion};
 use std::time::Instant;
@@ -518,9 +518,7 @@ impl Todos {
                 div()
                     .min_w_0()
                     .when(!expanded, |title| title.overflow_hidden().whitespace_nowrap().text_ellipsis())
-                    .text_size(px(13.0))
-                    .line_height(px(20.15))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .list_title()
                     .text_color(color(if task.status == Status::Done { p.text_2 } else { p.text }))
                     .child(task.title.clone()),
             )
@@ -530,7 +528,7 @@ impl Todos {
                     .ml_auto()
                     .px(px(8.0))
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .list_meta()
                     .text_color(color(status_tint(task.status, worktree_block.is_some(), p)))
                     .child(logic::task_status_label(task, self.language)),
             );
@@ -702,7 +700,7 @@ impl Todos {
         {
             let mut detail = div().min_w_0().flex().flex_col().pr(px(16.0)).pb(px(12.0)).pl(px(pad_left));
             if !task.description.is_empty() {
-                detail = detail.child(div().mt(px(8.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).child(task.description.clone()));
+                detail = detail.child(div().mt(px(8.0)).list_body().text_color(color(p.text)).child(task.description.clone()));
             }
             if let Some(source) = &task.dingtalk {
                 let url = format!("https://shanji.dingtalk.com/app/transcribes/{}", crate::deck::encode_query(&source.task_uuid));

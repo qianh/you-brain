@@ -16,6 +16,17 @@ pub fn liquid(p: Palette) -> bool {
     p.glass == GlassMode::Liquid && enabled()
 }
 
+/// 玻璃会透出亮度不同的底景。辅助字沿用主题色相，向正文色靠拢。
+pub fn palette(theme: crate::theme::Resolved, glass: GlassMode, transparency: bool) -> Palette {
+    let mut p = Palette { glass, ..crate::theme::palette(theme) };
+    if glass == GlassMode::Liquid && transparency {
+        let ink = rgba(p.text);
+        p.text_2 = rgba(p.text_2).blend(ink.alpha(0.28)).into();
+        p.text_3 = rgba(p.text_3).blend(ink.alpha(0.35)).into();
+    }
+    p
+}
+
 #[cfg(target_os = "macos")]
 pub fn enabled() -> bool {
     !objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
@@ -138,7 +149,7 @@ fn scene_tint(p: Palette) -> Background {
     hue.s = hue.s.min(0.62);
     let bottom = rgba(lake).blend(Rgba::from(hue).alpha(0.68));
     let (top, base) = match (dark, liquid(p)) {
-        (true, true) => (0.26, 0.08),
+        (true, true) => (0.43, 0.32),
         (true, false) => (0.37, 0.12),
         (false, true) => (0.45, 0.08),
         (false, false) => (0.56, 0.15),
@@ -146,7 +157,7 @@ fn scene_tint(p: Palette) -> Background {
     wash(rgba(sky).alpha(top), bottom.alpha(base))
 }
 
-// 关掉照片后，窗口仍透出系统模糊。颜色取自当前主题，和材质选择无关。
+// 无照片时用同一套主题渐变，材质只控制窗口是否模糊背后的内容。
 fn ambient(p: Palette) -> (Rgba, Rgba) {
     let canvas = rgba(p.canvas());
     let (sky, lake) = if p.theme.light_rail() || p.theme.is_dark() {
@@ -154,8 +165,9 @@ fn ambient(p: Palette) -> (Rgba, Rgba) {
     } else {
         (p.surface_2, p.surface)
     };
-    let top = rgba(sky).blend(rgba(p.accent).alpha(0.14));
-    (top.alpha(0.76), rgba(lake).blend(canvas.alpha(0.55)).alpha(0.83))
+    // 让背后窗口的明暗略微透入，又不让其文字干扰页头和分组名。
+    let top = rgba(sky).blend(rgba(p.accent).alpha(0.06));
+    (top.alpha(0.95), rgba(lake).blend(canvas.alpha(0.55)).alpha(0.96))
 }
 
 pub fn backdrop(p: Palette, window: &mut Window, cx: &mut App) -> Div {
@@ -182,23 +194,55 @@ pub fn backdrop(p: Palette, window: &mut Window, cx: &mut App) -> Div {
         .child(div().absolute().inset_0().bg(scene_tint(p)))
 }
 
-// 网页的 backdrop-filter 无法模糊 WKWebView 下方的原生图层，直接铺对齐窗口的磨砂纹理。
-pub fn web_frost(p: Palette) -> Option<impl IntoElement> {
-    enabled().then(|| {
+// 悬停展开时，侧栏覆盖在正文和 WebView 上方。按窗口坐标补回被遮住的底景，
+// 让壁纸保持原位，同时隔开两层文字。裁剪由侧栏的 overflow_hidden 负责。
+pub fn rail_backdrop(p: Palette) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| Landscapes::current(p, window, cx),
+        move |bounds, scene, window, _| {
+            let viewport = Bounds::new(Point::default(), window.viewport_size());
+            let (top, base) = ambient(p);
+            let background = wash(top.alpha(1.), base.alpha(1.));
+            #[cfg(target_os = "macos")]
+            let background = if scene.is_none() && system::available(p) {
+                // AppKit 的 ambient_image 按窗口比例插值。窄栏取中央一列，
+                // 用不透明底色承接，避免整窗斜渐变在左边长时间停留在起始色。
+                let x = f32::from(bounds.center().x) / f32::from(viewport.size.width).max(1.);
+                let start = top.alpha(1.).blend(base.alpha(0.6 * x));
+                linear_gradient(180., linear_color_stop(start, 0.), linear_color_stop(base.alpha(1.), 1.))
+            } else {
+                background
+            };
+            window.paint_quad(fill(viewport, background));
+            if let Some(scene) = scene {
+                let photo = ObjectFit::Cover.get_bounds(viewport, scene.clear.size(0));
+                let _ = window.paint_image(viewport, photo, px(0.).into(), scene.clear, 0, false);
+                window.paint_quad(fill(viewport, scene_tint(p)));
+            }
+        },
+    ).absolute().inset_0()
+}
+
+// 原生卡片与内嵌网页共用同一个入口。液态模式直接透出清晰底景。
+fn frost_layer(p: Palette, corner: Pixels) -> Option<impl IntoElement> {
+    (p.glass == GlassMode::Frosted && enabled()).then(|| {
         canvas(
             move |_, window, cx| Landscapes::current(p, window, cx),
             move |bounds, scene, window, _| {
                 let Some(scene) = scene else { return };
                 let viewport = Bounds::new(Point::default(), window.viewport_size());
-                let photo = ObjectFit::Cover.get_bounds(viewport, scene.clear.size(0));
-                let _ = window.paint_image(bounds, photo, px(0.).into(), scene.frost, 0, false);
-                window.paint_quad(fill(bounds, scene_tint(p)));
+                let photo = ObjectFit::Cover.get_bounds(viewport, scene.frost.size(0));
+                let _ = window.paint_image(bounds, photo, corner.into(), scene.frost, 0, false);
+                window.paint_quad(fill(bounds, scene_tint(p)).corner_radii(corner));
             },
         )
         .absolute()
         .inset_0()
-        .opacity(if liquid(p) { 0.68 } else { 1. })
     })
+}
+
+pub fn web_frost(p: Palette) -> Option<impl IntoElement> {
+    frost_layer(p, px(0.))
 }
 
 pub fn toolbar(p: Palette) -> Background {
@@ -406,11 +450,18 @@ pub fn panel(p: Palette) -> Div {
     content(p, false)
 }
 
+pub fn liquid_rail(p: Palette) -> Div {
+    // 与 deck/t3/inject.ts 的液态页面和侧栏叠色一致。
+    let tint = rgba(if p.theme.is_dark() { 0x121827ff } else { 0xf7fbffff });
+    let opacity = 1. - (1. - 0.25) * (1. - 0.23);
+    panel(p).child(div().absolute().inset_0().rounded(px(radius(p))).bg(tint.alpha(opacity)))
+}
+
 pub fn reading_panel(p: Palette) -> Div {
     content(p, true)
 }
 
-// 正文使用平整的半透明底，不给每列、每张卡片重复加镜面光和投影。
+// 正文仅在边缘收光。底图保持原位，长文用更厚的衬底隔开纹理。
 fn content(p: Palette, reading: bool) -> Div {
     let corner = px(radius(p));
     let panel = div().relative().rounded(corner).border_1().border_color(rgba(p.border));
@@ -419,26 +470,24 @@ fn content(p: Palette, reading: bool) -> Div {
     }
     let dark = p.theme.is_dark();
     let base = if dark { p.bg } else { p.surface };
-    let opacity = match (liquid(p), reading) {
-        (true, false) => 0.32,
-        (true, true) => 0.60,
-        (false, false) => 0.53,
-        (false, true) => 0.73,
+    let clear = liquid(p);
+    let coat = if clear {
+        let (top, bottom) = match (dark, reading) {
+            (true, false) => (0.42, 0.55),
+            (true, true) => (0.68, 0.75),
+            (false, false) => (0.65, 0.49),
+            (false, true) => (0.80, 0.72),
+        };
+        wash(rgba(base).alpha(top), rgba(base).alpha(bottom))
+    } else {
+        rgba(base).alpha(if reading { 0.73 } else { 0.53 }).into()
     };
-    let coat = rgba(base).alpha(opacity);
-    let diffusion = if liquid(p) { 0.68 } else { 1. };
-    panel.border_color(rgba(p.text).alpha(0.075)).child(canvas(
-        move |_, window, cx| Landscapes::current(p, window, cx),
-        move |bounds, scene, window, _| {
-            if let Some(scene) = scene {
-                let viewport = Bounds::new(Point::default(), window.viewport_size());
-                let photo = ObjectFit::Cover.get_bounds(viewport, scene.frost.size(0));
-                let _ = window.paint_image(bounds, photo, corner.into(), scene.frost, 0, false);
-                window.paint_quad(fill(bounds, scene_tint(p)).corner_radii(corner));
-            }
-        },
-    ).absolute().inset_0().opacity(diffusion))
-        .child(div().absolute().inset_0().rounded(corner).bg(coat))
+    let edge = if clear { 0.16 } else { 0.075 };
+    panel.border_color(rgba(p.text).alpha(edge))
+        .children(frost_layer(p, corner))
+        .child(div().absolute().inset_0().rounded(corner).bg(coat).when(clear, |layer| {
+            layer.border_t_1().border_color(rgba(0xffffffff).alpha(if dark { 0.13 } else { 0.74 }))
+        }))
 }
 
 // 弹窗叠在已绘制的文字之上，不能用底图覆盖其背后的实际工作区。
@@ -450,7 +499,8 @@ pub fn dialog(p: Palette) -> Div {
 pub fn paper(p: Palette) -> Background {
     if !enabled() { return rgba(p.surface).into(); }
     if p.theme.is_dark() {
-        return rgba(p.text).alpha(if liquid(p) { 0.085 } else { 0.12 }).into();
+        if liquid(p) { return rgba(p.surface).alpha(0.48).into(); }
+        return rgba(p.text).alpha(0.12).into();
     }
     rgba(p.surface).alpha(if liquid(p) { 0.45 } else { 0.67 }).into()
 }
@@ -458,6 +508,53 @@ pub fn paper(p: Palette) -> Background {
 #[cfg(test)]
 mod tests {
     use super::{Bounds, Landscapes, point, px, refract, size};
+    use crate::theme::{GlassMode, Resolved};
+    use gpui_kit::{Rgba, rgba};
+
+    #[test]
+    fn liquid_pages_never_overlay_the_frosted_photo() {
+        for theme in [Resolved::Dark, Resolved::Light] {
+            let p = super::palette(theme, GlassMode::Liquid, true);
+            assert!(super::frost_layer(p, px(22.)).is_none());
+            assert!(super::web_frost(p).is_none());
+        }
+    }
+
+    #[test]
+    fn reduced_transparency_preserves_the_original_theme_ink() {
+        for theme in [Resolved::Light, Resolved::Dark] {
+            let original = crate::theme::palette(theme);
+            for glass in [GlassMode::Frosted, GlassMode::Liquid] {
+                let p = super::palette(theme, glass, false);
+                assert_eq!((p.text_2, p.text_3), (original.text_2, original.text_3));
+                assert_eq!(p.glass, glass);
+            }
+        }
+    }
+
+    #[test]
+    fn small_text_stays_legible_over_the_brightest_and_darkest_desktops() {
+        fn luminance(c: Rgba) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        for theme in [Resolved::Dark, Resolved::Light] {
+            let p = super::palette(theme, GlassMode::Liquid, true);
+            let (top, base) = super::ambient(p);
+            for desktop in [rgba(0x000000ff), rgba(0xffffffff)] {
+                for bg in [top, base] {
+                    let background = luminance(desktop.blend(bg));
+                    for color in [p.text, p.text_2, p.text_3] {
+                        let ink = luminance(rgba(color));
+                        let ratio = (ink.max(background) + 0.05) / (ink.min(background) + 0.05);
+                        assert!(ratio >= 4.5, "{theme:?} {color:08x}: {ratio}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn ambient_color_ignores_material_and_keeps_the_window_translucent() {

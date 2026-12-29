@@ -230,7 +230,7 @@ impl Pane {
         let clip = NSView::new(mtm);
         clip.setClipsToBounds(true);
         let glass = NSGlassEffectView::new(mtm);
-        glass.setStyle(NSGlassEffectViewStyle::Regular);
+        glass.setStyle(NSGlassEffectViewStyle::Clear);
         // 让投影跟随系统玻璃的实际轮廓，避免在透光区再叠一层深色。
         let shadow = NSShadow::new();
         let mut offset = shadow.shadowOffset();

@@ -100,7 +100,9 @@ impl Rail {
         let plate_left = 6.0 + 6.0 * reveal;
         let icon_padding = (COMPACT_WIDTH - 19.0) / 2.0;
         let icon_padding = icon_padding + (15.0 - icon_padding) * reveal;
-        let joined = crate::glass::enabled() && w <= inset.value + 0.5;
+        let overlays = w > inset.value;
+        let liquid = crate::glass::liquid(p);
+        let joined = liquid || (crate::glass::enabled() && w <= inset.value + 0.5);
         let light = p.theme.light_rail() || (joined && !p.theme.is_dark());
         let ink = if light || p.theme.is_dark() { p.text } else { 0xffffffff };
         let (start, end) = p.rail_gradient();
@@ -139,10 +141,11 @@ impl Rail {
         };
         let rail = div().id("workspace-rail").absolute().left_0().top_0().occlude()
             .w(px(w)).h_full().flex().flex_col().items_center().overflow_hidden()
-            .when(joined, |rail| rail.child(
-                crate::glass::navigation(p, 23.).absolute().top(px(HEIGHT + 3.)).bottom(px(5.)).left(px(4.)).right(px(4.))
-            ))
-            // 临时展开跨入正文，使用独立底板，保留原来的命中与悬停范围。
+            .when(liquid && overlays, |rail| rail.child(crate::glass::rail_backdrop(p)).child(title_background(p)))
+            .when(joined, |rail| {
+                let panel = if liquid { crate::glass::liquid_rail(p) } else { crate::glass::navigation(p, 23.) };
+                rail.child(panel.absolute().top(px(HEIGHT + 3.)).bottom(px(5.)).left(px(4.)).right(px(4.)))
+            })
             .when(!joined, |rail| rail.bg(linear_gradient(155.0, linear_color_stop(color(start), 0.0), linear_color_stop(color(end), 1.0))))
             .when(w > inset.value + 1.0, |rail| rail.rounded_r(px(16.0)).shadow_md())
             .on_hover(cx.listener(|shell, inside: &bool, _, cx| {
@@ -179,8 +182,11 @@ impl Rail {
         });
         let y = position.map(|index| row_y + index * (h + gap));
         if let Some(y) = y {
-            let tint = if joined { p.accent } else { ink };
-            let shine = color(tint).alpha(if p.theme.is_dark() { 0.26 } else { 0.16 });
+            let shine = if liquid {
+                color(p.text).alpha(0.12)
+            } else {
+                color(if joined { p.accent } else { ink }).alpha(if p.theme.is_dark() { 0.26 } else { 0.16 })
+            };
             let margin = plate_left.max(9.);
             column = column.child(
                 div().absolute().top(px(y)).left(px(margin)).right(px(margin))
@@ -274,7 +280,7 @@ impl Rail {
             }))
             .child(footer);
         let rail = rail.child(column.child(tools));
-        let element = if w > inset.value {
+        let element = if overlays {
             deferred(rail).into_any_element()
         } else {
             rail.into_any_element()

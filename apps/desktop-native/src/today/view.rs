@@ -16,7 +16,7 @@ use super::logic::{self, GuideSection, GuideStep, TodayMode};
 use super::model::{self, Day, Session, StatusView};
 use super::reminders_view::RemindersState;
 use crate::deck::Endpoint;
-use crate::deck::ui::{Variant, button, color, icon};
+use crate::deck::ui::{ListText, Variant, button, color, icon};
 use crate::settings::account::{Device, DriveState, device_label, parse_devices};
 use crate::settings::capture_view::source_tile_sized;
 use crate::settings::logic::source_label;
@@ -321,7 +321,7 @@ fn chip(text: impl Into<SharedString>, p: Palette) -> Div {
         .border_color(color(p.border))
         .bg(color(p.surface_2))
         .text_color(color(p.text_2))
-        .text_size(px(10.0))
+        .list_meta()
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(text.into())
@@ -360,7 +360,7 @@ impl Today {
                     .gap(px(2.0))
                     .min_w_0()
                     .child(div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(self.text("today")))
-                    .child(div().text_size(px(12.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(description)),
+                    .child(div().text_size(px(13.0)).line_height(px(18.0)).text_color(color(p.text_2)).child(description)),
             )
             .child(div().flex_none().h(px(28.0)).flex().items_center().child(switcher))
     }
@@ -471,8 +471,8 @@ impl Today {
             .p(px(16.0))
             .when(!last, |block| block.border_r_1().border_color(color(p.border)))
             .child(div().text_size(px(if compact { 15.0 } else { 25.0 })).line_height(px(if compact { 20.0 } else { 28.0 })).font_weight(FontWeight::SEMIBOLD).text_color(color(if zero { p.text_3 } else { p.accent })).child(value))
-            .child(div().text_size(px(10.0)).line_height(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(label))
-            .child(div().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(hint));
+            .child(div().list_meta().font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(label))
+            .child(div().list_meta().text_color(color(p.text_2)).child(hint));
         match on_select {
             Some(action) => block.cursor_pointer().hover(move |block| block.bg(color(p.surface_2))).on_click(cx.listener(move |this, _, _, cx| action(this, cx))),
             None => block,
@@ -533,7 +533,7 @@ impl Today {
         let mut stats_card = card(p).child(grid);
         let (pending, parsed) = self.status.as_ref().map_or((0, 0), |status| (status.upload_pending, status.capture_parsed));
         if pending > 0 || parsed > 0 {
-            let mut line = div().flex().flex_row().flex_wrap().items_baseline().gap(px(8.0)).mx(px(16.0)).mt(px(12.0)).mb(px(16.0)).text_size(px(11.0)).text_color(color(p.text_3));
+            let mut line = div().flex().flex_row().flex_wrap().items_baseline().gap(px(8.0)).mx(px(16.0)).mt(px(12.0)).mb(px(16.0)).list_meta().text_color(color(p.text_2));
             line = line.child(div().font_weight(FontWeight::SEMIBOLD).child(self.text("todayBackfillLabel")));
             if pending > 0 {
                 line = line.child(self.text_with("todayBackfillUpload", &[("count", &pending.to_string())]));
@@ -575,13 +575,13 @@ impl Today {
         let mut copy = div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(3.0))
             .flex_1()
             .min_w_0()
-            .child(div().text_size(px(13.0)).line_height(px(18.0)).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().child(title))
-            .child(div().flex().flex_row().items_center().gap(px(4.0)).min_w_0().text_size(px(11.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(dot(session.file_id.is_some(), p)).child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(meta)));
+            .child(div().list_title().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+            .child(div().flex().flex_row().items_center().gap(px(4.0)).min_w_0().list_meta().text_color(color(p.text_3)).child(dot(session.file_id.is_some(), p)).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(meta)));
         if !session.summary.is_empty() {
-            copy = copy.child(div().text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2)).max_h(px(37.2)).overflow_hidden().child(session.summary.clone()));
+            copy = copy.child(div().list_body().text_color(color(p.text)).line_clamp(2).text_ellipsis().child(session.summary.clone()));
         }
         let mut side = div().flex_none().flex().flex_row().items_center().gap(px(8.0));
         if show_topic {
@@ -713,13 +713,13 @@ impl Today {
 
     fn session_detail(&self, session: &Session) -> Div {
         let p = self.palette;
-        let mut detail = div().flex().flex_col().gap(px(8.0)).pl(px(16.0 + 32.0 + 12.0)).pr(px(16.0)).pb(px(12.0)).text_size(px(12.0)).line_height(px(18.6)).text_color(color(p.text_2));
+        let mut detail = div().flex().flex_col().gap(px(8.0)).pl(px(16.0 + 32.0 + 12.0)).pr(px(16.0)).pb(px(12.0)).list_body().text_color(color(p.text));
         if session.conclusions.is_empty() && session.todos.is_empty() {
-            return detail.child(div().text_size(px(11.0)).text_color(color(p.text_3)).child(self.text("todayNoRefined")));
+            return detail.child(div().list_meta().text_color(color(p.text_3)).child(self.text("todayNoRefined")));
         }
         let kicker = |text: String| {
             let text = if self.language == Language::En { text.to_uppercase() } else { text };
-            div().text_size(px(10.0)).line_height(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(text)
+            div().list_meta().font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(text)
         };
         if !session.conclusions.is_empty() {
             let mut list = div().flex().flex_col().gap(px(4.0));
@@ -732,7 +732,7 @@ impl Today {
                         .gap(px(8.0))
                         .child(div().flex_none().mt(px(7.0)).size(px(6.0)).rounded_full().bg(color(p.accent)))
                         .child(div().flex_1().min_w_0().child(item.text.clone()))
-                        .child(div().flex_none().text_size(px(10.0)).text_color(color(p.text_3)).child(self.rel(Some(&item.ts)))),
+                        .child(div().flex_none().list_meta().text_color(color(p.text_3)).child(self.rel(Some(&item.ts)))),
                 );
             }
             detail = detail.child(div().flex().flex_col().gap(px(4.0)).child(kicker(self.text("conclusions"))).child(list));
@@ -792,7 +792,7 @@ impl Today {
         left = left.child(title).child(chip(count.to_string(), p));
         head = head.child(left);
         if let Some(time) = time {
-            head = head.child(div().flex_none().text_size(px(11.0)).text_color(color(p.text_3)).child(time));
+            head = head.child(div().flex_none().list_meta().text_color(color(p.text_2)).child(time));
         }
         let mut section = div().flex().flex_col().gap(px(8.0)).min_w_0().child(head);
         if !collapsed {
@@ -848,18 +848,19 @@ impl Today {
             .px(px(12.0))
             .rounded_full()
             .border_1()
-            .border_color(color(if active { 0x00000000 } else { p.border }))
-            .bg(color(if active { p.accent_soft } else { p.surface }))
+            .border_color(color(if active { p.accent_solid } else { p.border }))
+            .bg(color(if active { p.accent_solid } else { p.surface }))
             .text_size(px(13.0))
             .whitespace_nowrap()
             .cursor_pointer()
-            .text_color(color(if active { p.accent } else { p.text_2 }))
-            .when(active, |tab| tab.font_weight(FontWeight::MEDIUM))
+            .text_color(color(if active { p.on_accent } else { p.text_2 }))
+            .when(active, |tab| tab.font_weight(FontWeight::SEMIBOLD))
             .when(!active, |tab| tab.hover(move |tab| tab.bg(color(p.hover)).text_color(color(p.text))));
         if let Some(source) = source {
-            tab = tab.child(source_tile_sized(source, p, 20.0, 6.0, 13.0));
+            let tile = source_tile_sized(source, p, 20.0, 6.0, 13.0);
+            tab = tab.child(tile.when(active, |tile| tile.bg(color(p.surface))));
         }
-        tab.child(label).child(div().text_size(px(11.5)).text_color(color(if active { p.accent } else { p.text_3 })).child(count.to_string())).on_click(cx.listener(move |this, _, _, cx| {
+        tab.child(label).child(div().list_meta().text_color(color(if active { p.on_accent } else { p.text_3 })).child(count.to_string())).on_click(cx.listener(move |this, _, _, cx| {
             this.source_filter = value.clone();
             cx.notify();
         }))
@@ -911,7 +912,7 @@ impl Today {
         if self.mode == TodayMode::Time {
             for group in logic::group_sessions_by_hour(&timed, local_offset, &self.text("todayUnknownHour")) {
                 let members: Vec<&Session> = group.members.iter().map(|&at| filtered[at]).collect();
-                let title = div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(group.label.clone()).into_any_element();
+                let title = div().list_title().child(group.label.clone()).into_any_element();
                 block = block.child(self.group_section(format!("h:{}", group.key), title, members.len(), None, &members, true, false, cx));
             }
             return block;
@@ -925,7 +926,7 @@ impl Today {
             let time = Some(self.rel(latest));
             let id = format!("t:{}", group.topic_id.clone().unwrap_or_default());
             let title: AnyElement = match &group.topic_id {
-                None => div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text_3)).child(group.topic_name.clone()).into_any_element(),
+                None => div().list_title().text_color(color(p.text_2)).child(group.topic_name.clone()).into_any_element(),
                 Some(topic_id) => {
                     let path = self.topic_path(topic_id);
                     div()
@@ -936,8 +937,7 @@ impl Today {
                         .gap(px(4.0))
                         .min_w_0()
                         .cursor_pointer()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .list_title()
                         .hover(move |link| link.text_color(color(p.accent)))
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(group.topic_name.clone()))
                         .child(icon("chevron-right", 14.0, p.text_3))

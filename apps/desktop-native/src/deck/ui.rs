@@ -10,6 +10,23 @@ pub fn color(value: u32) -> Rgba {
     rgba(value)
 }
 
+/// 原生内容页的列表排版。行高取整，截行时保留完整一行。
+pub trait ListText: Styled + Sized {
+    fn list_title(self) -> Self {
+        self.text_size(px(15.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD)
+    }
+
+    fn list_body(self) -> Self {
+        self.text_size(px(14.)).line_height(px(22.))
+    }
+
+    fn list_meta(self) -> Self {
+        self.text_size(px(12.)).line_height(px(17.))
+    }
+}
+
+impl<T: Styled> ListText for T {}
+
 /// 各原生页共用网页 .card 的描边、圆角与柔和投影。
 pub fn card(p: Palette) -> Div {
     crate::glass::panel(p).flex().flex_col().min_w_0().overflow_hidden()

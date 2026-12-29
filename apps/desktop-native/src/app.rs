@@ -186,7 +186,9 @@ pub struct Shell {
     message_sender: mpsc::Sender<PageMessage>,
     theme_choice: ThemeChoice,
     rail_expanded: Option<bool>,
-    glass_mode: GlassMode,
+    // 首次读到偏好之前保持窗口透明，避免给液态模式闪一帧系统模糊。
+    glass_mode: Option<GlassMode>,
+    window_blurred: bool,
     glass_changed: Option<Instant>,
     transparency: bool,
     pub(crate) rail: topbar::Rail,
@@ -339,7 +341,8 @@ impl Shell {
             message_sender,
             theme_choice: ThemeChoice::System,
             rail_expanded: None,
-            glass_mode: GlassMode::default(),
+            glass_mode: None,
+            window_blurred: false,
             glass_changed: None,
             transparency: crate::glass::enabled(),
             rail: topbar::Rail::default(),
@@ -1350,9 +1353,11 @@ impl Shell {
             // 网页合并写入有 300ms 延迟。丢弃本次选择之前和写入期间发起的旧查询。
             let mode = pref(theme::GLASS_PREF_KEY).and_then(GlassMode::parse).unwrap_or_default();
             let accept = self.glass_changed.is_none_or(|at| started.saturating_duration_since(at) >= Duration::from_secs(1));
-            let glass_changed = accept && self.glass_mode != mode;
+            let glass_changed = accept && self.glass_mode.unwrap_or_default() != mode;
+            if accept {
+                self.glass_mode = Some(mode);
+            }
             if glass_changed {
-                self.glass_mode = mode;
                 self.run_script(&page_event("you-brain:set-pref", &serde_json::json!({
                     "key": theme::GLASS_PREF_KEY, "value": mode.as_str(),
                 })), cx);
@@ -1510,7 +1515,7 @@ impl Shell {
     }
 
     pub fn choose_glass(&mut self, mode: GlassMode, cx: &mut Context<Self>) {
-        if self.glass_mode == mode { return; }
+        if self.glass_mode == Some(mode) { return; }
         self.select_glass(mode, cx);
         self.run_script(&page_event("you-brain:set-pref", &serde_json::json!({
             "key": theme::GLASS_PREF_KEY, "value": mode.as_str()
@@ -1520,18 +1525,19 @@ impl Shell {
 
     fn select_glass(&mut self, mode: GlassMode, cx: &mut Context<Self>) {
         self.glass_changed = Some(Instant::now());
-        if self.glass_mode != mode {
-            self.glass_mode = mode;
+        if self.glass_mode != Some(mode) {
+            self.glass_mode = Some(mode);
             self.sync_palette_colors(cx);
             cx.notify();
         }
     }
 
     fn palette(&self) -> Palette {
-        Palette {
-            glass: self.glass_mode,
-            ..theme::palette(theme::resolve(self.theme_choice, self.system_dark))
-        }
+        crate::glass::palette(
+            theme::resolve(self.theme_choice, self.system_dark),
+            self.glass_mode.unwrap_or_default(),
+            self.transparency,
+        )
     }
 
     fn link_text(&self) -> Option<String> {
@@ -1681,6 +1687,16 @@ fn page_message(body: &str) -> Option<PageMessage> {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
+        // 只有毛玻璃需要 macOS 窗口级模糊，避免在液态玻璃下再垫一层系统材质。
+        let blur = self.glass_mode == Some(GlassMode::Frosted) && crate::glass::enabled();
+        if self.window_blurred != blur {
+            window.set_background_appearance(if blur {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Transparent
+            });
+            self.window_blurred = blur;
+        }
         let capsule_kind = capsule::kind(self.status.as_ref());
         let count = self.status.as_ref().map(capsule::warning_count).unwrap_or(0);
         let capsule_label = capsule::label(capsule_kind, count, self.language);

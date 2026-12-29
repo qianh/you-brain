@@ -8,7 +8,7 @@ use super::logic::{self, Column};
 use super::model::{Project, Status, Task};
 use super::render::{MONO, local_offset, priority_badge, status_tint};
 use super::view::Todos;
-use crate::deck::ui::{Variant, button, color, icon};
+use crate::deck::ui::{ListText, Variant, button, color, icon};
 
 /// 列再窄标题就放不下了；放不下所有列时整个看板横向滚动。
 const COLUMN_MIN: f32 = 216.0;
@@ -42,7 +42,7 @@ impl Todos {
             .h(px(40.0))
             .px(px(12.0))
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(color(tint)))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(self.text(column.text_key())))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(p.text)).child(self.text(column.text_key())))
             .child(div().flex_none().font_family(MONO).text_size(px(11.0)).text_color(color(p.text_3)).child(tasks.len().to_string()));
         let foldable = column == Column::Done && tasks.len() > RECENT_DONE;
         let shown = if foldable && !self.all_done { RECENT_DONE } else { tasks.len() };
@@ -109,9 +109,7 @@ impl Todos {
             .child(div().flex().flex_row().items_center().justify_between().gap(px(8.0)).child(priority_badge(task.priority, p)).children(status))
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .line_height(px(19.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .list_title()
                     .text_color(color(if task.status == Status::Done { p.text_2 } else { p.text }))
                     .when(!expanded, |title| title.line_clamp(2).text_ellipsis())
                     .child(task.title.clone()),
@@ -172,7 +170,7 @@ impl Todos {
                 .px(px(12.0))
                 .pt(px(4.0))
                 .pb(px(6.0))
-                .child(div().whitespace_nowrap().text_size(px(11.0)).text_color(color(p.text_3)).child(updated))
+                .child(div().whitespace_nowrap().list_meta().text_color(color(p.text_3)).child(updated))
                 .child(self.task_actions(task, true, cx)),
         )
     }

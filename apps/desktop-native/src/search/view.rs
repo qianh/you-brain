@@ -11,7 +11,7 @@ use serde_json::json;
 use super::logic::{self, SearchRange};
 use super::model::{self, Hit, Response};
 use crate::deck::Endpoint;
-use crate::deck::ui::{Variant, button, color, icon};
+use crate::deck::ui::{ListText, Variant, button, color, icon};
 use crate::palette::items::{ListKey, encode_component, next_index};
 use crate::settings::capture_view::source_tile_sized;
 use crate::settings::logic::source_label;
@@ -568,7 +568,7 @@ impl SearchPage {
         let flat = logic::flatten_excerpt(&hit.excerpt);
         let text = if flat.is_empty() { logic::search_title(&hit.excerpt, &hit.source, &hit.conversation_id) } else { flat };
         let when = logic::format_date_time(hit.updated_at.as_deref(), self.language, local_offset);
-        let mut meta = div().flex().flex_row().items_center().gap(px(4.0)).min_w_0().text_size(px(12.0)).line_height(px(16.0)).text_color(color(p.text_2)).child(source_label(&hit.source).to_string());
+        let mut meta = div().flex().flex_row().items_center().gap(px(4.0)).min_w_0().list_meta().text_color(color(p.text_2)).child(source_label(&hit.source).to_string());
         if let Some(device) = &hit.device {
             meta = meta.child("·").child(div().min_w_0().overflow_hidden().whitespace_nowrap().child(device.clone()));
         }
@@ -579,7 +579,7 @@ impl SearchPage {
             .gap(px(2.0))
             .flex_1()
             .min_w_0()
-            .child(div().text_size(px(13.0)).line_height(px(20.0)).font_weight(FontWeight::MEDIUM).when(!expanded, |line| line.line_clamp(2)).child(highlighted(&text, query, p, current)))
+            .child(div().list_body().font_weight(FontWeight::MEDIUM).when(!expanded, |line| line.line_clamp(2)).child(highlighted(&text, query, p, current)))
             .child(meta);
         div()
             .id(SharedString::from(format!("search-hit-{index}")))
