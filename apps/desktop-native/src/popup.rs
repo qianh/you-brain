@@ -7,9 +7,11 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use gpui_kit::*;
 use gpui_webview::WebView;
 
+use crate::{glass, theme::Palette};
 use crate::mac;
 use crate::web::{self, bridge};
 
@@ -30,6 +32,10 @@ impl Role {
         }
     }
 
+    fn radius(self) -> f64 {
+        match self { Self::Panel => 12., Self::Reminder => 16. }
+    }
+
     fn path(self) -> &'static str {
         match self {
             Role::Panel => "/panel",
@@ -37,6 +43,10 @@ impl Role {
         }
     }
 }
+
+/// 新开和常驻的小窗口都使用主窗口当前的材质。
+pub struct Appearance(pub Palette);
+impl Global for Appearance {}
 
 pub struct WebWindow {
     role: Role,
@@ -64,7 +74,7 @@ impl WebWindow {
         };
         let handle = cx
             .open_window(options, |window, cx| {
-                mac::make_borderless(window);
+                mac::make_borderless(window, role.radius());
                 cx.new(|cx| WebWindow::new(role, invokes, window, cx))
             })
             .map_err(|error| eprintln!("u-brain-native: 建{}窗口失败：{error}", role_name(role)))
@@ -73,6 +83,8 @@ impl WebWindow {
     }
 
     fn new(role: Role, invokes: Sender<(Role, bridge::Invoke)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<Appearance>(|this, cx| this.sync_material(cx)).detach();
+        cx.observe_global::<glass::wallpaper::Wallpaper>(|_, cx| cx.notify()).detach();
         let guard_until = Rc::new(Cell::new(Instant::now()));
         // 面板失去焦点（点到别处）就收起；提醒弹框不抢焦点，也不因失焦收起。
         if role == Role::Panel {
@@ -98,12 +110,28 @@ impl WebWindow {
             webview.update(cx, |webview, _| webview.load_url(&url));
             return;
         }
+        // 网页只画内容。窗口下的材质与主窗口共用底图和缓存。
+        let (loaded, mut ready) = futures::channel::mpsc::unbounded();
+        cx.spawn(async move |this, cx| {
+            while ready.next().await.is_some() {
+                if this.update(cx, |this, cx| this.sync_material(cx)).is_err() { break; }
+            }
+        }).detach();
         let (role, invokes, current) = (self.role, self.invokes.clone(), self.url.clone());
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
             .with_transparent(true)
             .with_devtools(cfg!(debug_assertions))
             .with_initialization_script_for_main_only(web::SHIM, true)
+            .with_initialization_script_for_main_only(
+                "document.addEventListener('readystatechange', () => document.documentElement.toggleAttribute('data-native-popover',true), {once:true});",
+                true,
+            )
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    let _ = loaded.unbounded_send(());
+                }
+            })
             .with_ipc_handler(move |request| {
                 // 只认网页本身（同源、本机回环）发来的命令。
                 let uri = request.uri().to_string();
@@ -134,6 +162,14 @@ impl WebWindow {
         }
     }
 
+    fn sync_material(&self, cx: &mut Context<Self>) {
+        let palette = cx.global::<Appearance>().0;
+        let mode = palette.glass.as_str();
+        let theme = crate::app::page_event("you-brain:set-theme", &palette.theme.as_str().into());
+        self.run_script(&format!("document.documentElement.dataset.glass='{mode}';{theme}"), cx);
+        cx.notify();
+    }
+
     pub fn run_script(&self, script: &str, cx: &mut Context<Self>) {
         if let Some(webview) = &self.webview {
             webview.update(cx, |webview, _| {
@@ -160,7 +196,11 @@ fn role_name(role: Role) -> &'static str {
 }
 
 impl Render for WebWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.webview.clone())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Appearance>().0;
+        div().size_full().relative()
+            .child(glass::backdrop(p, window, cx))
+            .child(glass::navigation(p, self.role.radius() as f32).absolute().inset_0())
+            .children(self.webview.clone())
     }
 }

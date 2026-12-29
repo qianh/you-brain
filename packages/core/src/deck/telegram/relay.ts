@@ -596,7 +596,9 @@ export class TelegramRelayClient {
 
   /** 发送结构化移动端推送；若附带 telegramText 且中转已绑定 Telegram，则同时投递到 Telegram。 */
   async notify(input: NotifyRelayInput): Promise<{ seq: number; messageId: number | null }> {
-    return this.request<{ seq: number; messageId: number | null }>("notify", {
+    // Older relays broadcast "notify" to every device. Never fall back to that for Alma.
+    const op = input.kind === "notice" && input.link?.startsWith("ubrain://alma/") ? "notify-alma" : "notify";
+    return this.request<{ seq: number; messageId: number | null }>(op, {
       kind: input.kind,
       ...(input.status !== undefined ? { status: input.status } : {}),
       title: input.title,

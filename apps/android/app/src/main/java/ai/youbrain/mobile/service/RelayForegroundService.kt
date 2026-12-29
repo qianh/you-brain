@@ -83,7 +83,7 @@ class RelayForegroundService : Service() {
                 "U-Brain 任务推送",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "接收全部设备的 T3、派活进展与记忆提醒"
+                description = "接收 Alma、Herdr 待处理事项、T3、派活进展与记忆提醒"
             }
             nm.createNotificationChannel(keepalive)
             nm.createNotificationChannel(push)
@@ -243,9 +243,11 @@ class RelayForegroundService : Service() {
     }
 
     private fun postPushNotification(item: MobilePushItem) {
+        val almaKey = item.almaKey
         val notificationId = (2000 + (item.seq % 10000)).toInt()
         val mailLink = ai.youbrain.mobile.ui.MailLogic.parseLink(item)
         val targetTab = when {
+            almaKey != null -> "alma"
             mailLink != null -> "mail"
             item.kind == "t3" || !item.threadId.isNullOrBlank() -> "t3"
             else -> "pushes"
@@ -270,6 +272,7 @@ class RelayForegroundService : Service() {
             .setContentTitle("$senderLabel · ${item.title}")
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setOnlyAlertOnce(almaKey != null)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
@@ -300,7 +303,8 @@ class RelayForegroundService : Service() {
         }
 
         runCatching {
-            NotificationManagerCompat.from(this).notify(notificationId, builder.build())
+            if (almaKey != null) NotificationManagerCompat.from(this).notify(almaKey, 0, builder.build())
+            else NotificationManagerCompat.from(this).notify(notificationId, builder.build())
         }
     }
 }

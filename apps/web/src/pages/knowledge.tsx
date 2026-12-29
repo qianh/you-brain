@@ -36,7 +36,7 @@ import { usePageActive } from "../page-active.js";
 import { openLocalPath } from "../lib/local-path.js";
 import { useImeGuard } from "../lib/ime-guard.js";
 import { settingsHref } from "../lib/route.js";
-import { browserWindowBridge } from "../lib/window.js";
+import { browserWindowBridge, snapshotStorage } from "../lib/window.js";
 import { useRoute } from "../router.js";
 import { AssetContext, rememberPreview, useAssetUrl, type AssetAccess } from "./knowledge/assets.js";
 import { BlockList, isFoldable, OpenStateContext } from "./knowledge/blocks-view.js";
@@ -105,7 +105,7 @@ const CACHE_KEY = "you-brain:knowledge:v1";
 
 function loadKnowledgeCache(): KnowledgeCache {
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = snapshotStorage().getItem(CACHE_KEY);
     if (!raw) return { roots: null, status: null, pageId: null, page: null };
     const parsed = JSON.parse(raw) as Partial<KnowledgeCache>;
     return {
@@ -119,7 +119,7 @@ function loadKnowledgeCache(): KnowledgeCache {
   }
 }
 
-/** 内存里的最新缓存;写 localStorage 要序列化整页,所以只在空闲或离页时落盘。 */
+/** 写入快照需要序列化整页，只在空闲或离页时写入。 */
 let memoryCache: KnowledgeCache | null = null;
 let cacheDirty = false;
 let cacheFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,7 +135,7 @@ function flushKnowledgeCache(): void {
   if (!cacheDirty || !memoryCache) return;
   cacheDirty = false;
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(memoryCache));
+    snapshotStorage().setItem(CACHE_KEY, JSON.stringify(memoryCache));
   } catch {
     // 隐私模式等写不进就算了,只影响下次的秒开。
   }

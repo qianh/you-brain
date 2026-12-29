@@ -151,6 +151,7 @@ data class AppUiState(
     val deviceAliases: Map<String, String> = emptyMap(),
     val pushes: List<MobilePushItem> = emptyList(),
     val unreadPushCount: Int = 0,
+    val unreadAlma: Set<String> = emptySet(),
     val backgroundKeepAlive: Boolean = true,
     /** 主题选择，取值见 ThemeMode.id。 */
     val themeMode: String = "system",
@@ -332,8 +333,8 @@ class UBrainRepository(context: Context) {
         }
         val deviceId = identityStore.getOrCreateDeviceId()
         identity = identityStore.getOrCreateIdentity()
-        val cachedPushes = appStore.loadCachedPushes().filter { it.supported }
         val savedEnrollment = identityStore.getEnrollment()
+        val cachedPushes = appStore.loadCachedPushes().filter { it.forDevice(savedEnrollment?.first?.deviceId ?: deviceId) }
         val initialMasterId = appStore.getSelectedMasterDeviceId()
         val initialSelectedDeviceId = appStore.getSelectedDeviceId()
         val cachedTodoBoards = appStore.loadCachedTodoBoards().mapValues { (_, board) ->
@@ -586,6 +587,7 @@ class UBrainRepository(context: Context) {
                 relayState = RelayState(),
                 pushes = emptyList(),
                 unreadPushCount = 0,
+                unreadAlma = emptySet(),
                 agent = AgentUiState(),
                 selectedDeviceId = null,
                 todoBoards = emptyMap(),
@@ -622,6 +624,7 @@ class UBrainRepository(context: Context) {
         _uiState.update {
             it.copy(
                 unreadPushCount = if (tab == AppTab.PUSHES) 0 else it.unreadPushCount,
+                unreadAlma = if (tab == AppTab.PUSHES) emptySet() else it.unreadAlma,
                 navTarget = NavigationTarget(
                     tab = tab,
                     deviceId = deviceId,
@@ -634,7 +637,7 @@ class UBrainRepository(context: Context) {
     }
 
     fun markPushesRead() {
-        _uiState.update { it.copy(unreadPushCount = 0) }
+        _uiState.update { it.copy(unreadPushCount = 0, unreadAlma = emptySet()) }
     }
 
     private fun resolveMasterDeviceId(state: RelayState, preferredId: String?): String? {
@@ -1266,7 +1269,7 @@ class UBrainRepository(context: Context) {
         val since = appStore.getLastPushSeq()
         val pulled = runCatching { relayClient.pullPushes(sinceSeq = since, limit = 200) }.getOrNull() ?: return@withLock 0
         // 手机离线时错过的推送：最近的补弹通知，和实时收到的一样提醒。
-        val supported = pulled.items.filter { it.supported }
+        val supported = pulled.items.filter { it.forDevice(_uiState.value.deviceId) }
         val plan = planMissedPushes(supported, since, System.currentTimeMillis())
         for (item in supported.sortedBy { it.seq }) {
             mergePushItem(item, unread = item.seq in plan.unread, alert = item.seq in plan.alert)
@@ -1279,7 +1282,8 @@ class UBrainRepository(context: Context) {
     }
 
     private fun mergePushItem(item: MobilePushItem, unread: Boolean, alert: Boolean) {
-        if (!item.supported) return
+        if (!item.forDevice(_uiState.value.deviceId)) return
+        val alma = item.almaKey
         val offer = parseFileOffer(item)
         // 推送会广播给所有设备，发给别的手机的文件不在这里显示。
         if (offer != null && offer.to != _uiState.value.deviceId) return
@@ -1288,12 +1292,21 @@ class UBrainRepository(context: Context) {
             var added = false
             _uiState.update { state ->
                 added = false
-                if (state.pushes.any { it.seq == item.seq }) return@update state
+                if (state.pushes.any { it.seq == item.seq ||
+                    (alma != null && it.almaKey == alma && it.seq > item.seq) }) return@update state
                 added = true
                 val next = (listOf(item) + state.pushes).sortedByDescending { it.seq }.take(300)
+                val unseen = when {
+                    alma == null -> state.unreadAlma
+                    item.status == "done" -> state.unreadAlma - alma
+                    unread -> state.unreadAlma + alma
+                    else -> state.unreadAlma
+                }
                 state.copy(
                     pushes = next,
-                    unreadPushCount = if (unread) state.unreadPushCount + 1 else state.unreadPushCount,
+                    unreadAlma = unseen,
+                    unreadPushCount = state.unreadPushCount + unseen.size - state.unreadAlma.size +
+                        (if (unread && alma == null) 1 else 0),
                 )
             }
             if (added) appStore.saveCachedPushes(_uiState.value.pushes)
@@ -1307,7 +1320,15 @@ class UBrainRepository(context: Context) {
             else setFileState(item, offer.id, FileReceiveState(FileReceiveStatus.WAITING, size = offer.size))
             return
         }
-        if (alert) deliverAlert(item)
+        if (alma != null) {
+            synchronized(heldAlerts) {
+                if (_uiState.value.pushes.firstOrNull { it.almaKey == alma }?.seq != item.seq) return
+                heldAlerts.removeAll { it.almaKey == alma }
+                if (item.status == "done") {
+                    appContext.getSystemService(android.app.NotificationManager::class.java).cancel(alma, 0)
+                } else if (alert) deliverAlert(item)
+            }
+        } else if (alert) deliverAlert(item)
     }
 
     private fun deliverAlert(item: MobilePushItem) {

@@ -17,7 +17,9 @@ data class MissedPushPlan(val unread: Set<Long>, val alert: Set<Long>)
  */
 fun planMissedPushes(items: List<MobilePushItem>, sinceSeq: Long, nowMs: Long): MissedPushPlan {
     if (sinceSeq <= 0L) return MissedPushPlan(emptySet(), emptySet())
+    val latestAlma = items.sortedBy { it.seq }.associateBy { it.almaKey }
     val fresh = items.filter { item ->
+        if (item.almaKey != null && (item.status == "done" || latestAlma[item.almaKey]?.seq != item.seq)) return@filter false
         item.seq > sinceSeq && parseFileOffer(item) == null && nowMs - item.ts <= MISSED_PUSH_ALERT_WINDOW_MS
     }
     return MissedPushPlan(

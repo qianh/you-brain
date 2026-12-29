@@ -29,6 +29,20 @@ class InboxLogicTest {
     )
 
     @Test
+    fun almaRequestsAreIndependentAndResolvedOnesDisappear() {
+        val first = push(1, "notice", "waiting").copy(link = "ubrain://alma/" + "a".repeat(64) + "?to=phone-001")
+        val other = first.copy(seq = 2, link = "ubrain://alma/" + "b".repeat(64) + "?to=phone-001")
+        assertEquals(true, first.forDevice("phone-001"))
+        assertEquals(false, first.forDevice("phone-002"))
+        val closed = first.copy(seq = 3, status = "done")
+        val sections = InboxLogic.buildSections(listOf(closed, other, first), now, InboxFilter.ALL)
+        assertEquals(listOf(other), sections.need)
+        assertEquals(emptyList<MobilePushItem>(), sections.recent)
+        assertEquals(null, first.copy(kind = "t3").almaKey)
+        assertEquals(null, first.copy(link = "ubrain://alma/invalid").almaKey)
+    }
+
+    @Test
     fun waitingItemsGoToNeedAndNewestFirst() {
         val pushes = listOf(
             push(1, "t3", "done", threadId = "a"),

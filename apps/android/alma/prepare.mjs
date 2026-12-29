@@ -52,6 +52,25 @@ if (!existsSync(marker) || readFileSync(marker,'utf8') !== key) {
         (application as AlmaApplication).initializeAlma()
         Embedded.prepare()
         if (Embedded.devices.isNotEmpty()) AlmaApplication.app.refreshEmbedded()`])
+  // The embedded activity sits above U-Brain. Only replace the root's
+  // double-back handler; Alma still owns navigation inside chats and sheets.
+  patch(pkg+'app/RootView.kt',
+    ['fun RootView(app: AppModel) {', 'fun RootView(app: AppModel) {\n    UBrainRootBackHandler()'],
+    ['PairingView(app)', 'UBrainHome { PairingView(app) }'])
+  patch(pkg+'threads/ThreadsView.kt',
+    [/    \/\/ At the phone's root a back[^]*?moveTaskToBack\(true\)[^]*?\n    }\n/, ''],
+    ['if (personalHome && path.canPop) {',
+      `if (!sidebar && !personalHome) me.yetone.alma.app.UBrainBackButton()
+                        if (personalHome && path.canPop) {`],
+    ['SplitHome(app, path,', 'SplitHome(herdrOnly, app, path,'],
+    ['private fun SplitHome(\n', 'private fun SplitHome(\n    herdrOnly: Boolean,\n'],
+    ['enabled = inAgents && path.ids.size == 1', 'enabled = !herdrOnly && inAgents && path.ids.size == 1'],
+    ['Box(\n        Modifier.width(listWidth).fillMaxHeight()',
+      'me.yetone.alma.app.UBrainHome(\n        Modifier.width(listWidth).fillMaxHeight()'])
+  // Use the active tab's canvas colour. A tablet already has the sidebar button.
+  patch(pkg+'personal/PersonalHomeView.kt',
+    ['Box(Modifier.fillMaxSize().background(Theme.Personal.page)) {',
+      'me.yetone.alma.app.UBrainHome(Modifier.fillMaxSize().background(Theme.Personal.page), showBack = !columnButton) {'])
   patch(pkg+'app/AppModel.kt',
     ['fun pair(link: PairingLink) {', `internal fun refreshEmbedded() {
         pairings = PairingStore.loadAll()

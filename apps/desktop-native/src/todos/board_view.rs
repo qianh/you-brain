@@ -116,15 +116,15 @@ impl Todos {
                     .when(!expanded, |title| title.line_clamp(2).text_ellipsis())
                     .child(task.title.clone()),
             );
-        let card = div().flex_none().min_w_0().overflow_hidden().flex().flex_col().rounded(px(11.0))
-            .border_1().border_color(color(if p.theme.is_dark() { 0xffffff29 } else { 0xffffffdf }))
+        let card = div().flex_none().min_w_0().overflow_hidden().flex().flex_col().rounded(px(13.0))
+            .border_1().border_color(color(p.text).alpha(0.07))
             .bg(crate::glass::paper(p))
             .shadow(vec![BoxShadow {
-                color: color(if p.theme.is_dark() { 0x00000029 } else { 0x14375012 }).into(),
+                color: color(if p.theme.is_dark() { 0x00000018 } else { 0x1437500d }).into(),
                 offset: point(px(0.0), px(2.0)), blur_radius: px(4.0), spread_radius: px(-1.0), inset: false,
             }])
             .hover(move |card| {
-                let surface = if crate::glass::liquid(p) { color(p.surface).alpha(0.72) } else { color(p.surface) };
+                let surface = color(p.surface).alpha(if crate::glass::liquid(p) { 0.66 } else { 0.85 });
                 card.border_color(color(p.border_strong)).bg(surface)
             });
         if expanded {

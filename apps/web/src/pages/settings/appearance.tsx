@@ -7,8 +7,8 @@ import { Toggle } from "../../components/toggle.js";
 import { useDaemon } from "../../daemon-context.js";
 import { setDeckRenderer, useDeckRenderer } from "../../lib/deck-renderer.js";
 import { setDeckViewEnabled, useEnabledDeckViews } from "../../lib/deck-view.js";
-import { EMBEDDED } from "../../lib/embedded.js";
-import { parseGlassMode, setGlassMode, useGlassMode } from "../../lib/glass-mode.js";
+import { EMBEDDED, postToShell } from "../../lib/embedded.js";
+import { parseGlassMode, setGlassMode, useGlassMode, useWallpaper } from "../../lib/glass-mode.js";
 import { setSettingsRenderer, useSettingsRenderer } from "../../lib/settings-renderer.js";
 import { setTodayRenderer, useTodayRenderer } from "../../lib/today-renderer.js";
 import { setSearchRenderer, useSearchRenderer } from "../../lib/search-renderer.js";
@@ -27,6 +27,7 @@ export function AppearanceSection({
   const dshEnabled = enabledViews.some((item) => item.value === "dsh");
   const museEnabled = enabledViews.some((item) => item.value === "muse");
   const glassMode = useGlassMode();
+  const wallpaper = useWallpaper();
   const deckRenderer = useDeckRenderer();
   const todosRenderer = useTodosRenderer();
   const settingsRenderer = useSettingsRenderer();
@@ -50,6 +51,21 @@ export function AppearanceSection({
             onChange={(value) => setGlassMode(parseGlassMode(value))}
           />
         </SettingRow>
+        {EMBEDDED && wallpaper && (
+          <SettingRow title={t("wallpaperLabel")} hint={t("wallpaperHint")} control="wide">
+            <Segmented
+              label={t("wallpaperLabel")}
+              labelledBy="radiogroup"
+              value={wallpaper}
+              options={[
+                { value: "default", label: t("wallpaperDefault") },
+                { value: "custom", label: t(wallpaper === "custom" ? "wallpaperReplace" : "wallpaperPick") },
+                { value: "off", label: t("wallpaperOff") },
+              ]}
+              onChange={(value) => postToShell({ type: "wallpaper", value })}
+            />
+          </SettingRow>
+        )}
       </Card>
       <section className="settings-themes">
         <h3>{t("themeLabel")}</h3>

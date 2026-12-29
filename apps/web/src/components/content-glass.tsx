@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { useGlassMode } from "../lib/glass-mode.js";
+import { useGlassMode, useWallpaper } from "../lib/glass-mode.js";
 import { isDarkTheme, type ResolvedTheme } from "../lib/theme.js";
 import { contentFragment } from "./content-glass-shader.js";
 import { inactiveLight } from "./glass-optics.js";
@@ -8,14 +8,11 @@ import { glassProgram } from "./glass-program.js";
 
 const landscape = new URL("../assets/winter-dawn.webp", import.meta.url).href;
 
-// Only outer panes participate. In particular, never track individual rows, editor
-// blocks or the contents of an embedded application.
+// Only floating navigation and controls refract the scene. Keep reading panes,
+// rows and editor surfaces flat, including when the native shell is absent.
 const panes = [
-  ".today-groups > .section", ".today-reminders .reminder-banner",
-  ".tasks-queue", ".tasks-metrics", ".topics-grid", ".memory-items",
-  ".search-filters", ".search-stage", ".settings-nav", ".settings-main .card:not(.card .card)",
-  ".status-stack .card", ".status-hero", ".knowledge-main", ".knowledge-sidebar",
-  ".mail-sidebar", ".mail-list", ".mail-reader",
+  ".today-toolbar", ".page-actions .segmented", ".search-filters", ".settings-nav",
+  ".knowledge-sidebar", ".mail-sidebar", ".um-sidebar",
 ].join(", ");
 
 const scrollPanes = ".today-reminders-list.is-open, .today-reminders, .portrait-main, .portrait-side";
@@ -60,7 +57,7 @@ export function paneRegion(
   };
 }
 
-function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolean, liquid: boolean, native: boolean) {
+function mount(canvas: HTMLCanvasElement, image: HTMLImageElement | null, night: boolean, liquid: boolean, native: boolean) {
   const main = canvas.closest("main");
   if (!main) return;
   const gl = canvas.getContext("webgl2", {
@@ -98,8 +95,9 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
     if (canvas.height !== h) canvas.height = h;
     gl.viewport(0, 0, w, h);
     gl.uniform2f(loc("size"), width, height);
-    const cover = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-    gl.uniform2f(loc("photoSize"), image.naturalWidth * cover, image.naturalHeight * cover);
+    const sourceWidth = image?.naturalWidth ?? 1, sourceHeight = image?.naturalHeight ?? 1;
+    const cover = Math.max(width / sourceWidth, height / sourceHeight);
+    gl.uniform2f(loc("photoSize"), sourceWidth * cover, sourceHeight * cover);
     regions.length = 0;
     const clipped = new Map<Element, DOMRect>();
     for (const el of visible) {
@@ -127,7 +125,7 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
     gl.uniform2f(light, x, y);
     gl.uniform3f(wave, originX, originY, Math.min(elapsed, 2));
     if (native) {
-      // WKWebView 下方已有完整的原生雪景，透明画布只叠加弧面反光。
+      // WKWebView 下方已有原生底景，透明画布只叠加弧面反光。
       gl.clear(gl.COLOR_BUFFER_BIT);
     } else {
       gl.uniform1f(radius, -1);
@@ -258,13 +256,15 @@ function mount(canvas: HTMLCanvasElement, image: HTMLImageElement, night: boolea
 export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const liquid = useGlassMode() === "liquid";
+  // 自定义或纯色底景由原生窗口透出，玻璃边缘不能继续采样内置雪景。
+  const builtIn = (useWallpaper() ?? "default") === "default";
   useEffect(() => {
     const canvas = ref.current;
     const native = document.documentElement.hasAttribute("data-native-glass");
-    if (!canvas || deck) return;
+    if (!canvas || deck || (!native && !builtIn)) return;
     if (native ? !liquid : theme !== "light" && theme !== "dark") return;
     const simple = matchMedia("(prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active)");
-    const image = new Image();
+    const image = builtIn ? new Image() : null;
     let dispose: (() => void) | undefined;
     const reset = () => {
       dispose?.();
@@ -272,7 +272,7 @@ export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: bool
     };
     const start = () => {
       reset();
-      if (!simple.matches && !document.documentElement.hasAttribute("data-reduce-transparency") && image.naturalWidth) {
+      if (!simple.matches && !document.documentElement.hasAttribute("data-reduce-transparency") && (!image || image.naturalWidth)) {
         dispose = mount(canvas, image, isDarkTheme(theme), liquid, native);
       }
     };
@@ -284,17 +284,21 @@ export function ContentGlass({ theme, deck }: { theme: ResolvedTheme; deck: bool
     window.addEventListener("you-brain:transparency", start);
     canvas.addEventListener("webglcontextlost", lost);
     canvas.addEventListener("webglcontextrestored", start);
-    image.onload = start;
-    image.src = landscape;
+    if (image) {
+      image.onload = start;
+      image.src = landscape;
+    } else {
+      start();
+    }
     return () => {
-      image.onload = null;
+      if (image) image.onload = null;
       simple.removeEventListener("change", start);
       window.removeEventListener("you-brain:transparency", start);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", start);
       reset();
     };
-  }, [theme, deck, liquid]);
+  }, [theme, deck, liquid, builtIn]);
 
   return (
     <div aria-hidden="true" className="content-backdrop">

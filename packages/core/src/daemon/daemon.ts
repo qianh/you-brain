@@ -4916,6 +4916,24 @@ export class YouBrainDaemon {
       herdr: this.#ensureHerdr(),
       almaRoot: AlmaRuntime.locate(this.#options.staticDir),
       almaParent: () => this.baseUrl,
+      attention: {
+        connected: () => this.#deck?.telegram?.mobileConnected() === true &&
+          !!this.#dispatchHub?.devices().some(d => d.self && d.dispatch),
+        recipients: () => {
+          const devices = this.#dispatchHub?.devices() ?? [];
+          if (!devices.some(d => d.self && d.dispatch?.viewT3)) return [];
+          return devices.flatMap(d => {
+            if (d.self || !d.enrolled || !d.publicKey || !/^[\w-]{8,64}$/.test(d.id)) return [];
+            const grant = this.#missions?.phoneAccess({ deviceId: d.id, name: d.name, publicKey: d.publicKey });
+            return grant?.enabled && grant.alma ? [d.id] : [];
+          });
+        },
+        send: async (push) => {
+          const bridge = this.#deck?.telegram;
+          if (!bridge) throw new Error("手机推送通道未就绪");
+          await bridge.pushAlma(push);
+        },
+      },
       modelRegistry: registry,
       dataDir: this.#paths.dataDir,
       owner: () => almaOwner(this.#local.account),
@@ -5477,6 +5495,10 @@ export class YouBrainDaemon {
         return { ok: true };
       },
       notices: async () => deck.noticeList(),
+      herdrNotice: async (event) => {
+        deck.notices.herdr(event);
+        return { ok: true };
+      },
       noticeDismiss: async (body) => {
         deck.dismissNotice(body);
         return { ok: true };

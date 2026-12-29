@@ -12,45 +12,6 @@ pub(crate) fn workspace_width(window: &Window, cx: &App) -> f32 {
     (f32::from(window.viewport_size().width) - inset).max(0.0)
 }
 
-/// 在侧栏本身让出选中行。开口处直接显示工作区底景，不在接缝上叠加色块。
-fn rail_surface(y: Option<f32>, h: f32, left: f32, p: Palette) -> impl IntoElement {
-    canvas(|_, _, _| (), move |bounds, _, window, _| {
-        let w = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-        let pt = |x, y| bounds.origin + point(px(x), px(y));
-        let mut path = PathBuilder::fill();
-        path.move_to(pt(0., 0.));
-        path.line_to(pt(w, 0.));
-        if let Some(y) = y {
-            let bottom = y + h;
-            let r = 12.;
-            path.line_to(pt(w, y - r));
-            path.curve_to(pt(w - r, y), pt(w, y));
-            path.line_to(pt(left + r, y));
-            path.curve_to(pt(left, y + r), pt(left, y));
-            path.line_to(pt(left, bottom - r));
-            path.curve_to(pt(left + r, bottom), pt(left, bottom));
-            path.line_to(pt(w - r, bottom));
-            path.curve_to(pt(w, bottom + r), pt(w, bottom));
-        }
-        path.line_to(pt(w, height));
-        path.line_to(pt(0., height));
-        path.close();
-        if let Ok(path) = path.build() {
-            let (top, base) = match p.theme {
-                Resolved::Dark => (0x4f3e935c, 0x17173360),
-                _ if p.theme.is_dark() => (with_alpha(p.rail, 0x80), with_alpha(p.bg, 0x88)),
-                _ if p.theme.light_rail() => (with_alpha(p.text_2, 0x1c), with_alpha(p.surface, 0x54)),
-                _ => (with_alpha(p.rail, 0xea), with_alpha(p.rail, 0xcc)),
-            };
-            let base = if crate::glass::liquid(p) && p.theme.is_dark() {
-                with_alpha(base, 0x25)
-            } else { base };
-            window.paint_path(path, linear_gradient(180., linear_color_stop(color(top), 0.), linear_color_stop(color(base), 1.)));
-        }
-    }).absolute().inset_0()
-}
-
 fn in_menu(x: f32, y: f32, rows: &std::ops::Range<f32>) -> bool {
     (0.0..COMPACT_WIDTH).contains(&x) && rows.contains(&y)
 }
@@ -139,11 +100,11 @@ impl Rail {
         let plate_left = 6.0 + 6.0 * reveal;
         let icon_padding = (COMPACT_WIDTH - 19.0) / 2.0;
         let icon_padding = icon_padding + (15.0 - icon_padding) * reveal;
-        let light = p.theme.light_rail();
+        let joined = crate::glass::enabled() && w <= inset.value + 0.5;
+        let light = p.theme.light_rail() || (joined && !p.theme.is_dark());
         let ink = if light || p.theme.is_dark() { p.text } else { 0xffffffff };
         let (start, end) = p.rail_gradient();
-        // 浮在网页上方时用独立底板，避免正文透到导航文字下。
-        let joined = crate::glass::enabled() && w <= inset.value + 0.5;
+
         let (wave, idle) = match p.theme {
             Resolved::Light => (0xffffff99, 0x334f63ff),
             Resolved::Dark => (0xd4caff2a, 0xf1ecffff),
@@ -178,6 +139,10 @@ impl Rail {
         };
         let rail = div().id("workspace-rail").absolute().left_0().top_0().occlude()
             .w(px(w)).h_full().flex().flex_col().items_center().overflow_hidden()
+            .when(joined, |rail| rail.child(
+                crate::glass::navigation(p, 23.).absolute().top(px(HEIGHT + 3.)).bottom(px(5.)).left(px(4.)).right(px(4.))
+            ))
+            // 临时展开跨入正文，使用独立底板，保留原来的命中与悬停范围。
             .when(!joined, |rail| rail.bg(linear_gradient(155.0, linear_color_stop(color(start), 0.0), linear_color_stop(color(end), 1.0))))
             .when(w > inset.value + 1.0, |rail| rail.rounded_r(px(16.0)).shadow_md())
             .on_hover(cx.listener(|shell, inside: &bool, _, cx| {
@@ -213,24 +178,21 @@ impl Rail {
             frame.value
         });
         let y = position.map(|index| row_y + index * (h + gap));
-        if joined {
-            column = column.child(rail_surface(y, h, plate_left, p));
-        }
         if let Some(y) = y {
-            let shine = if p.theme.is_dark() { color(p.highlight).alpha(0.27) } else { color(0xffffffc9) };
-            let plate = div().absolute().top(px(y)).left(px(plate_left)).h(px(h)).rounded(px(12.));
-            column = column.child(if joined {
-                plate.right_0().bg(linear_gradient(90., linear_color_stop(shine, 0.21), linear_color_stop(shine.alpha(0.), 1.)))
-            } else {
-                plate.right(px(plate_left)).bg(shine)
-            });
+            let tint = if joined { p.accent } else { ink };
+            let shine = color(tint).alpha(if p.theme.is_dark() { 0.26 } else { 0.16 });
+            let margin = plate_left.max(9.);
+            column = column.child(
+                div().absolute().top(px(y)).left(px(margin)).right(px(margin))
+                    .h(px(h)).rounded(px(h / 2.)).bg(shine)
+            );
         } else {
             self.selection = None;
         }
         if !short {
             column = column.child(section(if zh { "工作区" } else { "Workspace" }));
         }
-        let active_ink = if light { p.highlight } else { p.text };
+        let active_ink = if joined { p.text } else { ink };
         for (index, tab) in nav::RAIL.iter().enumerate() {
             let selected = active == Some(index);
             let label = if zh { tab.label_zh } else { tab.label_en };
@@ -269,7 +231,7 @@ impl Rail {
                 ("/topics/history", "clock", if zh { "历史话题" } else { "History" }),
             ].into_iter().enumerate() {
                 let current = view.path.split(['?', '#']).next() == Some(target);
-                let tint = if current { p.highlight } else { idle };
+                let tint = if current { active_ink } else { idle };
                 links = links.child(
                     div().id(("quick", index)).w_full().h(px(36.0)).flex_none().flex().items_center()
                         .gap(px(12.0)).pl(px(16.0)).whitespace_nowrap().rounded(px(10.0)).text_size(px(13.0))
@@ -285,9 +247,9 @@ impl Rail {
         let palette = Palette {
             text: ink, text_2: idle, text_3: idle, surface_2: hover, chrome: p.rail,
             hover, pressed, accent: ink, accent_soft: hover,
-            success: if p.theme.light_rail() || p.theme.is_dark() { p.success } else { 0x5ce3aaff },
-            warn: if p.theme.light_rail() || p.theme.is_dark() { p.warn } else { 0xffc278ff },
-            danger: if p.theme.light_rail() || p.theme.is_dark() { p.danger } else { 0xff8e8eff },
+            success: if light || p.theme.is_dark() { p.success } else { 0x5ce3aaff },
+            warn: if light || p.theme.is_dark() { p.warn } else { 0xffc278ff },
+            danger: if light || p.theme.is_dark() { p.danger } else { 0xff8e8eff },
             ..p
         };
         let actions = View { palette, measured: view.measured.clone(), proxy: view.proxy.clone(), ..*view };

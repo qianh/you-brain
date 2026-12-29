@@ -134,6 +134,7 @@ import {
   DeckDeviceBrowserBodySchema,
   DeckPhoneFileBodySchema,
   DeckNoticeDismissBodySchema,
+  HerdrNoticeBodySchema,
   DeckTelegramActionBodySchema,
   DispatchFollowupBodySchema,
   DispatchPolicyPutBodySchema,
@@ -906,6 +907,14 @@ export async function handleApi(
   }
   if (path === "/api/deck/notices") {
     return method(request, "GET", async () => json(await deck(context).notices()));
+  }
+  if (path === "/api/deck/notices/herdr") {
+    return method(request, "POST", async () => {
+      const body = HerdrNoticeBodySchema.parse(await readJson(request));
+      const port = deck(context);
+      if (!port.herdrNotice) throw new HttpError(404, "NOT_FOUND", "当前服务不支持 Herdr 提醒");
+      return json(await port.herdrNotice(body));
+    });
   }
   if (path === "/api/deck/notices/dismiss") {
     return method(request, "POST", async () => {

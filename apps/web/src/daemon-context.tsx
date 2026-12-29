@@ -21,6 +21,7 @@ import { ActiveDeviceProvider } from "./active-device-context.js";
 import { driveStillChecking } from "./lib/drive-state.js";
 import type { Language } from "./lib/format.js";
 import { translate, type MessageKey } from "./i18n/messages.js";
+import { snapshotStorage } from "./lib/window.js";
 import { pageHidden } from "./lib/visibility.js";
 
 export interface DaemonSnapshot {
@@ -36,12 +37,12 @@ export interface DaemonSnapshot {
 const BOOT_SNAPSHOT_KEY = "you-brain.boot-snapshot";
 
 /**
- * 上次成功启动的快照持久化在 localStorage:再次打开时先用它渲染
+ * 再次加载时先用上次的启动快照渲染
  * (stale-while-revalidate),boot 屏只在第一次真的没有缓存时出现。
  */
 function readBootSnapshot(): DaemonSnapshot | null {
   try {
-    const raw = localStorage.getItem(BOOT_SNAPSHOT_KEY);
+    const raw = snapshotStorage().getItem(BOOT_SNAPSHOT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DaemonSnapshot> | null;
     if (!parsed || typeof parsed !== "object") return null;
@@ -63,7 +64,7 @@ function readBootSnapshot(): DaemonSnapshot | null {
 function writeBootSnapshot(snapshot: DaemonSnapshot): void {
   try {
     if (!snapshot.config || !snapshot.roles || !snapshot.status) return;
-    localStorage.setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    snapshotStorage().setItem(BOOT_SNAPSHOT_KEY, JSON.stringify(snapshot));
   } catch {
     // 存不下就算了(隐私模式/超限),只影响下次启动的秒开。
   }

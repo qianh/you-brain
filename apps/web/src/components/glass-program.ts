@@ -7,8 +7,8 @@ void main() {
   gl_Position = vec4(2.0 * point - 1.0, 0.0, 1.0);
 }`;
 
-/** Both the summary panes and the reading surface sample a local, mipmapped photograph. */
-export function glassProgram(gl: WebGL2RenderingContext, image: HTMLImageElement, fragment: string) {
+/** Without a web photograph only the curved perimeter samples a neutral reflection. */
+export function glassProgram(gl: WebGL2RenderingContext, image: HTMLImageElement | null, fragment: string) {
   const program = gl.createProgram();
   if (!program) return;
   const attach = (type: number, code: string) => {
@@ -32,7 +32,12 @@ export function glassProgram(gl: WebGL2RenderingContext, image: HTMLImageElement
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  if (image) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  } else {
+    // The native view supplies the backdrop. Keep the sampler complete without loading a photo.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([52, 72, 94, 255]));
+  }
   gl.generateMipmap(gl.TEXTURE_2D);
   const loc = (name: string) => gl.getUniformLocation(program, name);
   return {

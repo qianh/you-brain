@@ -11,7 +11,7 @@ use super::quota::{self, Card, Tone};
 use super::{Language, color, kbd};
 use crate::app::Shell;
 use crate::settings;
-use crate::theme::{Palette, ThemeChoice};
+use crate::theme::{GlassMode, Palette, ThemeChoice};
 
 /// 浮层和控件之间的空隙，以及离窗口边的最小距离。
 const GAP: f32 = 6.0;
@@ -146,6 +146,26 @@ fn theme_popup(current: ThemeChoice, language: Language, palette: Palette, windo
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(settings::t(language, "themeQuickSwitch", &[])),
+        )
+        .child(
+            div().flex_none().flex().items_center().justify_between().gap(px(6.0))
+                .child(settings::t(language, "glassMaterial", &[]))
+                .child(crate::todos::widgets::segmented(
+                    "quick-glass",
+                    &[(GlassMode::Frosted, settings::t(language, "glassFrosted", &[])),
+                      (GlassMode::Liquid, settings::t(language, "glassLiquid", &[]))],
+                    &palette.glass,
+                    palette,
+                    {
+                        let shell = cx.entity();
+                        move |mode, _, cx| shell.update(cx, |shell, cx| shell.choose_glass(mode, cx))
+                    },
+                )),
+        )
+        .child(
+            div().flex_none().flex().items_center().justify_between().gap(px(6.0))
+                .child(settings::t(language, "wallpaperLabel", &[]))
+                .child(crate::glass::wallpaper::control("quick-wallpaper", language, palette, cx)),
         );
     for (title, group) in ThemeChoice::groups(language == Language::En) {
         list = list.child(div().flex_none().text_color(color(palette.text_2)).child(title));

@@ -39,3 +39,26 @@ export function setGlassMode(mode: GlassMode) {
 export function initGlassMode() {
   applyGlassMode(current);
 }
+
+// 本机图片由桌面壳绘制。网页只接收模式，避免把路径或图片写进可同步的 prefs。
+type Wallpaper = "default" | "custom" | "off";
+let wallpaper = typeof window === "undefined" ? undefined : (window as Window & { __UB_WALLPAPER__?: Wallpaper }).__UB_WALLPAPER__;
+const wallpaperListeners = new Set<() => void>();
+function subscribeWallpaper(notify: () => void) {
+  wallpaperListeners.add(notify);
+  return () => { wallpaperListeners.delete(notify); };
+}
+const readWallpaper = () => wallpaper;
+export function useWallpaper() {
+  return useSyncExternalStore(subscribeWallpaper, readWallpaper, readWallpaper);
+}
+if (wallpaper !== undefined) {
+  document.documentElement.dataset.wallpaper = wallpaper;
+  window.addEventListener("you-brain:wallpaper", (event) => {
+    const mode = (event as CustomEvent<unknown>).detail;
+    if (mode === wallpaper || (mode !== "default" && mode !== "custom" && mode !== "off")) return;
+    wallpaper = mode;
+    document.documentElement.dataset.wallpaper = mode;
+    for (const notify of wallpaperListeners) notify();
+  });
+}

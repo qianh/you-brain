@@ -117,6 +117,7 @@ import type {
   DeckMuseSessionResponse,
   DeckMuseStreamEvent,
   DeckNoticeDismissBody,
+  HerdrNoticeBody,
   DeckNoticesResponse,
   DeckT3DeviceResponse,
   DeckDeviceBrowserBody,
@@ -355,6 +356,7 @@ export interface BrowserDaemon
     listener: (event: DispatchRdStreamEvent) => void,
     options?: { signal?: AbortSignal },
   ): Promise<void>;
+  herdrNotice(body: HerdrNoticeBody): Promise<{ ok: true }>;
   deckNoticeDismiss(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
   deckGrokBotFollowup(taskId: string, body: { message: string; waitSeconds?: number }): Promise<unknown>;
   deckGrokBotOpen(): Promise<{ ok: true }>;
@@ -424,6 +426,7 @@ export function createBrowserDaemon(options?: {
     const headers = new Headers({ authorization: `Bearer ${token}` });
     // Bearer auth is sufficient; dsh's cookies share this host across ports.
     const init: RequestInit = { method, headers, credentials: "omit" };
+    if (path === "/api/deck/notices/herdr") init.keepalive = true;
     if (body !== undefined) {
       if (body instanceof FormData) {
         init.body = body;
@@ -694,6 +697,7 @@ export function createBrowserDaemon(options?: {
       ),
     dispatchRdEvents: (listener, rdOptions) =>
       readRdEvents(fetchImpl, token, listener, rdOptions?.signal),
+    herdrNotice: (body) => request<{ ok: true }>("POST", "/api/deck/notices/herdr", body),
     deckNoticeDismiss: (body: DeckNoticeDismissBody) =>
       request<{ ok: true }>("POST", "/api/deck/notices/dismiss", body),
     deckGrokBotFollowup: (taskId: string, body: { message: string; waitSeconds?: number }) =>

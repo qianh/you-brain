@@ -11,13 +11,12 @@ use you_brain_desktop_core::geometry::{self, PxPoint, PxRect, PxSize};
 use you_brain_desktop_core::local_path;
 use you_brain_desktop_core::shortcut::effective_shortcut;
 
-use crate::app::{Shell, dev_web_origin, page_event};
+use crate::app::{Shell, dev_web_origin};
 use crate::mac;
 use crate::notify::{self, Event, Notifier};
 use crate::popup::{Role, WebWindow};
 use crate::shortcut::GlobalShortcut;
-use crate::theme::ThemeChoice;
-use crate::tray::{Tray, TrayAction};
+use crate::tray::{Sample, Tray, TrayAction};
 use crate::web::bridge;
 use crate::autostart;
 
@@ -51,26 +50,37 @@ impl System {
         let mut shortcut = GlobalShortcut::new();
         shortcut.set(&effective_shortcut(None, shell_file.shortcut.as_deref()));
         let (invoke_sender, invokes) = mpsc::channel();
-        let system = cx.new(|cx: &mut Context<System>| {
-            cx.subscribe(&shell, |this, _, choice: &ThemeChoice, cx| {
-                if let Some(popup) = this.popup {
-                    let script = page_event("you-brain:set-theme", &Value::from(choice.as_str()));
-                    let _ = popup.update(cx, |page, _, cx| page.run_script(&script, cx));
+        let system = cx.new(|_| System {
+            main,
+            shell,
+            tray,
+            panel: None,
+            popup: None,
+            shortcut,
+            notifier: Notifier::spawn(data_dir, deliver),
+            invokes,
+            invoke_sender,
+            endpoint: None,
+        });
+        if system.read(cx).tray.is_some() {
+            let weak = system.downgrade();
+            cx.spawn(async move |cx| {
+                let mut previous = None;
+                loop {
+                    let sample = cx.background_executor().spawn(async { Sample::read() }).await;
+                    let title = sample.title(previous.as_ref());
+                    if weak.update(cx, |system, _| {
+                        if let Some(tray) = &mut system.tray {
+                            tray.show_metrics(title);
+                        }
+                    }).is_err() {
+                        break;
+                    }
+                    previous = Some(sample);
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
                 }
             }).detach();
-            System {
-                main,
-                shell,
-                tray,
-                panel: None,
-                popup: None,
-                shortcut,
-                notifier: Notifier::spawn(data_dir, deliver),
-                invokes,
-                invoke_sender,
-                endpoint: None,
-            }
-        });
+        }
         let weak = system.downgrade();
         cx.spawn(async move |cx| {
             loop {

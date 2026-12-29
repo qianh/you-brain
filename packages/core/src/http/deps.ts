@@ -107,6 +107,7 @@ import type {
   DeckMuseSessionResponse,
   DeckMuseStreamEvent,
   DeckNoticeDismissBody,
+  HerdrNoticeBody,
   DeckNoticesResponse,
   DeckTelegramActionBody,
   DeckTelegramEnrollInviteResponse,
@@ -347,6 +348,7 @@ export interface DeckHttpPort {
   grokBotOpen?(): Promise<{ ok: true }>;
   /** 外部任务提醒。 */
   notices(): Promise<DeckNoticesResponse>;
+  herdrNotice?(body: HerdrNoticeBody): Promise<{ ok: true }>;
   noticeDismiss?(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
   /** Muse SDK 会话桥：可选，旧测试替身可不提供。 */
   museOverview?(): Promise<DeckMuseOverviewResponse>;

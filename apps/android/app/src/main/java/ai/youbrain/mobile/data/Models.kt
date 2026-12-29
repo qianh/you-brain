@@ -90,6 +90,16 @@ data class MobilePushItem(
         "t3", "dispatch", "reminder", "notice" -> true
         else -> false
     }
+
+    val almaKey: String? get() = if (kind == "notice" && (status == "waiting" || status == "done") &&
+        link != null && almaLink.matches(link)) "$deviceId|$link" else null
+
+    fun forDevice(id: String): Boolean = supported && (kind != "notice" ||
+        link?.startsWith("ubrain://alma/") != true || (almaKey != null && link.endsWith("?to=$id")))
+
+    companion object {
+        private val almaLink = Regex("ubrain://alma/[a-f0-9]{64}[?]to=[A-Za-z0-9_-]{8,64}")
+    }
 }
 
 @Serializable

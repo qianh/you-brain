@@ -125,6 +125,7 @@ fn main() {
         cx.bind_keys(app::key_bindings());
         cx.bind_keys(palette::key_bindings());
         install_menus(cx);
+        glass::wallpaper::init(&data_dir, cx);
 
         let (bounds, display_id) = window_state::restore(&data_dir, cx)
             .unwrap_or_else(|| (Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx), None));

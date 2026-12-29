@@ -140,7 +140,9 @@ impl Todos {
             .justify_between()
             .gap(px(8.0))
             .child(
-                div().flex().items_center().gap(px(8.0)).child(switch).children(views)
+                div().flex().items_center().gap(px(8.0))
+                    .child(crate::glass::navigation(p, 17.5).child(switch))
+                    .children(views.map(|v| crate::glass::navigation(p, 17.5).child(v)))
                     .children(self.device_name().map(|name| div().max_w(px(160.0)).truncate().text_size(px(12.0)).text_color(color(p.text_2)).child(name.to_string()))),
             )
             .child(div().flex().flex_wrap().items_center().justify_end().ml_auto().gap(px(8.0)).child(refresh).children(import).child(create))
@@ -478,7 +480,7 @@ impl Todos {
                 })),
             );
         }
-        crate::glass::panel(p)
+        crate::glass::navigation(p, 20.)
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
             .min_h_0()

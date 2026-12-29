@@ -16,6 +16,12 @@ export async function openFullWindow(
   return opened ? "browser" : "blocked";
 }
 
+/** 桌面 daemon 每次启动使用不同端口。大快照仅在同一个窗口内刷新时复用，
+ * 不让 WebKit 为每个旧端口永久保留一份 SQLite 日志。普通网页沿用原缓存。 */
+export function snapshotStorage(host: Pick<Window, "__TAURI__" | "localStorage" | "sessionStorage"> = window): Storage {
+  return host.__TAURI__?.core?.invoke ? host.sessionStorage : host.localStorage;
+}
+
 export function browserWindowBridge(): WindowBridge {
   const invoke = window.__TAURI__?.core?.invoke;
   return {

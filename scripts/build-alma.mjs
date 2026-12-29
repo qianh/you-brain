@@ -10,8 +10,9 @@ if (process.platform !== "darwin") throw Error("Alma 桌面打包需要 macOS");
 const cache = resolve(here, "../../../dist/alma");
 const dest = join(cache, "Alma.app");
 const glassBridge = readFileSync(new URL("./alma-glass.go.tmpl", import.meta.url));
+const herdrBridge = readFileSync(new URL("./alma-herdr.go.tmpl", import.meta.url));
 const folderBridge = readFileSync(new URL("./alma-folder.go.tmpl", import.meta.url));
-const key = revision + ":" + process.arch + ":" + createHash("sha256").update(readFileSync(new URL(import.meta.url))).update(glassBridge).update(folderBridge).digest("hex");
+const key = revision + ":" + process.arch + ":" + createHash("sha256").update(readFileSync(new URL(import.meta.url))).update(glassBridge).update(folderBridge).update(herdrBridge).digest("hex");
 const stamp = join(cache, "version");
 const ready = existsSync(join(dest, "Contents/Resources/alma-server/resources/web/index.html")) &&
   existsSync(join(dest, "Contents/MacOS/Alma")) && existsSync(stamp) && readFileSync(stamp, "utf8") === key;
@@ -42,6 +43,7 @@ if (!ready) {
     edit("go sidecar.Fa6InstallCLI()", 'if os.Getenv("UBRAIN_ALMA_ORIGIN") == "" { go sidecar.Fa6InstallCLI() }');
     edit("a.BackendDeadline()", `a.BackendDeadline()
         if origin := os.Getenv("UBRAIN_ALMA_ORIGIN"); origin != "" {
+            if os.Getenv("UBRAIN_PARENT_ORIGIN") != "" { app.UseUBrainHerdrNotices() }
             go func() {
                 a.Connect(origin)
                 a.Gd1Launch()
@@ -115,6 +117,23 @@ if (!ready) {
     // File uploads and the standalone Alma window keep their own pickers.
     const web = "desktop-native/third_party/mygo/internal/web";
     writeFileSync(join(root, web, "ubrain_folder_js.go"), folderBridge);
+    // 透明画布不会遮住启动页。等 MyGo 提交首帧后，只移除启动页的转圈。
+    writeFileSync(join(root, web, "ubrain_startup_js.go"), `package web
+
+import (
+    "syscall/js"
+    "github.com/egoist/mygo/internal/platform"
+)
+
+var _ platform.FirstFrameSurface = (*surface)(nil)
+
+func (s *surface) FirstFrame() {
+    spinner := js.Global().Get("document").Call("querySelector", "body > svg.spinner[role=progressbar]")
+    if !spinner.IsNull() {
+        spinner.Call("remove")
+    }
+}
+`);
     const dirsOnly = "if o != nil && o.OpenDirectories && !o.OpenFiles {";
     patch(web + "/dialogs.go", dirsOnly, dirsOnly + "\n\t\tif !o.Multiple { uBrainPickFolder(cb); return }");
     // Board dialogs reuse the same form storage. Reject late replies after a
@@ -130,7 +149,20 @@ if (!ready) {
     // Alma renders text, controls and backgrounds in a single WebGL canvas.
     // Reuse its Mica path to clear just the root and tint the two large panes.
     writeFileSync(join(desktop, "internal/app/ubrain_glass_js.go"), glassBridge);
-    patch("desktop-native/main_js.go", "a.Attach(win)", "a.Attach(win)\n\t\tapp.BindUBrainGlass(win)");
+    writeFileSync(join(desktop, "internal/app/ubrain_herdr_js.go"), herdrBridge);
+    patch("desktop-native/main_js.go", "a.Attach(win)", "a.Attach(win)\n\t\tapp.BindUBrainGlass(win)\n\t\ta.BindUBrainHerdr()");
+    // Preserve upstream mute, focus and deduplication checks before handing off.
+    patch("desktop-native/internal/app/hds_state.go", "path := al.Path", `if ubHerdrAlert != nil && ubHerdrAlert(al) { return }
+    a.ubShowHerdrAlert(al)
+}
+
+var ubHerdrAlert func(herdr.Alert) bool
+
+// The second window opened by the host shares the embedded client's agents.
+func UseUBrainHerdrNotices() { ubHerdrAlert = func(herdr.Alert) bool { return true } }
+
+func (a *App) ubShowHerdrAlert(al herdr.Alert) {
+    path := al.Path`);
     const view = "desktop-native/internal/app/view.go";
     patch(view, "func (a *App) palette(c *ui.Context) *theme.Palette {", `var ubGlass float32
 var ubDark, ubHosted bool

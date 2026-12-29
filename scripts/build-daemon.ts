@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cachedTree, hashInputs, runInstall } from "./build-cache.ts";
+import { pruneOnnxDylib } from "./prune-native.ts";
 import { withDaemonCompiler } from "./daemon-compiler.ts";
 import {
   officialOAuthDefine,
@@ -74,6 +75,7 @@ if (oauth.credentials) {
   console.log("已注入官方 OAuth 凭据");
 }
 
+const onnxVersion = "1.30.0";
 const vendorManifest = `${JSON.stringify(
   {
     name: "you-brain-vendor",
@@ -81,7 +83,7 @@ const vendorManifest = `${JSON.stringify(
     dependencies: {
       "@huggingface/transformers": "4.3.1",
       sharp: "0.34.5",
-      "onnxruntime-node": "1.30.0",
+      "onnxruntime-node": onnxVersion,
     },
     trustedDependencies: [
       "sharp",
@@ -97,7 +99,10 @@ await cachedTree({
   cacheRoot: join(root, "dist", ".build-cache"),
   name: "vendor",
   // 带上本脚本：裁剪规则变了也要重新生成。
-  key: hashInputs([triple, Bun.version, vendorManifest, await readFile(fileURLToPath(import.meta.url))]),
+  key: hashInputs([
+    triple, Bun.version, vendorManifest, await readFile(fileURLToPath(import.meta.url)),
+    await readFile(join(root, "scripts", "prune-native.ts")),
+  ]),
   dest: join(outDir, "vendor"),
   build: async (out) => {
     const vendorRoot = await mkdtemp(join(tmpdir(), "you-brain-vendor-"));
@@ -295,6 +300,7 @@ async function pruneVendor(vendorModules: string, triple: string): Promise<void>
     native.platform,
     native.arch,
   );
+  if (native.platform === "darwin") await pruneOnnxDylib(onnxHostDir, onnxVersion);
   for (const provider of ["libonnxruntime_providers_cuda.so", "libonnxruntime_providers_tensorrt.so"]) {
     await rm(join(onnxHostDir, provider), { force: true });
   }

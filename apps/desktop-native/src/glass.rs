@@ -1,8 +1,11 @@
-//! 工作区共用两级山景纹理。玻璃只折射底景，文字、控件、内嵌页面始终画在玻璃上。
+//! 背景、内容、悬浮导航分层绘制。只让导航折射背景，保持正文和内嵌页面清晰。
 use std::sync::Arc;
 
 #[cfg(target_os = "macos")]
 mod system;
+
+pub mod wallpaper;
+use wallpaper::{Mode, Wallpaper};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -57,11 +60,23 @@ impl Landscape {
                 pixel[2] = blue[pixel[2] as usize];
             }
         }
+        // 深色主题下限制照片高光，白色壁纸上也要能读清浅色文字。
         // GPUI 按 BGRA 上传，散射与清晰底景共享颜色和尺寸。
         for pixel in photo.pixels_mut() {
+            if dark {
+                let peak = pixel[0].max(pixel[1]).max(pixel[2]);
+                if peak > 119 {
+                    let scale = (119. + f32::from(peak - 119) * 0.24) / f32::from(peak);
+                    for channel in &mut pixel.0[..3] {
+                        *channel = (f32::from(*channel) * scale).round() as u8;
+                    }
+                }
+            }
             pixel.0.swap(0, 2);
         }
-        let frost = image::imageops::fast_blur(&photo, 1.55);
+        // 磨砂半径按底图长边缩放，避免大图几乎看不出散射。
+        let sigma = (photo.width().max(photo.height()) as f32 / 120.).max(1.5);
+        let frost = image::imageops::fast_blur(&photo, sigma);
         let sheen = image::RgbaImage::from_fn(256, 128, |x, y| {
             let intensity = reflection(x as f32 / 255., y as f32 / 127.);
             let strength = if dark { 0.16 } else { 1. };
@@ -81,14 +96,23 @@ struct Landscapes {
 impl Landscapes {
     fn decode() -> Option<Arc<Self>> {
         let photo = image::load_from_memory(include_bytes!("../../web/src/assets/winter-dawn.webp")).ok()?.into_rgba8();
-        Some(Arc::new(Self {
+        Some(Self::from_photo(photo))
+    }
+
+    fn from_photo(photo: image::RgbaImage) -> Arc<Self> {
+        Arc::new(Self {
             day: Landscape::from_photo(photo.clone(), false),
             night: Landscape::from_photo(photo, true),
-        }))
+        })
     }
 
     fn current(p: Palette, window: &mut Window, cx: &mut App) -> Option<Landscape> {
-        let scenes = window.use_asset::<Self>(&(), cx)??;
+        let state = cx.global::<Wallpaper>();
+        let scenes = match state.mode {
+            Mode::Default => window.use_asset::<Self>(&(), cx)??,
+            Mode::Custom => state.custom.clone()?,
+            Mode::Off => return None,
+        };
         Some(if p.theme.is_dark() { scenes.night.clone() } else { scenes.day.clone() })
     }
 }
@@ -122,17 +146,35 @@ fn scene_tint(p: Palette) -> Background {
     wash(rgba(sky).alpha(top), bottom.alpha(base))
 }
 
+// 关掉照片后，窗口仍透出系统模糊。颜色取自当前主题，和材质选择无关。
+fn ambient(p: Palette) -> (Rgba, Rgba) {
+    let canvas = rgba(p.canvas());
+    let (sky, lake) = if p.theme.light_rail() || p.theme.is_dark() {
+        p.rail_gradient()
+    } else {
+        (p.surface_2, p.surface)
+    };
+    let top = rgba(sky).blend(rgba(p.accent).alpha(0.14));
+    (top.alpha(0.76), rgba(lake).blend(canvas.alpha(0.55)).alpha(0.83))
+}
+
 pub fn backdrop(p: Palette, window: &mut Window, cx: &mut App) -> Div {
     let layer = div().absolute().inset_0().overflow_hidden();
     let scene = enabled().then(|| Landscapes::current(p, window, cx)).flatten();
     #[cfg(target_os = "macos")]
-    if system::begin(p, scene.as_ref(), window, cx) {
-        return layer.bg(scene_tint(p)).child(canvas(|_, _, _| (), |_, _, window, cx| {
-            system::present(window, cx);
-        }).size_full());
-    }
+    let native = system::begin(p, scene.as_ref(), window, cx);
+    #[cfg(not(target_os = "macos"))]
+    let native = false;
     if !enabled() {
         return layer.bg(rgba(p.canvas()));
+    }
+    if native {
+        // 无图时主题底色已经位于系统玻璃下方，不能在这里再盖住折射和高光。
+        return if scene.is_some() { layer.bg(scene_tint(p)) } else { layer };
+    }
+    if scene.is_none() {
+        let (top, base) = ambient(p);
+        return layer.bg(wash(top, base));
     }
     layer
         .bg(rgba(p.canvas()).alpha(0.78))
@@ -142,7 +184,7 @@ pub fn backdrop(p: Palette, window: &mut Window, cx: &mut App) -> Div {
 
 // 网页的 backdrop-filter 无法模糊 WKWebView 下方的原生图层，直接铺对齐窗口的磨砂纹理。
 pub fn web_frost(p: Palette) -> Option<impl IntoElement> {
-    (p.glass == GlassMode::Frosted && enabled()).then(|| {
+    enabled().then(|| {
         canvas(
             move |_, window, cx| Landscapes::current(p, window, cx),
             move |bounds, scene, window, _| {
@@ -155,6 +197,7 @@ pub fn web_frost(p: Palette) -> Option<impl IntoElement> {
         )
         .absolute()
         .inset_0()
+        .opacity(if liquid(p) { 0.68 } else { 1. })
     })
 }
 
@@ -168,6 +211,7 @@ pub fn toolbar(p: Palette) -> Background {
 
 // 弹层下可能有其他文字。用较厚的乳白或烟色玻璃保证前后两层文字不重叠。
 pub fn floating(p: Palette) -> Background {
+    if !enabled() { return rgba(p.surface).into(); }
     let top = if p.theme.is_dark() { p.surface_3 } else { p.surface };
     if liquid(p) {
         return wash(rgba(top).alpha(0.94), rgba(p.surface).alpha(0.86));
@@ -225,33 +269,38 @@ fn glint(bounds: Bounds<Pixels>, radius: Pixels, opposite: bool, dark: bool, win
     path.curve_to(pt(0.6, fall), pt(1.6, (r * 1.2).min(fall)));
     path.close();
     if let Ok(path) = path.build() {
-        let highlight = if opposite { 0xd5faffc4 } else { 0xffffffef };
-        window.paint_path(path, if dark { rgba(highlight).alpha(0.54) } else { rgba(highlight) });
+        let highlight = if opposite { 0xd5faffff } else { 0xffffffff };
+        let distance = (window.mouse_position() - pt(r, r)).magnitude();
+        let proximity = 1. - (distance as f32 / 160.).min(1.);
+        let strength = if dark { 0.28 } else { 0.52 };
+        window.paint_path(path, rgba(highlight).alpha(strength + proximity * 0.22));
     }
 }
 
-fn lens(bounds: Bounds<Pixels>, scene: Landscape, p: Palette, coat: Background, window: &mut Window) {
+fn lens(bounds: Bounds<Pixels>, scene: Option<Landscape>, p: Palette, coat: Background, radius: Pixels, window: &mut Window) {
     if bounds.size.width <= px(7.) || bounds.size.height <= px(7.) {
         return;
     }
-    let viewport = Bounds::new(Point::default(), window.viewport_size());
-    let photo = ObjectFit::Cover.get_bounds(viewport, scene.clear.size(0));
     let clear = liquid(p);
-    let rim = if clear { LIQUID } else { FROSTED };
-    let radius = px(radius(p));
-    // 极小面板等比收窄折射带，防止内层矩形反转。
-    let scale = (f32::from(bounds.size.width.min(bounds.size.height)) / 44.).min(1.);
-    for (index, &(inset, bend)) in rim.iter().enumerate() {
-        let inset = px(inset * scale);
-        let texture = if !clear && index == rim.len() - 1 { &scene.frost } else { &scene.clear };
-        let _ = window.paint_image(
-            bounds.inset(inset),
-            refract(photo, bounds, bend * scale),
-            (radius - inset).into(),
-            texture.clone(),
-            0,
-            false,
-        );
+
+    if let Some(scene) = &scene {
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
+        let photo = ObjectFit::Cover.get_bounds(viewport, scene.clear.size(0));
+        let rim = if clear { LIQUID } else { FROSTED };
+        // 极小面板等比收窄折射带，防止内层矩形反转。
+        let scale = (f32::from(bounds.size.width.min(bounds.size.height)) / 44.).min(1.);
+        for (index, &(inset, bend)) in rim.iter().enumerate() {
+            let inset = px(inset * scale);
+            let texture = if !clear && index == rim.len() - 1 { &scene.frost } else { &scene.clear };
+            let _ = window.paint_image(
+                bounds.inset(inset),
+                refract(photo, bounds, bend * scale),
+                (radius - inset).into(),
+                texture.clone(),
+                0,
+                false,
+            );
+        }
     }
     let dark = p.theme.is_dark();
     let hairline = px(1.0 / window.scale_factor());
@@ -263,7 +312,9 @@ fn lens(bounds: Bounds<Pixels>, scene: Landscape, p: Palette, coat: Background, 
     });
     window.paint_quad(fill(bounds, coat).corner_radii(radius).border_widths(hairline).border_color(edge));
     if clear {
-        let _ = window.paint_image(bounds, bounds, radius.into(), scene.reflection, 0, false);
+        if let Some(scene) = scene {
+            let _ = window.paint_image(bounds, bounds, radius.into(), scene.reflection, 0, false);
+        }
         // 上沿直射高光、下沿冷色反光，与清晰的中心分开画。
         window.paint_inset_shadows(
             bounds,
@@ -318,103 +369,120 @@ fn lens(bounds: Bounds<Pixels>, scene: Landscape, p: Palette, coat: Background, 
     );
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Pane {
-    Content,
-    Reading,
-    Dialog,
+/// 浮在工作区之上的导航和工具组。AppKit 负责实时折射、光照和阴影。
+/// 无图时仍从窗口底层取色，只有悬浮控件接收局部反光。
+pub fn navigation(p: Palette, corner: f32) -> Div {
+    let group = div().relative().rounded(px(corner));
+    if !enabled() {
+        return group.bg(rgba(p.surface));
+    }
+    group.child(canvas(
+        move |bounds, window, cx| {
+            #[cfg(target_os = "macos")]
+            if system::available(p) && system::place(bounds, corner, window, cx) {
+                return None;
+            }
+            Some(Landscapes::current(p, window, cx))
+        },
+        move |bounds, fallback, window, _| {
+            if let Some(scene) = fallback {
+                let opacity = if liquid(p) { 0.42 } else { 0.68 };
+                let coat = rgba(p.surface).alpha(opacity).into();
+                lens(bounds, scene, p, coat, px(corner), window);
+            } else {
+                // 光滑底色缺少明暗交界。只在两个弧角收光，保留系统玻璃的透明中心。
+                let r = px(corner).min(bounds.size.width.min(bounds.size.height) / 2.);
+                let dark = p.theme.is_dark();
+                let light = rgba(0xffffffff).alpha(if dark { 0.12 } else { 0.23 });
+                window.paint_quad(fill(bounds, wash(light, light.alpha(0.01))).corner_radii(r));
+                glint(bounds, r, false, dark, window);
+                glint(bounds, r, true, dark, window);
+            }
+        },
+    ).absolute().inset_0())
 }
 
 pub fn panel(p: Palette) -> Div {
-    surface(p, Pane::Content)
+    content(p, false)
 }
 
-// 弹窗必须遮住已绘制的 GPUI 内容，继续使用前景画布。
-pub fn dialog(p: Palette) -> Div {
-    surface(p, Pane::Dialog)
-}
-
-fn surface(p: Palette, kind: Pane) -> Div {
-    // 玻璃中央使用均匀透光的单色层，避免渐变抖动叠在雪景上形成网纹。
-    let (base, opacity) = match (p.theme.is_dark(), liquid(p)) {
-        (true, true) => (p.bg, 0.34),
-        (true, false) => (p.bg, 0.41),
-        (false, true) => (p.surface, 0.21),
-        (false, false) => (p.surface, 0.37),
-    };
-    panel_with_tint(p, rgba(base).alpha(opacity).into(), kind)
-}
-
-/// 设置面板直接承载小字，限制背景明暗起伏，保留边缘折射和山景轮廓。
 pub fn reading_panel(p: Palette) -> Div {
-    let base = if p.theme.is_dark() { p.bg } else { 0xfafdffff };
-    let opacity = match (p.theme.is_dark(), liquid(p)) {
-        (true, true) => 0.62,
-        (true, false) => 0.67,
-        (false, true) => 0.39,
-        (false, false) => 0.53,
-    };
-    panel_with_tint(p, rgba(base).alpha(opacity).into(), Pane::Reading)
+    content(p, true)
 }
 
-fn panel_with_tint(p: Palette, coat: Background, kind: Pane) -> Div {
-    let panel = div().relative().rounded(px(radius(p))).border_1();
-    // GPUI 外投影会填满整块面板，叠在 AppKit 之上会压暗透射光。
-    #[cfg(target_os = "macos")]
-    if kind != Pane::Dialog && system::available(p) {
-        return panel.border_color(rgba(0)).child(canvas(
-            move |bounds, window, cx| system::place(bounds, p, window, cx),
-            move |bounds, placed, window, cx| {
-                if !placed {
-                    window.paint_quad(fill(bounds, toolbar(p)).corner_radii(px(radius(p))));
-                    if let Some(scene) = Landscapes::current(p, window, cx) {
-                        lens(bounds, scene, p, coat, window);
-                    }
-                    return;
-                }
-                // 仅给文字补一层薄底，保留 AppKit 的高光和折射。
-                let (color, alpha) = match (p.theme.is_dark(), kind == Pane::Reading) {
-                    (true, true) => (p.bg, 0.46),
-                    (true, false) => (p.bg, 0.28),
-                    (false, true) => (p.surface, 0.16),
-                    (false, false) => (p.surface, 0.07),
-                };
-                window.paint_quad(fill(bounds, rgba(color).alpha(alpha)).corner_radii(px(radius(p))));
-            },
-        ).absolute().inset_0());
-    }
-    let panel = panel.border_color(rgba(p.border)).shadow(vec![BoxShadow {
-        color: rgba(if p.theme.is_dark() { 0x01031559 } else { 0x16396138 }).into(),
-        offset: point(px(0.0), px(5.0)),
-        blur_radius: px(14.0),
-        spread_radius: px(-4.0),
-        inset: false,
-    }]);
+// 正文使用平整的半透明底，不给每列、每张卡片重复加镜面光和投影。
+fn content(p: Palette, reading: bool) -> Div {
+    let corner = px(radius(p));
+    let panel = div().relative().rounded(corner).border_1().border_color(rgba(p.border));
     if !enabled() {
         return panel.bg(rgba(p.surface));
     }
-    panel.bg(toolbar(p)).child(
-        canvas(
-            move |_, window, cx| Landscapes::current(p, window, cx),
-            move |bounds, scene, window, _| {
-                if let Some(scene) = scene {
-                    lens(bounds, scene, p, coat, window);
-                }
-            },
-        )
-        .absolute()
-        .inset_0(),
-    )
+    let dark = p.theme.is_dark();
+    let base = if dark { p.bg } else { p.surface };
+    let opacity = match (liquid(p), reading) {
+        (true, false) => 0.32,
+        (true, true) => 0.60,
+        (false, false) => 0.53,
+        (false, true) => 0.73,
+    };
+    let coat = rgba(base).alpha(opacity);
+    let diffusion = if liquid(p) { 0.68 } else { 1. };
+    panel.border_color(rgba(p.text).alpha(0.075)).child(canvas(
+        move |_, window, cx| Landscapes::current(p, window, cx),
+        move |bounds, scene, window, _| {
+            if let Some(scene) = scene {
+                let viewport = Bounds::new(Point::default(), window.viewport_size());
+                let photo = ObjectFit::Cover.get_bounds(viewport, scene.frost.size(0));
+                let _ = window.paint_image(bounds, photo, corner.into(), scene.frost, 0, false);
+                window.paint_quad(fill(bounds, scene_tint(p)).corner_radii(corner));
+            }
+        },
+    ).absolute().inset_0().opacity(diffusion))
+        .child(div().absolute().inset_0().rounded(corner).bg(coat))
+}
+
+// 弹窗叠在已绘制的文字之上，不能用底图覆盖其背后的实际工作区。
+pub fn dialog(p: Palette) -> Div {
+    div().relative().rounded(px(radius(p))).border_1().border_color(rgba(p.border))
+        .bg(floating(p)).shadow_lg()
 }
 
 pub fn paper(p: Palette) -> Background {
-    let base = if p.theme.is_dark() { p.surface_3 } else { p.surface };
-    rgba(base).alpha(if liquid(p) && !p.theme.is_dark() { 0.49 } else { 0.63 }).into()
+    if !enabled() { return rgba(p.surface).into(); }
+    if p.theme.is_dark() {
+        return rgba(p.text).alpha(if liquid(p) { 0.085 } else { 0.12 }).into();
+    }
+    rgba(p.surface).alpha(if liquid(p) { 0.45 } else { 0.67 }).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Bounds, Landscapes, point, px, refract, size};
+
+    #[test]
+    fn ambient_color_ignores_material_and_keeps_the_window_translucent() {
+        for theme in [crate::theme::Resolved::Dark, crate::theme::Resolved::Light] {
+            let mut p = crate::theme::palette(theme);
+            p.glass = super::GlassMode::Frosted;
+            let (a, b) = super::ambient(p);
+            assert!(a.a < 1. && b.a < 1. && a.a > 0. && b.a > 0.);
+            p.glass = super::GlassMode::Liquid;
+            assert_eq!(super::ambient(p), (a, b));
+        }
+    }
+
+    #[test]
+    fn bright_wallpaper_keeps_shadow_detail_and_limits_dark_mode_highlights() {
+        let photo = image::RgbaImage::from_fn(32, 32, |x, _| {
+            if x < 16 { image::Rgba([15, 25, 35, 255]) } else { image::Rgba([255; 4]) }
+        });
+        let scenes = Landscapes::from_photo(photo);
+        let dark = scenes.night.clear.as_bytes(0).unwrap();
+        assert_eq!(&dark[..4], &[35, 25, 15, 255]);
+        assert!(dark[124] < 160);
+        assert_eq!(scenes.day.clear.as_bytes(0).unwrap()[124], 255);
+        assert_ne!(scenes.night.frost.as_bytes(0).unwrap(), dark);
+    }
 
     #[test]
     fn transmitted_light_keeps_tonal_order_and_glints_fade_in_the_center() {

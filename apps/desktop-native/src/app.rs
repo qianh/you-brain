@@ -19,6 +19,7 @@ use you_brain_desktop_core::route::{normalize_app_path, spa_route_script};
 use crate::daemon_link::LinkEvent;
 use crate::deck::{rail, Deck, DeckEvent, Page};
 use crate::drag::WindowDrag;
+use crate::glass::wallpaper::{self, Wallpaper};
 use crate::nav::{self, LastByTab};
 use crate::theme::{self, GlassMode, Palette, ThemeChoice};
 use crate::palette::items::Run;
@@ -123,6 +124,7 @@ enum PageMessage {
     Scrolled(bool),
     GlassMode(GlassMode),
     GlassReady(bool),
+    Wallpaper(wallpaper::Mode),
     /// 网页的当前设备（id、显示名）；都为 None 是本机。
     Device { id: Option<String>, name: Option<String> },
     /// 焦点在网页里时按的顶栏快捷键，网页转给外壳处理。
@@ -241,7 +243,6 @@ pub struct Shell {
     search_native: bool,
 }
 
-impl EventEmitter<ThemeChoice> for Shell {}
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, link: Receiver<LinkEvent>, initial: Option<String>) -> Self {
@@ -255,6 +256,7 @@ impl Shell {
         focus.focus(window, cx);
         let colors = theme::palette(theme::resolve(ThemeChoice::System, is_dark(window.appearance())));
         let resolved = theme::resolve(ThemeChoice::System, is_dark(window.appearance()));
+        cx.set_global(crate::popup::Appearance(colors));
         let command_palette = cx.new(|cx| CommandPalette::new(colors, resolved, window, cx));
         cx.subscribe_in(&command_palette, window, |this, _, event: &PaletteEvent, window, cx| match event {
             PaletteEvent::Dismiss => this.close_palette(window, cx),
@@ -264,6 +266,10 @@ impl Shell {
             }
         })
         .detach();
+        cx.observe_global::<Wallpaper>(|this, cx| {
+            this.sync_wallpaper(cx);
+            cx.notify();
+        }).detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             this.system_dark = is_dark(window.appearance());
             this.sync_palette_colors(cx);
@@ -431,12 +437,13 @@ impl Shell {
         let sender = self.message_sender.clone();
         let page_origin = self.page_origin.clone();
         let glass = self.transparency;
+        let wallpaper = cx.global::<Wallpaper>().mode.key();
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
             .with_transparent(true)
             .with_devtools(cfg!(debug_assertions))
             .with_initialization_script_for_main_only(
-                format!("window.__UB_NATIVE_GLASS__ = {glass};"), true,
+                format!("window.__UB_NATIVE_GLASS__ = {glass}; window.__UB_WALLPAPER__ = '{wallpaper}';"), true,
             )
             .with_initialization_script_for_main_only(PAGE_REPORT_SCRIPT, true)
             .with_initialization_script_for_main_only(web::SHIM, true)
@@ -517,7 +524,9 @@ impl Shell {
                     self.page_scrolled = scrolled;
                 }
                 PageMessage::GlassMode(mode) => self.select_glass(mode, cx),
+                PageMessage::Wallpaper(mode) => wallpaper::choose(mode, self.language, window, cx),
                 PageMessage::GlassReady(initial) => {
+                    self.sync_wallpaper(cx);
                     if initial != self.transparency {
                         self.run_script(&page_event("you-brain:transparency", &Value::Bool(self.transparency)), cx);
                     }
@@ -576,6 +585,11 @@ impl Shell {
         if changed {
             cx.notify();
         }
+    }
+
+    fn sync_wallpaper(&self, cx: &mut Context<Self>) {
+        let mode = cx.global::<Wallpaper>().mode.key();
+        self.run_script(&page_event("you-brain:wallpaper", &Value::from(mode)), cx);
     }
 
     fn run_script(&self, script: &str, cx: &mut Context<Self>) {
@@ -1457,9 +1471,9 @@ impl Shell {
     }
 
     fn sync_palette_colors(&mut self, cx: &mut Context<Self>) {
-        cx.emit(self.theme_choice);
         let colors = self.palette();
         let resolved = theme::resolve(self.theme_choice, self.system_dark);
+        cx.set_global(crate::popup::Appearance(colors));
         apply_input_colors(colors, cx);
         self.command_palette.update(cx, |palette, cx| palette.set_colors(colors, resolved, cx));
         let choice = self.theme_choice.as_str();
@@ -1493,6 +1507,15 @@ impl Shell {
                 settings.set_theme_choice(choice, cx);
             });
         }
+    }
+
+    pub fn choose_glass(&mut self, mode: GlassMode, cx: &mut Context<Self>) {
+        if self.glass_mode == mode { return; }
+        self.select_glass(mode, cx);
+        self.run_script(&page_event("you-brain:set-pref", &serde_json::json!({
+            "key": theme::GLASS_PREF_KEY, "value": mode.as_str()
+        })), cx);
+        self.save_appearance(theme::GLASS_PREF_KEY, mode.as_str(), cx);
     }
 
     fn select_glass(&mut self, mode: GlassMode, cx: &mut Context<Self>) {
@@ -1618,6 +1641,7 @@ fn page_message(body: &str) -> Option<PageMessage> {
     match value.get("type")?.as_str()? {
         "invoke" => bridge::parse(&value).map(PageMessage::Invoke),
         "glass-ready" => value.get("value")?.as_bool().map(PageMessage::GlassReady),
+        "wallpaper" => wallpaper::Mode::parse(value["value"].as_str()?).map(PageMessage::Wallpaper),
         "glass-mode" => GlassMode::parse(value["value"].as_str()?).map(PageMessage::GlassMode),
         "scrolled" => value.get("value")?.as_bool().map(PageMessage::Scrolled),
         "route" => normalize_app_path(value.get("path")?.as_str()?).ok().map(PageMessage::Route),

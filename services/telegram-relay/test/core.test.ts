@@ -357,6 +357,21 @@ describe("RelayCore", () => {
     expect(calls).not.toContain("setWebhook");
   });
 
+  it("Alma 提醒只向目标手机实时下发和补拉", async () => {
+    const world = new World();
+    const mac = await world.connect("device-mac-0001", "Mac", "enrolled");
+    const phone = await world.connect("device-phone-001", "Android", "enrolled");
+    const other = await world.connect("device-phone-002", "Other", "enrolled");
+    await world.request(mac, { op: "notify-alma", kind: "notice", status: "waiting", title: "Alma",
+      link: "ubrain://alma/" + "a".repeat(64) + "?to=device-phone-001" });
+    for (const device of [phone, other, mac]) {
+      const count = device === phone ? 1 : 0;
+      expect(device.frames.filter(f => f.t === "push")).toHaveLength(count);
+      const result = (await world.request(device, { op: "pushes" })).result as { items: unknown[] };
+      expect(result.items).toHaveLength(count);
+    }
+  });
+
   it("notify 与 pushes：未绑定 Telegram 也可入队广播并支持游标补拉，未入网连接被拒绝", async () => {
     const world = new World();
     const mac = await world.connect("device-mac-0001", "MacBook", "enrolled");

@@ -8,6 +8,7 @@ import { Icon } from "../components/icons.js";
 import { Spinner } from "../components/spinner.js";
 import { translate, type MessageKey } from "../i18n/messages.js";
 import type { Language } from "../lib/format.js";
+import { actOnHerdr } from "../lib/herdr-notices.js";
 import { topicHref } from "../lib/route.js";
 import { browserWindowBridge } from "../lib/window.js";
 import { mailHref } from "./mail/logic.js";
@@ -17,7 +18,7 @@ import { reminderToTaskInput } from "./reminders/model.js";
 const POLL_MS = 2_000;
 
 type BusyAction = "reply" | "done" | "todo" | "ignore" | "open" | null;
-type SettledAction = "reply" | "done" | "todo" | "ignore" | "task_sent" | "mail_read" | null;
+type SettledAction = "reply" | "done" | "todo" | "ignore" | "task_sent" | "herdr_sent" | "mail_read" | null;
 
 function formatIssuedTime(iso: string): string {
   const date = new Date(iso);
@@ -27,7 +28,7 @@ function formatIssuedTime(iso: string): string {
 
 /**
  * 置顶提醒弹框（桌面壳的独立小窗，路由 /reminder-popup）：
- * 统一承载「聊到时记忆提醒」、「Grok Bot 任务提醒（等你回复 / 已完成）」与「重要邮件提醒」。
+ * 统一承载「聊到时记忆提醒」、「外部任务提醒（等你回复 / 已完成）」与「重要邮件提醒」。
  * 页面轮询待处理队列；重要邮件可直达邮件、转 TODO、标为已读或忽略；队列清空后自动收起。
  */
 export function ReminderPopupPage() {
@@ -264,9 +265,17 @@ export function ReminderPopupPage() {
       setBusy("reply");
       setError(null);
       try {
-        await client.deckGrokBotFollowup(notice.externalTarget.taskId, { message: reply.trim() });
-        await client.deckNoticeDismiss({ seq: notice.seq });
-        await settle("task_sent");
+        if (notice.source === "herdr") {
+          if (!notice.canReply || !await actOnHerdr(notice.externalTarget.agentId, reply.trim())) {
+            throw new Error(t("popupHerdrFailed"));
+          }
+          await client.deckNoticeDismiss({ seq: notice.seq }).catch(() => undefined);
+          await settle("herdr_sent");
+        } else {
+          await client.deckGrokBotFollowup(notice.externalTarget.taskId, { message: reply.trim() });
+          await client.deckNoticeDismiss({ seq: notice.seq });
+          await settle("task_sent");
+        }
       } catch (caught) {
         setError(caught instanceof Error && caught.message !== "" ? caught.message : t("actionFailed"));
       } finally {
@@ -294,23 +303,31 @@ export function ReminderPopupPage() {
     [busy, client, settle, t],
   );
 
-  const openGrokBot = useCallback(
+  const openTask = useCallback(
     async (notice: DeckSessionNotice): Promise<void> => {
       if (busy !== null) return;
       setBusy("open");
       setError(null);
       try {
-        await client.deckGrokBotOpen();
+        if (notice.source === "herdr") {
+          if (!browserWindowBridge().invoke || !await openMainAt("/deck?view=missions") || !await actOnHerdr(notice.externalTarget.agentId)) {
+            throw new Error(t("popupHerdrFailed"));
+          }
+        } else {
+          await client.deckGrokBotOpen();
+        }
         await client.deckNoticeDismiss({ seq: notice.seq }).catch(() => undefined);
         const rest = await refresh();
         if (rest.length === 0) {
           hideWindow();
         }
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : t("actionFailed"));
       } finally {
         setBusy(null);
       }
     },
-    [busy, client, hideWindow, refresh],
+    [busy, client, hideWindow, openMainAt, refresh, t],
   );
 
   const openMail = useCallback(
@@ -409,8 +426,8 @@ export function ReminderPopupPage() {
   const settledMessage =
     settled === "todo"
       ? t("popupTodoAdded")
-      : settled === "task_sent"
-        ? t("popupTaskSent")
+      : settled === "task_sent" || settled === "herdr_sent"
+        ? t("popupTaskSent", { app: settled === "herdr_sent" ? "Herdr" : "Grok Bot" })
         : settled === "mail_read"
           ? t("popupMarkedRead")
           : settled === "reply"
@@ -423,8 +440,12 @@ export function ReminderPopupPage() {
   const mail = current?.type === "mail" ? current.notice : null;
   const reminder = current?.type === "reminder" ? current.reminder : null;
   const issuedClock = current ? formatIssuedTime(current.at) : "";
+  const app = notice?.source === "herdr" ? "Herdr" : "Grok Bot";
+  const taskLabel = [app, notice?.source === "herdr" && notice.agent !== notice.sessionName && notice.agent,
+    notice?.sessionName, notice?.task].filter(Boolean).join(" · ");
+  const canReply = notice?.source !== "herdr" || notice.canReply === true;
   const placeholder = notice
-    ? t(notice.kind === "waiting" ? "popupTaskWaitingPlaceholder" : "popupTaskDonePlaceholder")
+    ? t(notice.kind === "waiting" ? "popupTaskWaitingPlaceholder" : "popupTaskDonePlaceholder", { app })
     : t("popupReplyPlaceholder");
   const tone = notice?.kind ?? (mail?.category === "security" ? "security" : "recall");
 
@@ -463,10 +484,10 @@ export function ReminderPopupPage() {
                 type="button"
                 className="popup-source"
                 disabled={busy !== null}
-                onClick={() => void openGrokBot(notice)}
-                title={["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}
+                onClick={() => void openTask(notice)}
+                title={taskLabel}
               >
-                <span>{["Grok Bot", notice.sessionName, notice.task].filter(Boolean).join(" · ")}</span>
+                <span>{taskLabel}</span>
                 <Icon name="external-link" size={12} />
               </button>
             ) : mail ? (
@@ -568,7 +589,7 @@ export function ReminderPopupPage() {
             </footer>
           ) : (
             <>
-              <textarea
+              {canReply && <textarea
                 ref={input}
                 key={current.key}
                 className="popup-input"
@@ -584,23 +605,24 @@ export function ReminderPopupPage() {
                     submitReply();
                   }
                 }}
-              />
+              />}
               <footer className="popup-actions">
-                <Button
+                {canReply && <Button
                   variant="primary"
                   loading={busy === "reply"}
                   disabled={busy !== null}
-                  title={notice ? t("popupTaskSend") : t("popupReplySend")}
+                  title={notice ? t("popupTaskSend", { app }) : t("popupReplySend")}
                   onClick={submitReply}
                 >
                   {t("popupReplySend")}
-                </Button>
+                </Button>}
                 <Button
+                  variant={canReply ? "secondary" : "primary"}
                   loading={busy === "todo" || busy === "open"}
                   disabled={busy !== null}
-                  onClick={() => notice ? void openGrokBot(notice) : reminder ? void addToTodo(reminder) : undefined}
+                  onClick={() => notice ? void openTask(notice) : reminder ? void addToTodo(reminder) : undefined}
                 >
-                  {t(notice ? "popupOpenTask" : "popupAddTodo")}
+                  {t(notice ? "popupOpenTask" : "popupAddTodo", { app })}
                 </Button>
                 <Button
                   loading={busy === "done"}
@@ -644,7 +666,8 @@ export function PopupHeading({ current, language }: { current: PopupItem | null;
   const task = current?.type === "task";
   const mail = current?.type === "mail";
   const badge: MessageKey | null = task
-    ? current.notice.kind === "waiting" ? "popupTaskWaiting" : "popupTaskDone"
+    ? current.notice.canReply === false ? "popupHerdrAttention"
+      : current.notice.kind === "waiting" ? "popupTaskWaiting" : "popupTaskDone"
     : mail
       ? current.notice.category === "security"
         ? "popupMailSecurity"
@@ -657,7 +680,7 @@ export function PopupHeading({ current, language }: { current: PopupItem | null;
   return (
     <span className="popup-brand" data-tauri-drag-region="">
       <Icon name={icon} size={18} />
-      {translate(language, titleKey)}
+      {translate(language, titleKey, { app: task && current.notice.source === "herdr" ? "Herdr" : "Grok Bot" })}
       {badge ? <span className="popup-status-pill">{translate(language, badge)}</span> : null}
     </span>
   );

@@ -14,6 +14,7 @@ import { chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat } from 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { prunePtyPrebuilds } from "./prune-native.ts";
 import { locateNode } from "../packages/core/src/deck/dsh/node.ts";
 import { cachedTree, hashDir, hashInputs, runInstall } from "./build-cache.ts";
 
@@ -76,6 +77,7 @@ async function prune(modules: string): Promise<void> {
     }
   };
   await walk(modules, "");
+  await prunePtyPrebuilds(modules, process.platform, process.arch);
   // 再删文件级的垃圾：类型声明、map、文档。
   const sweep = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -226,6 +228,7 @@ await cachedTree({
     await readFile(join(source, "package-lock.json")),
     await hashDir(join(source, "plugins")),
     await readFile(import.meta.filename),
+    await readFile(join(root, "scripts", "prune-native.ts")),
   ]),
   dest: modules,
   build: async (out) => {

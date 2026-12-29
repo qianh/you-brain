@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { MuseWakePolicy } from "./sdk/wake.js";
 import {
   MAIN_MUSE_SESSION_ID,
   MuseChatStore,
@@ -109,7 +110,7 @@ export class MuseDeckRuntime {
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   #retryDelayMs = 1_000;
   #connectAbort: AbortController | null = null;
-  #wakeRefusedFor: { vmId: string; accessToken: string } | null = null;
+  #wakePolicy = new MuseWakePolicy(() => this.#now().getTime());
   #connectionState: MuseConnectionState = "idle";
   #connectionError: string | null = null;
   #warning: string | null = null;
@@ -325,7 +326,7 @@ export class MuseDeckRuntime {
         this.#pairingState = { state: "idle" };
         this.#connectionState = "idle";
         this.#connectionError = null;
-        this.#wakeRefusedFor = null;
+        this.#wakePolicy = new MuseWakePolicy(() => this.#now().getTime());
         await this.#ensureConnected().catch(() => undefined);
         await this.#historySyncPromise;
         return { overview: await this.#emitOverview() };
@@ -340,7 +341,7 @@ export class MuseDeckRuntime {
         this.#pairingState = { state: "idle" };
         this.#connectionState = "unpaired";
         this.#connectionError = null;
-        this.#wakeRefusedFor = null;
+        this.#wakePolicy = new MuseWakePolicy(() => this.#now().getTime());
         this.#warning = null;
         this.#vm = null;
         this.#vms = [];
@@ -350,8 +351,9 @@ export class MuseDeckRuntime {
         this.#disconnectClient();
         this.#connectionState = "idle";
         this.#connectionError = null;
-        this.#wakeRefusedFor = null;
-        await this.#ensureConnected();
+        await this.#ensureConnected().catch((error) => {
+          if (!(error instanceof MuseVmSuspendedError)) throw error;
+        });
         await this.#historySyncPromise;
         return { overview: await this.#emitOverview() };
       }
@@ -360,9 +362,10 @@ export class MuseDeckRuntime {
         this.#disconnectClient();
         this.#connectionState = "idle";
         this.#connectionError = null;
-        this.#wakeRefusedFor = null;
         if (await hasPairingFiles(this.#museDir)) {
-          await this.#ensureConnected();
+          await this.#ensureConnected().catch((error) => {
+            if (!(error instanceof MuseVmSuspendedError)) throw error;
+          });
         }
         return { overview: await this.#emitOverview() };
       }
@@ -447,6 +450,7 @@ export class MuseDeckRuntime {
         }
         if (creds) {
           this.#disconnectClient();
+          this.#wakePolicy = new MuseWakePolicy(() => this.#now().getTime());
           this.#pairingState = { state: "idle" };
           this.#connectionState = "idle";
           this.#connectionError = null;
@@ -478,6 +482,7 @@ export class MuseDeckRuntime {
     this.#mainSubAbort = null;
     const current = this.#client;
     this.#client = null;
+    this.#historySyncPromise = null;
     this.#connecting = null;
     if (current) {
       try {
@@ -499,7 +504,6 @@ export class MuseDeckRuntime {
     this.#connectAbort?.abort(new MuseError("连接已取消"));
     const connectAbort = new AbortController();
     this.#connectAbort = connectAbort;
-    let attemptAccessToken: string | undefined;
 
     const task = (async (): Promise<MuseClientLike> => {
       const paired = await hasPairingFiles(this.#museDir);
@@ -508,31 +512,22 @@ export class MuseDeckRuntime {
         this.#connectionState = "unpaired";
         throw new MuseError("尚未配对 Muse，请先完成蓝牙配对。");
       }
-      if (!options.silent || this.#connectionState !== "error") {
+      if (!options.silent || (this.#connectionState !== "error" && this.#connectionState !== "waiting")) {
         this.#connectionState = "connecting";
         this.#connectionError = null;
         void this.#emitOverview();
       }
       const credentials = await loadCredentials(this.#museDir);
-      attemptAccessToken = credentials.accessToken;
       const selectedVmId = await this.#store.selectedVmId();
       if (!current()) throw new MuseError("连接已取消");
       this.#warning = null;
-      const skipWakeForVmId =
-        this.#wakeRefusedFor && this.#wakeRefusedFor.accessToken === credentials.accessToken
-          ? this.#wakeRefusedFor.vmId
-          : undefined;
       const client = await this.#connectImpl({
         credentials,
         signal: connectAbort.signal,
-        ...(skipWakeForVmId ? { skipWakeForVmId } : {}),
+        wakePolicy: this.#wakePolicy,
         ...(selectedVmId ? { vmId: selectedVmId } : {}),
         onCredentials: async (next) => {
           if (!current()) throw new MuseError("连接已取消");
-          attemptAccessToken = next.accessToken;
-          if (this.#wakeRefusedFor && this.#wakeRefusedFor.accessToken !== next.accessToken) {
-            this.#wakeRefusedFor = null;
-          }
           await saveCredentials(next, this.#museDir);
         },
         onWarning: (msg) => {
@@ -545,7 +540,6 @@ export class MuseDeckRuntime {
       }
       if (client.closed) throw new MuseNetworkError("Muse 连接已关闭");
       this.#cancelReconnect();
-      this.#wakeRefusedFor = null;
       this.#client = client;
       this.#connectionState = "connected";
       this.#connectionError = null;
@@ -566,10 +560,10 @@ export class MuseDeckRuntime {
       });
 
       this.#startMainSubscription(client);
-      const historyTask = this.#syncMainHistory(client);
-      this.#historySyncPromise = historyTask.finally(() => {
+      const historyTask = this.#syncMainHistory(client).finally(() => {
         if (this.#historySyncPromise === historyTask) this.#historySyncPromise = null;
       });
+      this.#historySyncPromise = historyTask;
       void this.#emitOverview();
       return client;
     })();
@@ -580,15 +574,13 @@ export class MuseDeckRuntime {
     } catch (error) {
       if (!current() || this.#connectionState === "unpaired") throw error;
       const nextError = error instanceof Error ? error.message : String(error);
-      const unchanged = this.#connectionState === "error" && this.#connectionError === nextError;
-      this.#connectionState = "error";
+      const state = error instanceof MuseVmSuspendedError ? "waiting" : "error";
+      const unchanged = this.#connectionState === state && this.#connectionError === nextError;
+      this.#connectionState = state;
       this.#connectionError = nextError;
-      if (error instanceof MuseVmSuspendedError && error.wakeRefused && error.vmId && attemptAccessToken) {
-        this.#wakeRefusedFor = { vmId: error.vmId, accessToken: attemptAccessToken };
-      }
       if (retryableConnectionError(error)) {
-        const minDelay = error instanceof MuseVmSuspendedError ? (error.retryAfterMs ?? 10_000) : 0;
-        this.#scheduleReconnect(minDelay);
+        // Keep discovering the VM while the SDK independently limits POST /vm/wake.
+        this.#scheduleReconnect(error instanceof MuseVmSuspendedError ? 10_000 : 0);
       }
       if (!unchanged) void this.#emitOverview();
       throw error;
@@ -869,6 +861,11 @@ export class MuseDeckRuntime {
     const targetId = input.sessionId.trim() || MAIN_MUSE_SESSION_ID;
     const session = await this.#store.getSession(targetId);
     if (!session) throw new MuseError("找不到该 Muse 会话");
+    // A sleeping VM cannot accept this turn. Fail before the optimistic
+    // message is persisted so the composer can keep its text and images.
+    if (!this.#client || this.#client.closed) {
+      await this.#ensureConnected({ silent: true });
+    }
     if (this.#activeTurns.has(targetId)) {
       throw new MuseError("当前会话正在等待 Muse 回复，请等待完成或先点击停止");
     }

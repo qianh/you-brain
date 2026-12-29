@@ -3,14 +3,13 @@
 //! 以及托盘标题字号。全部只在主线程调用。
 
 use gpui_kit::Window;
-use objc2::MainThreadMarker;
+use objc2::{AllocAnyThread, MainThreadMarker, runtime::AnyObject};
 use objc2::rc::Retained;
+use objc2_app_kit::{NSBaselineOffsetAttributeName, NSFontAttributeName, NSFontWeightSemibold, NSMutableParagraphStyle, NSParagraphStyleAttributeName};
 use objc2_app_kit::{NSEvent, NSFont, NSScreen, NSStatusItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSString};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use you_brain_desktop_core::geometry::{PxPoint, PxRect};
-
-/// 菜单栏标题默认 13pt，比旁边的图标显大（同 Tauri 壳 `TRAY_TITLE_FONT_SIZE`）。
-const TRAY_TITLE_FONT_SIZE: f64 = 11.0;
 
 fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -44,8 +43,8 @@ pub fn present_without_focus(window: &Window) {
     }
 }
 
-/// 去掉标题栏、红绿灯和窗口阴影，只剩网页自己画的卡片。保留非激活面板的性质（GPUI 的 PopUp 窗口）。
-pub fn make_borderless(window: &Window) {
+/// 内容层按玻璃圆角裁剪，外投影交给窗口绘制。保留面板的非激活行为。
+pub fn make_borderless(window: &Window, radius: f64) {
     let Some(ns) = ns_window(window) else { return };
     let keep = ns.styleMask() & NSWindowStyleMask::NonactivatingPanel;
     ns.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::FullSizeContentView | keep);
@@ -54,7 +53,10 @@ pub fn make_borderless(window: &Window) {
             button.setHidden(true);
         }
     }
-    ns.setHasShadow(false);
+    ns.setHasShadow(true);
+    if let Some(view) = ns.contentView() {
+        round_view(&view, radius);
+    }
 }
 
 /// 主屏高度：AppKit 的屏幕坐标以主屏左下角为原点、y 向上；这里统一换成左上角原点、y 向下。
@@ -103,12 +105,25 @@ pub fn status_item_frame(item: &NSStatusItem) -> Option<(PxRect, PxRect)> {
     Some((icon, area))
 }
 
-/// 每次改标题前先设字号，菜单栏按这个字号量宽度。
-pub fn shrink_status_title(item: &NSStatusItem) {
+/// NSStatusBarButton 默认按单行基线摆放，双行需要下移以免裁掉第一行。
+pub fn set_status_title(item: &NSStatusItem, title: &str) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    if let Some(button) = item.button(mtm) {
-        button.setFont(Some(&NSFont::menuBarFontOfSize(TRAY_TITLE_FONT_SIZE)));
-    }
+    let Some(button) = item.button(mtm) else { return };
+    let style = NSMutableParagraphStyle::new();
+    style.setMinimumLineHeight(10.);
+    style.setMaximumLineHeight(10.);
+    let offset = NSNumber::new_f64(-4.5);
+    // SAFETY: AppKit 的三个属性分别接受 NSFont、NSParagraphStyle 和 NSNumber。
+    let label = unsafe {
+        let font = NSFont::monospacedSystemFontOfSize_weight(8.5, NSFontWeightSemibold);
+        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSFontAttributeName, NSParagraphStyleAttributeName, NSBaselineOffsetAttributeName],
+            &[&font, &style, &offset],
+        );
+        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(title), Some(&attrs))
+    };
+    button.setUsesSingleLineMode(false);
+    button.setAttributedTitle(&label);
 }
 
 /// 指针在窗口内容里的位置（左上角原点）。鼠标移到内嵌网页上时 GPUI 收不到事件，只能问 AppKit。
@@ -121,10 +136,14 @@ pub fn pointer_in_window(window: &Window) -> Option<(f32, f32)> {
 pub fn round_webview(webview: &wry::WebView, radius: f64) {
     use wry::WebViewExtMacOS;
     let view = webview.webview();
+    round_view(&view, radius);
+}
+
+fn round_view(view: &NSView, radius: f64) {
     view.setWantsLayer(true);
-    // SAFETY: 主线程上的 WKWebView；wantsLayer 之后一定有 CALayer。
+    // SAFETY: 主线程上的 NSView，wantsLayer 之后检查 CALayer 是否存在。
     unsafe {
-        let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![&*view, layer];
+        let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![view, layer];
         if let Some(layer) = layer.as_ref() {
             let _: () = objc2::msg_send![layer, setCornerRadius: radius];
             let _: () = objc2::msg_send![layer, setMasksToBounds: true];

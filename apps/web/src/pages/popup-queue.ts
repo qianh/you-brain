@@ -63,7 +63,8 @@ export function buildPopupQueue(
     });
   }
   for (const notice of notices) {
-    if (notice.source !== "grok-bot" || !notice.externalTarget?.taskId) continue;
+    if (notice.source !== "grok-bot" && notice.source !== "herdr") continue;
+    if (!notice.externalTarget?.taskId || notice.externalTarget.appId !== notice.source) continue;
     if (notice.status !== "open") continue;
     if (silentNotifications && notice.kind !== "waiting") continue;
     items.push({

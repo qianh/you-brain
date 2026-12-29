@@ -11,6 +11,7 @@ import { MissionError, type MissionPorts } from "./types.js";
 import { almaDataDir } from "./alma-data.js";
 import { herdrEnvironment } from "../herdr/runtime.js";
 import { createAlmaModels } from "./alma-models.js";
+import { AlmaAttention } from "./alma-attention.js";
 
 async function reservePort() {
   const socket = createServer();
@@ -83,8 +84,10 @@ export class AlmaRuntime {
       });
       const child = spawn(join(this.root, "go/alma-server"), [], { cwd:data, env, stdio:["pipe","ignore","ignore"] });
       let exited = false;
+      let attention: AlmaAttention | undefined;
       const models = this.ports && createAlmaModels(this.ports, () => owner === this.owner() && child === this.active?.child);
       const cleanup = () => {
+        attention?.stop();
         models?.stop();
         if (timer) clearInterval(timer);
         if (current.native && current.native.exitCode === null) current.native.kill("SIGTERM");
@@ -108,6 +111,11 @@ export class AlmaRuntime {
               const index = await fetch(origin + "/", {redirect:"error",signal:AbortSignal.timeout(1500)});
               if (index.ok && (await index.text()).includes("WebAssembly.instantiateStreaming")) {
                 await models?.sync(origin).catch(() => {});
+                if (this.ports?.attention && this.active?.child === child && !exited) {
+                  attention = new AlmaAttention(origin, this.ports.attention,
+                    () => this.active?.child === child && owner === this.owner(), join(data, "ubrain-attention.json"));
+                  attention.start();
+                }
                 return origin;
               }
             }

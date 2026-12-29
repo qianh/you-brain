@@ -92,6 +92,17 @@ describe("popup presentation", () => {
     expect(done.text).toBe("任务结束");
   });
 
+  test("Herdr uses its own label, keeps waiting alerts in silent mode and hides completions", () => {
+    const item = notice(1, "2026-11-18T08:00:00.000Z", {
+      source: "herdr", externalTarget: { appId: "herdr", agentId: "event", taskId: "herdr:session" },
+      canReply: false,
+    });
+    expect(render(item).heading).toContain("Herdr 任务");
+    expect(render(item).heading).toContain("需要处理");
+    expect(buildPopupQueue([], [item, { ...item, seq: 2, kind: "done" }], true).map((i) => i.key)).toEqual(["task:1"]);
+    expect(buildPopupQueue([], [{ ...item, source: "grok-bot" }])).toHaveLength(0);
+  });
+
   test("renders triaged mail heading, security badge, summary with subject, and unjudged fallback", () => {
     const work = render(mailNotice(1, "2026-11-18T08:00:00.000Z"));
     expect(work.heading).toContain("重要邮件");

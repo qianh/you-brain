@@ -12,6 +12,7 @@ import me.yetone.alma.relay.TunnelBody
 object Embedded {
     var transport: (String) -> Backend = { error("U-Brain 连接尚未就绪") }
     var devices: List<Pair<String, String>> = emptyList()
+    var preferredDevice: String? = null
     fun backend(target: URI): Backend = if (target.scheme == "ubrain") transport(target.path.removePrefix("/"))
         else DirectBackend(target)
 
@@ -26,7 +27,10 @@ object Embedded {
             if (saved.name == null) PairingStore.setIdentity(name, saved.deviceId, false, saved.id)
             saved.id
         }
-        if (added.isNotEmpty() && existing.none { it.id == previous && it.link.target.scheme != "ubrain" } && previous !in added)
+        val preferred = added.getOrNull(devices.indexOfFirst { it.first == preferredDevice })
+        preferredDevice = null
+        if (preferred != null) PairingStore.activeId = preferred
+        else if (added.isNotEmpty() && existing.none { it.id == previous && it.link.target.scheme != "ubrain" } && previous !in added)
             PairingStore.activeId = added.first()
     }
 }

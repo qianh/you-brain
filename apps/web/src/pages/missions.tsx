@@ -1,3 +1,4 @@
+import { bindHerdrNotices } from "../lib/herdr-notices.js";
 import { almaFolderPicker } from "../lib/alma-folder.js";
 import { useDeckTheme } from "../lib/use-deck-theme.js";
 import { useEffect, useRef, useState } from "react";
@@ -128,6 +129,14 @@ export default function Missions(props: {
   const [origin, connect] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   useDeckTheme(frame, origin, true);
+  // Browser tabs do not share the desktop popup's BroadcastChannel.
+  const desktopNotices = !!window.__TAURI__?.core?.invoke && typeof BroadcastChannel === "function";
+  // Keep listening while another deck tab or the phone settings are visible.
+  useEffect(() => {
+    const iframe = frame.current;
+    if (!desktopNotices || !origin || !iframe) return;
+    return bindHerdrNotices(iframe, origin, client, () => select("alma"));
+  }, [desktopNotices, origin, client]);
   const [attempt, retry] = useState(0);
   const [connectionFailure, report] = useState("");
   const [folderError, setFolderError] = useState<"unavailable" | "failed" | null>(null);
@@ -220,7 +229,7 @@ export default function Missions(props: {
         <iframe
           ref={frame}
           title="Alma"
-          src={origin + "/"}
+          src={origin + (desktopNotices ? "/?ubrain-herdr=1" : "/")}
           hidden={tab !== "alma"}
           allow="clipboard-read; clipboard-write; microphone; fullscreen"
           referrerPolicy="origin"

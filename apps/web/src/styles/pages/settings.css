@@ -784,34 +784,68 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 
 /* 统一模型配置中心（.um-*） */
 .um-stack {
+  container: models / inline-size;
+  --um-gutter: clamp(16px, 1.6vw, 24px);
+  --um-hint: color-mix(in srgb, var(--text) 72%, var(--surface));
+  --um-rule: color-mix(in srgb, var(--text) 12%, transparent);
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
 }
 .um-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--border);
+  padding: var(--sp-4) var(--um-gutter);
+  border-bottom: 1px solid var(--um-rule);
 }
 .um-card-head h3 {
   margin: 0;
-  font-size: var(--fs-md);
+  font-size: 16px;
   font-weight: 600;
   color: var(--text);
 }
 .um-card-head p {
   margin: var(--sp-1) 0 0;
   font-size: var(--fs-sm);
-  color: var(--text-3);
+  color: var(--um-hint);
 }
 .um-head-actions {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: var(--sp-2);
   flex: none;
+}
+.um-role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-5) var(--sp-8);
+  padding: var(--sp-5) var(--um-gutter);
+}
+.um-tool-role, .um-role-field { min-width: 0; }
+.um-tool-role :is(.um-warn-strip, .um-test-strip) {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2);
+  border: 0;
+  border-radius: var(--r-ctl);
+}
+.um-role-field h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-base);
+  font-weight: 600;
+}
+.um-role-field h4 svg { color: var(--accent); }
+.um-role-field p {
+  margin: 6px 0 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--um-hint);
 }
 .um-role-control {
   display: flex;
@@ -820,10 +854,18 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   width: 100%;
   min-width: 0;
 }
-.um-role-control .select {
-  flex: 1 1 auto;
-  min-width: 0;
+.um-role-control .select,
+.um-role-control .segmented { flex: 1; min-width: 0; }
+.um-role-control .segmented { height: var(--h-ctl); }
+.um-role-control .segmented button {
+  flex: 1 0 auto;
+  height: auto;
+  padding-inline: 6px;
 }
+.um-field .select,
+:is(.um-role-control, .um-field) .popover-root { width: 100%; }
+:is(.um-role-control, .um-field) .select-trigger { min-width: 0; }
+:is(.um-role-control, .um-field) .select-value { display: block; }
 .um-warn-strip,
 .um-test-strip {
   display: flex;
@@ -941,46 +983,64 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
+.um-actions .button.danger { margin-inline-start: auto; }
+.um-api-grid .um-inline-row { min-height: var(--h-ctl); }
 .um-inline-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
 }
 .um-models-box {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r-ctl);
-  background: var(--surface);
+  gap: var(--sp-3);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--um-rule);
 }
 .um-models-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-3);
 }
-.um-models-toolbar > :first-child {
-  flex: 1 1 auto;
-  min-width: 0;
+.um-models-toolbar h5 {
+  margin: 0 auto 0 0;
+  font-size: var(--fs-base);
+  font-weight: 600;
 }
+.um-models-toolbar h5 span {
+  margin-left: var(--sp-1);
+  color: var(--text-3);
+  font-weight: 400;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.um-models-toolbar .search-field { width: min(42%, 320px); }
 .um-model-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--sp-1) var(--sp-3);
-  max-height: 220px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 244px), 1fr));
+  gap: 2px var(--sp-3);
+  max-height: 284px;
   overflow-y: auto;
-  padding: var(--sp-1) 0;
+  padding: var(--sp-2);
+  border-radius: var(--r-ctl);
+  background: color-mix(in srgb, var(--surface-2) 54%, transparent);
 }
 .um-model-item {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--sp-2);
+  min-height: 28px;
+  padding: 0 var(--sp-2);
+  border-radius: 6px;
   font-size: var(--fs-sm);
   color: var(--text);
   min-width: 0;
   cursor: pointer;
 }
+.um-model-item:hover, .um-model-item:focus-within { background: var(--hover); }
+.um-model-item input { margin: 0; accent-color: var(--accent); flex: none; }
 .um-model-item span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -996,51 +1056,61 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   min-width: 0;
 }
 
-/* Alma 风格左列表 + 右详情双栏布局 */
+/* 服务商列表和详情共用外层卡片。 */
 .um-master-detail {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: clamp(248px, 23%, 288px) minmax(0, 1fr);
   min-height: 460px;
 }
-.um-sidebar {
+.um-stack .um-master-detail .um-sidebar,
+.um-stack .um-master-detail .um-detail {
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.um-stack .um-master-detail .um-sidebar {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border);
-  background: var(--surface-2);
-  min-width: 0;
+  border-right: 1px solid var(--um-rule);
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
 }
-.um-sidebar-search {
-  padding: var(--sp-2) var(--sp-3);
-  border-bottom: 1px solid var(--border);
-}
+.um-sidebar-search { padding: var(--sp-4) var(--sp-3) var(--sp-2); }
 .um-sidebar-list {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
-  max-height: 540px;
-  padding: var(--sp-2);
+  padding: 0 var(--sp-3) var(--sp-3);
+  scroll-padding-block: var(--sp-2);
 }
 .um-sidebar-group + .um-sidebar-group {
   margin-top: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--um-rule);
 }
 .um-sidebar-group-title {
-  padding: 2px var(--sp-2) 4px;
-  font-size: var(--fs-micro);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-3);
-  letter-spacing: 0.03em;
 }
+.um-sidebar-group-title span { font-weight: 400; }
 .um-sidebar-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  min-height: 32px;
+  min-height: 36px;
   padding: 0 var(--sp-2);
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-ctl);
   background: transparent;
   color: var(--text-2);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-base);
   text-align: left;
   cursor: pointer;
   transition: background var(--ease-color), color var(--ease-color);
@@ -1050,10 +1120,9 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   color: var(--text);
 }
 .um-sidebar-item.is-active {
-  background: var(--surface);
-  color: var(--text);
-  font-weight: 500;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 600;
 }
 .um-sidebar-item-name {
   flex: 1 1 auto;
@@ -1064,9 +1133,11 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 }
 .um-sidebar-item-count {
   flex: none;
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--text-3);
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .um-dot {
   width: 7px;
@@ -1076,12 +1147,11 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
 }
 .um-dot.is-on { background: var(--success, #22c55e); }
 .um-dot.is-warn { background: var(--warn, #f59e0b); }
-.um-dot.is-off { background: var(--border-strong); }
+.um-dot.is-off { border: 1px solid var(--border-strong); }
 
 .um-detail {
-  min-width: 0;
-  padding: var(--sp-4);
-  background: var(--surface);
+  container: provider / inline-size;
+  padding: var(--sp-4) var(--um-gutter) var(--sp-5);
 }
 .um-detail-inner {
   display: flex;
@@ -1093,8 +1163,7 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding-bottom: var(--sp-3);
-  border-bottom: 1px solid var(--border);
+  min-height: var(--h-ctl);
 }
 .um-detail-title {
   display: flex;
@@ -1104,6 +1173,7 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   min-width: 0;
 }
 .um-detail-title h4 {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--fs-md);
   font-weight: 600;
@@ -1121,15 +1191,37 @@ html.shell-embedded.native-settings-panel .settings-section-head { display: none
   color: var(--text-2);
 }
 .um-install-hint code {
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--text);
 }
 
+@container models (max-width: 1099px) {
+  .um-role-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-5); }
+}
+@container models (max-width: 839px) {
+  .um-card-head { flex-direction: column; align-items: flex-start; }
+}
+@container models (max-width: 699px) {
+  .um-role-grid, .um-master-detail { grid-template-columns: minmax(0, 1fr); }
+  .um-master-detail { min-height: 0; }
+  .um-stack .um-master-detail .um-sidebar { border-right: 0; border-bottom: 1px solid var(--um-rule); }
+  .um-sidebar-list { flex: auto; max-height: 220px; }
+  .um-stack .settings-row .row { grid-template-columns: minmax(0, 1fr); row-gap: var(--sp-2); }
+  .um-stack .settings-row .row-trail { justify-content: flex-start; }
+}
+@container models (max-width: 409px) {
+  .um-head-actions, .um-actions { gap: var(--sp-1); }
+  .um-head-actions .button, .um-actions .button { padding-inline: 6px; font-size: var(--fs-sm); }
+}
 @media (max-width: 780px) {
-  .um-master-detail { grid-template-columns: minmax(0, 1fr); }
-  .um-sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
-  .um-sidebar-list { max-height: 220px; }
+  .dialog .um-form-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container provider (min-width: 1120px) {
+  .um-api-grid { grid-template-columns: 1fr 1fr 1.5fr 1.25fr; }
+}
+@container provider (max-width: 519px) {
   .um-form-grid { grid-template-columns: minmax(0, 1fr); }
-  .um-card-head { flex-direction: column; }
+  .um-models-toolbar .search-field { order: 1; width: 100%; }
 }

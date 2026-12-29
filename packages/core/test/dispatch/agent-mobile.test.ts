@@ -458,6 +458,14 @@ describe("移动端主控会话、派活看板、快捷回复与全量推送", (
     const pushes = phoneFrames.filter((f) => f.t === "push").map((f) => f.item as { kind: string; replyToken?: string; body: string });
     expect(pushes.map((p) => p.kind)).toEqual(["t3", "dispatch", "reminder"]);
 
+    const link = "ubrain://alma/" + "a".repeat(64) + "?to=device-phone";
+    for (const status of ["waiting", "done"] as const) {
+      await bridge.pushAlma({ status, link, title: "Alma", body: "" });
+      const frame = phoneFrames.filter((f) => f.t === "push").at(-1)!;
+      expect(frame.item).toMatchObject({ kind: "notice", status, link });
+      expect(frame.item).not.toHaveProperty("replyToken");
+    }
+
     const r2 = await bridge.deliverMobileReply(pushes[0]!.replyToken!, "继续优化");
     expect(r2.ok).toBe(true);
     expect(t3Sends).toEqual([{ threadId: "th-1", text: "继续优化" }]);

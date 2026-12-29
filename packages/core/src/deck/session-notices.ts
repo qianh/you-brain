@@ -1,13 +1,15 @@
+import type { HerdrNoticeBody } from "../http/types.js";
 import { randomUUID } from "node:crypto";
 
 export interface ExternalNoticeTarget {
-  appId: "grok-bot";
+  appId: "grok-bot" | "herdr";
   agentId: string;
   taskId: string;
 }
 
 export interface ExternalNoticeDraft {
-  source: "grok-bot";
+  source: "grok-bot" | "herdr";
+  canReply?: boolean;
   externalTarget: ExternalNoticeTarget;
   kind: "waiting" | "done";
   sessionName: string;
@@ -73,6 +75,40 @@ export class SessionNoticeWatcher {
     notice.status = "closed";
     this.#changed();
     return true;
+  }
+
+  herdr(event: HerdrNoticeBody): void {
+    // An event identifies a single prompt. A late close must never dismiss the next one.
+    const previous = this.#notices.find((n) => n.source === "herdr" && n.externalTarget.agentId === event.eventId);
+    if (event.status === "closed") {
+      if (previous) this.dismiss({ seq: previous.seq });
+      return;
+    }
+    if (previous) return;
+    const done = event.status === "done";
+    const body = {
+      ask: "需要你补充信息。可以直接回复，或打开 Herdr 查看上下文。",
+      approve: "有操作等待授权，请打开 Herdr 核对后再决定。",
+      usage_limit: "已达到使用额度，请打开 Herdr 检查额度或切换模型。",
+      disconnected: "会话已断开，请打开 Herdr 检查并恢复连接。",
+      sleeping: "会话已休眠，请打开 Herdr 查看并唤醒。",
+      blocked: "任务已暂停，请打开 Herdr 查看并处理。",
+      done: "本轮已结束。可以打开 Herdr 查看结果，或直接发送下一条指令。",
+    }[event.status];
+    const taskId = "herdr:" + event.sessionId;
+    const open = this.#open(taskId);
+    // Multiple views may observe the same transition. Keep the original handle.
+    if (open?.source === "herdr" && open.body === body && Date.now() - Date.parse(open.at) < 5_000) return;
+    this.pushExternal({
+      source: "herdr",
+      externalTarget: { appId: "herdr", agentId: event.eventId, taskId },
+      kind: done ? "done" : "waiting",
+      canReply: done || event.status === "ask",
+      agent: event.agent,
+      sessionName: event.name,
+      title: `Herdr · ${event.name} ${done ? "已完成" : "需要处理"}`,
+      body,
+    });
   }
 
   pushExternal(draft: ExternalNoticeDraft): boolean {

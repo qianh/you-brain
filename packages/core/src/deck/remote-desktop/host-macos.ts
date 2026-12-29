@@ -183,13 +183,15 @@ export async function buildMacOsRemoteHostHelper(home = homedir()): Promise<stri
       // 首次构建并缓存
     }
 
-    const moduleCache = join(cache, "module-cache");
-    await mkdir(moduleCache, { recursive: true, mode: 0o700 });
+    await mkdir(cache, { recursive: true, mode: 0o700 });
     const temporary = await mkdtemp(join(cache, "build-"));
+    // Swift 模块只供此次编译使用。成功时仅发布签名后的助手，失败时一并清理。
+    const moduleCache = join(temporary, "module-cache");
     const videoSwift = join(temporary, "VideoPipeline.swift");
     const uiSwift = join(temporary, "UiBridge.swift");
     const mainSwift = join(temporary, "main.swift");
-    const app = join(temporary, "U-Brain Remote Host.app");
+    const output = join(temporary, "output");
+    const app = join(output, "U-Brain Remote Host.app");
     try {
       await mkdir(join(app, "Contents", "MacOS"), { recursive: true });
       await writeFile(videoSwift, MACOS_VIDEO_PIPELINE_SWIFT, "utf8");
@@ -235,9 +237,6 @@ export async function buildMacOsRemoteHostHelper(home = homedir()): Promise<stri
         ],
         { timeout: 120_000 },
       );
-      await rm(videoSwift, { force: true });
-      await rm(uiSwift, { force: true });
-      await rm(mainSwift, { force: true });
       // 临时签名默认按内容哈希认证，每次重编译后系统隐私授权（屏幕录制、辅助功能）都会失效；
       // 固定为按 Bundle ID 认证，更新助手后沿用已有授权。
       await exec(
@@ -246,7 +245,7 @@ export async function buildMacOsRemoteHostHelper(home = homedir()): Promise<stri
         { timeout: 15_000 },
       );
       try {
-        await rename(temporary, destination);
+        await rename(output, destination);
       } catch (error) {
         if (!existsSync(executable)) throw error;
       }

@@ -140,7 +140,6 @@ fn sidebar_toggle(view: &View<'_>, tint: u32, hover_tint: u32, hover_bg: u32, pr
 pub fn title_background(p: Palette) -> Div {
     div().absolute().left_0().top_0().w_full().h(px(HEIGHT))
         .bg(crate::glass::toolbar(p))
-        .border_b_1().border_color(color(0xffffff00).alpha(if p.theme.is_dark() { 0.19 } else { 0.55 }))
 }
 
 /// 工作区标题栏。`left`、`right` 是当前页面放进来的控件。
@@ -193,9 +192,12 @@ pub fn title_bar(view: &View<'_>, rail_width: Pixels, left: Option<AnyElement>, 
         .children(left)
         .child(div().flex_1().min_w(px(8.0)))
         .children(right)
-        .child(search)
-        .when_some(view.proxy.as_ref(), |bar, badge| bar.child(control(proxy_button(badge, view, cx), cx)))
-        .when(!view.deck, |bar| bar.child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx))))
+        .child(
+            crate::glass::navigation(palette, 17.).flex_none().flex().items_center().gap(px(GAP)).px(px(4.0)).py(px(2.0))
+                .child(search)
+                .when_some(view.proxy.as_ref(), |bar, badge| bar.child(control(proxy_button(badge, view, cx), cx)))
+                .when(!view.deck, |bar| bar.child(measure(div().flex_none(), Float::Refresh, &view.measured, refresh_button(view, cx))))
+        )
 }
 
 /// 顶栏网络与代理快捷状态胶囊（Alma 风格：无外框轻胶囊，悬停浅底；绿=U-Brain 代理运行中、琥珀=外部 SFM、灰=已关闭）。

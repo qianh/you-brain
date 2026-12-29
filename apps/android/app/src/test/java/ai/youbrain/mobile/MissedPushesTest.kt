@@ -16,6 +16,16 @@ class MissedPushesTest {
     )
 
     @Test
+    fun almaResolvedWhileOfflineStaysSilent() {
+        val ask = push(11, link = "ubrain://alma/" + "a".repeat(64) + "?to=phone-001").copy(status = "waiting")
+        val closed = ask.copy(seq = 12, status = "done")
+        val other = ask.copy(seq = 13, deviceId = "other")
+        val plan = planMissedPushes(listOf(ask, other, closed), 10, now)
+        assertEquals(setOf(13L), plan.alert)
+        assertEquals(plan.alert, plan.unread)
+    }
+
+    @Test
     fun recentMissedPushesAreAlertedLikeLiveOnes() {
         val plan = planMissedPushes(listOf(push(11), push(12)), sinceSeq = 10, nowMs = now)
         assertEquals(setOf(11L, 12L), plan.unread)

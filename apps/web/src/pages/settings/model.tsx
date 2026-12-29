@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AcpPresetId,
   AddProviderBody,
@@ -18,8 +18,8 @@ import { Card } from "../../components/card.js";
 import { Chip } from "../../components/chip.js";
 import { Dialog } from "../../components/dialog.js";
 import { EmptyState } from "../../components/empty.js";
-import { Icon } from "../../components/icons.js";
-import { Input } from "../../components/input.js";
+import { Icon, type IconName } from "../../components/icons.js";
+import { Input, SearchField } from "../../components/input.js";
 import { Segmented } from "../../components/segmented.js";
 import { Select, type SelectOption } from "../../components/select.js";
 import { SkeletonRow } from "../../components/skeleton.js";
@@ -115,6 +115,29 @@ type CatalogItem =
   | { key: string; kind: "api-preset"; preset: UnifiedApiPreset; section: "api" }
   | { key: string; kind: "acp-preset"; preset: UnifiedAcpPreset; section: "acp" };
 
+function RoleField({
+  icon,
+  title,
+  hint,
+  children,
+}: {
+  icon: IconName;
+  title: string;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="um-role-field" role="group" aria-label={title}>
+      <h4>
+        <Icon name={icon} />
+        {title}
+      </h4>
+      <div className="um-role-control">{children}</div>
+      <p>{hint}</p>
+    </div>
+  );
+}
+
 export function ModelSection() {
   const { t, language, client, status } = useDaemon();
   const en = language === "en";
@@ -129,6 +152,8 @@ export function ModelSection() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [activeKey, setActiveKey] = useState<string>("");
   const [providerQuery, setProviderQuery] = useState("");
+  const sidebarList = useRef<HTMLDivElement>(null);
+  const activeButton = useRef<HTMLButtonElement>(null);
   const [testState, setTestState] = useState<Record<string, { ok: boolean; message: string }>>({});
   const [addingKind, setAddingKind] = useState<"api" | "acp" | null>(null);
 
@@ -244,6 +269,23 @@ export function ModelSection() {
 
   const activeItem = catalog.find((i) => i.key === activeKey) ?? catalog[0] ?? null;
 
+  // 切换服务商可能让详情和列表同时变矮。只滚动列表，保持设置页的位置。
+  useLayoutEffect(() => {
+    const list = sidebarList.current;
+    const item = activeButton.current;
+    if (!list || !item) return;
+    const reveal = () => {
+      const bounds = list.getBoundingClientRect();
+      const row = item.getBoundingClientRect();
+      if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [activeItem?.key, providerQuery]);
+
   const bgOptions = useMemo(() => buildModelOptions(providers, { allowAcp: false, en }), [providers, en]);
   const consolidateOptions = useMemo(
     () =>
@@ -347,146 +389,146 @@ export function ModelSection() {
           </div>
         </div>
 
-        <SettingRow
-          title={tr("后台 / 工具模型", "Tool Model")}
-          hint={tr(
-            "用于 U-Brain 话题/记忆/早报，以及 Alma 的标题、记忆和工具筛选（25s 超时，建议选 HTTP API 快模型）。",
-            "Used for U-Brain background tasks and Alma Tool Model (25s timeout; fast HTTP API model recommended).",
-          )}
-          control="wide"
-        >
-          <div className="um-role-control">
-            <Select
-              label={tr("后台 / 工具模型", "Tool Model")}
-              value={refKey(roles?.background ?? null)}
-              placeholder={tr("选择后台 / 工具模型", "Select a model")}
-              collapsibleGroups
-              options={ensureOption(bgOptions, roles?.background ?? null)}
+        <div className="um-role-grid">
+          <div className="um-tool-role">
+            <RoleField
+              icon="cpu"
+              title={tr("后台 / 工具模型", "Tool Model")}
+              hint={tr(
+                "处理话题、记忆、早报及 Alma 标题和工具筛选。Alma 限时 25 秒，建议用快速 HTTP API。",
+                "For background tasks and Alma tools. Choose a fast HTTP API model for the 25s timeout.",
+              )}
+            >
+              <Select
+                label={tr("后台 / 工具模型", "Tool Model")}
+                value={refKey(roles?.background ?? null)}
+                placeholder={tr("选择后台 / 工具模型", "Select a model")}
+                collapsibleGroups
+                options={ensureOption(bgOptions, roles?.background ?? null)}
+                onChange={(val) =>
+                  void runAction("role:bg", () => client.updateModelRoles({ background: parseRefKey(val) }))
+                }
+              />
+              <Button
+                variant="secondary"
+                loading={busyId === "test:role:background"}
+                disabled={!roles?.background}
+                onClick={() => {
+                  if (roles?.background) {
+                    void runTest(roles.background.providerId, roles.background.model, "role:background");
+                  }
+                }}
+              >
+                {tr("测试", "Test")}
+              </Button>
+            </RoleField>
+            {bgIsSlowCli ? (
+              <div className="um-warn-strip" role="status">
+                <Chip tone="warn" dot>
+                  {tr("CLI 子进程较慢", "Slow CLI subprocess")}
+                </Chip>
+                <span>
+                  {tr(
+                    "本机 CLI 订阅每次调用都要冷启动进程，Alma 工具模型有 25 秒超时限制，建议改选 HTTP API / 网关快模型。",
+                    "Local CLI subscriptions spawn a subprocess per call and may exceed Alma's 25s Tool Model timeout.",
+                  )}
+                </span>
+              </div>
+            ) : null}
+
+            {bgTest ? (
+              <div className="um-test-strip" role="status">
+                <Chip tone={bgTest.ok ? "success" : "danger"} dot>
+                  {bgTest.ok ? tr("测试通过", "Passed") : tr("测试失败", "Failed")}
+                </Chip>
+                <span className={bgTest.ok ? "settings-inline-ok" : "settings-inline-bad"}>{bgTest.message}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <RoleField
+            icon="sliders"
+            title={tr("工具模型思考强度", "Tool Model Thinking")}
+            hint={tr("控制 Alma 工具模型的推理深度，越低响应越快。", "Reasoning depth for Alma Tool Model.")}
+          >
+            <Segmented
+              label={tr("工具模型思考强度", "Tool Model Thinking")}
+              value={roles?.toolThinking ?? "minimal"}
+              options={thinkingOptions}
               onChange={(val) =>
-                void runAction("role:bg", () => client.updateModelRoles({ background: parseRefKey(val) }))
+                void runAction("role:thinking", () =>
+                  client.updateModelRoles({ toolThinking: val as ToolThinkingLevel }),
+                )
               }
             />
-            <Button
-              variant="ghost"
-              size="sm"
-              loading={busyId === "test:role:background"}
-              disabled={!roles?.background}
-              onClick={() => {
-                if (roles?.background) {
-                  void runTest(roles.background.providerId, roles.background.model, "role:background");
-                }
-              }}
-            >
-              {tr("测试", "Test")}
-            </Button>
-          </div>
-        </SettingRow>
+          </RoleField>
 
-        {bgIsSlowCli ? (
-          <div className="um-warn-strip" role="status">
-            <Chip tone="warn" dot>
-              {tr("CLI 子进程较慢", "Slow CLI subprocess")}
-            </Chip>
-            <span>
-              {tr(
-                "本机 CLI 订阅每次调用都要冷启动进程，Alma 工具模型有 25 秒超时限制，建议改选 HTTP API / 网关快模型。",
-                "Local CLI subscriptions spawn a subprocess per call and may exceed Alma's 25s Tool Model timeout.",
-              )}
-            </span>
-          </div>
-        ) : null}
+          <RoleField
+            icon="sparkles"
+            title={tr("深度沉淀模型", "Consolidation Model")}
+            hint={tr("用于每日数字分身沉淀，默认沿用后台模型。", "Used for daily consolidation; defaults to Tool Model.")}
+          >
+            <Select
+              label={tr("深度沉淀模型", "Consolidation Model")}
+              value={refKey(roles?.consolidate ?? null)}
+              collapsibleGroups
+              options={ensureOption(consolidateOptions, roles?.consolidate ?? null)}
+              onChange={(val) =>
+                void runAction("role:consolidate", () => client.updateModelRoles({ consolidate: parseRefKey(val) }))
+              }
+            />
+          </RoleField>
 
-        {bgTest ? (
-          <div className="um-test-strip" role="status">
-            <Chip tone={bgTest.ok ? "success" : "danger"} dot>
-              {bgTest.ok ? tr("测试通过", "Passed") : tr("测试失败", "Failed")}
-            </Chip>
-            <span className={bgTest.ok ? "settings-inline-ok" : "settings-inline-bad"}>{bgTest.message}</span>
-          </div>
-        ) : null}
+          <RoleField
+            icon="message"
+            title={tr("默认对话模型", "Default Chat Model")}
+            hint={tr("Alma 新会话使用，支持 API、Magpie、ACP 和本机 CLI。", "Default model for new Alma chats.")}
+          >
+            <Select
+              label={tr("默认对话模型", "Default Chat Model")}
+              value={refKey(roles?.chat ?? null)}
+              collapsibleGroups
+              options={ensureOption(chatOptions, roles?.chat ?? null)}
+              onChange={(val) =>
+                void runAction("role:chat", () => client.updateModelRoles({ chat: parseRefKey(val) }))
+              }
+            />
+          </RoleField>
 
-        <SettingRow
-          title={tr("工具模型思考强度", "Tool Model Thinking")}
-          hint={tr("控制 Alma 工具模型的推理深度，越低响应越快。", "Reasoning depth for Alma Tool Model.")}
-          control="wide"
-        >
-          <Segmented
-            label={tr("工具模型思考强度", "Tool Model Thinking")}
-            value={roles?.toolThinking ?? "minimal"}
-            options={thinkingOptions}
-            onChange={(val) =>
-              void runAction("role:thinking", () =>
-                client.updateModelRoles({ toolThinking: val as ToolThinkingLevel }),
-              )
-            }
-          />
-        </SettingRow>
+          <RoleField
+            icon="image"
+            title={tr("视觉模型", "Vision Model")}
+            hint={tr("为不支持识图的模型描述图片，同步至 Alma。", "Describes images for models without vision.")}
+          >
+            <Select
+              label={tr("视觉模型", "Vision Model")}
+              value={refKey(roles?.vision ?? null)}
+              collapsibleGroups
+              options={ensureOption(visionOptions, roles?.vision ?? null)}
+              onChange={(val) =>
+                void runAction("role:vision", () => client.updateModelRoles({ vision: parseRefKey(val) }))
+              }
+            />
+          </RoleField>
 
-        <SettingRow
-          title={tr("深度沉淀模型", "Consolidation Model")}
-          hint={tr("每日数字分身沉淀专用，留空则沿用后台 / 工具模型。", "Used for daily consolidation; defaults to Tool Model.")}
-          control="select"
-        >
-          <Select
-            label={tr("深度沉淀模型", "Consolidation Model")}
-            value={refKey(roles?.consolidate ?? null)}
-            collapsibleGroups
-            options={ensureOption(consolidateOptions, roles?.consolidate ?? null)}
-            onChange={(val) =>
-              void runAction("role:consolidate", () => client.updateModelRoles({ consolidate: parseRefKey(val) }))
-            }
-          />
-        </SettingRow>
-
-        <SettingRow
-          title={tr("默认对话模型", "Default Chat Model")}
-          hint={tr("Alma 新建会话时的默认模型，支持 API、Magpie、ACP 与本机 CLI。", "Default model for new Alma chats.")}
-          control="select"
-        >
-          <Select
-            label={tr("默认对话模型", "Default Chat Model")}
-            value={refKey(roles?.chat ?? null)}
-            collapsibleGroups
-            options={ensureOption(chatOptions, roles?.chat ?? null)}
-            onChange={(val) =>
-              void runAction("role:chat", () => client.updateModelRoles({ chat: parseRefKey(val) }))
-            }
-          />
-        </SettingRow>
-
-        <SettingRow
-          title={tr("视觉模型", "Vision Model")}
-          hint={tr("为不支持识图的模型描述图片（同步至 Alma Vision Model）。", "Describes images for models without vision.")}
-          control="select"
-        >
-          <Select
-            label={tr("视觉模型", "Vision Model")}
-            value={refKey(roles?.vision ?? null)}
-            collapsibleGroups
-            options={ensureOption(visionOptions, roles?.vision ?? null)}
-            onChange={(val) =>
-              void runAction("role:vision", () => client.updateModelRoles({ vision: parseRefKey(val) }))
-            }
-          />
-        </SettingRow>
-
-        <SettingRow
-          title={tr("编码 Agent", "Coding Agent")}
-          hint={tr(
-            "同步至 Alma Coding Agent：自动选择、Claude Code、内置 Agent 或任意已启用的 ACP（在下方启用 Codex CLI (ACP) 等即出现）。",
-            "Synced to Alma Coding Agent: Auto, Claude Code, Built-in, or any enabled ACP provider.",
-          )}
-          control="select"
-        >
-          <Select
-            label={tr("编码 Agent", "Coding Agent")}
-            value={roles?.codingAgent ?? "__auto__"}
-            options={codingAgentOptions}
-            onChange={(val) =>
-              void runAction("role:coding", () => client.updateModelRoles({ codingAgent: val }))
-            }
-          />
-        </SettingRow>
+          <RoleField
+            icon="code"
+            title={tr("编码 Agent", "Coding Agent")}
+            hint={tr(
+              "同步至 Alma。下方启用的 ACP 也会出现在这里。",
+              "Synced to Alma Coding Agent: Auto, Claude Code, Built-in, or any enabled ACP provider.",
+            )}
+          >
+            <Select
+              label={tr("编码 Agent", "Coding Agent")}
+              value={roles?.codingAgent ?? "__auto__"}
+              options={codingAgentOptions}
+              onChange={(val) =>
+                void runAction("role:coding", () => client.updateModelRoles({ codingAgent: val }))
+              }
+            />
+          </RoleField>
+        </div>
       </Card>
 
       {/* 2. 服务商管理（1:1 复刻 Alma 左侧列表 + 右侧详情双栏结构） */}
@@ -496,8 +538,8 @@ export function ModelSection() {
             <h3>{tr("服务商与模型池", "Providers")}</h3>
             <p>
               {tr(
-                "左侧点选任意预置或自定义服务商即可启用配置；API Key 只存本机钥匙串，经本地透明代理转发给 Alma。",
-                "Pick any predefined or custom provider on the left. API keys stay in OS keychain and proxy transparently to Alma.",
+                "API Key 仅存于本机钥匙串，通过本地代理转发给 Alma。",
+                "Select a provider to configure its connection and models. API keys stay in the local keychain and are proxied to Alma.",
               )}
             </p>
           </div>
@@ -550,20 +592,26 @@ export function ModelSection() {
           {/* 左侧：全部预置 + 已配服务商列表 */}
           <aside className="um-sidebar">
             <div className="um-sidebar-search">
-              <Input
+              <SearchField
                 label={tr("搜索服务商", "Search providers")}
                 value={providerQuery}
                 placeholder={tr("搜索服务商…", "Search providers…")}
-                onChange={(e) => setProviderQuery(e.target.value)}
+                onChange={setProviderQuery}
               />
             </div>
-            <div className="um-sidebar-list">
+            <div className="um-sidebar-list" ref={sidebarList}>
+              {filteredCatalog.length === 0 ? (
+                <div className="um-empty">{tr("没有匹配的服务商", "No matching providers")}</div>
+              ) : null}
               {sections.map((sec) => {
                 const groupItems = filteredCatalog.filter((i) => i.section === sec.id);
                 if (groupItems.length === 0) return null;
                 return (
                   <div key={sec.id} className="um-sidebar-group">
-                    <div className="um-sidebar-group-title">{sec.label}</div>
+                    <div className="um-sidebar-group-title">
+                      {sec.label}
+                      <span>{groupItems.length}</span>
+                    </div>
                     {groupItems.map((item) => {
                       const isActive = activeItem?.key === item.key;
                       const isEnabled = item.kind === "existing" && item.provider.enabled;
@@ -576,6 +624,9 @@ export function ModelSection() {
                           key={item.key}
                           type="button"
                           className={["um-sidebar-item", isActive ? "is-active" : ""].filter(Boolean).join(" ")}
+                          ref={isActive ? activeButton : null}
+                          aria-current={isActive ? "true" : undefined}
+                          title={label}
                           onClick={() => setActiveKey(item.key)}
                         >
                           <span
@@ -598,7 +649,7 @@ export function ModelSection() {
           {/* 右侧：当前选中服务商详情面板 */}
           <div className="um-detail">
             {!activeItem ? (
-              <div className="um-empty">{tr("请从左侧选择一个服务商", "Select a provider on the left")}</div>
+              <div className="um-empty">{tr("请选择一个服务商", "Select a provider")}</div>
             ) : activeItem.kind === "existing" ? (
               <ExistingProviderDetail
                 key={activeItem.provider.id}
@@ -817,7 +868,7 @@ function ExistingProviderDetail({
       </div>
 
       {p.kind === "api" ? (
-        <div className="um-form-grid">
+        <div className="um-form-grid um-api-grid">
           <label className="um-field">
             <span>{tr("名称", "Name")}</span>
             <Input label={tr("名称", "Name")} value={name} onChange={(e) => setName(e.target.value)} />
@@ -834,7 +885,7 @@ function ExistingProviderDetail({
               onChange={(v) => setApiFormat(v as ApiFormat)}
             />
           </label>
-          <label className="um-field um-field-wide">
+          <label className="um-field">
             <span>{tr("接口地址 (Base URL)", "Base URL")}</span>
             <Input
               label={tr("接口地址", "Base URL")}
@@ -844,7 +895,7 @@ function ExistingProviderDetail({
               onChange={(e) => setBaseUrl(e.target.value)}
             />
           </label>
-          <label className="um-field um-field-wide">
+          <label className="um-field">
             <span>API Key</span>
             {p.hasApiKey && !replacingKey ? (
               <div className="um-inline-row">
@@ -976,11 +1027,14 @@ function ExistingProviderDetail({
 
       <div className="um-models-box">
         <div className="um-models-toolbar">
-          <Input
+          <h5>
+            {tr("可用模型", "Models")} <span>{visibleModels(p).length} / {p.models.length}</span>
+          </h5>
+          <SearchField
             label={tr("搜索模型", "Filter models")}
             value={modelSearch}
-            placeholder={tr(`搜索模型（共 ${p.models.length} 个）…`, `Search ${p.models.length} models…`)}
-            onChange={(e) => setModelSearch(e.target.value)}
+            placeholder={tr("搜索模型…", "Search models…")}
+            onChange={setModelSearch}
           />
           {p.models.length > 0 ? (
             <div className="um-inline-row">
@@ -1008,16 +1062,18 @@ function ExistingProviderDetail({
 
         {filteredModels.length === 0 ? (
           <div className="um-empty">
-            {p.kind === "acp"
-              ? tr("点击「刷新模型」或在 Alma 连接 ACP 时自动发现，也可以在下方手动补充。", "Click Refresh or add model IDs below.")
-              : tr("暂无模型，点击「刷新模型」或在下方手动添加。", "No models yet. Click Refresh or add one below.")}
+            {modelSearch.trim()
+              ? tr("没有匹配的模型", "No matching models")
+              : p.kind === "acp"
+                ? tr("点击「刷新模型」或在 Alma 连接 ACP 时自动发现，也可以在下方手动补充。", "Click Refresh or add model IDs below.")
+                : tr("暂无模型，点击「刷新模型」或在下方手动添加。", "No models yet. Click Refresh or add one below.")}
           </div>
         ) : (
           <div className="um-model-list">
             {filteredModels.map((m) => {
               const enabled = !p.hidden.includes(m);
               return (
-                <label key={m || "__default__"} className="um-model-item">
+                <label key={m || "__default__"} className="um-model-item" title={m}>
                   <input
                     type="checkbox"
                     checked={enabled}

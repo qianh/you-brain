@@ -49,7 +49,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
     palette: Palette,
     on_pick: impl Fn(I, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(11.0)).border_1().border_color(color(palette.border)).bg(crate::glass::paper(palette));
+    let mut row = div().flex_none().flex().flex_row().items_stretch().p(px(2.0)).gap(px(0.0)).rounded(px(17.5)).border_1().border_color(color(palette.border)).bg(color(palette.text).alpha(0.055));
     for (index, (option, label)) in options.iter().enumerate() {
         let selected = option == value;
         let pick = option.clone();
@@ -61,7 +61,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
             .justify_center()
             .h(px(29.0))
             .px(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(14.5))
             .text_size(px(13.0))
             .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
             .whitespace_nowrap()
@@ -71,7 +71,7 @@ pub fn segmented<I: Clone + PartialEq + 'static>(
             .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx))
             .child(label.clone());
         if selected {
-            item = item.bg(color(palette.surface)).shadow_sm();
+            item = item.bg(color(palette.surface).alpha(0.84)).shadow_sm();
         }
         row = row.child(item);
     }

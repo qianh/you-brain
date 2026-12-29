@@ -1,0 +1,166 @@
+// Compiled only into the embedded browser client. All state below belongs to
+// the Alma UI thread. The parent gets opaque handles, never a terminal target.
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+	"syscall/js"
+	"time"
+
+	"github.com/yetone/alma/desktop-native/internal/herdr"
+)
+
+type ubPrompt struct {
+	alert   herdr.Alert
+	pane    herdr.Pane
+	store   *herdr.Store
+	off     func()
+	sending bool
+}
+
+func (p *ubPrompt) current() bool {
+	s := p.store.State()
+	now := s.Snapshot.FindPane(p.pane.ID)
+	return s.Live && s.Connected && now != nil && now.Agent != "" &&
+		now.Agent == p.pane.Agent && now.SessionID == p.pane.SessionID &&
+		now.AgentStatus == p.pane.AgentStatus && now.BlockedKind == p.pane.BlockedKind &&
+		now.Sleeping == p.pane.Sleeping && (now.Disconnected == nil) == (p.pane.Disconnected == nil) &&
+		(now.UsageLimit == nil) == (p.pane.UsageLimit == nil) &&
+		!s.Muted[now.WorkspaceID] && !s.MutedTabs[now.TabID] && !now.IsSnoozed(time.Now().UnixMilli())
+}
+
+func (p *ubPrompt) status() string {
+	switch {
+	case p.pane.Disconnected != nil:
+		return "disconnected"
+	case p.pane.UsageLimit != nil:
+		return "usage_limit"
+	case p.pane.Sleeping:
+		return "sleeping"
+	}
+	if p.pane.AgentStatus == herdr.StatusDone {
+		return "done"
+	}
+	switch p.pane.BlockedKind {
+	case "ask", "approve", "disconnected", "usage_limit":
+		return p.pane.BlockedKind
+	}
+	return "blocked"
+}
+
+func (a *App) BindUBrainHerdr() {
+	w := js.Global()
+	parent := w.Get("parent")
+	ref := w.Get("document").Get("referrer").String()
+	if parent.Equal(w) || w.Get("location").Get("search").String() != "?ubrain-herdr=1" || !strings.HasPrefix(ref, "http://127.0.0.1:") {
+		return
+	}
+	origin := w.Get("URL").New(ref).Get("origin").String()
+	if ref != origin+"/" {
+		return
+	}
+	post := func(data map[string]any) { parent.Call("postMessage", data, origin) }
+	pending := map[string]*ubPrompt{}
+	closePrompt := func(id string) {
+		if p := pending[id]; p != nil {
+			delete(pending, id)
+			p.off()
+			post(map[string]any{"type": "ub:herdr", "event": map[string]any{"status": "closed", "eventId": id}})
+		}
+	}
+	ubHerdrAlert = func(al herdr.Alert) bool {
+		store := a.hds.reg.Store(al.HostID)
+		pane := store.State().Snapshot.FindPane(al.PaneID)
+		if pane == nil || !herdr.StatusNeedsYou(pane.AgentStatus) || al.NeedsYou != (pane.AgentStatus == herdr.StatusBlocked) {
+			return true
+		}
+		p := &ubPrompt{alert: al, pane: *pane, store: store}
+		if !p.current() {
+			return true
+		}
+		id := w.Get("crypto").Call("randomUUID").String()
+		session := sha256.Sum256([]byte(al.HostID + "\x00" + pane.ID + "\x00" + pane.Agent + "\x00" + pane.SessionID))
+		for old, other := range pending {
+			if other.alert.HostID == al.HostID && other.pane.ID == pane.ID {
+				closePrompt(old)
+			}
+		}
+		pending[id] = p
+		p.off = store.Subscribe(func() {
+			a.updateIf(func() bool {
+				if pending[id] == p && !p.current() {
+					closePrompt(id)
+				}
+				return false
+			})
+		})
+		name := strings.Join(strings.Fields(al.Title), " ")
+		if len([]rune(name)) > 60 {
+			name = string([]rune(name)[:60])
+		}
+		post(map[string]any{"type": "ub:herdr", "event": map[string]any{
+			"eventId": id, "sessionId": fmt.Sprintf("%x", session), "status": p.status(), "agent": pane.Agent, "name": name,
+		}})
+		return true
+	}
+	w.Call("addEventListener", "message", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		e := args[0]
+		if !e.Get("source").Equal(parent) || e.Get("origin").String() != origin {
+			return nil
+		}
+		d := e.Get("data")
+		if d.Type() != js.TypeObject || d.Get("type").String() != "ub:herdr:action" {
+			return nil
+		}
+		id, action, req := d.Get("eventId").String(), d.Get("action").String(), d.Get("requestId").String()
+		answer := func(ok bool) {
+			post(map[string]any{"type": "ub:herdr:result", "requestId": req, "eventId": id, "ok": ok})
+		}
+		a.update(func() {
+			p := pending[id]
+			if p == nil || !p.current() || p.sending || (action != "fallback" &&
+				(d.Get("expires").Type() != js.TypeNumber || !(d.Get("expires").Float() > float64(time.Now().UnixMilli())))) {
+				answer(false)
+				return
+			}
+			switch action {
+			case "fallback":
+				closePrompt(id)
+				a.ubShowHerdrAlert(p.alert)
+			case "open":
+				a.navigate(p.alert.Path)
+				a.ntFollowAgent(p.alert.Path)
+				answer(true)
+				closePrompt(id)
+			case "reply":
+				text := strings.TrimSpace(d.Get("text").String())
+				if (p.status() != "ask" && p.status() != "done") || text == "" || d.Get("text").Type() != js.TypeString {
+					answer(false)
+					return
+				}
+				p.sending = true
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+					defer cancel()
+					if !p.current() {
+						a.update(func() { answer(false); closePrompt(id) })
+						return
+					}
+					// Store.Prompt can fall back to pasting into a bare shell. Never do that here.
+					_, err := p.store.RPC(ctx, "agent.prompt", map[string]any{"target": p.pane.ID, "text": text})
+					a.update(func() {
+						p.sending = false
+						answer(err == nil)
+						if err == nil {
+							closePrompt(id)
+						}
+					})
+				}()
+			}
+		})
+		return nil
+	}))
+}

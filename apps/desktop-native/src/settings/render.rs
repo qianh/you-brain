@@ -128,7 +128,7 @@ pub(crate) fn theme_option(choice: ThemeChoice, selected: bool, compact: bool, l
 impl Settings {
     fn nav(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        let mut list = crate::glass::reading_panel(p)
+        let mut list = crate::glass::navigation(p, 20.)
             .id("settings-nav")
             .flex()
             .flex_col()
@@ -274,6 +274,11 @@ impl Settings {
                     })
                 },
             ),
+        )).child(self.row(
+            false,
+            self.text("wallpaperLabel"),
+            Some(self.text("wallpaperHint")),
+            crate::glass::wallpaper::control("settings-wallpaper", self.language, p, cx),
         ));
         let language_card = card(p).child(self.row(
             true,

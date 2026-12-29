@@ -66,6 +66,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import ai.youbrain.mobile.net.supportsAlma
+import me.yetone.alma.app.ACTION_RETURN_TO_UBRAIN
 import me.yetone.alma.app.Embedded
 
 class MainActivity : ComponentActivity() {
@@ -173,6 +174,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?, repo: ai.youbrain.mobile.net.UBrainRepository) {
         if (intent == null) return
+        // 从通知冷启动 Alma 后返回，停在入口，避免启动时再次自动进入 Alma。
+        if (intent.action == ACTION_RETURN_TO_UBRAIN) {
+            repo.navigateTo(AppTab.AGENT)
+            return
+        }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             sharedUris = runCatching {
                 val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
@@ -200,6 +206,10 @@ class MainActivity : ComponentActivity() {
             )
             // 旧通知只回到 Alma 入口，忽略已失效的窗格和设备参数。
             "terminal" -> repo.navigateTo(AppTab.AGENT)
+            "alma" -> {
+                repo.navigateTo(AppTab.AGENT, intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID))
+                intent.removeExtra(RelayForegroundService.EXTRA_TAB)
+            }
             "todos" -> repo.navigateTo(
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
@@ -258,12 +268,35 @@ private fun MainTabsShell(
     val nativeAlma = Build.VERSION.SDK_INT >= 28
     var openAlma by rememberSaveable { mutableStateOf(nativeAlma && sharedUris.isEmpty() && state.navTarget == null) }
     var explicitLaunch by remember { mutableStateOf(false) }
+    var almaTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastAlmaSeq by rememberSaveable { mutableLongStateOf(0L) }
     val managedDevices = remember(state.relayState.devices, state.deviceId, state.deviceAliases) {
         repository.managedDevices()
     }
     val candidates = managedDevices.filter { it.online && it.dispatch?.viewT3 == true }
-    LaunchedEffect(openAlma, currentTab, candidates.map { it.id }, state.navTarget) {
+    val targetReady = candidates.any { it.id == almaTarget }
+    LaunchedEffect(openAlma, currentTab, if (almaTarget == null) candidates.map { it.id }
+        else (targetReady to state.connectionState), state.navTarget, almaTarget) {
         if (!openAlma || !nativeAlma || currentTab != AppTab.AGENT) return@LaunchedEffect
+        val target = almaTarget
+        if (target != null) {
+            // 冷启动先等设备上线。授权失败时停在入口，不切到其他电脑。
+            val device = candidates.find { it.id == target }
+            if (device == null && state.connectionState != ConnectionState.OK) delay(6000L)
+            val allowed = device != null && withTimeoutOrNull(4500L) {
+                runCatching { repository.supportsAlma(target) }.getOrDefault(false)
+            } == true
+            openAlma = false
+            almaTarget = null
+            if (allowed && device != null) {
+                Embedded.devices = listOf(target to state.displayName(device))
+                Embedded.preferredDevice = target
+                context.startActivity(Intent(context, me.yetone.alma.app.AlmaActivity::class.java))
+            } else {
+                android.widget.Toast.makeText(context, "请检查来源电脑是否在线，并确认 Alma 手机授权。", android.widget.Toast.LENGTH_LONG).show()
+            }
+            return@LaunchedEffect
+        }
         if (!explicitLaunch && (state.navTarget != null || sharedUris.isNotEmpty())) {
             openAlma = false
             return@LaunchedEffect
@@ -290,6 +323,7 @@ private fun MainTabsShell(
     }
 
     fun selectTab(tab: AppTab) {
+        almaTarget = null
         explicitLaunch = nativeAlma && tab == AppTab.AGENT
         openAlma = explicitLaunch
         settingsOpen = false
@@ -303,6 +337,15 @@ private fun MainTabsShell(
 
     LaunchedEffect(state.navTarget) {
         val nav = state.navTarget ?: return@LaunchedEffect
+        if (nav.tab == AppTab.AGENT && !nav.deviceId.isNullOrBlank() && nativeAlma && lastAlmaSeq != nav.seq) {
+            lastAlmaSeq = nav.seq
+            explicitLaunch = false
+            almaTarget = nav.deviceId
+            openAlma = true
+        } else if (nav.tab != AppTab.AGENT || nav.deviceId.isNullOrBlank()) {
+            almaTarget = null
+            openAlma = false
+        }
         if (!nav.deviceId.isNullOrBlank()) {
             repository.selectDevice(nav.deviceId)
         }
@@ -421,7 +464,7 @@ private fun MainTabsShell(
                         state = state,
                         repository = repository,
                         nativeAlma = nativeAlma,
-                        connecting = openAlma && candidates.isNotEmpty(),
+                        connecting = openAlma && (almaTarget != null || candidates.isNotEmpty()),
                         onOpenAlma = { selectTab(AppTab.AGENT) },
                         onSwitchAgent = { showAgentChat = true },
                     )

@@ -13,6 +13,7 @@ import {
   MuseNetworkError,
   MuseTurn,
   MuseVmSuspendedError,
+  NoiseConnection,
   NoiseInitiator,
   PacketAssembler,
   PairingSession,
@@ -23,6 +24,7 @@ import {
   parsePresentation,
   type ChatEvent,
 } from "../../src/deck/muse/sdk/index.js";
+import { MuseWakePolicy } from "../../src/deck/muse/sdk/wake.js";
 import { museProxy } from "../../src/deck/muse/sdk/proxy.js";
 import { MAIN_MUSE_SESSION_ID, MuseChatStore } from "../../src/deck/muse/store.js";
 
@@ -79,10 +81,22 @@ describe("Muse SDK protocol primitives", () => {
     expect(paths).toEqual(["/fetch_vms"]);
     paths.length = 0;
     await expect(connect("Expected 101 status code")).rejects.toThrow("升级请求");
-    expect(paths).toEqual(["/fetch_vms", "/device_token/refresh", "/fetch_vms"]);
+    expect(paths).toEqual(["/fetch_vms", "/fetch_vms"]);
     paths.length = 0;
     await expect(connect("Unexpected server response: 502")).rejects.toBeInstanceOf(MuseNetworkError);
-    expect(paths).toEqual(["/fetch_vms"]);
+    expect(paths).toEqual(["/fetch_vms", "/vm/wake"]);
+  });
+
+  it("cancels an unfinished gateway handshake on reconnect", async () => {
+    const controller = new AbortController();
+    let closed = 0;
+    const pending = NoiseConnection.connect("wss://example.invalid", "test", () => ({
+      readyState: 0, bufferedAmount: 0,
+      send() {}, close() { closed++; }, onOpen() {}, onMessage() {}, onClose() {}, onError() {},
+    }), controller.signal);
+    controller.abort(new Error("cancelled"));
+    await expect(pending).rejects.toThrow("cancelled");
+    expect(closed).toBe(1);
   });
 
   it("attempts /vm/wake on SUSPENDED VM without rotating tokens when wake is refused", async () => {
@@ -108,7 +122,7 @@ describe("Muse SDK protocol primitives", () => {
           throw new Error("should not open websocket while suspended");
         },
       }),
-    ).rejects.toThrow(/已休眠/u);
+    ).rejects.toThrow(/未接受设备唤醒/u);
     expect(paths).toEqual(["/fetch_vms", "/vm/wake"]);
     expect(socketCreated).toBe(false);
   });
@@ -221,7 +235,7 @@ describe("Muse SDK protocol primitives", () => {
           });
         }) as typeof fetch,
       }),
-    ).rejects.toBeInstanceOf(MuseHttpError);
+    ).rejects.toBeInstanceOf(MuseVmSuspendedError);
 
     let err429: unknown;
     try {
@@ -240,7 +254,7 @@ describe("Muse SDK protocol primitives", () => {
       err429 = caught;
     }
     expect(err429).toBeInstanceOf(MuseVmSuspendedError);
-    expect((err429 as MuseVmSuspendedError).retryAfterMs).toBe(25_000);
+    expect((err429 as MuseVmSuspendedError).retryAfterMs).toBeGreaterThan(29_000);
   });
 
   it("CipherState encrypts and decrypts AES-256-GCM frames and rejects tampering", () => {
@@ -696,6 +710,57 @@ describe("MuseChatStore", () => {
   });
 });
 
+describe("MuseWakePolicy", () => {
+  it("holds a refusal for ten minutes per VM and spaces wake attempts across VMs", async () => {
+    let time = 0;
+    const policy = new MuseWakePolicy(() => time);
+    const calls: string[] = [];
+    const request = (vm: string) => policy.request({
+      wakeVM: async (id) => {
+        calls.push(id);
+        return { ok: id === "b", status: id === "b" ? 200 : 403, headers: new Headers() };
+      },
+    }, vm, "SUSPENDED");
+    await expect(request("a")).rejects.toBeInstanceOf(MuseVmSuspendedError);
+    time = 29_999;
+    await expect(request("b")).rejects.toBeInstanceOf(MuseVmSuspendedError);
+    time++;
+    await request("b");
+    time = 599_999;
+    await expect(request("a")).rejects.toBeInstanceOf(MuseVmSuspendedError);
+    expect(calls).toEqual(["a", "b"]);
+    time++;
+    await expect(request("a")).rejects.toBeInstanceOf(MuseVmSuspendedError);
+    expect(calls).toEqual(["a", "b", "a"]);
+  });
+
+  it("honors server-relative dates, exponential rate limits, a one-hour ceiling and cancellation", async () => {
+    let time = 0;
+    const policy = new MuseWakePolicy(() => time);
+    let calls = 0;
+    const request = (status: number, headers: Record<string, string> = {}, signal?: AbortSignal) =>
+      policy.request({ wakeVM: async () => {
+        calls++;
+        return { status, ok: status === 200, headers: new Headers(headers) };
+      } }, "a", "SUSPENDED", signal);
+    await expect(request(503, {
+      date: "Mon, 01 Jan 2024 12:00:00 GMT", "retry-after": "Mon, 01 Jan 2024 12:03:00 GMT",
+    })).rejects.toMatchObject({ retryAfterMs: 180_000 });
+    time += 180_000;
+    await expect(request(429)).rejects.toMatchObject({ retryAfterMs: 360_000 });
+    time += 360_000;
+    await expect(request(429, { "retry-after": "86400" })).rejects.toMatchObject({ retryAfterMs: 3_600_000 });
+    time += 3_600_000;
+    await expect(request(200, {}, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled");
+    expect(calls).toBe(3);
+    await request(200);
+    time += 30_000;
+    await expect(request(429)).rejects.toMatchObject({ retryAfterMs: 60_000 });
+    time += 60_000;
+    await expect(request(422)).rejects.toBeInstanceOf(MuseVmSuspendedError);
+  });
+});
+
 describe("MuseDeckRuntime", () => {
   function stubClient(id: string): MuseClientLike {
     const vm = { id, name: id, url: "wss://example.invalid", isDefault: true };
@@ -723,48 +788,51 @@ describe("MuseDeckRuntime", () => {
     );
   }
 
-  it("records wake refusal per VM, passes skipWakeForVmId silently on background retry, and resets on manual reconnect", async () => {
+  it("keeps local history available and rediscovers the VM during a wake hold, without an app", async () => {
     const dir = await makeTempDir();
     await writeDummyCredentials(join(dir, "deck", "muse"));
-    const skipHistory: Array<string | undefined> = [];
-    const emittedStates: string[] = [];
-    let awake = false;
-    const secondAttempt = Promise.withResolvers<void>();
+    let time = 0;
+    let running = false;
+    let wakes = 0;
     const runtime = new MuseDeckRuntime({
       dataDir: dir,
       homeDir: dir,
+      platform: "linux",
+      now: () => new Date(time),
       connectClient: async (opts) => {
-        skipHistory.push(opts.skipWakeForVmId);
-        if (skipHistory.length === 2) secondAttempt.resolve();
-        if (!awake) {
-          throw new MuseVmSuspendedError("Muse 虚拟机已休眠", "SUSPENDED", {
-            vmId: "vm-1",
-            wakeRefused: true,
-            retryAfterMs: 30,
-          });
+        if (!running) {
+          await opts.wakePolicy!.request({
+            wakeVM: async () => {
+              wakes++;
+              return { ok: false, status: 401, headers: new Headers() };
+            },
+          }, "vm-1", "SUSPENDED");
         }
         return stubClient("vm-1");
       },
     });
-    const unsubscribe = runtime.subscribeStream((event) => {
-      if (event.type === "overview") emittedStates.push(event.overview.connection);
-    });
-    await secondAttempt.promise;
-    await new Promise((r) => setTimeout(r, 20));
-    expect(skipHistory[0]).toBeUndefined();
-    expect(skipHistory[1]).toBe("vm-1");
-    // Background silent retry did not flicker back to "connecting" after entering "error".
-    const firstErrorIdx = emittedStates.indexOf("error");
-    expect(firstErrorIdx).toBeGreaterThanOrEqual(0);
-    expect(emittedStates.slice(firstErrorIdx + 1)).not.toContain("connecting");
-
-    // Manual reconnect resets wakeRefusedFor so skipWakeForVmId is cleared.
-    awake = true;
-    const res = await runtime.action({ action: "reconnect" });
-    expect(skipHistory.at(-1)).toBeUndefined();
-    expect(res.overview.connection).toBe("connected");
-    unsubscribe();
-    runtime.stop();
+    try {
+      const retry = async () => (await runtime.action({ action: "reconnect" })).overview;
+      await expect(runtime.send({ sessionId: MAIN_MUSE_SESSION_ID, text: "initial draft" })).rejects.toBeInstanceOf(MuseVmSuspendedError);
+      const waiting = (await runtime.action({ action: "select-vm", vmId: "vm-1" })).overview;
+      expect(waiting.connection).toBe("waiting");
+      expect(waiting.paired).toBe(true);
+      expect(waiting.connectionError).not.toContain("App");
+      expect(await runtime.session(MAIN_MUSE_SESSION_ID)).toBeTruthy();
+      await expect(runtime.send({ sessionId: MAIN_MUSE_SESSION_ID, text: "draft" })).rejects.toBeInstanceOf(MuseVmSuspendedError);
+      expect((await runtime.session(MAIN_MUSE_SESSION_ID))?.messages).toHaveLength(0);
+      time = 599_999;
+      expect((await retry()).connection).toBe("waiting");
+      expect(wakes).toBe(1);
+      time++;
+      expect((await retry()).connection).toBe("waiting");
+      expect(wakes).toBe(2);
+      running = true;
+      expect((await retry()).connection).toBe("connected");
+      expect(wakes).toBe(2);
+    } finally {
+      runtime.stop();
+    }
   });
 
   it("retries a network failure and a dropped connection only while subscribed", async () => {

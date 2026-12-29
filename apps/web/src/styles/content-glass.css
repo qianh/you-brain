@@ -3,9 +3,16 @@
 @keyframes reveal-detail { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
 
 @media screen {
-  /* WKWebView 直接露出原生窗口的雪景。只隐藏网页自己的底图，保留卡片及工具条的玻璃层。 */
+  /* 背景由原生窗口统一提供，网页只给导航控件绘制光学效果。 */
   html[data-native-glass]:not([data-reduce-transparency]) { background: transparent; }
+  html[data-native-glass]:is([data-wallpaper="off"], [data-wallpaper="custom"]) .boot { --pane-scene: var(--canvas); }
   html[data-native-glass] .content-backdrop { display: none; }
+  /* 托盘和提醒窗已在 WebView 下方绘制整块系统材质。 */
+  html[data-native-popover] :is(.panel-page.panel-frame, .popup-page) {
+    background: transparent;
+    box-shadow: none;
+    border-color: var(--pane-rule);
+  }
   html[data-native-glass][data-glass="liquid"]:not([data-reduce-transparency]) .content-backdrop {
     display: block;
     background: transparent;
@@ -22,7 +29,7 @@
     --pane-bevel: inset .5px 1px 1px light-dark(#ffffffb8, rgba(255, 255, 255, 0.11)),
       inset -.5px -1px 1.2px light-dark(#cbeaff88, rgba(189, 234, 255, 0.06)),
       inset 0 -2px 3px -1px #10284535;
-    --pane-blur: 0px;
+    --pane-blur: 9px;
     --scene-blur: 0px;
   }
 
@@ -68,28 +75,32 @@
   .content-landscape canvas { display: block; width: 100%; height: 100%; opacity: 0; }
   .content-landscape canvas[data-ready] { opacity: 1; }
 
-  /* The CSS fallback catches light on its upper and left edges only. Keep the
-     same border box when the canvas takes over so the text never shifts. */
+  .main { --content-coat: color-mix(in srgb, var(--surface) 68%, transparent); }
+  &[data-glass="liquid"] .main { --content-coat: color-mix(in srgb, var(--surface) 49%, transparent); }
+  /* 正文只承载信息。相邻卡片不再各自折射、投影或描亮边。 */
   .main :is(
-    .card, .portrait-side-fold, .today-groups > .section, .today-toolbar, .today-guide, .today-reminders .reminder-banner,
+    .card, .portrait-side-fold, :where(.today-groups) > .section, .today-toolbar, .today-guide, :where(.today-reminders) .reminder-banner,
     .tasks-metrics, .tasks-queue, .topics-grid, .memory-items, .search-filters, .search-stage,
     .settings-nav, .status-hero, .net-box, .net-hero, .um-sidebar, .um-detail,
     .knowledge-sidebar, .knowledge-main, .mail-sidebar, .mail-list, .mail-reader, .mail-blank,
     .empty-card, .gallery-col
   ) {
-    --pane-coat: var(--pane-glass);
-    border: 1px solid transparent;
-    border-top-color: var(--pane-edge);
-    border-left-color: color-mix(in srgb, var(--pane-edge) 57%, transparent);
+    --pane-coat: var(--content-coat);
+    border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
     border-radius: 19px;
     background: var(--pane-coat);
-    box-shadow: var(--pane-bevel), var(--pane-depth);
+    box-shadow: none;
   }
-  .main :where(.today-groups > .section, .reminder-banner, .tasks-queue, .tasks-metrics, .topics-grid,
+  .main :is(.today-toolbar, .search-filters, .settings-nav, .knowledge-sidebar, .mail-sidebar, .um-sidebar) {
+    --pane-coat: var(--pane-glass);
+    border-color: var(--pane-edge);
+    box-shadow: var(--pane-bevel), var(--pane-lens-shadow);
+  }
+  &:not([data-native-glass]) .main :where(.today-groups > .section, .reminder-banner, .tasks-queue, .tasks-metrics, .topics-grid,
     .memory-items, .search-stage, .search-filters, .settings-nav, .card, .portrait-side-fold,
     .mail-list, .mail-sidebar, .mail-reader, .knowledge-sidebar):not([data-refracted], [data-refracted] *) {
-    -webkit-backdrop-filter: blur(var(--pane-blur, 6px)) saturate(120%);
-    backdrop-filter: blur(var(--pane-blur, 6px)) saturate(120%);
+    -webkit-backdrop-filter: blur(var(--pane-blur, 22px)) saturate(120%);
+    backdrop-filter: blur(var(--pane-blur, 22px)) saturate(120%);
   }
   /* WebGL 已绘制折射与高光，避免在同一条弧边上再叠加 CSS 内阴影。 */
   &[data-native-glass]:has(.content-landscape canvas[data-ready]) #content [data-refracted]:not(:focus-visible) {
@@ -102,7 +113,7 @@
     box-shadow: var(--pane-lens-shadow);
   }
   .main :is(.today-groups > .section, .reminder-banner, .tasks-queue, .card):not([data-refracted]):is(:hover, :focus-within) {
-    border-top-color: var(--pane-shine);
+    border-color: var(--pane-rule);
   }
   .main :is(.page-actions, .tasks-device-bar) :is(.button.secondary, .segmented, .tasks-device-tab:not(.is-active)),
   .main .field-control:not(:disabled), .main .select-trigger:not(:disabled) {
@@ -503,6 +514,11 @@
   .panel-page.panel-frame, .popup-page { box-shadow: var(--pane-bevel); }
   .panel-page :is(.card, .reminder-banner) {
     border-radius: 12px;
+    box-shadow: none;
+    background: color-mix(in srgb, var(--surface) 35%, transparent);
+    border-color: var(--pane-rule);
+  }
+  &:not([data-native-popover]) .panel-page :is(.card, .reminder-banner) {
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
   }
@@ -510,6 +526,8 @@
   .panel-page .panel-scroll-fade { background: linear-gradient(transparent, var(--pane-paper)); }
   .scrim .dialog, body > :is(.popover, .menu, .tooltip), .toast-region .toast, .nb-menu, .nb-slash-menu {
     background: var(--pane-glass), color-mix(in srgb, var(--canvas) 60%, transparent);
+    -webkit-backdrop-filter: blur(26px) saturate(145%);
+    backdrop-filter: blur(26px) saturate(145%);
     box-shadow: var(--pane-bevel), var(--shadow-pop);
     border-color: var(--pane-edge);
   }

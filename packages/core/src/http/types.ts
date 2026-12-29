@@ -1533,6 +1533,19 @@ export type { IntegrationRequest, MissionOptions, PhoneAccess } from "../harness
 export type { ReviewPair, ReviewRequest, ReviewResult } from "../memory/review.js";
 export type MemoryView = import("../memory/fold.js").MemoryItemView & { source?: string; topic?: string };
 export interface MemoryList { items: MemoryView[]; total: number; gate: MemoryGateView }
+// Only structured transitions cross the iframe boundary. No output, URLs or shell commands.
+export const HerdrNoticeBodySchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("closed"), eventId: z.string().uuid() }).strict(),
+  z.object({
+    status: z.enum(["ask", "approve", "usage_limit", "disconnected", "sleeping", "blocked", "done"]),
+    eventId: z.string().uuid(),
+    sessionId: z.string().regex(/^[a-f0-9]{64}$/),
+    agent: z.string().trim().min(1).max(64),
+    name: z.string().trim().min(1).max(120),
+  }).strict(),
+]);
+export type HerdrNoticeBody = z.infer<typeof HerdrNoticeBodySchema>;
+
 export const DeckNoticeDismissBodySchema = z
   .object({
     seq: z.number().int().positive(),

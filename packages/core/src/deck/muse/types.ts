@@ -1,4 +1,4 @@
-export type MuseConnectionState = "unpaired" | "idle" | "connecting" | "connected" | "error";
+export type MuseConnectionState = "unpaired" | "idle" | "connecting" | "waiting" | "connected" | "error";
 
 export type MusePairingPhase =
   | "idle"

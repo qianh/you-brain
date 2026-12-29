@@ -155,7 +155,11 @@ export interface MuseResponse {
   close(): void;
 }
 
-export class NoiseUpgradeError extends MuseError {
+export class NoiseUnreachableError extends MuseNetworkError {
+  override name = "NoiseUnreachableError";
+}
+
+export class NoiseUpgradeError extends MuseNetworkError {
   override name = "NoiseUpgradeError";
 }
 
@@ -163,7 +167,7 @@ function socketError(error: unknown): MuseError {
   const message = error && typeof error === "object" && "message" in error ? String(error.message) : "";
   const reason = message.split(" failed: ").at(-1) ?? "";
   if (/unexpected server response: (502|503|504)/iu.test(reason)) {
-    return new MuseNetworkError("Muse 网关暂时不可用，请稍候自动重试");
+    return new NoiseUnreachableError("Muse 网关暂时不可用，请稍候自动重试");
   }
   if (/expected 101 status code|unexpected server response: (401|403)/iu.test(reason)) {
     return new NoiseUpgradeError("Muse 网关拒绝了 WebSocket 升级请求");
@@ -203,8 +207,11 @@ export class NoiseConnection {
     url: string,
     token: string,
     createSocket?: MuseSocketFactory,
+    signal?: AbortSignal,
   ): Promise<NoiseConnection> {
+    signal?.throwIfAborted();
     const proxy = createSocket ? undefined : await museProxy(new URL(url));
+    signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const headers = {
         Authorization: `Bearer ${token}`,
@@ -217,7 +224,13 @@ export class NoiseConnection {
       let established = false;
       const timer = setTimeout(() => fail(new MuseNetworkError("Noise 握手超时")), 20_000);
 
+      timer.unref?.();
+      const abort = () => fail(asError(signal?.reason));
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) return abort();
+
       function fail(error: Error): void {
+        signal?.removeEventListener("abort", abort);
         clearTimeout(timer);
         connection.#fail(error);
         reject(error);
@@ -230,6 +243,7 @@ export class NoiseConnection {
         fail(new MuseNetworkError(opened ? "Muse 连接已关闭" : "Muse 握手连接已关闭"));
       });
       socket.onOpen(() => {
+        if (connection.closed) return;
         opened = true;
         try {
           socket.send(handshake.message1());
@@ -241,6 +255,7 @@ export class NoiseConnection {
         connection.#pong = true;
       });
       socket.onMessage((data, binary) => {
+        if (connection.closed) return;
         try {
           if (!binary) throw new MuseProtocolError("预期二进制 Noise 消息");
           if (!established) {
@@ -250,6 +265,7 @@ export class NoiseConnection {
             connection.#receiveCipher = keys.receive;
             socket.send(keys.message);
             established = true;
+            signal?.removeEventListener("abort", abort);
             clearTimeout(timer);
             if (socket.ping && socket.onPong) {
               connection.#heartbeat = setInterval(() => {

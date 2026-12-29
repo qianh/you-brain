@@ -47,7 +47,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [choice]);
 
   useEffect(() => {
-    const popup = window.location.pathname === "/reminder-popup";
+    const popup = window.location.pathname === "/reminder-popup" || document.documentElement.hasAttribute("data-native-popover");
     const receive = (value: unknown): void => {
       const next = typeof value === "string" && parseThemeChoice(value);
       if (next) setChoiceState(next);

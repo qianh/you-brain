@@ -8,6 +8,7 @@ import type { DeviceIdentity } from "../../dispatch/identity.js";
 import { YouBrainError } from "../../domain/errors.js";
 import { readJsonFile, writeJsonFile } from "../../daemon/local-state.js";
 import { phoneMailLink } from "../../mail/phone.js";
+import type { AlmaPush } from "../../harness/alma-attention.js";
 import { phoneFileLink } from "../phone-files.js";
 import {
   TELEGRAM_TOKEN_PATTERN,
@@ -1223,6 +1224,11 @@ export class TelegramBridge {
         // 推送失败只丢这一条。
       }
     });
+  }
+
+  async pushAlma(push: AlmaPush): Promise<void> {
+    if (!this.mobileConnected() || !this.#relay) throw new Error("手机推送通道未就绪");
+    await this.#relay.notify({ kind: "notice", ...push });
   }
 
   /** 重要邮件推到手机。没发出去要让调用方知道，好稍后重推。 */

@@ -1,5 +1,8 @@
 //! 菜单栏图标：和 Tauri 壳 `install_tray` 一样的模板图标、标题、提示和右键菜单。
-//! 左键点图标开关托盘面板；标题和提示来自 `status_view`（由 `notify` 的后台线程算好送来）。
+//! 左键点图标开关托盘面板。标题显示本机指标，同步和提醒状态保留在悬停提示里。
+
+mod metrics;
+pub(crate) use metrics::Sample;
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -21,7 +24,8 @@ pub enum TrayAction {
 
 pub struct Tray {
     icon: TrayIcon,
-    shown: Option<TrayPresentation>,
+    tooltip: String,
+    title: String,
 }
 
 impl Tray {
@@ -37,24 +41,33 @@ impl Tray {
             .with_icon_as_template(true)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip(&disconnected.tooltip)
             .build()
             .map_err(|error| error.to_string())?;
-        let mut tray = Self { icon, shown: None };
+        let title = metrics::title(None, None, None);
+        if let Some(item) = icon.ns_status_item() {
+            mac::set_status_title(&item, &title);
+        }
+        // tray-icon 设置提示时也会同步点击区域，要在双行标题撑开按钮之后执行。
+        let mut tray = Self { icon, tooltip: String::new(), title };
         tray.show(disconnected);
         Ok(tray)
     }
 
     pub fn show(&mut self, view: TrayPresentation) {
-        if self.shown.as_ref() == Some(&view) {
+        if self.tooltip != view.tooltip {
+            let _ = self.icon.set_tooltip(Some(&view.tooltip));
+            self.tooltip = view.tooltip;
+        }
+    }
+
+    pub fn show_metrics(&mut self, title: String) {
+        if self.title == title {
             return;
         }
         if let Some(item) = self.icon.ns_status_item() {
-            mac::shrink_status_title(&item);
+            mac::set_status_title(&item, &title);
+            self.title = title;
         }
-        self.icon.set_title(Some(&view.title));
-        let _ = self.icon.set_tooltip(Some(&view.tooltip));
-        self.shown = Some(view);
     }
 
     /// 图标在屏幕上的位置和所在屏幕的可用区域，面板按它摆。

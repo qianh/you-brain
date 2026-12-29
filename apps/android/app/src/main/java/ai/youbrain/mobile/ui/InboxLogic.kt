@@ -45,6 +45,7 @@ object InboxLogic {
         val need = ArrayList<MobilePushItem>()
         val recent = ArrayList<MobilePushItem>()
         for (item in sorted) {
+            if (item.almaKey != null && (item.status == "done" || latestSeqByKey[conversationKey(item)] != item.seq)) continue
             val isNeed = item.status == "waiting" &&
                 latestSeqByKey[conversationKey(item)] == item.seq &&
                 nowMs - item.ts <= NEED_MAX_AGE_MS

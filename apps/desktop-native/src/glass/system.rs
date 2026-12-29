@@ -1,8 +1,8 @@
-//! macOS 26 的玻璃只能折射同一窗口下方的内容。把雪景和系统玻璃放在
+//! macOS 26 的玻璃只能折射同一窗口下方的内容。把可选底图和系统玻璃放在
 //! GPUI 下方，GPUI 继续绘制文字和控件、处理命中测试。只在主线程操作。
-use super::{Landscape, liquid, radius};
-use crate::theme::Palette;
-use gpui_kit::{App, Bounds, Global, ObjectFit, Pixels, RenderImage, Window, WindowId};
+use super::{Landscape, ambient, liquid};
+use crate::theme::{Palette, Resolved};
+use gpui_kit::{App, Bounds, ElementId, EntityId, Global, ObjectFit, Pixels, RenderImage, Window, WindowId};
 use objc2::{AllocAnyThread, MainThreadMarker, rc::Retained, runtime::AnyClass};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBitmapImageRep, NSColor,
@@ -20,13 +20,22 @@ struct Scene {
     root: Retained<NSView>,
     photo: Retained<NSImageView>,
     dark: bool,
-    panes: Vec<Pane>,
-    used: usize,
+    image_id: Option<usize>,
+    theme: Resolved,
+    slots: HashMap<EntityId, usize>,
+    last_clip: Option<Retained<NSView>>,
 }
 
 struct Pane {
+    root: Retained<NSView>,
     clip: Retained<NSView>,
     glass: Retained<NSGlassEffectView>,
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        self.clip.removeFromSuperview();
+    }
 }
 
 impl Drop for Scene {
@@ -67,8 +76,23 @@ fn bitmap(source: &RenderImage) -> Option<Retained<NSImage>> {
     Some(image)
 }
 
+// AppKit 的位图使用预乘透明度。小尺寸连续色带放在玻璃下，透出窗口的系统模糊。
+fn ambient_image(p: Palette) -> Option<Retained<NSImage>> {
+    let (top, base) = ambient(p);
+    let pixels = image::RgbaImage::from_fn(96, 96, |x, y| {
+        let (x, y) = (x as f32 / 95., y as f32 / 95.);
+        let t = (0.6 * x + 0.95 * y).min(1.);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let alpha = (mix(top.a, base.a) * 255.).round() as u8;
+        let channel = |a, b| (mix(a, b).clamp(0., 1.) * f32::from(alpha)).round() as u8;
+        image::Rgba([channel(top.b, base.b), channel(top.g, base.g), channel(top.r, base.r), alpha])
+    });
+    bitmap(&RenderImage::new([image::Frame::new(pixels)]))
+}
+
 impl Scene {
-    fn new(window: &Window, source: &RenderImage, dark: bool) -> Option<Self> {
+    fn new(window: &Window, source: Option<&RenderImage>, p: Palette) -> Option<Self> {
+        let dark = p.theme.is_dark();
         let mtm = MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
             return None;
@@ -90,7 +114,11 @@ impl Scene {
         };
         root.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
         let photo = NSImageView::new(mtm);
-        photo.setImage(Some(&*bitmap(source)?));
+        let image = match source {
+            Some(source) => bitmap(source)?,
+            None => ambient_image(p)?,
+        };
+        photo.setImage(Some(&image));
         photo.setImageScaling(NSImageScaling::ScaleAxesIndependently);
         root.addSubview(&photo);
         parent.addSubview_positioned_relativeTo(&root, NSWindowOrderingMode::Below, Some(gpui));
@@ -98,8 +126,10 @@ impl Scene {
             root,
             photo,
             dark,
-            panes: vec![],
-            used: 0,
+            theme: p.theme,
+            image_id: source.map(|image| image.id.0),
+            slots: HashMap::new(),
+            last_clip: None,
         })
     }
 }
@@ -136,14 +166,15 @@ pub(super) fn begin(p: Palette, scene: Option<&Landscape>, window: &Window, cx: 
         .detach();
     }
     let mut scenes = cx.global::<Scenes>().0.borrow_mut();
-    let Some(scene) = scene.filter(|_| available(p)) else {
+    if !available(p) {
         scenes.remove(&key);
         return false;
-    };
-    let dark = p.theme.is_dark();
-    if scenes.get(&key).is_none_or(|s| s.dark != dark) {
+    }
+    let source = scene.map(|scene| scene.clear.as_ref());
+    let image_id = source.map(|image| image.id.0);
+    if scenes.get(&key).is_none_or(|s| s.theme != p.theme || s.image_id != image_id) {
         scenes.remove(&key);
-        let Some(next) = Scene::new(window, &scene.clear, dark) else {
+        let Some(next) = Scene::new(window, source, p) else {
             return false;
         };
         scenes.insert(key, next);
@@ -151,12 +182,13 @@ pub(super) fn begin(p: Palette, scene: Option<&Landscape>, window: &Window, cx: 
     let current = scenes.get_mut(&key).unwrap();
     let viewport = Bounds::new(Default::default(), window.viewport_size());
     frame(&current.root, viewport, viewport);
-    frame(
-        &current.photo,
-        ObjectFit::Cover.get_bounds(viewport, scene.clear.size(0)),
-        viewport,
-    );
-    current.used = 0;
+    if let Some(source) = source {
+        frame(&current.photo, ObjectFit::Cover.get_bounds(viewport, source.size(0)), viewport);
+    } else {
+        frame(&current.photo, viewport, viewport);
+    }
+    current.slots.clear();
+    current.last_clip = None;
     true
 }
 
@@ -192,24 +224,13 @@ fn shadow_clip(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pi
     }))
 }
 
-pub(super) fn place(bounds: Bounds<Pixels>, p: Palette, window: &Window, cx: &App) -> bool {
-    let Some(all) = cx.try_global::<Scenes>() else {
-        return false;
-    };
-    let mut scenes = all.0.borrow_mut();
-    let Some(scene) = scenes.get_mut(&window.window_handle().window_id()) else {
-        return false;
-    };
-    let Some(clip_bounds) = shadow_clip(bounds, window.content_mask().bounds) else {
-        return true;
-    };
-    if scene.used == scene.panes.len() {
+impl Pane {
+    fn new(scene: &Scene) -> Self {
         let mtm = MainThreadMarker::new().unwrap();
         let clip = NSView::new(mtm);
         clip.setClipsToBounds(true);
         let glass = NSGlassEffectView::new(mtm);
-        glass.setStyle(NSGlassEffectViewStyle::Clear);
-        glass.setCornerRadius(radius(p) as f64);
+        glass.setStyle(NSGlassEffectViewStyle::Regular);
         // 让投影跟随系统玻璃的实际轮廓，避免在透光区再叠一层深色。
         let shadow = NSShadow::new();
         let mut offset = shadow.shadowOffset();
@@ -226,29 +247,45 @@ pub(super) fn place(bounds: Bounds<Pixels>, p: Palette, window: &Window, cx: &Ap
         glass.setWantsLayer(true);
         glass.setShadow(Some(&shadow));
         clip.addSubview(&glass);
-        scene.root.addSubview(&clip);
-        scene.panes.push(Pane { clip, glass });
+        // 滚回视口的卡片插在上一块之后，避免其阴影盖住已有的后续卡片。
+        let previous = scene.last_clip.as_deref().unwrap_or(&scene.photo);
+        scene.root.addSubview_positioned_relativeTo(&clip, NSWindowOrderingMode::Above, Some(previous));
+        Self { root: scene.root.clone(), clip, glass }
     }
-    let pane = &scene.panes[scene.used];
-    scene.used += 1;
-    let viewport = Bounds::new(Default::default(), window.viewport_size());
-    frame(&pane.clip, clip_bounds, viewport);
-    frame(&pane.glass, bounds, clip_bounds);
-    true
 }
 
-// 到达背景的 paint 阶段时，子视图的 prepaint 已完成。丢弃本帧消失的面板。
-pub(super) fn present(window: &Window, cx: &App) {
-    if let Some(scene) = cx
-        .global::<Scenes>()
-        .0
-        .borrow_mut()
-        .get_mut(&window.window_handle().window_id())
-    {
-        for pane in scene.panes.drain(scene.used..) {
-            pane.clip.removeFromSuperview();
-        }
-    }
+pub(super) fn place(bounds: Bounds<Pixels>, corner: f32, window: &mut Window, cx: &App) -> bool {
+    let Some(all) = cx.try_global::<Scenes>() else {
+        return false;
+    };
+    let mut scenes = all.0.borrow_mut();
+    let Some(scene) = scenes.get_mut(&Window::window_handle(window).window_id()) else {
+        return false;
+    };
+    // 同一视图内可能有多块无 id 的卡片。按视图分别编号，兄弟视图被复用时不影响序号。
+    let slot = scene.slots.entry(window.current_view()).or_default();
+    let id = ElementId::named_usize("native-glass", *slot);
+    *slot += 1;
+    let Some(clip_bounds) = shadow_clip(bounds, window.content_mask().bounds) else {
+        return true;
+    };
+    // 侧栏重绘时 GPUI 会跳过已缓存内容的 prepaint，但仍保留其元素状态。
+    // 由 GPUI 管理玻璃的生命周期，只有面板真正离开画面时才移除对应的 NSView。
+    window.with_global_id(id, |id, window| {
+        window.with_element_state(id, |pane: Option<Pane>, window| {
+            let pane = pane
+                .filter(|pane| std::ptr::eq(&*pane.root, &*scene.root))
+                .unwrap_or_else(|| Pane::new(scene));
+            if pane.glass.cornerRadius() != f64::from(corner) {
+                pane.glass.setCornerRadius(f64::from(corner));
+            }
+            let viewport = Bounds::new(Default::default(), window.viewport_size());
+            frame(&pane.clip, clip_bounds, viewport);
+            frame(&pane.glass, bounds, clip_bounds);
+            scene.last_clip = Some(pane.clip.clone());
+            (true, pane)
+        })
+    })
 }
 
 #[cfg(test)]

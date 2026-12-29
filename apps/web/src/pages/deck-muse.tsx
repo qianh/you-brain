@@ -365,6 +365,8 @@ export function DeckMusePanel({
     void addFiles(event.dataTransfer.files);
   };
 
+  const waiting = overview?.connection === "waiting";
+  const connected = overview?.connection === "connected";
   const sendMessage = useCallback(
     async (overrideText?: string, options?: { sessionId?: string }) => {
       const targetSessionId = options?.sessionId ?? selectedId;
@@ -373,7 +375,7 @@ export function DeckMusePanel({
       const isComposerSend = overrideText === undefined;
       const textToSend = (overrideText ?? draft).trim();
       const imagesToSend = isComposerSend ? images : [];
-      if ((!textToSend && imagesToSend.length === 0) || sending || session?.busy) return;
+      if (!connected || (!textToSend && imagesToSend.length === 0) || sending || session?.busy) return;
       setSending(true);
       nearBottomRef.current = true;
       const payload: DeckMuseSendBody = {
@@ -409,7 +411,7 @@ export function DeckMusePanel({
         setSending(false);
       }
     },
-    [client, draft, images, push, selectedId, sending, session],
+    [client, connected, draft, images, push, selectedId, sending, session],
   );
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
@@ -750,7 +752,7 @@ export function DeckMusePanel({
   const connectionTone =
     overview.connection === "connected"
       ? "is-connected"
-      : overview.connection === "connecting"
+      : overview.connection === "connecting" || waiting
         ? "is-connecting"
         : overview.connection === "error"
           ? "is-error"
@@ -801,7 +803,9 @@ export function DeckMusePanel({
           <div className="muse-brand">
             <span className={`muse-conn-dot ${connectionTone}`} aria-hidden="true" />
             <span className="muse-brand-name">Muse</span>
-            <span className="muse-conn-text">{connectionLabel}</span>
+            <span className="muse-conn-text" title={waiting ? overview.connectionError ?? undefined : undefined}>
+              {waiting ? t("deckMuseStatusWaiting") : connectionLabel}
+            </span>
           </div>
           <IconButton label={t("deckMuseNewChat")} onClick={() => void createSideSession()}>
             <Icon name="plus" />
@@ -1003,7 +1007,7 @@ export function DeckMusePanel({
                     key={prompt}
                     type="button"
                     className="muse-starter-chip"
-                    disabled={sending || activeSession.busy || activeSession.id !== selectedId}
+                    disabled={!connected || sending || activeSession.busy || activeSession.id !== selectedId}
                     onClick={() => void sendMessage(prompt, { sessionId: activeSession.id })}
                   >
                     <span>{prompt}</span>
@@ -1217,7 +1221,7 @@ export function DeckMusePanel({
               onPaste={handlePaste}
               onCompositionStart={ime.onCompositionStart}
               onCompositionEnd={ime.onCompositionEnd}
-              placeholder={t("deckMuseComposerPlaceholder")}
+              placeholder={waiting ? t("deckMuseWaitingDraft") : t("deckMuseComposerPlaceholder")}
               aria-label={t("deckMuseComposerPlaceholder")}
             />
             <button
@@ -1225,6 +1229,7 @@ export function DeckMusePanel({
               className="muse-send-btn"
               aria-label={t("deckMuseSend")}
               disabled={
+                !connected ||
                 sending ||
                 activeSession.busy ||
                 activeSession.id !== selectedId ||

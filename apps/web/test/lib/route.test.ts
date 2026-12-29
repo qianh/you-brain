@@ -17,7 +17,15 @@ import {
   t3ThreadFrameUrl,
   topicHref,
 } from "../../src/lib/route.js";
-import { openFullWindow, quitShell } from "../../src/lib/window.js";
+import { openFullWindow, quitShell, snapshotStorage } from "../../src/lib/window.js";
+
+test("原生窗口仅在当前会话复用快照，普通网页仍保留跨窗口缓存", () => {
+  const sessionStorage = {} as Storage;
+  const localStorage = {} as Storage;
+  const native = { core: { invoke: async () => undefined } };
+  expect(snapshotStorage({ sessionStorage, localStorage, __TAURI__: native })).toBe(sessionStorage);
+  expect(snapshotStorage({ sessionStorage, localStorage })).toBe(localStorage);
+});
 
 describe("routes", () => {
   test("reads the topic id and trims a trailing slash", () => {
