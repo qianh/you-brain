@@ -1,5 +1,6 @@
 package ai.youbrain.mobile
 
+import ai.youbrain.mobile.data.CommunityPage
 import ai.youbrain.mobile.data.CommunityEntry
 import ai.youbrain.mobile.data.MobilePushItem
 import ai.youbrain.mobile.ui.InboxFilter
@@ -11,6 +12,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommunityPushTest {
+    @Test
+    fun communityPagesMergeByKeyAndIsolateAccounts() {
+        val json = Json { ignoreUnknownKeys = true }
+        val first = json.decodeFromString(CommunityPage.serializer(), """
+            {"account":"a","status":"","updated":1,"next":"k","items":[{"key":"k","title":"topic","source":"V2EX",
+             "url":"https://www.v2ex.com/t/1","links":[{"source":"V2EX","url":"https://evil.example/"}],
+             "excerpt":"summary","heat":"3","level":"interest","at":1,"read":false,"reason":"","score":3,"saved":false,"uploaded":false}]}
+        """)
+        assertEquals(1, first.items.single().origins().size)
+        val saved = first.changed("k", "save", false, false)
+        assertTrue(saved.items.single().saved)
+        assertTrue(saved.changed("k", "unsave", false, true).items.isEmpty())
+        assertTrue(first.changed("k", "read", true, false).items.isEmpty())
+        assertTrue(first.changed("k", "read", false, false).items.single().read)
+        assertEquals(1, first.append(first).items.size)
+        assertTrue(runCatching { first.append(first.copy(account = "b")) }.isFailure)
+    }
+
     @Test
     fun restrictsArticleLinksToKnownSources() {
         fun allowed(url: String) = CommunityEntry("key", url, "title").safeLink()

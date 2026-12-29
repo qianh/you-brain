@@ -1,5 +1,7 @@
 package ai.youbrain.mobile.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -90,6 +92,12 @@ fun PushCenterScreen(
     onOpenTodos: () -> Unit,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
 ) {
+    var community by rememberSaveable { mutableStateOf(false) }
+    if (community) {
+        BackHandler { community = false }
+        CommunityScreen(state, repository) { community = false }
+        return
+    }
     val c = IosTheme.colors
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(InboxFilter.NEED) }
@@ -166,9 +174,14 @@ fun PushCenterScreen(
                 .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            UFilterChip(label = "社区 ›", selected = false, onClick = { community = true })
             InboxFilter.entries.forEach { f ->
                 val needBadge = allNeedCount + if (todoReviewCount > 0) 1 else 0
-                val label = if (f == InboxFilter.NEED && needBadge > 0) "${f.label} $needBadge" else f.label
+                val label = when {
+                    f == InboxFilter.COMMUNITY -> "社区通知"
+                    f == InboxFilter.NEED && needBadge > 0 -> "${f.label} $needBadge"
+                    else -> f.label
+                }
                 UFilterChip(label = label, selected = f == filter, onClick = { filter = f })
             }
         }

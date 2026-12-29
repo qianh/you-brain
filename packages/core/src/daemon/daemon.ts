@@ -330,7 +330,7 @@ import { AlmaService } from "../harness/service.js";
 import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { Community } from "../community/service.js";
-import { inspectStorage, type StorageReport } from "./storage.js";
+import { StorageAnalyzer } from "./storage.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
 import {
@@ -1042,7 +1042,7 @@ export class YouBrainDaemon {
   #remoteMcp: RemoteMcpServerHandle | null = null;
   #relayAutoJoin: RelayAutoJoin | null = null;
   #community!: Community;
-  #scanning: Promise<StorageReport> | null = null;
+  #storage!: StorageAnalyzer;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
   #proxy: ProxyService | null = null;
@@ -1301,6 +1301,7 @@ export class YouBrainDaemon {
     );
     this.#local = loaded.config;
     this.#paths = loaded.paths;
+    this.#storage = new StorageAnalyzer(this.#homeDir, this.#paths.dataDir, this.#platform === "darwin", this.#abort.signal, { desktop: this.#local.role !== "server" });
     this.#configFile = loaded.configFile;
     this.#secretBackend = resolveSecretBackend({
       env: this.#env,
@@ -1346,6 +1347,7 @@ export class YouBrainDaemon {
       legacyDir: join(this.#homeDir, ".config", "sing-box"),
     });
     this.#community = new Community({
+      drive: () => this.#drive,
       dir: this.#paths.dataDir,
       account: () => this.#drive ? this.#local.account.email.trim().toLowerCase() : "",
       main: () => this.#kind() === "server" && this.#roles.mainDevice === this.#local.deviceId,
@@ -4773,12 +4775,8 @@ export class YouBrainDaemon {
       ...(this.#deck === null ? {} : { deck: this.#deckPort() as DeckHttpPort }),
       ...(this.#dispatchHub === null ? {} : { dispatch: this.#dispatchHttpPort() }),
       community: this.#community,
-      storage: async clean => {
-        if (this.#scanning && !clean) return this.#scanning;
-        if (this.#scanning) throw new HttpError(409, "STORAGE_BUSY", "存储分析正在进行");
-        this.#scanning = inspectStorage(this.#paths, clean).finally(() => { this.#scanning = null; });
-        return this.#scanning;
-      },
+      storage: action => this.#storage.request(action),
+      exploreStorage: query => this.#storage.explore(query),
       ...(this.#tasks === null ? {} : { tasks: this.#tasks, meetingImport: this.#tasks }),
       ...(this.#proxy === null ? {} : { proxy: this.#proxy }),
       uiPrefs: this.#uiPrefsStore(),
@@ -5132,6 +5130,7 @@ export class YouBrainDaemon {
           phoneAlmaPort: sender => this.#ensureMissions().phoneAlma(sender),
           phoneMissionPort: (sender, _allowed, method, path, bytes) =>
             this.#ensureMissions().handlePhoneRequest(sender, method, path, bytes),
+          phoneCommunityPort: (method, path, body) => this.#community.phone(method, path, body),
           phoneMailPort: async (method, path, body) => {
             const mail = this.#mail;
             if (!mail) return Response.json({ error: { code: "NOT_FOUND", message: "这台设备没有邮箱服务" } }, { status: 404 });

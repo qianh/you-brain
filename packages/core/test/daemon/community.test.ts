@@ -1,3 +1,7 @@
+import { MemoryDrive } from "../../src/drive/memory-drive.js";
+import { startDaemonHttp } from "../../src/http/server.js";
+import type { HttpDeps } from "../../src/http/deps.js";
+
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -166,6 +170,123 @@ test("VPS combines sources, retries failed analysis and delivery, syncs read and
   } finally {
     await desktop.stop();
     await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("收藏保留快照，上传失败后重启重试，重复收藏不覆盖，取消保留云端副本", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ub-favorite-"));
+  const drive = new MemoryDrive();
+  let now = Date.now(), account = "one", offline = true;
+  const key = "a".repeat(24);
+  const url = "https://www.v2ex.com/t/demo";
+  const story = {
+    key, source: "V2EX", id: "fixture", url, title: "文章 / 测试", heat: "1", level: "normal", at: now,
+    score: 1, read: false, links: [{ source: "V2EX", url }], excerpt: "摘要内容", reason: "推荐理由内容",
+  };
+  const original = drive.create.bind(drive);
+  drive.create = async input => {
+    if (offline) throw new Error("offline");
+    return original(input);
+  };
+  let items = [story];
+  const options = {
+    dir, now: () => now, account: () => account, main: () => false, model: () => null, drive: () => drive,
+    profile: async () => "", send: async () => {}, remote: async () => ({
+      items, revision: "rev", status: "", updated: now, alerts: [],
+    }),
+  };
+  let client = new Community(options);
+  const server = await startDaemonHttp({ dataDir: dir, deps: { community: client } as unknown as HttpDeps });
+  const post = (body: object) => fetch(server.baseUrl + "/api/community/favorite", {
+    method: "POST", headers: { authorization: "Bearer " + server.token, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 100 && !check(); i++) await Bun.sleep(10);
+    expect(check()).toBe(true);
+  }
+  try {
+    await client.tick();
+    expect((await post({ key: "b".repeat(24), saved: true })).status).toBe(409);
+    expect((await post({ key, saved: true, url: "https://invalid.example" })).status).toBe(400);
+    expect((await post({ key, saved: true })).status).toBe(200);
+    await until(() => !!client.board().favorites?.[0]?.retryAt);
+    expect(client.board().items[0]?.read).toBe(false);
+    items = [];
+    await client.tick();
+    expect(client.board().items).toHaveLength(0);
+    expect(client.board().favorites?.[0]?.item.title).toBe(story.title);
+    await client.stop();
+    client = new Community(options);
+    account = "two";
+    offline = false;
+    now += 120000;
+    await client.tick();
+    expect(client.board().favorites).toEqual([]);
+    expect(await drive.list({ prefix: "community/favorites/" })).toHaveLength(0);
+    account = "one";
+    await client.tick();
+    await until(() => !!client.board().favorites?.[0]?.fileId);
+    const file = await drive.read(client.board().favorites![0]!.fileId);
+    expect(file.path.split("/")).toHaveLength(3);
+    expect(file.mimeType).toBe("text/markdown");
+    for (const fragment of [story.title, story.url, story.excerpt, story.reason]) expect(file.bytes.toString()).toContain(fragment);
+    await drive.update(file.id, "用户编辑");
+    await client.favorite(key, false);
+    expect(client.board().favorites).toEqual([]);
+    items = [story];
+    await client.tick();
+    await Promise.all([client.favorite(key, true), client.favorite(key, true)]);
+    await until(() => client.board().favorites?.[0]?.fileId === file.id);
+    expect(client.board().favorites).toHaveLength(1);
+    expect(await drive.list({ prefix: "community/favorites/" })).toHaveLength(1);
+    expect((await drive.read(file.id)).bytes.toString()).toBe("用户编辑");
+  } finally {
+    await server.stop();
+    await client.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("手机可直接分页查看社区，按来源筛选、收藏及标记已读，切换账号后拒绝旧操作", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ub-phone-community-"));
+  const url = "https://www.v2ex.com/t/demo";
+  let account = "demo";
+  const items = Array.from({ length: 45 }, (_, i) => ({
+    key: i.toString(16).padStart(24, "0"), id: String(i), title: "demo", source: "V2EX", url, at: i, heat: "",
+    score: 100 - i, read: false, level: i ? "normal" : "urgent", excerpt: "summary", reason: "", links: [{ source: "V2EX", url }],
+  }));
+  const client = new Community({
+    dir, account: () => account, main: () => false, model: () => null, profile: async () => "", send: async () => {},
+    remote: async () => ({ items, revision: "1", updated: 1, status: "", alerts: [] }),
+  });
+  const request = (path: string, input: object) => client.phone("POST", "/community/" + path, Buffer.from(JSON.stringify(input)));
+  const read = async (input: object) => (await request("page", { view: "latest", unread: false, ...input })).json() as Promise<{
+    account: string; items: { key: string; saved: boolean; read: boolean }[]; next: string | null;
+  }>;
+  try {
+    await client.tick();
+    const page = await read({});
+    expect(page.items).toHaveLength(40);
+    expect(page.items[0]?.key).toBe(items[44]!.key);
+    expect((await read({ after: page.next, account: page.account })).items).toHaveLength(5);
+    expect((await read({ view: "hot" })).items[0]?.key).toBe(items[0]!.key);
+    expect((await read({ source: "AIHOT" })).items).toHaveLength(0);
+    expect((await read({ view: "recommended" })).items).toHaveLength(1);
+    const input = { account: page.account, action: "save", key: items[0]!.key };
+    expect((await request("action", { ...input, url })).status).toBe(400);
+    expect((await request("action", input)).status).toBe(200);
+    expect((await read({ view: "saved" })).items[0]?.saved).toBe(true);
+    expect((await request("action", { ...input, action: "read" })).status).toBe(200);
+    expect((await read({ view: "saved", unread: true })).items).toHaveLength(0);
+    await client.tick();
+    account = "another";
+    await client.tick();
+    expect((await request("action", input)).status).toBe(409);
+    expect((await read({ view: "saved" })).items).toEqual([]);
+  } finally {
+    await client.stop();
     await rm(dir, { recursive: true, force: true });
   }
 });

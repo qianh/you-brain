@@ -1,7 +1,7 @@
 .community-view { width:min(100%, 920px); margin-inline:auto; padding:12px 0 64px }
-.community-head,.community-controls,.storage-summary,.storage-entry,.community-tabs { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
-.community-head h1,.community-head small:first-child,.storage-entry small { margin-right:auto }
-.community-view small,.storage-view small,.community-controls label { color:var(--text-2); font-size:13px }
+.community-head,.community-controls,.community-tabs { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+.community-head h1,.community-head small:first-child { margin-right:auto }
+.community-view small,.community-controls label { color:var(--text-2); font-size:13px }
 .community-tabs { gap:24px; border-bottom:1px solid var(--border) }
 .community-tabs button { background:none; border:0; border-bottom:2px solid transparent; padding:9px 0; color:var(--text-2); cursor:pointer }
 .community-tabs button[aria-pressed=true] { color:var(--accent); border-bottom-color:currentColor; font-weight:600 }
@@ -10,16 +10,13 @@
 .community-story h2 { font-size:18px; line-height:1.45; margin:6px 0 }
 .community-story h2 a { color:var(--text) }
 .community-story h2 a:hover,.community-why svg { color:var(--accent) }
-.community-story p,.storage-summary p { line-height:1.65; margin-bottom:12px; font-size:14px }
+.community-story p { line-height:1.65; margin-bottom:12px; font-size:14px }
 .community-why { color:var(--text-2); background:var(--surface-2); border-radius:10px; padding:10px 14px }
 .community-why svg { vertical-align:middle }
 .community-story footer { font-size:13px }
 .community-empty { color:var(--text-2); padding:56px 0; text-align:center }
-.storage-summary { padding:24px 0; gap:28px }
-.storage-summary>div:last-child { flex:1 1 210px }
-.storage-summary h2 { font-size:26px; margin:6px 0 }
-.storage-ring { border-radius:50%; width:164px; height:164px; padding:15px }
-.storage-ring div { background:var(--surface); width:100%; height:100%; border-radius:50%; display:grid; place-content:center; text-align:center; gap:5px }
-.storage-ring strong { font-size:18px }
-.storage-entry { padding:14px 0; border-bottom:1px solid var(--border); font-size:14px; font-variant-numeric:tabular-nums }
-.storage-entry i { width:10px; height:10px; border-radius:50% }
+.community-favorite[aria-pressed=true] { color: var(--accent) }
+.community-favorite[aria-pressed=true] .ub-icon { fill: currentColor }
+.community-drive, .community-archive-note { font-size: 13px; color: var(--text-2); line-height: 1.6 }
+.community-drive:hover { color: var(--accent); text-decoration: underline }
+.community-tabs { overflow-x: auto; white-space: nowrap }

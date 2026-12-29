@@ -221,6 +221,7 @@ export interface DispatchExecutorOptions {
   /** 手机看邮箱（`/mailbox/...`）：本机有邮箱服务时提供；授权由执行器先查。 */
   phoneAlmaPort?: (sender: DispatchSender) => Promise<{origin:string; authorized():boolean}>;
   phoneMissionPort?: (sender: DispatchSender, allowed: (project: string) => boolean, method: string, path: string, body: Uint8Array) => Promise<Response>;
+  phoneCommunityPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   phoneMailPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
@@ -284,6 +285,7 @@ export class DispatchExecutor {
   readonly #mailSecret: DispatchExecutorOptions["mailSecretPort"];
   readonly #phoneAlma: DispatchExecutorOptions["phoneAlmaPort"];
   readonly #phoneMission: DispatchExecutorOptions["phoneMissionPort"];
+  readonly #phoneCommunity: DispatchExecutorOptions["phoneCommunityPort"];
   readonly #phoneMail: DispatchExecutorOptions["phoneMailPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
@@ -318,6 +320,7 @@ export class DispatchExecutor {
     this.#mailSecret = options.mailSecretPort;
     this.#phoneAlma = options.phoneAlmaPort;
     this.#phoneMission = options.phoneMissionPort;
+    this.#phoneCommunity = options.phoneCommunityPort;
     this.#phoneMail = options.phoneMailPort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
@@ -547,6 +550,16 @@ export class DispatchExecutor {
       ts: this.#now(), from: sender.deviceId, kind: "mission.phone", outcome: result.ok ? "ok" : "error",
     });
     return result;
+  }
+
+  async phoneCommunity(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response> {
+    const policy = await this.#policy.read();
+    const current = policy.viewT3 && sender.deviceId.startsWith(PHONE_ID_PREFIX) && await this.#sender(policy, sender.deviceId);
+    if (!current || current.publicKey !== sender.publicKey) {
+      return Response.json({ error: { message: "请在对端开启远程查看并信任这台手机" } }, { status: 403 });
+    }
+    if (!this.#phoneCommunity) return Response.json({ error: { message: "这台设备不支持查看社区" } }, { status: 404 });
+    return this.#phoneCommunity(method, path, body);
   }
 
   /**

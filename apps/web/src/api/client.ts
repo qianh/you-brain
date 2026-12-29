@@ -25,7 +25,8 @@ import type {
   MailSendResult,
 } from "@you-brain/core/mail/types.js";
 import type { Board, Alert } from "@you-brain/core/community/service.js";
-import type { StorageReport } from "@you-brain/core/daemon/storage.js";
+import type { DiskListing, ExploreQuery } from "@you-brain/core/daemon/storage-explorer.js";
+import type { StorageAction, StorageReport } from "@you-brain/core/daemon/storage.js";
 import type { DaemonClient } from "@you-brain/core/http/client.js";
 import type { DingTalkMinutesPage, MeetingImportAction, MeetingImportResult, MeetingImportView, TaskActionInput, TaskBoard, TaskCreateInput, TaskReview, TaskUpdateInput } from "@you-brain/core/tasks/types.js";
 import type {
@@ -360,9 +361,12 @@ export interface BrowserDaemon
   ): Promise<void>;
   herdrNotice(body: HerdrNoticeBody): Promise<{ ok: true }>;
   deckNoticeDismiss(body: DeckNoticeDismissBody): Promise<{ ok: true }>;
-  storage(clean?:boolean): Promise<StorageReport>;
+  storage(action?: StorageAction): Promise<StorageReport>;
+  exploreStorage(query: ExploreQuery): Promise<DiskListing>;
+  storageProgress(scanId: string): Promise<Pick<StorageReport, "groups" | "analyzing" | "partial" | "scanned">>;
   community(): Promise<Board>;
   communityAlerts(): Promise<Alert[]>;
+  communityFavorite(key: string, saved: boolean): Promise<Board>;
   communityRead(ids:string[]): Promise<Board>;
   deckGrokBotFollowup(taskId: string, body: { message: string; waitSeconds?: number }): Promise<unknown>;
   deckGrokBotOpen(): Promise<{ ok: true }>;
@@ -468,9 +472,15 @@ export function createBrowserDaemon(options?: {
 
   return {
     baseUrl,
-    storage: clean => clean ? request<StorageReport>("POST", "/api/storage/clean", {}) : request<StorageReport>("GET", "/api/storage"),
+    exploreStorage: query => request("POST", "/api/storage/explore", query),
+    storageProgress: scanId => request("GET", "/api/storage?status=1&scanId=" + encodeURIComponent(scanId)),
+    storage: (action = "open") => typeof action === "object"
+      ? request<StorageReport>("POST", "/api/storage/clean", action)
+      : action === "scan" ? request<StorageReport>("POST", "/api/storage/scan", {})
+      : request<StorageReport>("GET", action === "status" ? "/api/storage?status=1" : "/api/storage"),
     community: () => request<Board>("GET", "/api/community"),
     communityAlerts: () => request<Alert[]>("GET", "/api/community/alerts"),
+    communityFavorite: (key, saved) => request<Board>("POST", "/api/community/favorite", { key, saved }),
     communityRead: ids => request<Board>("POST", "/api/community/read", {ids}),
     taskBoard: (deviceId) => request<TaskBoard>("GET", `/api/tasks${deviceQuery(deviceId)}`),
     meetingImport: () => request<MeetingImportView>("GET", "/api/tasks/meeting-import"),

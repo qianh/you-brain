@@ -1,0 +1,62 @@
+.storage-view {
+  max-width: 1280px;
+  padding-block: 8px 40px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.storage-view h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere }
+.storage-view small, .storage-view p { font-size: 13px; line-height: 1.65; color: var(--text-2) }
+.storage-view p { margin: 8px 0 16px }
+.storage-view strong { white-space: nowrap; font-weight: 600 }
+.disk-line, .disk-actions, .disk-row, .disk-row button, .disk-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.disk-line { flex-wrap: wrap; gap: 4px 12px }
+.disk-volume { padding-block: 10px 18px }
+.disk-volume strong { font-size: 19px }
+.disk-track { background: var(--border); height: 5px; border-radius: 20px; overflow: hidden; margin-top: 8px }
+.disk-track i { display: block; background: var(--accent); height: 100%; border-radius: inherit }
+.disk-volume .disk-track { height: 12px; margin: 12px 0 6px }
+.disk-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 36px;
+  border-top: 1px solid var(--border);
+  padding-top: 22px;
+  margin-top: 12px;
+}
+.disk-columns > div > .disk-line { min-height: 32px }
+.disk-actions {
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 16px;
+  flex-wrap: wrap;
+}
+.disk-actions strong { display: block; margin-top: 4px; font-size: 23px }
+.disk-category { border-bottom: 1px solid var(--border) }
+.disk-row button {
+  text-align: left;
+  padding-block: 16px;
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.disk-row input { flex: none; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer }
+.disk-row button strong, .disk-row bdi { margin-left: auto }
+.disk-row small { display: inline-block; margin-inline-start: 6px }
+.disk-files { padding: 0 0 12px 22px }
+.disk-files label { font-size: 13px; padding: 9px 0; cursor: pointer; line-height: 1.5 }
+.disk-files bdi { flex: 1; overflow-wrap: anywhere }
+.disk-pager { margin-top: 12px }
+.disk-usage { margin-block: 16px }
+@container (max-width: 760px) {
+  .disk-columns { grid-template-columns: minmax(0, 1fr); gap: 24px }
+}

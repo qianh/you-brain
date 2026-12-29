@@ -132,7 +132,7 @@ describe("隧道 device 通道里的邮箱请求", () => {
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
-  async function pair(phoneMail?: TunnelHostOptions["phoneMail"], view = true) {
+  async function pair(phoneMail?: TunnelHostOptions["phoneMail"], view = true, phoneCommunity?: TunnelHostOptions["phoneCommunity"]) {
     const key = generateKeyPair();
     let client!: TunnelClient;
     const host = new TunnelHost({
@@ -142,6 +142,7 @@ describe("隧道 device 通道里的邮箱请求", () => {
       localUrl: async () => "http://127.0.0.1:1/",
       pairCredential: async () => null,
       ...(phoneMail ? { phoneMail } : {}),
+      ...(phoneCommunity ? { phoneCommunity } : {}),
       permits: async () => ({ view, browse: !view }),
       send: async (_to, sid, frame) => void queueMicrotask(() => client.onFrame("vps", sid, frame)),
     });
@@ -154,6 +155,22 @@ describe("隧道 device 通道里的邮箱请求", () => {
       pins: new PeerPins(dir),
     });
     return { host, client, session: await client.session("vps") };
+  }
+
+  for (const view of [true, false]) {
+    it(view ? "社区与邮箱分开路由" : "关闭远程查看后拒绝社区请求", async () => {
+      const { host, client, session } = await pair(undefined, view, async (sender, method, path, body) =>
+        Response.json({ from: sender.deviceId, method, path, query: JSON.parse(Buffer.from(body).toString()) }));
+      try {
+        const query = { view: "latest", unread: false };
+        const request = session.fetch("/community/page", { method: "POST", headers: [], body: encode(query), target: "device" });
+        if (view) expect(await (await request).json()).toEqual({ from: PHONE, method: "POST", path: "/community/page", query });
+        else await expect(request).rejects.toThrow();
+      } finally {
+        client.closeAll();
+        host.closeAll();
+      }
+    });
   }
 
   it("带请求体的 POST 原样交给 phoneMail，并带上发送方", async () => {

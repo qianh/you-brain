@@ -38,6 +38,7 @@ const WS_GZIP_MIN_BYTES = 512;
 const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
 const DEVICE_INFO_CAP = "device-info-v1";
 /** 手机看邮箱走 `device` 通道的这个前缀（见 `mail/phone.ts`）。 */
+const PHONE_COMMUNITY_PATH = "/community/";
 const PHONE_MAIL_PATH = "/mailbox/";
 const PHONE_MISSION_PATH = "/missions/";
 
@@ -402,6 +403,7 @@ export interface TunnelHostOptions {
   /** 手机看邮箱（`/mailbox/...`，可带请求体）；给不给由实现方判断。 */
   phoneMission?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   phoneAlma?(sender: DispatchSender): Promise<{origin:string; authorized():boolean; trusted?():Promise<boolean>}>;
+  phoneCommunity?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   phoneMail?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
@@ -657,8 +659,9 @@ export class TunnelHost {
           await session.channel.post({ k: "err", id: message.id, message: "不支持的隧道目标" });
           return;
         }
-        if (message.target === "device" && (message.path.startsWith(PHONE_MAIL_PATH) || message.path.startsWith(PHONE_MISSION_PATH))) {
-          const handler = message.path.startsWith(PHONE_MAIL_PATH) ? this.#options.phoneMail : this.#options.phoneMission;
+        if (message.target === "device" && (message.path.startsWith(PHONE_COMMUNITY_PATH) || message.path.startsWith(PHONE_MAIL_PATH) || message.path.startsWith(PHONE_MISSION_PATH))) {
+          const handler = message.path.startsWith(PHONE_COMMUNITY_PATH) ? this.#options.phoneCommunity :
+            message.path.startsWith(PHONE_MAIL_PATH) ? this.#options.phoneMail : this.#options.phoneMission;
           if (!handler || (message.method !== "GET" && message.method !== "POST")) {
             await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
             return;
@@ -875,6 +878,9 @@ export class TunnelHost {
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MISSION_PATH)) {
         if (!this.#options.phoneMission) throw new Error("对端未开启手机 Alma");
         response = await this.#options.phoneMission(session.sender, entry.method, entry.path, body);
+      } else if (entry.target === "device" && entry.path.startsWith(PHONE_COMMUNITY_PATH)) {
+        if (!this.#options.phoneCommunity) throw new Error("对端不支持查看社区");
+        response = await this.#options.phoneCommunity(session.sender, entry.method, entry.path, body);
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MAIL_PATH)) {
         if (!this.#options.phoneMail) throw new Error("对端不支持查看邮箱");
         response = await this.#options.phoneMail(session.sender, entry.method, entry.path, body);

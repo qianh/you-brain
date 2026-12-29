@@ -1,3 +1,4 @@
+import { CommunityError } from "../community/service.js";
 import {
   AddProviderBodySchema,
   LlmRequestError,
@@ -245,6 +246,7 @@ export function errorResponse(error: unknown): Response {
     const status = error.kind === "client" ? 400 : error.kind === "auth" ? 401 : error.kind === "rate_limit" ? 429 : 502;
     return apiError(status, "LLM_ERROR", error.message);
   }
+  if (error instanceof CommunityError) return apiError(error.status, "COMMUNITY_UNAVAILABLE", error.message);
   if (error instanceof HttpError) return apiError(error.status, error.code, error.message);
   if (error instanceof z.ZodError) {
     return apiError(400, "INVALID_INPUT", error.message);
@@ -451,18 +453,48 @@ export async function handleApi(
     }
     return apiError(404, "NOT_FOUND", `未知代理接口：${path}`);
   }
-  if (path === "/api/storage" || path === "/api/storage/clean") {
+  if (path === "/api/storage/explore") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const query = z.strictObject({
+      scanId: z.string().uuid(), view: z.enum(["folder", "junk", "development", "large", "reveal"]),
+      id: z.number().int().min(50_000).optional(), category: z.string().max(80).optional(),
+    }).parse(await readJson(request));
+    const result = await context.deps.exploreStorage?.(query).catch(() => undefined);
+    if (!result) throw new HttpError(409, "STORAGE_UNAVAILABLE", "无法访问该项目，请检查权限或重新分析");
+    return json(result);
+  }
+  if (path === "/api/storage" || path === "/api/storage/clean" || path === "/api/storage/scan") {
     const clean = path.endsWith("/clean");
-    const verb = clean ? "POST" : "GET";
+    const verb = path === "/api/storage" ? "GET" : "POST";
     if (request.method !== verb) return methodNotAllowed(verb);
     const storage = context.deps.storage;
     if (!storage) notSupported();
-    if (clean) z.strictObject({}).parse(await readJson(request));
-    return json(await storage(clean));
+    const action = clean ? z.strictObject({
+      scanId: z.string().uuid(),
+      ids: z.array(z.number().int().min(0).max(49_999)).max(50_000),
+      trashIds: z.array(z.number().int().min(50_000)).max(50_000).optional(),
+    }).refine(x => x.ids.length > 0 || !!x.trashIds?.length).parse(await readJson(request)) : path.endsWith("/scan") ? "scan" : url.searchParams.has("status") ? "status" : "open";
+    const report = storage(action);
+    if (!report) throw new HttpError(409, "STORAGE_STALE", "扫描结果已失效，请重新分析后再勾选");
+    if (action === "status" && url.searchParams.has("scanId")) {
+      if (url.searchParams.get("scanId") !== report.scanId) {
+        throw new HttpError(409, "STORAGE_STALE", "扫描结果已失效，请重新分析后再勾选");
+      }
+      const { groups, analyzing, partial, scanned } = report;
+      return json({ groups, analyzing, partial, scanned });
+    }
+    return json(report);
   }
-  if (path === "/api/community" || path === "/api/community/alerts" || path === "/api/community/read") {
+  if (path === "/api/community" || path === "/api/community/alerts" || path === "/api/community/read" || path === "/api/community/favorite") {
     const community = context.deps.community;
     if (!community) notSupported();
+    if (path.endsWith("/favorite")) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      const { key, saved } = z.strictObject({
+        key: z.string().regex(/^[a-f0-9]{24}$/), saved: z.boolean(),
+      }).parse(await readJson(request));
+      return json(await community.favorite(key, saved));
+    }
     if (path.endsWith("/read")) {
       if (request.method !== "POST") return methodNotAllowed("POST");
       const {ids} = z.strictObject({ids:z.array(z.string().regex(/^[a-f0-9]{24}$/)).min(1).max(100)}).parse(await readJson(request));

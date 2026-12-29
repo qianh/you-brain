@@ -519,6 +519,25 @@ describe("目标端执行器", () => {
     expect(asked).toEqual(["acct-0001", "acct-9999"]);
   });
 
+  test("社区隧道每次验证手机身份、远程查看许可和当前信任关系", async () => {
+    const h = track(await make());
+    const phone = { deviceId: "android-1234567890abcdef", name: "手机", publicKey: h.keys.publicKey };
+    const mac = { ...phone, deviceId: SENDER_ID };
+    const executor = new DispatchExecutor({
+      dataDir: h.dir, deviceId: DEVICE_ID, t3: h.t3, emitEvent: () => undefined,
+      phoneCommunityPort: async () => Response.json({ ok: true }),
+    });
+    const request = async (sender = phone) => (await executor.phoneCommunity(sender, "POST", "/community/page", new Uint8Array())).status;
+    await executor.updatePolicy({ allowedSenders: [phone, mac] });
+    expect(await request()).toBe(403);
+    await executor.updatePolicy({ viewT3: true });
+    expect(await request()).toBe(200);
+    expect(await request(mac)).toBe(403);
+    expect(await request({ ...phone, publicKey: h.other.publicKey })).toBe(403);
+    await executor.updatePolicy({ allowedSenders: [mac] });
+    expect(await request()).toBe(403);
+  });
+
   test("手机看邮箱：只给信任的手机，要开远程查看，每次重查；回复写审计", async () => {
     const h = track(await make());
     const calls: string[] = [];

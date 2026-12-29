@@ -15,6 +15,7 @@ import ai.youbrain.mobile.data.AgentSessionResponse
 import ai.youbrain.mobile.data.AgentSessionSummary
 import ai.youbrain.mobile.data.AppStore
 import ai.youbrain.mobile.data.CachedAgentSnapshot
+import ai.youbrain.mobile.data.CommunityPage
 import ai.youbrain.mobile.data.ConnectionState
 import ai.youbrain.mobile.data.DeviceIdentityStore
 import ai.youbrain.mobile.data.DispatchFollowupResponse
@@ -2155,7 +2156,7 @@ class UBrainRepository(context: Context) {
      * 返回对端的 JSON 文本。请求没发出去或对端明确回了错，失败是 [MailRequestException]；
      * 发出后连接断了、等不到回音是别的异常（这时对端可能已经处理了）。说明是原话，界面再换成好懂的说法。
      */
-    private suspend fun fetchMailJson(deviceId: String, method: String, path: String, body: String? = null): Result<String> {
+    private suspend fun fetchDeviceJson(deviceId: String, method: String, path: String, body: String? = null): Result<String> {
         if (!_uiState.value.enrolled) return Result.failure(MailRequestException("设备尚未入网"))
         if (!relayClient.awaitConnected(6_000L)) return Result.failure(MailRequestException("连不上中转，请检查手机网络"))
         val dev = _uiState.value.relayState.devices.firstOrNull { it.id == deviceId }
@@ -2185,7 +2186,7 @@ class UBrainRepository(context: Context) {
                 Result.success(text)
             } else {
                 val message = runCatching { json.decodeFromString(MailErrorResponse.serializer(), text).error?.message }.getOrNull()
-                Result.failure(MailRequestException(message?.takeIf { it.isNotBlank() } ?: "邮箱操作失败（HTTP ${resp.status}）"))
+                Result.failure(MailRequestException(message?.takeIf { it.isNotBlank() } ?: "设备请求失败（HTTP ${resp.status}）"))
             }
         } catch (t: Throwable) {
             currentCoroutineContext().ensureActive()
@@ -2194,40 +2195,62 @@ class UBrainRepository(context: Context) {
         }
     }
 
+    suspend fun communityPage(
+        deviceId: String, view: String, source: String?, unread: Boolean, previous: CommunityPage?,
+    ): Result<CommunityPage> {
+        val request = buildJsonObject {
+            put("view", view)
+            put("unread", unread)
+            source?.let { put("source", it) }
+            previous?.let { put("account", it.account); put("after", it.next) }
+        }
+        return fetchDeviceJson(deviceId, "POST", "/community/page", request.toString())
+            .mapCatching { json.decodeFromString(CommunityPage.serializer(), it) }
+    }
+
+    suspend fun communityAction(deviceId: String, account: String, key: String, action: String): Result<Unit> {
+        val request = buildJsonObject {
+            put("account", account)
+            put("key", key)
+            put("action", action)
+        }
+        return fetchDeviceJson(deviceId, "POST", "/community/action", request.toString()).map { Unit }
+    }
+
     private fun mailQuery(vararg pairs: Pair<String, String?>): String =
         pairs.filter { it.second != null }
             .joinToString("&") { (k, v) -> "$k=${java.net.URLEncoder.encode(v, "UTF-8")}" }
 
     suspend fun loadMailOverview(deviceId: String): Result<MailOverview> =
-        fetchMailJson(deviceId, "GET", "/mailbox/overview").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
+        fetchDeviceJson(deviceId, "GET", "/mailbox/overview").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
 
     /** [accountId] 为 null 时是所有邮箱收件箱合在一起。 */
     suspend fun loadMailMessages(deviceId: String, accountId: String?, unreadOnly: Boolean, cursor: String?): Result<MailListView> {
         val query = mailQuery("accountId" to accountId, "filter" to if (unreadOnly) "unread" else null, "cursor" to cursor, "limit" to "40")
-        return fetchMailJson(deviceId, "GET", "/mailbox/messages?$query")
+        return fetchDeviceJson(deviceId, "GET", "/mailbox/messages?$query")
             .mapCatching { json.decodeFromString(MailListView.serializer(), it) }
     }
 
     suspend fun loadMailMessage(deviceId: String, id: Long): Result<MailDetail> =
-        fetchMailJson(deviceId, "GET", "/mailbox/message?id=$id").mapCatching { json.decodeFromString(MailDetail.serializer(), it) }
+        fetchDeviceJson(deviceId, "GET", "/mailbox/message?id=$id").mapCatching { json.decodeFromString(MailDetail.serializer(), it) }
 
     /** [remote] 为 true 时让对端去邮箱服务器上搜（较慢，能搜到本地没有的）。 */
     suspend fun searchMail(deviceId: String, query: String, accountId: String?, remote: Boolean): Result<MailSearchView> {
         val q = mailQuery("q" to query, "accountId" to accountId, "remote" to if (remote) "1" else null)
-        return fetchMailJson(deviceId, "GET", "/mailbox/search?$q").mapCatching { json.decodeFromString(MailSearchView.serializer(), it) }
+        return fetchDeviceJson(deviceId, "GET", "/mailbox/search?$q").mapCatching { json.decodeFromString(MailSearchView.serializer(), it) }
     }
 
     suspend fun setMailSeen(deviceId: String, ids: List<Long>, seen: Boolean): Result<Unit> =
-        fetchMailJson(deviceId, "POST", "/mailbox/flags", json.encodeToString(MailFlagRequest.serializer(), MailFlagRequest(ids, seen)))
+        fetchDeviceJson(deviceId, "POST", "/mailbox/flags", json.encodeToString(MailFlagRequest.serializer(), MailFlagRequest(ids, seen)))
             .map { }
 
     /** 让对端立刻去收一次信，返回收完后的概况。 */
     suspend fun syncMail(deviceId: String): Result<MailOverview> =
-        fetchMailJson(deviceId, "POST", "/mailbox/sync", "{}").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
+        fetchDeviceJson(deviceId, "POST", "/mailbox/sync", "{}").mapCatching { json.decodeFromString(MailOverview.serializer(), it) }
 
     /** 同一个 [MailReplyRequest.sendId] 重发，对端只发一次。 */
     suspend fun replyMail(deviceId: String, request: MailReplyRequest): Result<MailSendResult> =
-        fetchMailJson(deviceId, "POST", "/mailbox/reply", json.encodeToString(MailReplyRequest.serializer(), request))
+        fetchDeviceJson(deviceId, "POST", "/mailbox/reply", json.encodeToString(MailReplyRequest.serializer(), request))
             .mapCatching { json.decodeFromString(MailSendResult.serializer(), it) }
             .recoverCatching { error ->
                 if (error is MailRequestException) throw error

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import type { DrivePort } from "../drive/drive-port.js";
 import type { LlmBackend } from "../llm/types.js";
 import { writeJsonFile } from "../daemon/local-state.js";
 import { Backoff, feeds, type Story } from "./sources.js";
@@ -24,7 +25,18 @@ export interface Alert {
   link: string;
   at: number;
 }
+export class CommunityError extends Error {
+  constructor(readonly status: 409 | 503, message: string) { super(message); }
+}
+export interface Favorite {
+  conflict?: boolean | undefined;
+  item: Item;
+  savedAt: number;
+  fileId: string;
+  retryAt: number;
+}
 export interface Board {
+  favorites?: Favorite[];
   revision: string;
   items: Item[];
   alerts: Alert[];
@@ -38,6 +50,7 @@ export interface Sync {
   account?: string | undefined;
 }
 interface State {
+  favorites: Favorite[];
   board: Board;
   pending: string[];
   sent: string[];
@@ -51,6 +64,7 @@ interface State {
 interface Options {
   dir: string;
   account(): string;
+  drive?(): DrivePort | null;
   main(): boolean;
   model(): Pick<LlmBackend, "complete"> | null;
   profile(): Promise<string>;
@@ -72,6 +86,7 @@ const decisions = z.object({
   })),
 });
 const initial = (): State => ({
+  favorites: [],
   board: { revision: "", items: [], alerts: [], status: "等待主控更新", updated: 0 },
   pending: [],
   sent: [],
@@ -89,6 +104,11 @@ const rank = (s: Story, now: number) =>
   (/发布|开源|免费|限时|release|launch|agent|llm|模型/i.test(s.title) ? 30 : 0);
 const allowed = /^https:\/\/(?:www\.v2ex\.com|news\.ycombinator\.com|huggingface\.co|aihot\.news)\//;
 const keySchema = z.string().regex(/^[a-f0-9]{24}$/);
+const phonePage = z.strictObject({
+  view: z.enum(["latest", "hot", "recommended", "saved"]), unread: z.boolean(), source: z.enum(["V2EX", "Hacker News", "Hugging Face", "AIHOT"]).optional(),
+  account: keySchema.optional(), after: keySchema.optional(),
+});
+const phoneAction = z.strictObject({ account: keySchema, key: keySchema, action: z.enum(["read", "save", "unsave"]) });
 const refSchema = z.object({
   source: z.enum(["V2EX", "Hacker News", "Hugging Face", "AIHOT"]),
   url: z.string().regex(allowed),
@@ -128,6 +148,9 @@ const boardSchema = z.object({
   ),
 });
 const stateSchema = z.object({
+  favorites: z.array(z.object({
+    item: boardSchema.shape.items.element, conflict: z.boolean().optional(), savedAt: z.number(), fileId: z.string(), retryAt: z.number(),
+  })).default([]),
   board: boardSchema,
   pending: z.array(keySchema),
   sent: z.array(keySchema),
@@ -176,6 +199,24 @@ export function mark(state: Board, ids: string[]) {
   return changed;
 }
 
+function archive(favorite: Favorite) {
+  const { item, savedAt } = favorite;
+  const slug = Array.from(item.title.replace(/[^\p{L}\p{N}_-]+/gu, " ").trim()).slice(0, 48).join("") || item.source;
+  const text = (s: string) => s.replace(/\s+/g, " ").replace(/[\\`*_{}[\]<>!#|]/g, "\\$&");
+  const links = [...new Set([item.url, ...item.links.map(l => l.url)])]
+    .map(url => "- " + (item.links.find(l => l.url === url)?.source ?? item.source) + " · <" + encodeURI(url).replaceAll("%25", "%") + ">");
+  const content = [
+    "# " + text(item.title), item.source + " · " + new Date(item.at).toISOString(),
+    "收藏于 " + new Date(savedAt).toISOString(), text(item.excerpt),
+    item.reason ? "## 推荐理由\n\n" + text(item.reason) : "", "## 来源\n\n" + links.join("\n"),
+  ].filter(Boolean).join("\n\n") + "\n";
+  return {
+    path: "community/favorites/" + slug + " -- " + item.key + ".md",
+    mimeType: "text/markdown", bytes: Buffer.from(content),
+    appProperties: { communityKey: item.key },
+  };
+}
+
 export class Community {
   #state = initial();
   #account = "";
@@ -183,6 +224,8 @@ export class Community {
   #abort = new AbortController();
   #running: Promise<void> | null = null;
   #writes = Promise.resolve();
+  #uploads = Promise.resolve();
+  #queued = new Set<Favorite>();
   #offline = false;
   constructor(private options: Options) {}
   start() {
@@ -194,6 +237,7 @@ export class Community {
     clearInterval(this.#timer);
     this.#abort.abort();
     await this.#running;
+    await this.#uploads;
     await this.#writes;
   }
   #file() {
@@ -206,7 +250,8 @@ export class Community {
   board(): Board {
     if (!this.#valid()) return initial().board;
     const b = this.#state.board;
-    return this.#offline ? { ...b, status: "主控连接中断，显示上次同步结果" } : b;
+    // The relay board is replaceable. Local bookmarks survive refreshes and never enter its size-limited envelope.
+    return { ...b, favorites: this.#state.favorites, status: this.#offline ? "主控连接中断，显示上次同步结果" : b.status };
   }
   #save() {
     const data = this.#state, file = this.#file();
@@ -216,6 +261,110 @@ export class Community {
     });
     return write;
   }
+  // Only the authenticated device tunnel calls this. Bind paging and changes to the displayed account.
+  async phone(method: string, path: string, body: Uint8Array): Promise<Response> {
+    const fail = (message: string, status = 400) => Response.json({ error: { message } }, { status });
+    if (method !== "POST" || body.length > 2048) return fail("无效的社区请求");
+    let raw: unknown;
+    try { raw = JSON.parse(new TextDecoder().decode(body)); } catch { return fail("无效的社区请求"); }
+    if (!this.#valid()) return fail("请先在对端连接 Google Drive 并等待社区同步", 503);
+    const state = this.#state;
+    if (path === "/community/action") {
+      const input = phoneAction.safeParse(raw);
+      if (!input.success) return fail("无效的社区操作");
+      const { action, key, account } = input.data;
+      if (account !== this.#account) return fail("账号已切换，请刷新", 409);
+      if (!state.board.items.some(x => x.key === key) && !state.favorites.some(x => x.item.key === key)) {
+        return fail("话题已更新，请刷新", 409);
+      }
+      try {
+        if (action === "read") await this.read([key]);
+        else await this.favorite(key, action === "save");
+      } catch { return fail("操作失败，请刷新后重试", 409); }
+      if (state !== this.#state || !this.#valid()) return fail("账号已切换，请刷新", 409);
+      return Response.json({ ok: true });
+    }
+    if (path !== "/community/page") return fail("未知社区请求", 404);
+    const input = phonePage.safeParse(raw);
+    if (!input.success) return fail("无效的社区筛选");
+    const { after, account, source, view, unread } = input.data;
+    if ((after || account) && account !== this.#account) return fail("账号已切换，请刷新", 409);
+    const board = this.board();
+    const saved = new Map(state.favorites.map(f => [f.item.key, f]));
+    const live = new Map(board.items.map(x => [x.key, x.read]));
+    const rows = (view === "saved" ? state.favorites.map(({ item }) => ({ ...item, read: item.read || !!live.get(item.key) })) : board.items)
+      .filter(x => (view !== "recommended" || x.level !== "normal") && (!unread || !x.read) && (!source || x.source === source || x.links.some(l => l.source === source)));
+    if (view !== "saved") rows.sort((a, b) => view === "hot" ? b.score - a.score : b.at - a.at);
+    const start = after ? rows.findIndex(x => x.key === after) + 1 : 0;
+    if (after && !start) return fail("列表已更新，请刷新", 409);
+    const items = rows.slice(start, start + 40).map(x => ({
+      ...x, saved: saved.has(x.key), uploaded: !!saved.get(x.key)?.fileId, conflict: !!saved.get(x.key)?.conflict,
+    }));
+    return Response.json({ account: this.#account, status: board.status, updated: board.updated, items,
+      next: rows.length > start + items.length ? items.at(-1)?.key : null });
+  }
+
+  async favorite(key: string, saved: boolean) {
+    if (!this.#valid()) throw new CommunityError(503, "社区未就绪");
+    const state = this.#state;
+    const file = this.#file();
+    // Serialize with every other snapshot write. Only publish a bookmark once its snapshot is durable.
+    const write = this.#writes.then(async () => {
+      if (!this.#valid() || this.#state !== state) throw new CommunityError(409, "账号已切换");
+      const previous = state.favorites.find(f => f.item.key === key);
+      let favorites = state.favorites;
+      if (saved && !previous) {
+        const item = state.board.items.find(item => item.key === key);
+        if (!item) throw new CommunityError(409, "话题已更新，请刷新");
+        favorites = [{ item: structuredClone(item), savedAt: this.options.now?.() ?? Date.now(), fileId: "", retryAt: 0 }, ...favorites];
+      } else if (!saved && previous) {
+        favorites = favorites.filter(f => f !== previous);
+      } else if (saved && previous && !previous.fileId && !this.#queued.has(previous)) {
+        favorites = favorites.map(f => f === previous ? { ...f, retryAt: 0, conflict: false } : f);
+      } else return;
+      await writeJsonFile(file, { ...state, favorites });
+      state.favorites = favorites;
+    });
+    this.#writes = write.catch(() => {});
+    await write;
+    if (!this.#valid() || this.#state !== state) throw new CommunityError(409, "账号已切换");
+    this.#uploadFavorites();
+    return this.board();
+  }
+
+  #uploadFavorites() {
+    const state = this.#state;
+    const now = this.options.now?.() ?? Date.now();
+    for (const favorite of state.favorites) {
+      if (favorite.fileId || favorite.conflict || favorite.retryAt > now || this.#queued.has(favorite)) continue;
+      this.#queued.add(favorite);
+      const active = () => this.#valid() && state === this.#state && state.favorites.includes(favorite);
+      this.#uploads = this.#uploads.then(async () => {
+        if (!active()) return;
+        const drive = this.options.drive?.();
+        if (!drive) return;
+        try {
+          const file = archive(favorite);
+          const existing = await drive.findByPath(file.path);
+          if (!active() || this.options.drive?.() !== drive) return;
+          // Never overwrite a user-edited copy when retrying or re-adding a favorite.
+          if (existing && existing.appProperties.communityKey !== favorite.item.key) {
+            favorite.conflict = true;
+            return this.#save();
+          }
+          const uploaded = existing ?? await drive.create(file);
+          if (!active()) return;
+          favorite.fileId = uploaded.id;
+          favorite.retryAt = 0;
+        } catch {
+          if (!active()) return;
+          favorite.retryAt = (this.options.now?.() ?? Date.now()) + 60_000;
+        }
+        await this.#save();
+      }).catch(() => { this.#offline = true; }).finally(() => this.#queued.delete(favorite));
+    }
+  }
+
   async sync(input: Sync) {
     if (!this.#valid() || !this.options.main() || input.account !== this.#account) {
       throw new Error("社区主控未就绪");
@@ -239,7 +388,12 @@ export class Community {
   }
   async read(ids: string[]) {
     if (!this.#valid()) throw new Error("社区未就绪");
-    if (this.options.main()) await this.sync({ read: ids, account: this.#account });
+    const saved = this.#state.favorites.filter(f => ids.includes(f.item.key) && !f.item.read);
+    for (const f of saved) f.item.read = true;
+    if (this.options.main()) {
+      await this.sync({ read: ids, account: this.#account });
+      if (saved.length && this.#valid()) await this.#save();
+    }
     else {
       const state = this.#state;
       mark(state.board, ids);
@@ -281,6 +435,7 @@ export class Community {
     }
     if (!this.#valid()) return;
     const s = this.#state;
+    this.#uploadFavorites();
     if (!this.options.main()) {
       const read = s.pending.slice(0, 100);
       const response = await this.options.remote({ account: id, revision: s.board.revision, read });
@@ -291,7 +446,7 @@ export class Community {
       if (!result && !read.length) return;
       if (result) s.board = result;
       s.pending = s.pending.filter((k) => !read.includes(k));
-      mark(s.board, s.pending);
+      mark(s.board, [...s.pending, ...read]);
       await this.#save();
       return;
     }
