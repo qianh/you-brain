@@ -1,0 +1,4 @@
+interface:
+  display_name: "U-Brain 功能验收"
+  short_description: "在 U-Brain 交付前按改动选择真实入口、隔离测试和失败场景"
+  default_prompt: "用 $verify-ubrain 按本次改动验证用户路径，说明已验证的层次和缺口。"

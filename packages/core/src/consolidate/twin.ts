@@ -27,6 +27,12 @@ const ANY_VERSION = /v(\d+)\.(\d+)\.(\d+)/u;
 const REPOS_META_LINE = /^>\s*repos\s*[:：]\s*(.+)$/iu;
 const ALIASES_META_LINE = /^>\s*aliases\s*[:：]\s*(.+)$/iu;
 
+/** 接受模型常见的列表、编号和加粗写法，不改动决定正文中的代码或标点。 */
+export function projectDecisionText(line: string): string | null {
+  const match = /^\s*(?:(?:[-*+]|\d+[.)、])\s*)?(?:\*\*|__)?(【(?:原则|目标|验收)】)(?:\*\*|__)?\s*(.*)$/u.exec(line);
+  return match ? match[1] + match[2]!.trim() : null;
+}
+
 export const TWIN_TITLES: Record<TwinLayer, string> = {
   full: "# 数字分身 · 人格",
   coding: "# 数字分身 · 编码",

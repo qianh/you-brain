@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { T3Automation } from "../../src/deck/t3/automation.js";
 import { fakeT3 } from "../deck/t3-mcp-fake.js";
 import { TaskGit } from "../../src/tasks/git.js";
+import { taskProjectContext } from "../../src/tasks/project-context.js";
 import { TaskService } from "../../src/tasks/service.js";
 import { startDaemonHttp } from "../../src/http/server.js";
 import type { HttpDeps } from "../../src/http/deps.js";
@@ -47,6 +48,10 @@ test("HTTP manual start initializes develop → T3 plan → parallel TODO → re
     homeDir,
     automation,
     git: new TaskGit({ dataDir: join(dir, "data") }),
+    projectContext: (cwd, task) => taskProjectContext(
+      "## 示例 · 报表\n> repos: repo\n【验收】按周导出保留表头。\n## 示例二\n> repos: repo-test\n不要跨项目带入。",
+      cwd, task,
+    ),
     classifyTask: async (input) => (input.title.includes("修复") ? "other" : "requirement"),
   });
   const http = await startDaemonHttp({ dataDir: join(dir, "data"), deps: { tasks: service } as unknown as HttpDeps });
@@ -75,6 +80,9 @@ test("HTTP manual start initializes develop → T3 plan → parallel TODO → re
     expect(firstMessage.startsWith("/skill:grill-me\n\n")).toBe(true);
     expect(firstMessage).toContain("新增按周导出报表功能");
     expect(firstMessage).toContain("已判定为需求型 TODO");
+    expect(firstMessage).toContain("【验收】按周导出保留表头。");
+    expect(firstMessage).not.toContain("不要跨项目带入");
+    expect(firstMessage).toContain("禁止 push");
     expect(firstMessage).toContain("每次只问一个问题，给出推荐答案并等待回复");
     fake.complete(run.threadId, "建议导出 CSV，是否需要其他格式？");
     await call("/api/tasks/action", "POST", { action: "project", projectId: "project", enabled: true });
@@ -147,6 +155,7 @@ test("HTTP manual start initializes develop → T3 plan → parallel TODO → re
     expect(await git(repo, "branch", "--list", lowRun.branch!)).toBe("");
     expect(await exists(lowRun.worktreePath)).toBe(false);
     const lowThread = fake.threads.find((thread) => thread.threadId === lowRun.threadId)!;
+    expect(lowThread.items[0]?.text).toContain("【验收】按周导出保留表头。");
     expect(lowThread.items[0]?.text).not.toContain("grill-me");
     expect(lowThread.items.some((item) => String(item.text ?? "").includes("合入当前任务分支"))).toBe(false);
 
@@ -157,6 +166,7 @@ test("HTTP manual start initializes develop → T3 plan → parallel TODO → re
     expect(standalone).toMatchObject({ projectId: null, status: "planning", run: { projectCwd: homeDir, worktreePath: null } });
     const thread = fake.threads.find((item) => item.threadId === standalone.run?.threadId)!;
     expect(thread).toMatchObject({ interactionMode: "plan", worktreePath: null });
+    expect(thread.items[0]?.text).not.toContain("按周导出保留表头");
     fake.complete(thread.threadId, "请确认需求和计划");
     await service.tick();
     expect((await call<TaskBoard>("/api/tasks")).tasks.find((task) => task.id === id)?.status).toBe("planning");

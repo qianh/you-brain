@@ -1,0 +1,4 @@
+interface:
+  display_name: "U-Brain 实证调查"
+  short_description: "针对 U-Brain 的疑问、方案或故障，用可复现实验区分推测与事实"
+  default_prompt: "用 $empirical-research 调查这个问题，给出可复现的证据和仍未验证的部分。"

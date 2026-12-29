@@ -166,7 +166,14 @@ export interface TwinProbeDraft {
   expect: string;
 }
 
-/** Blank claims drop; a project claim without a project name drops too. Same text keeps the first. */
+/** 两个项目可以有同一句验收条件，后一个分片也可能明确确认先前的候选。 */
+export function extractedClaimKey(claim: TwinClaim): string {
+  return claim.layer === "project"
+    ? JSON.stringify([claim.layer, claim.project, claim.repo, claim.confidence, claim.text])
+    : claim.text;
+}
+
+/** Blank claims drop; a project claim without a project name drops too. */
 export function parseTwinClaims(input: unknown): TwinClaim[] {
   const parsed = ClaimsSchema.parse(input);
   const seen = new Set<string>();
@@ -179,15 +186,17 @@ export function parseTwinClaims(input: unknown): TwinClaim[] {
         ? collapseText(claim.repo).replace(/[/\\]/gu, "")
         : "";
     if (text === "" || (claim.layer === "project" && project === "")) continue;
-    if (seen.has(text)) continue;
-    seen.add(text);
-    claims.push({
+    const normalized = {
       layer: claim.layer,
       project,
       ...(repo !== "" ? { repo } : {}),
       confidence: claim.confidence,
       text,
-    });
+    };
+    const key = extractedClaimKey(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    claims.push(normalized);
   }
   return claims;
 }

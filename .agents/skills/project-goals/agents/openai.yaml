@@ -1,0 +1,4 @@
+interface:
+  display_name: "U-Brain 项目目标"
+  short_description: "按 U-Brain 的用户入口和子系统，明确本次任务的成功标准和边界"
+  default_prompt: "用 $project-goals 从用户实际操作出发，明确本次任务的目标和可观察的验收条件。"

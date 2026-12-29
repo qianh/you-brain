@@ -79,6 +79,7 @@ import {
 import { TWIN_SKELETON } from "../../src/consolidate/twin.js";
 import { twinCrossLayerProblems, twinStandardProblems } from "../../src/consolidate/twin-standard.js";
 import { MemoryDrive } from "../../src/drive/memory-drive.js";
+import { taskProjectContext } from "../../src/tasks/project-context.js";
 import { LlmAbortError, LlmRequestError } from "../../src/llm/errors.js";
 import type { LlmCompleteRequest } from "../../src/llm/types.js";
 import {
@@ -644,6 +645,61 @@ describe("portrait consolidation", () => {
     expect(updatedProjects).toContain("## 甲 · 架构\n> repos: legal-ai\n数据源改为 B。");
     expect(updatedProjects).not.toContain("旧数据源用 A");
     expect(updatedProjects).toContain("## 无关大项目");
+  });
+
+  it("keeps tentative goals out of project merge and carries confirmed checks into the matching task only", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const check = "【验收】重新打开导出文件时表头必须完整。";
+    const idea = "【目标】考虑支持离线编辑。";
+    box.sessions = [{ sessionKey: "s1", title: "甲", turns: ["甲以后导出都要重新打开检查表头。离线编辑还没定。"] }];
+    const result = await run(box, model({
+      claims: { claims: [
+        { layer: "project", project: "甲", repo: "sample", confidence: "high", text: check },
+        { layer: "project", project: "甲", repo: "sample", confidence: "low", text: idea },
+      ] },
+      projectMerge: {
+        bump: "minor", changelog: ["projects · 甲更新验收条件"],
+        edits: [{ layer: "projects", heading: "## 甲", text: `## 甲\n> repos: sample\n${check}` }],
+      },
+    }));
+    expect(result.ok).toBe(true);
+    const merge = box.requests.find((request) => request.system === TWIN_PROJECT_MERGE_SYSTEM_PROMPT);
+    expect(merge?.user).toContain(check);
+    expect(merge?.user).not.toContain(idea);
+    const projects = (await textAt(box.drive, PROJECTS))!;
+    const task = { title: "导出", description: "" };
+    expect(taskProjectContext(projects, "/src/sample", task)).toContain(check);
+    expect(taskProjectContext(projects, "/src/sample-next", task)).toBeNull();
+    expect(await textAt(box.drive, CODING)).toBe(CODING_TEXT);
+    expect(await textAt(box.drive, FULL)).toBe(FULL_TEXT);
+  });
+
+  it("keeps repeated tentative decisions pending across days until explicitly confirmed", async () => {
+    const box = await world();
+    await seedTwin(box);
+    const candidate = { layer: "project", project: "甲", confidence: "low", text: "- **【目标】**离线查阅。" };
+    const other = { ...candidate, project: "乙" };
+    box.sessions = [{ sessionKey: "s1", title: "甲", turns: ["离线查阅还在讨论"] }];
+    const first = await run(box, model({ claims: { claims: [candidate, other] } }));
+    expect(first.ok).toBe(true);
+    box.sessions[0]!.turns.push("还没定是否支持离线。");
+    const next = await run(box, model({ claims: { claims: [{ ...candidate, text: "1. 【目标】离线查阅。" }] } }), { day: "2026-10-24" });
+    expect(next.ok).toBe(true);
+    expect(box.requests.some((request) => request.system === TWIN_PROJECT_MERGE_SYSTEM_PROMPT)).toBe(false);
+    expect(jsonl(await textAt(box.drive, PENDING))).toHaveLength(3);
+
+    const confirmed = { ...candidate, confidence: "high", text: "【目标】离线查阅。" };
+    box.sessions[0]!.turns.push("以后甲必须支持离线查阅。");
+    const final = await run(box, model({
+      claims: { claims: [confirmed] },
+      projectMerge: {
+        bump: "minor", changelog: ["projects · 甲确定目标"],
+        edits: [{ layer: "projects", heading: "## 甲", text: `## 甲\n${confirmed.text}` }],
+      },
+    }), { day: "2026-10-25" });
+    expect(final.ok).toBe(true);
+    expect(jsonl(await textAt(box.drive, PENDING))).toEqual([{ ...other, day: LOCAL_DAY }]);
   });
 
   it("sends an existing project's sections when the claim uses one of its aliases", async () => {

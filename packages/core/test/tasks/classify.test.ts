@@ -32,7 +32,7 @@ describe("TODO requirement classifier", () => {
       5_000,
     );
 
-    const longContext = "甲".repeat(2_000);
+    const longContext = "甲".repeat(1_498) + "\n" + "乙".repeat(500);
     const kind = await classify({
       title: "新增按周导出报表",
       description: "支持导出 CSV",
@@ -46,8 +46,8 @@ describe("TODO requirement classifier", () => {
     expect(requests[0]?.user).toContain("新增按周导出报表");
     expect(requests[0]?.user).toContain("支持导出 CSV");
     expect(requests[0]?.user).toContain("此处无法读取图片内容");
-    expect(requests[0]?.user).toContain(`${"甲".repeat(1_500)}…`);
-    expect(requests[0]?.user).not.toContain("甲".repeat(1_501));
+    expect(requests[0]?.user).toContain(`${"甲".repeat(1_498)}\\n…`);
+    expect(requests[0]?.user).not.toContain("乙");
 
     const noBackend = createLlmTaskClassifier(async () => null);
     expect(await noBackend({ title: "x", description: "", hasImages: false })).toBe("uncertain");

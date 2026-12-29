@@ -213,7 +213,7 @@ import { timeZoneOffsetMinutes } from "../reminders/time.js";
 
 import { CodingInjection, portraitConsentIds } from "../portrait/injection.js";
 import { FilePortraitConsentStore, portraitConsentPath } from "../portrait/consent.js";
-import { lookupProjectPortrait, syncSplitProjectFilesFromLocal } from "../portrait/projects-split.js";
+import { syncSplitProjectFilesFromLocal } from "../portrait/projects-split.js";
 import { PortraitService } from "../portrait/service.js";
 import {
   createRefineEventFactory,
@@ -298,6 +298,7 @@ import { createDingTalkChat } from "../tasks/dingtalk-chat.js";
 import { createDingTalkMinutes } from "../tasks/dingtalk-minutes.js";
 import { createDingTalkSetup } from "../tasks/dingtalk-setup.js";
 import { TaskGit } from "../tasks/git.js";
+import { taskProjectContext } from "../tasks/project-context.js";
 import { TaskService } from "../tasks/service.js";
 import { SEARCH_CONFIG_FILE } from "../deck/dsh/runtime.js";
 import { readSearchActive, writeSearchActive } from "../deck/dsh/search-config.js";
@@ -5008,11 +5009,9 @@ export class YouBrainDaemon {
         now: () => this.#clock.now(),
         onChange: () => this.changes.publish("deck", this.#clock.now().toISOString()),
         classifyTask: createLlmTaskClassifier(async () => this.#llm),
-        projectContext: async (cwd) => {
+        projectContext: async (cwd, task) => {
           const doc = await readPortraitFile(paths.portraitDir, "projects").catch(() => null);
-          if (!doc?.content) return null;
-          const hit = lookupProjectPortrait(doc.content, cwd);
-          return hit.matched ? hit.portrait : null;
+          return doc?.content ? taskProjectContext(doc.content, cwd, task) : null;
         },
       });
       this.#tasks.start();

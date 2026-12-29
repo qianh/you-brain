@@ -21,6 +21,7 @@ import {
 import {
   parseProjectMergePlan,
   parseTwinAnswers,
+  extractedClaimKey,
   parseTwinClaims,
   parseTwinCodingProposals,
   parseTwinEdits,
@@ -82,6 +83,7 @@ import {
   joinTwin,
   normalizeProjectsTwin,
   parseProjectGroups,
+  projectDecisionText,
   projectPrefixOfHeading,
   skeletonTwin,
   splitTwin,
@@ -311,11 +313,14 @@ export const portraitStep: ConsolidationStep = {
       residentCorrections.length > 0;
 
     // 3. Per-project local merge: only touched project groups are sent and rewritten.
+    // 讨论中的取舍、目标和验收条件留在待定记录，重复讨论不代表已拍板。
+    const eligible = (claim: StoredTwinClaim) => claim.layer === "project"
+      && (claim.confidence === "high" || projectDecisionText(claim.text) === null);
     const projectClaims = dedupeStoredClaims([
-      ...earlierHigh.filter((claim) => claim.layer === "project"),
-      ...claims.filter((claim) => claim.layer === "project"),
+      ...earlierHigh.filter(eligible),
+      ...claims.filter(eligible),
     ]);
-    const projectEarlier = earlierLow.filter((claim) => claim.layer === "project");
+    const projectEarlier = earlierLow.filter(eligible);
     const projectCorrections = corrections.filter((item) => item.variant === "projects");
     const shouldMergeProjects =
       projectClaims.some((claim) => claim.confidence === "high") ||
@@ -449,12 +454,20 @@ export const portraitStep: ConsolidationStep = {
       for (const warning of outcome.warnings) ctx.warnings.push(warning);
     }
     if (shouldMergeResident) for (const claim of personaEarlier) consumedLow.add(claim);
-    if (shouldMergeProjects) for (const claim of projectEarlier) consumedLow.add(claim);
+    if (shouldMergeProjects) {
+      for (const claim of projectEarlier) consumedLow.add(claim);
+      // 仅在合并成功后移除同项目、同内容的待定副本，其他项目的同名目标继续保留。
+      const confirmed = new Set(projectClaims.filter((claim) => claim.confidence === "high").map(decisionKey));
+      for (const claim of [...earlierLow, ...low]) {
+        const key = decisionKey(claim);
+        if (key !== null && confirmed.has(key)) consumedLow.add(claim);
+      }
+    }
     if (input.chunks.length > 0 || earlierHigh.length > 0) {
       await portrait.saveClaims({
         name: ctx.day,
         claims,
-        pending: [...earlierLow.filter((claim) => !consumedLow.has(claim)), ...low],
+        pending: [...earlierLow, ...low].filter((claim) => !consumedLow.has(claim)),
       });
     }
     ctx.cursors.set(PORTRAIT_TURNS_CURSOR, JSON.stringify(pruneTurnCursor(input.cursor, ctx)));
@@ -2258,8 +2271,9 @@ async function extractClaims(
   });
   const seen = new Set<string>();
   return results.flat().filter((claim) => {
-    if (seen.has(claim.text)) return false;
-    seen.add(claim.text);
+    const key = extractedClaimKey(claim);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 }
@@ -2383,11 +2397,17 @@ function hasSensitiveHit(text: string): boolean {
   return TWIN_SCAN.some((rule) => new RegExp(rule.pattern.source, rule.pattern.flags).test(text));
 }
 
+function decisionKey(claim: StoredTwinClaim): string | null {
+  if (claim.layer !== "project") return null;
+  const text = projectDecisionText(claim.text);
+  return text === null ? null : JSON.stringify([claim.project, claim.repo, text]);
+}
+
 function dedupeStoredClaims(claims: readonly StoredTwinClaim[]): StoredTwinClaim[] {
   const seen = new Set<string>();
   const out: StoredTwinClaim[] = [];
   for (const claim of claims) {
-    const key = `${claim.layer}\0${claim.project}\0${claim.confidence}\0${claim.text}`;
+    const key = claim.layer === "project" ? extractedClaimKey(claim) : `${claim.layer}\0${claim.confidence}\0${claim.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(claim);

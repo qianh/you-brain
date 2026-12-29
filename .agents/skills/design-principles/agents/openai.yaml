@@ -1,0 +1,4 @@
+interface:
+  display_name: "U-Brain 设计原则"
+  short_description: "遇到产品、数据或界面取舍时，核对 U-Brain 的长期设计原则与约束"
+  default_prompt: "用 $design-principles 判断这次 U-Brain 改动涉及哪些取舍及影响范围。"

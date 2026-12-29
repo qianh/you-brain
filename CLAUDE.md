@@ -1,5 +1,7 @@
 # you-brain 项目规则
 
+@AGENTS.md
+
 领域术语见 `CONTEXT.md`，部署细节见 `docs/部署.md`。
 
 ## 打包安装（Android）
