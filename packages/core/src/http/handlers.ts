@@ -1,3 +1,4 @@
+import { DpaasAction, DpaasError, Environment, ProjectQuery } from "../dpaas/types.js";
 import { CommunityError } from "../community/service.js";
 import {
   AddProviderBodySchema,
@@ -25,7 +26,7 @@ import {
   defaultDispatchPolicy,
   type DispatchExecutor,
   type DispatchHub,
-  type DispatchPolicy,
+  type DispatchPolicyPatch,
   type DispatchSender,
 } from "../dispatch/index.js";
 import {
@@ -236,6 +237,7 @@ export class HttpError extends Error {
 }
 
 export function errorResponse(error: unknown): Response {
+  if (error instanceof DpaasError) return apiError(error.status, "DPAAS_ERROR", error.message);
   if (error instanceof DingTalkMinutesError) return apiError(error.status, error.code, error.message);
   if (error instanceof MailError) return apiError(error.status, error.code, error.message);
   if (error instanceof TaskError) return apiError(error.status, "TASK_REJECTED", error.message);
@@ -456,7 +458,7 @@ export async function handleApi(
   if (path === "/api/storage/explore") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     const query = z.strictObject({
-      scanId: z.string().uuid(), view: z.enum(["folder", "junk", "development", "large", "reveal"]),
+      scanId: z.string().uuid(), view: z.enum(["folder", "junk", "development", "large", "review", "duplicates", "reveal"]),
       id: z.number().int().min(50_000).optional(), category: z.string().max(80).optional(),
     }).parse(await readJson(request));
     const result = await context.deps.exploreStorage?.(query).catch(() => undefined);
@@ -470,6 +472,7 @@ export async function handleApi(
     const storage = context.deps.storage;
     if (!storage) notSupported();
     const action = clean ? z.strictObject({
+      smart: z.literal(true).optional(),
       scanId: z.string().uuid(),
       ids: z.array(z.number().int().min(0).max(49_999)).max(50_000),
       trashIds: z.array(z.number().int().min(50_000)).max(50_000).optional(),
@@ -484,6 +487,24 @@ export async function handleApi(
       return json({ groups, analyzing, partial, scanned });
     }
     return json(report);
+  }
+  if (path === "/api/dpaas" || path === "/api/dpaas/projects" || path === "/api/dpaas/project" || path === "/api/dpaas/login") {
+    const dpaas = context.deps.dpaas;
+    if (!dpaas) notSupported();
+    if (path === "/api/dpaas/login") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return json(await dpaas.login());
+    }
+    if (path === "/api/dpaas" && request.method === "POST") {
+      return json(await dpaas.action(DpaasAction.parse(await readJson(request))));
+    }
+    if (request.method !== "GET") return methodNotAllowed(path === "/api/dpaas" ? "GET, POST" : "GET");
+    if (path === "/api/dpaas/projects") return json(await dpaas.projects(Environment.parse(url.searchParams.get("env"))));
+    if (path === "/api/dpaas/project") {
+      const { env, app } = ProjectQuery.parse(Object.fromEntries(url.searchParams));
+      return json(await dpaas.project(env, app));
+    }
+    return json(await dpaas.board());
   }
   if (path === "/api/community" || path === "/api/community/alerts" || path === "/api/community/read" || path === "/api/community/favorite") {
     const community = context.deps.community;
@@ -501,7 +522,9 @@ export async function handleApi(
       return json(await community.read(ids));
     }
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return json(path.endsWith("/alerts") ? community.board().alerts : community.board());
+    // 兼容仍轮询此接口的旧版桌面壳。手机通过 community.sync 单独确认有效提醒。
+    if (path.endsWith("/alerts")) return json([]);
+    return json(community.board());
   }
   if (path === "/api/tasks/meeting-import/dingtalk") {
     if (request.method !== "GET") return methodNotAllowed("GET");
@@ -2986,7 +3009,7 @@ export function createDispatchHttpPort(options: DispatchHttpPortOptions): Dispat
       if (!options.executor) {
         throw new HttpError(409, "DISPATCH_UNSUPPORTED", "本机不支持接收派活");
       }
-      const patch: Partial<DispatchPolicy> = {};
+      const patch: DispatchPolicyPatch = {};
       if (body.enabled !== undefined) patch.enabled = body.enabled;
       if (body.viewT3 !== undefined) patch.viewT3 = body.viewT3;
       if (body.remoteDesktop !== undefined) patch.remoteDesktop = body.remoteDesktop;
@@ -2997,6 +3020,12 @@ export function createDispatchHttpPort(options: DispatchHttpPortOptions): Dispat
       if (body.notify !== undefined) patch.notify = body.notify;
       if (body.maxMode !== undefined) patch.maxMode = body.maxMode;
       if (body.allowedProjects !== undefined) patch.allowedProjects = body.allowedProjects;
+      if (body.phoneAccess) {
+        const { deviceId, publicKey, allow } = body.phoneAccess;
+        const device = options.hub.devices().find(d => !d.self && d.enrolled && d.id === deviceId && d.publicKey === publicKey);
+        if (allow && !device) throw new HttpError(400, "INVALID_INPUT", "手机身份已变化，请刷新并核对设备。");
+        patch.phoneAccess = { allow, phone: { deviceId, publicKey, name: device?.name ?? deviceId } };
+      }
       if (body.allowedSenders !== undefined) {
         const current = await options.executor.policy();
         const existingById = new Map(current.allowedSenders.map((sender) => [sender.deviceId, sender]));

@@ -129,7 +129,7 @@ fun TodoScreen(
     val deviceState = activeDeviceId?.let { state.todoBoards[it] } ?: DeviceTodoState()
     val board = deviceState.board
 
-    var innerTab by rememberSaveable { mutableStateOf("tasks") }
+    var innerTab by rememberSaveable { mutableStateOf("projects") }
     var statusFilter by rememberSaveable(activeDeviceId) { mutableStateOf(TodoStatusFilter.ALL) }
     var projectFilter by rememberSaveable(activeDeviceId) { mutableStateOf(PROJECT_FILTER_ALL) }
     var expandedTaskIds by remember(activeDeviceId) { mutableStateOf(setOf<String>()) }
@@ -238,9 +238,9 @@ fun TodoScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         // 顶部设备胶囊切换栏 + 刷新 + 新建按钮
-        Column(modifier = Modifier.fillMaxWidth().background(c.chromeBg)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -469,18 +469,7 @@ fun TodoScreen(
                     )
                 }
 
-                // 任务 / 项目分段切换
-                IosSegmentedControl(
-                    items = listOf(
-                        "tasks" to "任务 (${board.tasks.size})",
-                        "projects" to "项目 (${board.projects.size})",
-                    ),
-                    selectedKey = innerTab,
-                    onSelect = { innerTab = it },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
-
-                if (innerTab == "tasks") {
+                val tasks: @Composable () -> Unit = {
                     TasksTabContent(
                         board = board,
                         counts = counts,
@@ -511,7 +500,8 @@ fun TodoScreen(
                         onComplete = { task -> completingTask = task },
                         onOpenT3 = { threadUrl -> onOpenDeviceT3(activeDeviceId, threadUrl) },
                     )
-                } else {
+                }
+                val projects: @Composable () -> Unit = {
                     ProjectsTabContent(
                         board = board,
                         canWrite = canWrite,
@@ -534,6 +524,24 @@ fun TodoScreen(
                             innerTab = "tasks"
                         },
                     )
+                }
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                    if (ai.youbrain.mobile.ui.components.useSplitPanes(maxWidth.value.toInt())) {
+                        ai.youbrain.mobile.ui.components.AdaptivePanes(projects, tasks)
+                    } else Column {
+                        // 任务 / 项目分段切换
+                        IosSegmentedControl(
+                            items = listOf(
+                                "tasks" to "按状态 (${board.tasks.size})",
+                                "projects" to "按项目 (${board.projects.size})",
+                            ),
+                            selectedKey = innerTab,
+                            onSelect = { innerTab = it },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+
+                        if (innerTab == "tasks") tasks() else projects()
+                    }
                 }
             }
         }

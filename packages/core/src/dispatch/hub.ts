@@ -369,6 +369,7 @@ export class DispatchHub {
             phoneAlma: sender => this.#executor!.phoneAlma(sender),
             phoneMission: (sender, method, path, body) => this.#executor!.phoneMission(sender, method, path, body),
             phoneCommunity: (sender, method, path, body) => this.#executor!.phoneCommunity(sender, method, path, body),
+            phoneWorkspace: (sender, method, path, body) => this.#executor!.phoneWorkspace(sender, method, path, body),
             phoneMail: (sender, method, path, body) => this.#executor!.phoneMail(sender, method, path, body),
             signTranscript: (transcript) => this.#identity.signTranscript(transcript),
             localUrl: tunnel.localUrl,

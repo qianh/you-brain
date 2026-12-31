@@ -290,84 +290,86 @@ fun MailScreen(
     }
     BackHandler(enabled = model.reply != null && model.reply?.sending != true) { model.reply = null }
 
-    Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
-        when {
-            model.reply != null -> ReplyPage(
-                form = model.reply!!,
-                onChange = { next ->
-                    val current = model.reply
-                    val edited = current != null &&
-                        (next.to != current.to || next.cc != current.cc || next.subject != current.subject || next.text != current.text)
-                    model.reply = if (edited) next.copy(sendId = UUID.randomUUID().toString()) else next
-                },
-                onCancel = { model.reply = null },
-                onSend = send@{
-                    val form = model.reply ?: return@send
-                    val devId = model.deviceId ?: return@send
-                    val to = MailLogic.parseAddresses(form.to)
-                    val cc = MailLogic.parseAddresses(form.cc)
-                    val bad = MailLogic.invalidAddresses(to + cc)
-                    if (to.isEmpty()) {
-                        model.reply = form.copy(error = "请填写收件人")
-                        return@send
-                    }
-                    if (bad.isNotEmpty()) {
-                        model.reply = form.copy(error = "地址不对：${bad.joinToString("、")}")
-                        return@send
-                    }
-                    model.reply = form.copy(sending = true, error = null)
-                    scope.launch {
-                        val request = MailReplyRequest(form.sendId, form.source.id, to, cc, form.subject, form.text)
-                        repository.replyMail(devId, request)
-                            .onSuccess { result ->
-                                if (model.reply?.sendId == form.sendId) model.reply = null
-                                model.detail = model.detail?.let { if (it.id == form.source.id) it.copy(answered = true) else it }
-                                model.banner = if (result.rejected.isEmpty()) "已发送" else "已发送，但这些地址被拒收：${result.rejected.joinToString("、")}"
-                            }
-                            .onFailure { error ->
-                                val message = if (error is MailUnsureException) error.message else MailLogic.friendlyError(error.message)
-                                model.reply = model.reply?.takeIf { it.sendId == form.sendId }?.copy(sending = false, error = message)
-                            }
-                    }
-                },
-            )
-            model.openId != null -> DetailPage(
-                detail = model.detail,
-                error = model.detailError,
-                accounts = model.overview?.accounts.orEmpty(),
-                onBack = {
-                    model.openId = null
-                    model.detail = null
-                    model.detailError = null
-                },
-                onRetry = {
-                    model.detailError = null
-                    model.detailTry += 1
-                },
-                onToggleSeen = { detail -> markSeen(listOf(detail.id), !detail.seen) },
-                onReply = { detail, all ->
-                    val accounts = model.overview?.accounts.orEmpty()
-                    val draft = MailLogic.replyDraft(detail, all, accounts)
-                    model.reply = MailReplyForm(
-                        source = detail,
-                        from = accounts.firstOrNull { it.id == detail.accountId }?.email ?: "原邮件所在的邮箱",
-                        to = MailLogic.formatAddresses(draft.to),
-                        cc = MailLogic.formatAddresses(draft.cc),
-                        subject = draft.subject,
-                    )
-                },
-            )
-            else -> ListPage(
-                state = state,
-                model = model,
-                devices = devices,
-                ready = ready,
-                onRefresh = { reload(sync = true) },
-                onSearch = { search(it) },
-                onLoadMore = { loadMore() },
-                onOpen = { model.openId = it.id },
-            )
+    val inbox: @Composable () -> Unit = {
+        ListPage(state, model, devices, ready, { reload(sync = true) }, { search(it) }, ::loadMore,
+            { model.openId = it.id })
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val split = model.reply == null && ai.youbrain.mobile.ui.components.useSplitPanes(maxWidth.value.toInt())
+        val reader: @Composable () -> Unit = {
+            when {
+                model.reply != null -> ReplyPage(
+                    form = model.reply!!,
+                    onChange = { next ->
+                        val current = model.reply
+                        val edited = current != null &&
+                            (next.to != current.to || next.cc != current.cc || next.subject != current.subject || next.text != current.text)
+                        model.reply = if (edited) next.copy(sendId = UUID.randomUUID().toString()) else next
+                    },
+                    onCancel = { model.reply = null },
+                    onSend = send@{
+                        val form = model.reply ?: return@send
+                        val devId = model.deviceId ?: return@send
+                        val to = MailLogic.parseAddresses(form.to)
+                        val cc = MailLogic.parseAddresses(form.cc)
+                        val bad = MailLogic.invalidAddresses(to + cc)
+                        if (to.isEmpty()) {
+                            model.reply = form.copy(error = "请填写收件人")
+                            return@send
+                        }
+                        if (bad.isNotEmpty()) {
+                            model.reply = form.copy(error = "地址不对：${bad.joinToString("、")}")
+                            return@send
+                        }
+                        model.reply = form.copy(sending = true, error = null)
+                        scope.launch {
+                            val request = MailReplyRequest(form.sendId, form.source.id, to, cc, form.subject, form.text)
+                            repository.replyMail(devId, request)
+                                .onSuccess { result ->
+                                    if (model.reply?.sendId == form.sendId) model.reply = null
+                                    model.detail = model.detail?.let { if (it.id == form.source.id) it.copy(answered = true) else it }
+                                    model.banner = if (result.rejected.isEmpty()) "已发送" else "已发送，但这些地址被拒收：${result.rejected.joinToString("、")}"
+                                }
+                                .onFailure { error ->
+                                    val message = if (error is MailUnsureException) error.message else MailLogic.friendlyError(error.message)
+                                    model.reply = model.reply?.takeIf { it.sendId == form.sendId }?.copy(sending = false, error = message)
+                                }
+                        }
+                    },
+                )
+                model.openId != null -> DetailPage(
+                    detail = model.detail,
+                    error = model.detailError,
+                    accounts = model.overview?.accounts.orEmpty(),
+                    onBack = {
+                        model.openId = null
+                        model.detail = null
+                        model.detailError = null
+                    },
+                    onRetry = {
+                        model.detailError = null
+                        model.detailTry += 1
+                    },
+                    onToggleSeen = { detail -> markSeen(listOf(detail.id), !detail.seen) },
+                    onReply = { detail, all ->
+                        val accounts = model.overview?.accounts.orEmpty()
+                        val draft = MailLogic.replyDraft(detail, all, accounts)
+                        model.reply = MailReplyForm(
+                            source = detail,
+                            from = accounts.firstOrNull { it.id == detail.accountId }?.email ?: "原邮件所在的邮箱",
+                            to = MailLogic.formatAddresses(draft.to),
+                            cc = MailLogic.formatAddresses(draft.cc),
+                            subject = draft.subject,
+                        )
+                    },
+                )
+                !split -> inbox()
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("选择一封邮件阅读", color = c.text2)
+                }
+            }
         }
+        if (split) ai.youbrain.mobile.ui.components.AdaptivePanes(inbox, reader) else reader()
         val banner = model.banner
         if (banner != null) {
             Box(
@@ -737,6 +739,18 @@ private fun ReplyPage(
     onSend: () -> Unit,
 ) {
     val c = IosTheme.colors
+    var review by remember(form.sendId) { mutableStateOf(false) }
+    if (review) ai.youbrain.mobile.ui.components.UBottomSheet("核对回复", { review = false }) {
+        Text("从 ${form.from} 发出", color = c.text2)
+        Text("收件人　${form.to}", color = c.label)
+        if (form.cc.isNotBlank()) Text("抄送　${form.cc}", color = c.label)
+        Text(form.subject, Modifier.padding(vertical = 10.dp), color = c.label, fontWeight = FontWeight.SemiBold)
+        Text(form.text, color = c.text2)
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            SmallButton("返回修改", { review = false })
+            SmallButton("发送回复", { review = false; onSend() }, primary = true)
+        }
+    }
     Column(modifier = Modifier.fillMaxSize().background(c.cardBg).statusBarsPadding().imePadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp),
@@ -753,7 +767,7 @@ private fun ReplyPage(
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.blue)
                 Spacer(modifier = Modifier.width(8.dp))
             }
-            SmallButton(label = if (form.sending) "发送中" else "发送", primary = true, enabled = !form.sending, onClick = onSend)
+            SmallButton(label = if (form.sending) "发送中" else "核对回复", primary = true, enabled = !form.sending, onClick = { review = true })
         }
         Column(
             modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),

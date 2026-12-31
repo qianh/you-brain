@@ -347,6 +347,18 @@ describe("createDispatchHttpPort policy resolution & executor checks", () => {
       ]);
       expect(relay.hellos.filter((h) => h.from === "dev-b").length).toBeGreaterThan(hellosBefore);
 
+      const phone = { deviceId: "android-test", name: "Fold", publicKey: (await idC.ensure()).publicKey };
+      relay.connect({ ...phone, hub: new DispatchHub({ dataDir: tempDir(), deviceId: phone.deviceId,
+        deviceName: phone.name, identity: idC, executor: null }), enrolled: true });
+      const access = { deviceId: phone.deviceId, publicKey: phone.publicKey, allow: true };
+      const grant = await clientB.updateDispatchPolicy!({ phoneAccess: access });
+      expect(grant.policy.dpaasPhones).toEqual([phone]);
+      const mismatch = await call(serverB, "PUT", "/api/dispatch/policy", { phoneAccess: { ...access, publicKey: keyA } });
+      expect(mismatch.status).toBe(400);
+      const revoke = await clientB.updateDispatchPolicy!({ phoneAccess: { ...access, allow: false } });
+      expect(revoke.policy.dpaasPhones).toEqual([]);
+      expect(revoke.policy.allowedSenders).toEqual(updated.policy.allowedSenders);
+
       // 未入网设备（dev-c）或未知设备 -> 400「该设备尚未入网，无法允许」
       for (const badSender of ["dev-c", "dev-unknown"]) {
         const res = await call(serverB, "PUT", "/api/dispatch/policy", { allowedSenders: [badSender] });

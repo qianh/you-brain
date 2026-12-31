@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { StorageReport, StorageSelection } from "@you-brain/core/daemon/storage.js";
 import type { DiskItem, DiskListing, ExploreQuery } from "@you-brain/core/daemon/storage-explorer.js";
 import { Button, IconButton } from "../../components/button.js";
@@ -7,12 +7,13 @@ import { Dialog } from "../../components/dialog.js";
 import { useDaemon } from "../../daemon-context.js";
 import "./disk-manager.css";
 
-const tabs = { map: "空间地图", junk: "智能清理", development: "开发产物", large: "大文件", selected: "已选清单" };
+const tabs = { smart: "智能清理", map: "空间地图", junk: "手动清理", development: "开发产物", large: "大文件", duplicates: "重复下载", selected: "手动清单" };
 const tips = {
   map: "点击色块或目录逐层查看。系统目录和应用数据仅供查看。",
-  junk: "批量勾选只选择可移至废纸篓的缓存与日志。标注直接删除的文件须逐项勾选。请先退出相关应用，再检查日志、安装包和压缩包。",
+  junk: "请先退出相关应用，核对缓存目录、日志和安装包。手动勾选的项目需单独确认清理。",
   development: "项目依赖和构建产物可重新生成，可能需要重新下载。Xcode 归档请单独核实。Docker 虚拟磁盘请在 Docker 中管理。",
   large: "按磁盘实际占用列出个人目录中超过 100 MB 的文件。虚拟机磁盘、数据库等受保护。",
+  duplicates: "仅在本机比对下载目录顶层的同大小文件。只列出内容相同的副本，默认保留修改时间最早的一份。",
   selected: "核对路径和处理方式。取消勾选即可从清单移除。",
 };
 const colors = ["#ac9cff", "#57cfbd", "#ffba6a", "#79b8ff", "#ed8daf", "#a4cf78", "#9880eb", "#52bbd6", "#da976f", "#87a9d4"];
@@ -33,8 +34,11 @@ export function selectRows(current: Row[], rows: Row[], add: boolean) {
   for (const row of rows) {
     if (!add) { next.delete(row.name); continue; }
     if (row.risk === "protected") continue;
-    next.set(row.name, row);
+    if (!next.get(row.name)?.original || row.original) next.set(row.name, row);
   }
+  // A duplicate can also appear under installers or on the map. Keep the original
+  // regardless of which tab supplied the selection or in which order.
+  for (const row of next.values()) if (row.original) next.delete("~/Downloads/" + row.original);
   // A folder already includes all of its children, even when selected from another tab.
   return [...next.values()].filter(row => {
     let parent = row.name;
@@ -87,11 +91,69 @@ function DirectoryRing({ rows, hover, setHover, open, total, top }: {
   );
 }
 
-export function DiskManager({ report, scan, error }: {
-  report: StorageReport; scan: (action?: StorageSelection | "scan") => void; error: string;
+export function reviewGroups(items: DiskItem[]) {
+  const groups = new Map<string, Row[]>();
+  for (const item of items) {
+    if (item.risk === "protected") continue;
+    const rows = groups.get(item.category) ?? [];
+    rows.push({ ...item, label: leaf(item.name) });
+    groups.set(item.category, rows);
+  }
+  return [...groups.entries()].sort(([, a], [, b]) => sum(b) - sum(a));
+}
+
+function ReviewPanel({ scanId, selected, choose, inspect, showList, duplicates }: {
+  scanId: string; selected: Row[]; choose: (rows: Row[], add: boolean) => void;
+  inspect: (row: Row) => void; showList: () => void; duplicates: () => void;
 }) {
   const { client } = useDaemon();
-  const [tab, setTab] = useState<Tab>("map");
+  const [result, setResult] = useState<DiskListing>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void client.exploreStorage({ scanId, view: "review" }).then(
+      listing => { if (live) setResult(listing); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [scanId, client]);
+  const groups = reviewGroups(result?.items ?? []);
+  const chosen = new Set(selected.map(row => row.name));
+  const originals = new Set(selected.flatMap(row => row.original ? ["~/Downloads/" + row.original] : []));
+  return <section className="dm-review">
+    <div className="disk-line">
+      <h3>更多可整理空间</h3>
+      <Button size="sm" onClick={duplicates}>查找重复下载</Button>
+    </div>
+    <p>以下项目需单独确认，移至废纸篓后仍可恢复。保留最近一份 U-Brain 备份。清理工具缓存前请退出相关工具，下次使用可能需要联网下载。</p>
+    {!result && !failed && <p role="status">正在统计旧备份、开发工具缓存和安装包…</p>}
+    {(failed || result?.partial) && <p role="alert">部分目录无法统计，请检查权限或重新分析。</p>}
+    {originals.size > 0 && <p>清单中的重复下载将保留原件，相关原件已锁定。</p>}
+    {result && !groups.length && !result.partial && <p>未发现需要复核的备份、工具缓存或安装包。</p>}
+    {groups.map(([name, rows]) => {
+      const selectable = rows.filter(row => !originals.has(row.name));
+      const all = selectable.every(row => chosen.has(row.name));
+      return <details key={name}>
+        <summary><span>{name} <small>{rows.length} 项</small></span>
+          <strong>{sum(rows) ? formatBytes(sum(rows)) : "未计量"}</strong><Icon name="chevron-down" size={15} /></summary>
+        {selectable.length > 1 && <Button size="sm" onClick={() => choose(selectable, !all)}>{all ? "移出手动清单" : "整类加入手动清单"}</Button>}
+        {rows.map(row => <div className="disk-row" key={row.id}>
+          <input aria-label={"选择 " + row.name} type="checkbox" disabled={originals.has(row.name)} checked={chosen.has(row.name)}
+            onChange={e => choose([row], e.target.checked)} />
+          <button type="button" title="在 Finder 中显示" onClick={() => inspect(row)}>
+            <bdi>{row.name}</bdi><strong>{row.bytes ? formatBytes(row.bytes) : "未计量"}</strong><Icon name="external-link" />
+          </button>
+        </div>)}
+      </details>;
+    })}
+    {selected.length > 0 && <Button variant="primary" onClick={showList}>核对手动清单 · {selected.length} 项 · {formatBytes(sum(selected))}</Button>}
+  </section>;
+}
+
+export function DiskManager({ report, scan, error, smartCleanup }: {
+  smartCleanup: (manual: Row[], review: ReactNode) => ReactNode;
+  report: StorageReport; scan: (action?: StorageSelection | "scan", manual?: Row[]) => void; error: string;
+}) {
+  const { client } = useDaemon();
+  const [tab, setTab] = useState<Tab>("smart");
   const [trail, setTrail] = useState<Crumb[]>([]);
   const [listing, setListing] = useState<DiskListing>();
   const [problem, setProblem] = useState("");
@@ -104,20 +166,29 @@ export function DiskManager({ report, scan, error }: {
   const top = tab === "map" && !crumb;
   const { scanId, analyzing, phase } = report;
   const ready = phase === "ready" && !error;
+  const refreshing = analyzing && tab !== "duplicates";
   useEffect(() => {
-    if (!ready || top || tab === "selected") return;
+    if (!ready || top || tab === "selected" || tab === "smart") return;
     let live = true;
     const query: ExploreQuery = { scanId, view: crumb ? "folder" : tab === "map" ? "folder" : tab,
       category: crumb?.category, id: crumb?.id };
     let timer: number | undefined;
     const refresh = () => void client.exploreStorage(query).then(result => {
-      if (live) { setListing(result); setProblem(""); }
+      if (!live) return;
+      if (query.view === "duplicates") {
+        const copies = new Map(result.items.map(row => [row.name, row]));
+        setSelected(old => selectRows([], old.map(row => {
+          const copy = copies.get(row.name);
+          return copy && copy.id === row.id ? { ...row, ...copy } : row;
+        }), true));
+      }
+      setListing(result); setProblem("");
     }, () => { if (live) setProblem("无法读取此目录，请检查访问权限或重新分析。"); }).finally(() => {
-      if (live && analyzing) timer = window.setTimeout(refresh, 8000);
+      if (live && refreshing) timer = window.setTimeout(refresh, 8000);
     });
     refresh();
     return () => { live = false; window.clearTimeout(timer); };
-  }, [client, scanId, tab, crumb, ready, top, analyzing]);
+  }, [client, scanId, tab, crumb, ready, top, refreshing]);
 
   function navigate(next: Tab, path: Crumb[] = []) {
     setSearch(""); setLimit(pageSize); setHover(undefined); setProblem("");
@@ -135,7 +206,7 @@ export function DiskManager({ report, scan, error }: {
     if (tab === "junk" && !crumb) {
       const names = new Set(list.map(row => row.name));
       for (const item of report.candidates) {
-        if (!names.has(item.name)) list.push({ ...item, label: leaf(item.name), risk: "cache", directory: false, modified: 0, direct: true });
+        if (!item.smart && !names.has(item.name)) list.push({ ...item, label: leaf(item.name), risk: "cache", directory: false, modified: 0, direct: true });
       }
       list.sort((a, b) => b.bytes - a.bytes);
     }
@@ -144,6 +215,7 @@ export function DiskManager({ report, scan, error }: {
   const filtered = useMemo(() => rows.filter(r => (r.name + " " + r.category).toLowerCase().includes(search.trim().toLowerCase())), [rows, search]);
   const selectedFolders = useMemo(() => selected.filter(r => r.directory), [selected]);
   const chosen = useMemo(() => new Set(selected.map(r => r.name)), [selected]);
+  const originals = useMemo(() => new Set(selected.flatMap(row => row.original ? ["~/Downloads/" + row.original] : [])), [selected]);
   const cacheRows = filtered.filter(row => row.risk === "cache" && !row.direct && !(row.directory && !row.bytes && analyzing));
   const allCache = cacheRows.length > 0 && cacheRows.every(row => chosen.has(row.name));
   const direct = selected.filter(r => r.direct);
@@ -166,17 +238,24 @@ export function DiskManager({ report, scan, error }: {
     <div className="dm-toolbar">
       <nav aria-label="磁盘管理">
         {(Object.keys(tabs) as Tab[]).map(key => <button type="button" key={key} aria-pressed={tab === key}
-          onClick={() => navigate(key)}>{tabs[key]}{key === "selected" && " " + selected.length}</button>)}
+          onClick={() => navigate(key)}>{tabs[key]}{key === "selected" && selected.length > 0 && " " + selected.length}</button>)}
       </nav>
-      <Button size="sm" icon={<Icon name="refresh" />} disabled={!ready && !error} onClick={() => scan()}>重新分析</Button>
+      <Button size="sm" icon={<Icon name="refresh" />} disabled={!ready && !error} onClick={() => scan("scan", selected)}>重新分析</Button>
     </div>
-    <div className="dm-layout">
+    {tab === "smart" ? <>
+      {selected.length > 0 && <p>手动清单中的 {selected.length} 项不会随智能清理执行。清理后将重新扫描并重置清单。</p>}
+      {smartCleanup(selected, ready && <>
+        {problem && <p role="alert">{problem}</p>}
+        <ReviewPanel scanId={scanId} selected={selected} choose={(rows, add) => setSelected(old => selectRows(old, rows, add))}
+          inspect={row => void reveal(row)} showList={() => navigate("selected")} duplicates={() => navigate("duplicates")} />
+      </>)}
+    </> : <div className="dm-layout">
       <aside>
         <DirectoryRing rows={filtered} hover={hover} setHover={setHover} open={open} top={top && !search} total={used} />
         <div className="dm-summary">
           <button type="button" onClick={() => navigate("selected")}>已选 {selected.length} 项 <Icon name="chevron-right" /></button>
           <strong>{formatBytes(sum(selected))}{selected.some(r => r.directory && !r.bytes) && " + 未计量"}</strong>
-          <Button variant="primary" disabled={!ready || !selected.length} onClick={() => showConfirm(true)}>一键清理</Button>
+          <Button variant="primary" disabled={!ready || !selected.length} onClick={() => showConfirm(true)}>清理已选项目</Button>
         </div>
         <p role="status">{analyzing ? "正在扫描 · 已统计 " + (report.scanned ?? 0).toLocaleString() + " 项" : "扫描完成"}
           {report.partial && " · 部分目录受限或达到统计上限"}。目录大小为估算值，共享文件可能重复计入。</p>
@@ -203,9 +282,9 @@ export function DiskManager({ report, scan, error }: {
         {problem && <p role="alert">{problem}</p>}
         {listing?.partial && <p>部分项目无法读取或超出显示上限。</p>}
         {!filtered.length && !problem && <div className="dm-empty">{search ? "没有匹配的项目" : tab === "selected" ? "还没有选择文件" :
-          (!top && !listing) || (analyzing && !crumb) ? "正在读取磁盘，请稍候…" : "没有符合条件的项目"}</div>}
+          (!top && !listing) || (refreshing && !crumb) ? "正在读取磁盘，请稍候…" : "没有符合条件的项目"}</div>}
         {filtered.slice(0, limit).map((row, i) => {
-          const readOnly = row.risk === "protected";
+          const readOnly = row.risk === "protected" || originals.has(row.name);
           const included = selectedFolders.some(p => row.name.startsWith(p.name + "/"));
           const detail = row.group ? "" : row.direct ? row.category + " · 直接删除" : readOnly ? row.category + " · 受保护" :
             (row.risk === "cache" ? "缓存与日志" : row.category + " · 请核对") + " · 移至废纸篓";
@@ -217,6 +296,7 @@ export function DiskManager({ report, scan, error }: {
               {!row.group && <Icon name={row.directory ? "folder" : "file"} />}
               <span><bdi>{row.label}</bdi>
                 {detail && <small>{detail}</small>}
+                {row.original && <small>保留 · {row.original}</small>}
                 {!row.group && !crumb && <small><bdi>{row.name}</bdi></small>}
                 <span className="dm-meter"><i style={{ width: (100 * row.bytes / (filtered[0]?.bytes || 1)) + "%", background: colors[i % colors.length] }} /></span>
               </span>
@@ -228,7 +308,7 @@ export function DiskManager({ report, scan, error }: {
         })}
         {limit < filtered.length && <Button onClick={() => setLimit(limit + pageSize)}>显示更多 · 剩余 {filtered.length - limit} 项</Button>}
       </div>
-    </div>
+    </div>}
     {confirm && <Dialog open title={"确认清理 " + selected.length + " 项？"} initialFocus="cancel" onClose={() => showConfirm(false)}
       footer={<><Button data-cancel="" onClick={() => showConfirm(false)}>取消</Button>
         <Button variant="danger" disabled={!ready} onClick={() => scan({ scanId, ids: direct.map(r => r.id), trashIds: trash.map(r => r.id) })}>确认清理</Button></>}>

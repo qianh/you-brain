@@ -43,6 +43,7 @@ export {
   defaultDispatchPolicy,
   normalizeDispatchPolicy,
   type DispatchPolicy,
+  type DispatchPolicyPatch,
   type DispatchSender,
   type MasterModelOption,
   type MasterModelSelection,

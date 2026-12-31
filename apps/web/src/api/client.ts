@@ -24,7 +24,8 @@ import type {
   MailSearchView,
   MailSendResult,
 } from "@you-brain/core/mail/types.js";
-import type { Board, Alert } from "@you-brain/core/community/service.js";
+import type { DpaasAction, DpaasProject, Environment, ReleaseBoard } from "@you-brain/core/dpaas/types.js";
+import type { Board } from "@you-brain/core/community/service.js";
 import type { DiskListing, ExploreQuery } from "@you-brain/core/daemon/storage-explorer.js";
 import type { StorageAction, StorageReport } from "@you-brain/core/daemon/storage.js";
 import type { DaemonClient } from "@you-brain/core/http/client.js";
@@ -364,8 +365,12 @@ export interface BrowserDaemon
   storage(action?: StorageAction): Promise<StorageReport>;
   exploreStorage(query: ExploreQuery): Promise<DiskListing>;
   storageProgress(scanId: string): Promise<Pick<StorageReport, "groups" | "analyzing" | "partial" | "scanned">>;
+  dpaasBoard(): Promise<ReleaseBoard>;
+  dpaasLogin(): Promise<ReleaseBoard>;
+  dpaasProjects(env: Environment): Promise<string[]>;
+  dpaasProject(env: Environment, app: string): Promise<DpaasProject>;
+  dpaasAction(body: DpaasAction): Promise<ReleaseBoard>;
   community(): Promise<Board>;
-  communityAlerts(): Promise<Alert[]>;
   communityFavorite(key: string, saved: boolean): Promise<Board>;
   communityRead(ids:string[]): Promise<Board>;
   deckGrokBotFollowup(taskId: string, body: { message: string; waitSeconds?: number }): Promise<unknown>;
@@ -478,8 +483,12 @@ export function createBrowserDaemon(options?: {
       ? request<StorageReport>("POST", "/api/storage/clean", action)
       : action === "scan" ? request<StorageReport>("POST", "/api/storage/scan", {})
       : request<StorageReport>("GET", action === "status" ? "/api/storage?status=1" : "/api/storage"),
+    dpaasBoard: () => request("GET", "/api/dpaas"),
+    dpaasLogin: () => request("POST", "/api/dpaas/login"),
+    dpaasProjects: env => request("GET", "/api/dpaas/projects?" + new URLSearchParams({ env })),
+    dpaasProject: (env, app) => request("GET", "/api/dpaas/project?" + new URLSearchParams({ env, app })),
+    dpaasAction: body => request("POST", "/api/dpaas", body),
     community: () => request<Board>("GET", "/api/community"),
-    communityAlerts: () => request<Alert[]>("GET", "/api/community/alerts"),
     communityFavorite: (key, saved) => request<Board>("POST", "/api/community/favorite", { key, saved }),
     communityRead: ids => request<Board>("POST", "/api/community/read", {ids}),
     taskBoard: (deviceId) => request<TaskBoard>("GET", `/api/tasks${deviceQuery(deviceId)}`),

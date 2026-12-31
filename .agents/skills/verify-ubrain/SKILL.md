@@ -10,7 +10,7 @@ description: U-Brain 改变行为或准备交付时，按受影响功能选择�
 | 影响面 | 可先运行的检查 | 从使用入口核对 |
 | --- | --- | --- |
 | 社区与 Drive | `bun --no-env-file test packages/core/test/daemon/community.test.ts` | Mac 与 Android 选对设备，切换来源、未读、收藏，重启再查。云端验收按文件 ID 回读内容，核对重复提交和取消后的副本，测试文件仅按授权处理。 |
-| 磁盘分析与清理 | `bun --no-env-file test packages/core/test/daemon/storage.test.ts apps/web/test/pages/settings/storage.test.tsx` | 从设置进入卷与目录，检查候选默认未选。隔离样本中仅选一项，验证未选项保留、重新扫描。区分已处理大小与实际可用空间变化。 |
+| 磁盘分析与清理 | `bun --no-env-file test ./packages/core/test/daemon/storage.test.ts ./apps/web/test/pages/settings/storage.test.tsx` | 用隔离样本验证推荐项默认选中、一次点击清理、排除项和手动清单保留在磁盘上。检查重新扫描和手动清理确认。区分已处理大小与实际可用空间变化。 |
 | Muse | `bun --no-env-file test packages/core/test/deck/muse.test.ts` | 用未运行官方客户端的环境，从 U-Brain 输入，检查唤醒、投递、回复与重开历史。外发须有授权，拒绝或超时后确认无重复消息。 |
 | 画像与开发任务 | `bun --no-env-file test packages/core/test/portrait packages/core/test/tasks/project-context.test.ts packages/core/test/consolidate/portrait.test.ts`，再单独运行 `bun --no-env-file test packages/core/test/tasks/integration.test.ts` | 以隔离项目核对实际发给 T3 的内容，覆盖无匹配、计划待确认、敏感操作限制和重试。真实派发另核实目标会话和执行回执。 |
 | 记忆与同步 | `bun --no-env-file test packages/core/test/sync packages/core/test/consolidate` | 从原入口查看新增、离线后恢复与跨日归属，核对原文和增量游标。隔离实验不触发个人全库同步。 |

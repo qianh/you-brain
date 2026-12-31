@@ -48,6 +48,14 @@ private const val WS_CHUNK_BYTES = 48 * 1024
 private const val MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024
 private const val HEAD_GET_TIMEOUT_MS = 12_000L
 private const val HEAD_MUTATE_TIMEOUT_MS = 25_000L
+internal fun responseHeadTimeout(target: String?, path: String, method: String): Long = when {
+    // Project selection can run three consecutive 30-second reads (list, metadata, Git).
+    target == TUNNEL_TARGET_DEVICE && path.startsWith("/dpaas/project/") -> 100_000L
+    target == TUNNEL_TARGET_DEVICE && (path.startsWith("/dpaas/projects/") || path == "/dpaas/login") -> 40_000L
+    method.equals("GET", true) || method.equals("HEAD", true) -> HEAD_GET_TIMEOUT_MS
+    else -> HEAD_MUTATE_TIMEOUT_MS
+}
+
 private const val BODY_IDLE_TIMEOUT_MS = 20_000L
 private const val BODY_MAX_TIMEOUT_MS = 90_000L
 private const val WS_OPEN_TIMEOUT_MS = 10_000L
@@ -589,11 +597,7 @@ class TunnelSession(
                 )
             }
 
-            val headTimeout = if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) {
-                HEAD_GET_TIMEOUT_MS
-            } else {
-                HEAD_MUTATE_TIMEOUT_MS
-            }
+            val headTimeout = responseHeadTimeout(target, path, method)
             val gotHead = withTimeoutOrNull(headTimeout) {
                 stream.headDeferred.await()
                 true
@@ -609,12 +613,13 @@ class TunnelSession(
             }
 
             if (receiver != null) return TunnelHttpResponse(stream.status, stream.statusText, stream.headers, ByteArray(0))
-            stream.lastChunkAt = System.currentTimeMillis()
+            val bodyStartedAt = System.currentTimeMillis()
+            stream.lastChunkAt = bodyStartedAt
             while (true) {
                 val completed = withTimeoutOrNull(2_000L) { stream.bodyDeferred.await() }
                 if (completed != null) return completed
                 val now = System.currentTimeMillis()
-                if (now - stream.lastChunkAt > BODY_IDLE_TIMEOUT_MS || now - sentAt > BODY_MAX_TIMEOUT_MS) {
+                if (now - stream.lastChunkAt > BODY_IDLE_TIMEOUT_MS || now - bodyStartedAt > BODY_MAX_TIMEOUT_MS) {
                     if (channel.lastReceived < stream.lastChunkAt && wsStreams.isEmpty()) {
                         close(notify = false)
                     }

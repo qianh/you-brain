@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -70,6 +71,8 @@ export function Popover({
     };
   }, [open, matchWidth, children]);
 
+  // 搜索输入会更新父组件的 onClose，只有弹层关闭时才应把焦点还给触发按钮。
+  const close = useEffectEvent(onClose);
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -77,13 +80,13 @@ export function Popover({
       if (event.key !== "Escape") return;
       event.stopPropagation();
       event.preventDefault();
-      onClose();
+      close();
     };
     const onPointer = (event: MouseEvent): void => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (rootRef.current?.contains(target) || popRef.current?.contains(target)) return;
-      onClose();
+      close();
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onPointer);
@@ -93,7 +96,7 @@ export function Popover({
       const back = rootRef.current?.querySelector<HTMLElement>("button, a, input");
       (back ?? previous)?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const inherited = rootRef.current?.closest("[data-theme]")?.getAttribute("data-theme") ?? "";
   return (

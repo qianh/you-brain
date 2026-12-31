@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReminderDetailResponse, ReminderView, TopicListItem } from "@you-brain/core/http/types.js";
 
+import { EvaluationCard } from "./evaluation.js";
 import { Banner } from "../../components/banner.js";
 import { Button, IconButton } from "../../components/button.js";
 import { Icon } from "../../components/icons.js";
@@ -123,6 +124,11 @@ type CardProps = {
 };
 
 export function ReminderCard(props: CardProps) {
+  if (props.reminder.kind === "portrait_eval" && props.loadDetail && props.layout === "panel") {
+    return <EvaluationCard key={props.reminder.reminderId + props.reminder.issuedAt}
+      reminder={props.reminder} t={props.t} locked={props.locked} loadDetail={props.loadDetail}
+      dismiss={() => props.onAction("ignore")} />;
+  }
   const summary = props.reminder.kind === "morning_digest" ? parseDigest(props.reminder.text) : null;
   return summary ? (
     <DigestCard key={`${props.reminder.issuedAt}|${props.reminder.text}`} {...props} summary={summary} />

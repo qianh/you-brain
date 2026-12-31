@@ -519,6 +519,40 @@ describe("目标端执行器", () => {
     expect(asked).toEqual(["acct-0001", "acct-9999"]);
   });
 
+  test("DPaas 按手机和公钥单独授权，撤回授权立即影响存量隧道", async () => {
+    const h = track(await make());
+    const phone = { deviceId: "android-1234567890abcdef", name: "手机", publicKey: h.keys.publicKey };
+    const mac = { ...phone, deviceId: SENDER_ID };
+    let calls = 0;
+    const executor = new DispatchExecutor({
+      dataDir: h.dir, deviceId: DEVICE_ID, t3: h.t3, emitEvent: () => undefined,
+      phoneDpaasPort: async () => { calls++; return Response.json({ ok: true }); },
+      phoneEvaluationPort: async day => Response.json({ day }),
+    });
+    const request = async (sender = phone) =>
+      (await executor.phoneWorkspace(sender, "POST", "/dpaas/action", new Uint8Array())).status;
+    await executor.updatePolicy({ allowedSenders: [phone, mac], viewT3: true });
+    expect(await request()).toBe(403);
+    expect((await executor.phoneWorkspace(phone, "GET", "/evaluation/2026-12-30", new Uint8Array())).status).toBe(200);
+    await executor.updatePolicy({ dpaasPhones: [phone, mac] });
+    expect(await request()).toBe(200);
+    expect(await request(mac)).toBe(403);
+    const changed = { ...phone, publicKey: h.other.publicKey };
+    await executor.updatePolicy({ allowedSenders: [changed] });
+    expect(await request(changed)).toBe(403);
+    expect(await request()).toBe(403);
+    await executor.updatePolicy({ allowedSenders: [phone], viewT3: false });
+    expect(await request()).toBe(403);
+    const another = { ...phone, deviceId: "android-second" };
+    await Promise.all([
+      executor.updatePolicy({ viewT3: true, phoneAccess: { phone, allow: false } }),
+      executor.updatePolicy({ phoneAccess: { phone: another, allow: true } }),
+    ]);
+    expect((await executor.policy()).dpaasPhones).toEqual([mac, another]);
+    expect(await request()).toBe(403);
+    expect(calls).toBe(1);
+  });
+
   test("社区隧道每次验证手机身份、远程查看许可和当前信任关系", async () => {
     const h = track(await make());
     const phone = { deviceId: "android-1234567890abcdef", name: "手机", publicKey: h.keys.publicKey };

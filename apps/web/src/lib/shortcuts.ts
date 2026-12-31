@@ -48,7 +48,7 @@ export function matchShortcut(event: ShortcutEvent, mod: ShortcutMod): ShortcutA
     if (key === "k") return { type: "palette" };
     if (key === ",") return { type: "settings" };
     if (key === "r") return { type: "refresh" };
-    if (key >= "1" && key <= "6") return { type: "nav", index: Number(key) };
+    if (/^[1-7]$/u.test(key)) return { type: "nav", index: Number(key) };
   }
   if (!modified && !other && !event.alt && !event.shift && !event.meta && !event.ctrl) {
     if (key === "/" && !event.targetIsText) return { type: "slash" };

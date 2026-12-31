@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -20,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
@@ -117,16 +119,26 @@ internal fun WorkspaceLayout(
 ) {
     val c = IosTheme.colors
     BoxWithConstraints(Modifier.fillMaxSize().background(c.groupedBg)) {
-        val side = maxWidth >= 840.dp && maxHeight >= 480.dp
+        WorkspaceBackdrop()
+        val side = useWorkspaceRail(maxWidth.value.toInt(), maxHeight.value.toInt())
+        var immersive by rememberSaveable { mutableStateOf(false) }
+        val full = side && immersive
+        LaunchedEffect(side) { if (!side) immersive = false }
+        FullscreenEffect(full) { immersive = false }
         var pinned by rememberSaveable { mutableStateOf<Boolean?>(null) }
-        val expanded = pinned ?: !c.compactRail
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val hingeLeft = LocalVerticalHinge.current?.let { with(density) { it.left.toDp().value.toInt() } }
+        val canPin = allowExpandedRail(maxWidth.value.toInt(), hingeLeft)
+        val expanded = canPin && (pinned ?: !c.compactRail)
         val reserved = if (expanded) 196.dp else 76.dp
         val inset by animateDpAsState(reserved, AlmaMotion.snappy(), label = "contentInset")
-        Column(Modifier.fillMaxSize().padding(start = if (side) inset else 0.dp)) {
-            Box(Modifier.weight(1f).fillMaxWidth().imePadding()) { content() }
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)).padding(start = if (side && !full) inset else 0.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth().imePadding().then(
+                if (side && !full) Modifier.navigationBarsPadding() else Modifier
+            )) { content() }
             if (!side && !keyboardVisible) {
                 Box(
-                    Modifier.fillMaxWidth().tideBackground(waves = false)
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp)).tideBackground()
                         .navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)
                         .height(60.dp).selectableGroup(),
                 ) {
@@ -140,7 +152,16 @@ internal fun WorkspaceLayout(
             }
         }
         // 悬停只覆盖工作区。固定宽度时才重新布局正文和内嵌应用。
-        if (side) WorkspaceRail(currentTab, items, onSelectTab, expanded) { pinned = !expanded }
+        if (side && !full) WorkspaceRail(currentTab, items, onSelectTab, expanded, canPin,
+            maximize = { immersive = true }, toggle = { pinned = !expanded })
+        if (full) {
+            Box(Modifier.align(Alignment.CenterStart).size(15.dp, 56.dp)
+                .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                .background(c.chromeBg).clickable(role = Role.Button) { immersive = false },
+                contentAlignment = Alignment.Center) {
+                Icon(IosIcons.ChevronRight, "退出全屏", Modifier.size(13.dp), tint = c.label)
+            }
+        }
     }
 }
 
@@ -150,6 +171,8 @@ private fun WorkspaceRail(
     items: List<MainNavItem>,
     onSelectTab: (AppTab) -> Unit,
     expanded: Boolean,
+    canPin: Boolean,
+    maximize: () -> Unit,
     toggle: () -> Unit,
 ) {
     val c = IosTheme.colors
@@ -182,7 +205,10 @@ private fun WorkspaceRail(
                         fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
-            IconButton(modifier = Modifier.width(56.dp), onClick = {
+            if (!canPin) IconButton(onClick = maximize) {
+                Icon(IosIcons.Expand, "全屏展示", tint = c.text2)
+            }
+            if (canPin) IconButton(modifier = Modifier.width(56.dp), onClick = {
                 peek = false
                 toggle()
             }) {
@@ -191,13 +217,16 @@ private fun WorkspaceRail(
                     modifier = Modifier.size(18.dp))
             }
         }
+        if (canPin) IconButton(onClick = maximize, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Icon(IosIcons.Expand, "全屏展示", tint = c.text2)
+        }
         val dock = if (c.compactRail && reveal < 1f) {
             val shape = RoundedCornerShape(17.dp)
             Modifier.background(c.label.copy(alpha = 0.055f * (1f - reveal)), shape)
                 .border(almaHairlineWidth, c.label.copy(alpha = 0.13f * (1f - reveal)), shape)
         } else Modifier
         val highlighted = pointed ?: currentTab
-        Box(Modifier.height(52.dp * items.size).fillMaxWidth().then(dock).selectableGroup()) {
+        Box(Modifier.heightIn(max = 52.dp * items.size).fillMaxHeight().fillMaxWidth().then(dock).selectableGroup()) {
             SlidingPlate(items.indexOfFirst { it.tab == highlighted }, items.size, c.railActive, vertical = true)
             Column(Modifier.fillMaxSize()) {
                 items.forEach { item ->

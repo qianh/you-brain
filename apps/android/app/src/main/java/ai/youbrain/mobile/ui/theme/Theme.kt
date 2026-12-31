@@ -442,6 +442,7 @@ private val atelierColors by lazy {
     }
 }
 
+internal val LocalLandscape = staticCompositionLocalOf { false }
 val LocalIosColors = staticCompositionLocalOf { LightIosColors }
 
 object IosTheme {
@@ -526,11 +527,13 @@ fun resolveThemeColors(mode: ThemeMode, systemDark: Boolean): IosColors = when (
 @Composable
 fun UBrainTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    reducedTransparency: Boolean = false,
     systemDark: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
     val iosColors = resolveThemeColors(themeMode, systemDark)
-    CompositionLocalProvider(LocalIosColors provides iosColors) {
+    val scenic = !reducedTransparency && themeMode.group == ThemeGroup.CLASSIC
+    CompositionLocalProvider(LocalIosColors provides iosColors, LocalLandscape provides scenic) {
         MaterialTheme(
             colorScheme = schemeOf(iosColors),
             typography = IosTypography,

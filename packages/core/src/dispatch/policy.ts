@@ -12,6 +12,10 @@ export interface DispatchSender {
   publicKey: string;
 }
 
+export type DispatchPolicyPatch = Partial<DispatchPolicy> & {
+  phoneAccess?: { phone: DispatchSender; allow: boolean };
+};
+
 export interface MasterModelOption {
   id: string;
   value: unknown;
@@ -44,6 +48,8 @@ export interface DispatchPolicy {
   autoConfigured: boolean;
   notify: boolean;
   maxMode: RuntimeModeName;
+  /** 按设备和公钥单独授权，信任入网设备不会自动开启发布。 */
+  dpaasPhones?: DispatchSender[];
   allowedSenders: DispatchSender[];
   allowedProjects: string[];
   /** 手机端主控会话默认使用的 T3 项目 ID（优先于自动挑选）。 */
@@ -150,6 +156,7 @@ export function normalizeDispatchPolicy(value: unknown): DispatchPolicy {
     autoConfigured: value.autoConfigured === true,
     notify: value.notify !== false,
     maxMode: isRuntimeMode(value.maxMode) ? value.maxMode : "auto",
+    ...(Array.isArray(value.dpaasPhones) ? { dpaasPhones: dedupeSenders(value.dpaasPhones) } : {}),
     allowedSenders: dedupeSenders(value.allowedSenders),
     allowedProjects: dedupeProjects(value.allowedProjects),
     ...(masterProjectId !== undefined ? { masterProjectId } : {}),
@@ -174,9 +181,16 @@ export class PolicyStore {
     return this.#enqueue(() => this.#read());
   }
 
-  write(patch: Partial<DispatchPolicy>): Promise<DispatchPolicy> {
+  write(patch: DispatchPolicyPatch): Promise<DispatchPolicy> {
     return this.#enqueue(async () => {
       const current = await this.#read();
+      // Apply a single toggle inside the queue. A stale window must not restore another phone's access.
+      let phones = patch.dpaasPhones ?? current.dpaasPhones;
+      if (patch.phoneAccess) {
+        const { phone, allow } = patch.phoneAccess;
+        phones = (phones ?? []).filter(p => p.deviceId !== phone.deviceId || (!allow && p.publicKey !== phone.publicKey));
+        if (allow) phones.push(phone);
+      }
       const next = normalizeDispatchPolicy({
         enabled: patch.enabled ?? current.enabled,
         viewT3: patch.viewT3 ?? current.viewT3,
@@ -188,6 +202,7 @@ export class PolicyStore {
         autoConfigured: patch.autoConfigured ?? current.autoConfigured,
         notify: patch.notify ?? current.notify,
         maxMode: patch.maxMode !== undefined ? patch.maxMode : current.maxMode,
+        dpaasPhones: phones,
         allowedSenders: patch.allowedSenders ?? current.allowedSenders,
         allowedProjects: patch.allowedProjects ?? current.allowedProjects,
         masterProjectId: "masterProjectId" in patch ? patch.masterProjectId : current.masterProjectId,

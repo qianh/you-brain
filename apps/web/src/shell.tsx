@@ -41,6 +41,7 @@ const TABS: ReadonlyArray<{ key: MessageKey; href: string; icon: IconName }> = [
   { key: "navMemory", href: MEMORY_NAV, icon: "sparkles" },
   { key: "navMail", href: "/mail", icon: "mail" },
   { key: "navCommunity", href: "/community", icon: "globe" },
+  { key: "navDpaas", href: "/dpaas", icon: "send" },
 ];
 
 const QUICK_LINKS = [

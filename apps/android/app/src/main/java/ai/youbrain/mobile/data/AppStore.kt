@@ -67,7 +67,13 @@ class AppStore(context: Context) {
         prefs.edit().putBoolean("keep_alive", enabled).apply()
     }
 
-    /** 主题选择（取值见 ThemeMode.id），退出入网也保留。 */
+    fun mutedAlerts() = prefs.getStringSet("muted_alerts", null)?.toSet().orEmpty()
+    fun setMutedAlerts(keys: Set<String>) { prefs.edit().putStringSet("muted_alerts", keys).apply() }
+
+    /** 外观选择在退出入网后保留。 */
+    fun reducedTransparency() = prefs.getBoolean("reduced_transparency", false)
+    fun setReducedTransparency(value: Boolean) { prefs.edit().putBoolean("reduced_transparency", value).apply() }
+
     fun getThemeMode(): String = prefs.getString("theme_mode", null) ?: "system"
 
     fun setThemeMode(mode: String) {

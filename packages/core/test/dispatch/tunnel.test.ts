@@ -27,6 +27,7 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
   async function setup(
     options: {
       allow?: boolean;
+      phoneWorkspace?: ConstructorParameters<typeof TunnelHost>[0]["phoneWorkspace"];
       tamper?: boolean;
       bKey?: ReturnType<typeof generateKeyPair>;
       offeredKey?: string;
@@ -81,6 +82,7 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
     host = new TunnelHost({
       deviceId: B,
       ...(lan ? { lan } : {}),
+      ...(options.phoneWorkspace ? { phoneWorkspace: options.phoneWorkspace } : {}),
       authorize: async () => (options.allow === false ? { ok: false, error: "本机没有开放 T3 查看" } : { ok: true, sender }),
       signTranscript: async (transcript) => signTunnelTranscript(bKey.privateKey, transcript),
       localUrl: async () => `http://127.0.0.1:${t3!.port}/`,
@@ -156,6 +158,25 @@ describe("T3 隧道（内存里的假中转 + 假的本机 T3）", () => {
     expect(await (await viaRelay.fetch("/fallback", { method: "GET", headers: [] })).text()).toBe("echo:GET:");
     expect(viaRelay.direct).toBeNull();
     expect(directLinks).toHaveLength(1);
+  });
+
+  it("手机发布与评测经设备隧道，带上真实发起端，POST 正文不转给 T3", async () => {
+    const { client, seen } = await setup({
+      phoneWorkspace: async (sender, method, path, body) => Response.json({
+        device: sender.deviceId, method, path, command: new TextDecoder().decode(body),
+      }),
+    });
+    const session = await client.session(B);
+    for (const path of ["/dpaas/board", "/evaluation/2026-12-30"]) {
+      const response = await session.fetch(path, { target: "device", method: "GET", headers: [] });
+      expect(await response.json()).toEqual({ device: A, method: "GET", path, command: "" });
+    }
+    const command = JSON.stringify({ action: "build", name: "打包" });
+    const response = await session.fetch("/dpaas/action", {
+      target: "device", method: "POST", headers: [], body: new TextEncoder().encode(command),
+    });
+    expect(await response.json()).toEqual({ device: A, method: "POST", path: "/dpaas/action", command });
+    expect(seen).toHaveLength(0);
   });
 
   it("HTTP：路径与头原样到本机 T3，Origin 换回本机地址，Location 换成虚拟源，Set-Cookie 带回", async () => {

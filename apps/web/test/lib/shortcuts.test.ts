@@ -37,6 +37,7 @@ describe("matchShortcut", () => {
   test("maps navigation, settings, refresh, and escape", () => {
     expect(matchShortcut(event({ key: "1", meta: true }), "meta")).toEqual({ type: "nav", index: 1 });
     expect(matchShortcut(event({ key: "6", ctrl: true }), "ctrl")).toEqual({ type: "nav", index: 6 });
+    expect(matchShortcut(event({ key: "7", meta: true }), "meta")).toEqual({ type: "nav", index: 7 });
     expect(matchShortcut(event({ key: ",", meta: true }), "meta")).toEqual({ type: "settings" });
     expect(matchShortcut(event({ key: "r", meta: true }), "meta")).toEqual({ type: "refresh" });
     expect(matchShortcut(event({ key: "Escape", targetIsText: true }), "meta")).toEqual({ type: "escape" });

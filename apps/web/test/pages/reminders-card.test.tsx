@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReminderView } from "@you-brain/core/http/types.js";
 
 import { translate, type MessageKey } from "../../src/i18n/messages.js";
+import { evaluationTrend } from "../../src/pages/reminders/evaluation.js";
 import { ReminderCard } from "../../src/pages/reminders/list.js";
 
 const t = (key: MessageKey): string => translate("zh", key);
@@ -253,4 +254,18 @@ describe("ReminderCard", () => {
     );
     expect(html).toContain("加入 TODO");
   });
+});
+
+test("保真评测在托盘独占正文宽度，变化量只在分母一致时显示", () => {
+  const text = "保真评测得分从 11/14 降到 9/14；留出题表现下降。";
+  expect(evaluationTrend(text)?.delta).toBe(2);
+  expect(evaluationTrend("保真评测得分从 11/14 降到 10/18")?.delta).toBeNull();
+  const html = renderToStaticMarkup(<ReminderCard
+    reminder={{ ...topic, kind: "portrait_eval", topicId: null, text, reminderId: "portrait-eval-2026-12-30" }}
+    timeZone="Asia/Shanghai" layout="panel" t={(k, vars) => translate("zh", k, vars)}
+    locked={false} busy={null} onAction={() => undefined} onOpenTopic={() => undefined}
+    loadDetail={async () => ({ detail: null })} />);
+  expect(html).toContain("比上次少答对 2 道");
+  expect(html).toContain("标为已读");
+  expect(html).not.toContain("reminder-expand");
 });

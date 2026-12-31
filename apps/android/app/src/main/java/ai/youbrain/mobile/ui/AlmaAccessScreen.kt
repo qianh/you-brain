@@ -84,7 +84,6 @@ internal fun AlmaAccessScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 680.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),

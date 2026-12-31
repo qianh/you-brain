@@ -141,6 +141,20 @@ test("VPS combines sources, retries failed analysis and delivery, syncs read and
     expect(sent.length).toBe(1);
     await desktop.tick();
     expect(desktop.board().alerts).toHaveLength(1);
+    // 旧版桌面壳仍会轮询提醒，不能弹出社区内容或消费手机的未读提醒。
+    const http = await startDaemonHttp({ dataDir: join(dir, "client"), deps: { community: desktop } as unknown as HttpDeps });
+    try {
+      const get = (path: string) => fetch(http.baseUrl + path, { headers: { authorization: "Bearer " + http.token } });
+      const alerts = await get("/api/community/alerts");
+      expect(alerts.status).toBe(200);
+      expect(await alerts.json()).toEqual([]);
+      const board = await get("/api/community");
+      expect(await board.json()).toMatchObject({ items: desktop.board().items });
+      expect(desktop.board().items.find(x => x.id === "a")?.read).toBe(false);
+      expect(await server.sync({ read: [], mobile: true, account: sent[0]!.account })).toEqual({ active: sent[0]!.keys });
+    } finally {
+      await http.stop();
+    }
     network = false;
     await desktop.read([sent[0]!.id]);
     await desktop.tick();

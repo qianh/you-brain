@@ -1210,7 +1210,7 @@ export class TelegramBridge {
   pushReminder(input: { reminderId: string; kind: string; topicName?: string | null; text: string }): void {
     if (!this.mobileConnected()) return;
     const title =
-      input.kind === "morning"
+      input.kind === "portrait_eval" ? "保真评测" : input.kind === "morning"
         ? "☀️ 今日早报"
         : input.kind === "weekly"
           ? "📋 周回顾"
@@ -1223,6 +1223,8 @@ export class TelegramBridge {
         await this.#relay.notify({
           kind: "reminder",
           status: "info",
+          ...(input.kind === "portrait_eval" && /^portrait-eval-\d{4}-\d{2}-\d{2}$/u.test(input.reminderId)
+            ? { link: "ubrain://evaluation/" + input.reminderId.slice("portrait-eval-".length) } : {}),
           title,
           body: input.text.trim().slice(0, BODY_MAX),
         });

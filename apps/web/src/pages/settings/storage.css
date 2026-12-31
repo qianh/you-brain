@@ -39,6 +39,14 @@
 }
 .disk-actions strong { display: block; margin-top: 4px; font-size: 23px }
 .disk-category { border-bottom: 1px solid var(--border) }
+.disk-dot { flex: none; width: 9px; height: 9px; border-radius: 50% }
+.smart-cleanup .dm-ring { max-width: 280px }
+.smart-cleanup .dm-ring > div { inset: 20% }
+.smart-cleanup .dm-ring strong { font-size: clamp(18px, 2.3cqw, 29px) }
+.smart-action { display: grid; gap: 8px; text-align: center; margin: 14px auto 0; max-width: 288px }
+.smart-action .button { min-height: 42px }
+.smart-cleanup .disk-line { min-height: 32px }
+.smart-cleanup .disk-category + p { margin-top: 18px }
 .disk-row button {
   text-align: left;
   padding-block: 16px;
@@ -59,4 +67,26 @@
 .disk-usage { margin-block: 16px }
 @container (max-width: 760px) {
   .disk-columns { grid-template-columns: minmax(0, 1fr); gap: 24px }
+  .smart-cleanup .dm-ring { max-width: 200px }
+  .smart-cleanup .dm-ring strong { font-size: clamp(14px, 4cqw, 19px) }
+  .smart-action { margin-top: 0 }
 }
+@container (max-width: 390px) {
+  .smart-cleanup aside { grid-template-columns: minmax(0, 1fr) }
+  .smart-action { width: 100% }
+}
+
+.dm-review { border-top: 1px solid var(--border); padding-top: 20px; margin-top: 22px }
+.dm-review details { border-bottom: 1px solid var(--border) }
+.dm-review summary { display: flex; align-items: center; gap: 12px; padding: 14px 0; cursor: pointer; font-weight: 550 }
+.dm-review summary::-webkit-details-marker { display: none }
+.dm-review summary small { margin-left: 6px }
+.dm-review summary strong { margin-left: auto }
+.dm-review details[open] summary svg { transform: rotate(180deg) }
+.dm-review .disk-row button { min-width: 0; font-size: 13px; padding-block: 10px }
+.dm-review .disk-row bdi { margin: 0; overflow-wrap: anywhere }
+.dm-review > .button { margin-top: 16px }
+.dm-notice { padding: 10px 14px; background: var(--surface-2); border-radius: 12px }
+.storage-view progress { display: block; accent-color: var(--accent); width: 100%; margin-block: 14px }
+.dm-rules { margin-block: 10px; color: var(--text-2); font-size: 13px }
+.dm-rules summary { cursor: pointer; width: fit-content }

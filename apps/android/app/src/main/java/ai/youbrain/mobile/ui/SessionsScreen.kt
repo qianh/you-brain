@@ -93,7 +93,7 @@ fun DevicePickerSheet(
 
 /**
  * 「会话」页：T3 和桌面切换，设备在顶部胶囊里用底部弹层切换。
- * 折叠屏展开时同样是单栏列表；点开 T3、桌面后由外层全屏显示。
+ * T3 和远程桌面统一从指挥台进入，连接后由外层全屏显示。
  * 选中的段、设备由外层保存，展开/合上不丢。
  */
 @Composable
@@ -101,7 +101,6 @@ fun SessionsScreen(
     state: AppUiState,
     repository: UBrainRepository,
     segment: SessionSegment,
-    onSegmentChange: (SessionSegment) -> Unit,
     onOpenT3: (deviceId: String) -> Unit,
     onOpenRemoteDesktop: (RelayDevice, String) -> Unit,
 ) {
@@ -125,56 +124,43 @@ fun SessionsScreen(
     }
 
     val header: @Composable () -> Unit = {
-        UPageHeader(
-            title = "会话",
-            trailing = {
-                Row(
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.End) {
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .widthIn(max = 200.dp)
+                    .clip(CircleShape)
+                    .background(c.s2)
+                    .clickable { showSheet = true }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .height(36.dp)
-                        .widthIn(max = 200.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(c.s2)
-                        .clickable { showSheet = true }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (pillDevice == null) c.accent else if (pillDevice.online) c.success else c.secondaryLabel),
-                    )
-                    Text(
-                        text = pillLabel,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = c.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(IosIcons.ChevronDown, contentDescription = "切换设备", tint = c.text2, modifier = Modifier.size(11.dp))
-                }
-            },
-        )
-    }
-    val segs: @Composable () -> Unit = {
-        IosSegmentedControl(
-            items = SessionSegment.entries.map { it.id to it.label },
-            selectedKey = segment.id,
-            onSelect = { key -> SessionSegment.entries.firstOrNull { it.id == key }?.let(onSegmentChange) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
-        )
+                        .background(if (pillDevice == null) c.accent else if (pillDevice.online) c.success else c.secondaryLabel),
+                )
+                Text(
+                    text = pillLabel,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = c.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(IosIcons.ChevronDown, contentDescription = "切换设备", tint = c.text2, modifier = Modifier.size(11.dp))
+            }
+        }
     }
 
-    var desktopMode by remember { mutableStateOf("control") }
+    var desktopMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("view") }
     val listContent: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxSize()) {
             header()
-            segs()
             if (segment == SessionSegment.DESKTOP) {
                 IosSegmentedControl(
                     items = listOf("control" to "直接控制", "view" to "仅观看", "files" to "文件"),
@@ -230,7 +216,7 @@ fun SessionsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) { listContent() }
+    listContent()
 
     if (showSheet) {
         DevicePickerSheet(

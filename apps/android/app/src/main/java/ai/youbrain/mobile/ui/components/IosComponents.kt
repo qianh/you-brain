@@ -161,11 +161,11 @@ data class MainNavItem(
 )
 
 fun mainNavItems(inboxBadge: Int, todoBadge: Int): List<MainNavItem> = listOf(
-    MainNavItem(AppTab.AGENT, "Alma", IosIcons.Sparkles),
-    MainNavItem(AppTab.PUSHES, "消息", IosIcons.Inbox, inboxBadge),
-    MainNavItem(AppTab.T3, "会话", IosIcons.TerminalWindow),
+    MainNavItem(AppTab.AGENT, "指挥台", IosIcons.Sparkles),
     MainNavItem(AppTab.TODOS, "TODO", IosIcons.CheckCircle, todoBadge),
+    MainNavItem(AppTab.DPAAS, "发布", IosIcons.PaperPlane),
     MainNavItem(AppTab.MAIL, "邮箱", IosIcons.Envelope),
+    MainNavItem(AppTab.PUSHES, "消息", IosIcons.Inbox, inboxBadge),
 )
 
 @Composable
@@ -317,12 +317,13 @@ fun UCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IosTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
+    val surface = if (ai.youbrain.mobile.ui.theme.LocalLandscape.current) c.cardBg.copy(alpha = .94f) else c.cardBg
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(c.cardBg)
+            .background(surface)
             .border(
                 width = almaHairlineWidth,
                 color = borderColor ?: c.border,
@@ -389,8 +390,9 @@ fun UBottomSheet(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .hingeSafe()
                     .widthIn(max = 640.dp)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(c.cardBg)
                     .clickable(

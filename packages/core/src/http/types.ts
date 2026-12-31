@@ -811,6 +811,7 @@ export interface ReminderView {
 }
 
 export interface ReminderDetailResponse {
+  evaluation?: PortraitEvalView | null;
   detail: string | null;
   todos?: Array<Pick<TodoView, "todoId" | "topicId" | "sessionKey" | "text">>;
 }
@@ -1823,6 +1824,11 @@ export const DispatchPolicyPutBodySchema = z
   .object({
     enabled: z.boolean().optional(),
     viewT3: z.boolean().optional(),
+    phoneAccess: z.strictObject({
+      allow: z.boolean(),
+      deviceId: z.string().regex(/^android-[\w-]{1,120}$/),
+      publicKey: z.string().min(1).max(512),
+    }).optional(),
     remoteDesktop: z.boolean().optional(),
     browse: z.boolean().optional(),
     allowGrokBot: z.boolean().optional(),

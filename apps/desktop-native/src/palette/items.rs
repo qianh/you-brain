@@ -318,6 +318,7 @@ pub fn items(query: &str, hits: &[Hit], pages: &[Page], topics: &[Topic], langua
     let jumps = [
         ("/deck", "指挥台", "Command Deck", "command"),
         ("/todos", "TODO", "TODO", "check-circle"),
+        ("/dpaas", "DPaas 发布", "DPaas Releases", "send"),
         ("/knowledge", "知识库", "Knowledge", "book-open"),
         ("/mail", "邮箱", "Mail", "mail"),
         ("/today", "今日", "Today", "calendar"),
@@ -594,7 +595,8 @@ mod tests {
         assert_eq!(list[0].run, Run::Go("/topics/history?id=b".into()));
         assert_eq!(list[0].hint.as_deref(), Some("概要"));
         assert_eq!(list[1].hint, None);
-        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 11);
+        assert_eq!(list.iter().filter(|item| item.group == "跳转").count(), 12);
+        assert!(list.iter().any(|item| item.title == "DPaas 发布" && item.run == Run::Go("/dpaas".into())));
         assert!(list.iter().all(|item| item.group != "操作"));
     }
 

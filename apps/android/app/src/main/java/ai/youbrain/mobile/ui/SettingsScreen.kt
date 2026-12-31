@@ -288,9 +288,24 @@ fun SettingsScreen(
                         },
                     )
                 }
+                IosInsetGroup(header = "通知偏好", footer = "静默期间仍可在应用内查看消息。发布和任务提醒随本机同步更新。") {
+                    val categories = listOf("all" to "接收通知", "release" to "发布与审批",
+                        "todo" to "任务待核对", "evaluation" to "保真评测", "mail" to "新邮件")
+                    categories.forEach { (key, title) ->
+                        if (key == "all" || "all" !in state.mutedAlerts) {
+                            IosRow(title = title, showDivider = key != "mail", trailing = {
+                                IosSwitch(state.alertsEnabled(key), { repository.setAlert(key, it) })
+                            })
+                        }
+                    }
+                }
             }
             SettingsSection.APPEARANCE -> {
                 IosInsetGroup(header = "外观") {
+                    IosRow(title = "减少透明度", icon = IosIcons.Layers, iconBg = c.accentSolid,
+                        showChevron = false, trailing = {
+                            IosSwitch(checked = state.reducedTransparency, onCheckedChange = repository::setReducedTransparency)
+                        })
                     val current = ThemeMode.fromId(state.themeMode)
                     ThemePicker(current, repository::setThemeMode) { open ->
                         IosRow(
@@ -365,7 +380,7 @@ fun SettingsScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         SettingsTopBar(onBack = onBack)
         Column(
             modifier = Modifier
@@ -375,7 +390,13 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            SettingsSection.entries.forEach { section -> sectionContent(section) }
+            ai.youbrain.mobile.ui.components.AdaptivePanes({
+                sectionContent(SettingsSection.CONNECTION)
+            }, {
+                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    SettingsSection.entries.drop(1).forEach { section -> sectionContent(section) }
+                }
+            })
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
@@ -426,7 +447,6 @@ private fun SettingsTopBar(onBack: (() -> Unit)?) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.groupedBg)
             .statusBarsPadding()
             .height(52.dp)
             .padding(horizontal = 6.dp),

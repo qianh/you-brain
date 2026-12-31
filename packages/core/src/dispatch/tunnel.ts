@@ -40,6 +40,8 @@ const DEVICE_INFO_CAP = "device-info-v1";
 /** 手机看邮箱走 `device` 通道的这个前缀（见 `mail/phone.ts`）。 */
 const PHONE_COMMUNITY_PATH = "/community/";
 const PHONE_MAIL_PATH = "/mailbox/";
+const PHONE_DPAAS_PATH = "/dpaas/";
+const PHONE_EVAL_PATH = "/evaluation/";
 const PHONE_MISSION_PATH = "/missions/";
 
 const SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -404,6 +406,7 @@ export interface TunnelHostOptions {
   phoneMission?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   phoneAlma?(sender: DispatchSender): Promise<{origin:string; authorized():boolean; trusted?():Promise<boolean>}>;
   phoneCommunity?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
+  phoneWorkspace?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   phoneMail?(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response>;
   send: Send;
   fetch?: typeof fetch;
@@ -659,9 +662,11 @@ export class TunnelHost {
           await session.channel.post({ k: "err", id: message.id, message: "不支持的隧道目标" });
           return;
         }
-        if (message.target === "device" && (message.path.startsWith(PHONE_COMMUNITY_PATH) || message.path.startsWith(PHONE_MAIL_PATH) || message.path.startsWith(PHONE_MISSION_PATH))) {
+        if (message.target === "device" && (message.path.startsWith(PHONE_COMMUNITY_PATH) || message.path.startsWith(PHONE_MAIL_PATH) || message.path.startsWith(PHONE_MISSION_PATH) ||
+            message.path.startsWith(PHONE_DPAAS_PATH) || message.path.startsWith(PHONE_EVAL_PATH))) {
           const handler = message.path.startsWith(PHONE_COMMUNITY_PATH) ? this.#options.phoneCommunity :
-            message.path.startsWith(PHONE_MAIL_PATH) ? this.#options.phoneMail : this.#options.phoneMission;
+            message.path.startsWith(PHONE_MAIL_PATH) ? this.#options.phoneMail :
+            message.path.startsWith(PHONE_MISSION_PATH) ? this.#options.phoneMission : this.#options.phoneWorkspace;
           if (!handler || (message.method !== "GET" && message.method !== "POST")) {
             await session.channel.post({ k: "err", id: message.id, message: "无效的设备总览请求" });
             return;
@@ -875,6 +880,9 @@ export class TunnelHost {
           method:entry.method, headers, redirect:"manual", ...(body.length && !["GET","HEAD"].includes(entry.method) ? {body} : {}),
         });
         if (!check()) { await response.body?.cancel(); throw new Error("Alma 访问已关闭"); }
+      } else if (entry.target === "device" && (entry.path.startsWith(PHONE_DPAAS_PATH) || entry.path.startsWith(PHONE_EVAL_PATH))) {
+        if (!session.permits.view || !this.#options.phoneWorkspace) throw new Error("远程访问已关闭");
+        response = await this.#options.phoneWorkspace(session.sender, entry.method, entry.path, body);
       } else if (entry.target === "device" && entry.path.startsWith(PHONE_MISSION_PATH)) {
         if (!this.#options.phoneMission) throw new Error("对端未开启手机 Alma");
         response = await this.#options.phoneMission(session.sender, entry.method, entry.path, body);

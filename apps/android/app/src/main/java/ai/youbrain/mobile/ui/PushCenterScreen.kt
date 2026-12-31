@@ -88,6 +88,9 @@ fun PushCenterScreen(
     state: AppUiState,
     repository: UBrainRepository,
     todoReviewCount: Int,
+    pendingReleases: List<ai.youbrain.mobile.data.Release>,
+    onRefreshReleases: () -> Unit,
+    onOpenRelease: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTodos: () -> Unit,
     onOpenDeviceT3: (deviceId: String, threadUrl: String?) -> Unit,
@@ -115,11 +118,15 @@ fun PushCenterScreen(
     val allNeedCount = remember(state.pushes, now / 60_000L) {
         InboxLogic.buildSections(state.pushes, now, InboxFilter.NEED).need.size
     }
-    val showTodoCard = todoReviewCount > 0 && (filter == InboxFilter.NEED || filter == InboxFilter.ALL)
+    val showActions = filter == InboxFilter.NEED || filter == InboxFilter.ALL
+    val showTodoCard = todoReviewCount > 0 && showActions
+    val releases = if (showActions) pendingReleases else emptyList()
+    val actionCount = sections.need.size + releases.size + if (showTodoCard) 1 else 0
 
     fun refresh() {
         if (refreshing) return
         refreshing = true
+        onRefreshReleases()
         scope.launch {
             repository.refreshPushesNow()
             refreshing = false
@@ -176,7 +183,7 @@ fun PushCenterScreen(
         ) {
             UFilterChip(label = "社区 ›", selected = false, onClick = { community = true })
             InboxFilter.entries.forEach { f ->
-                val needBadge = allNeedCount + if (todoReviewCount > 0) 1 else 0
+                val needBadge = allNeedCount + pendingReleases.size + if (todoReviewCount > 0) 1 else 0
                 val label = when {
                     f == InboxFilter.COMMUNITY -> "社区通知"
                     f == InboxFilter.NEED && needBadge > 0 -> "${f.label} $needBadge"
@@ -187,9 +194,9 @@ fun PushCenterScreen(
         }
     }
 
-    val isEmpty = sections.need.isEmpty() && sections.recent.isEmpty() && !showTodoCard
+    val isEmpty = actionCount == 0 && sections.recent.isEmpty()
 
-    Column(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         header()
         chips()
         LazyColumn(
@@ -197,12 +204,25 @@ fun PushCenterScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (sections.need.isNotEmpty() || showTodoCard) {
+            if (actionCount > 0) {
                 item(key = "need-label") {
                     USectionLabel(
-                        text = "需要你 · ${sections.need.size + if (showTodoCard) 1 else 0}",
+                        text = "需要你 · $actionCount",
                         color = c.warnText,
                     )
+                }
+                items(releases, key = { "release-${it.id}" }) { release ->
+                    UCard(onClick = { onOpenRelease(release.id) }) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(IosIcons.PaperPlane, "DPaas 发布", tint = c.accent, modifier = Modifier.size(22.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("${release.app} · ${release.label}", fontSize = 15.sp, color = c.label, fontWeight = FontWeight.SemiBold)
+                                val env = ai.youbrain.mobile.data.releaseEnvironments[release.env]
+                                Text("$env · ${release.branch}", color = c.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(IosIcons.ChevronRight, "查看发布详情", tint = c.text2, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
                 items(sections.need, key = { "need-${it.seq}" }) { item ->
                     NeedCard(
@@ -538,7 +558,9 @@ private fun RecentRow(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PushBody(item = item, markdownMaxWidth = markdownMaxWidth)
+                val evaluationDay = item.evaluationDay()
+                if (evaluationDay != null) EvaluationDetail(item, evaluationDay, repository)
+                else PushBody(item = item, markdownMaxWidth = markdownMaxWidth)
                 if (item.kind == "community" && item.communityId != null) {
                     item.community?.entries?.filter { it.safeLink() }?.forEach { entry ->
                         Text(

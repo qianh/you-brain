@@ -43,6 +43,8 @@ export function PanelPage() {
   const { t, language, today, topics, status, reminders, error, loading, reload, timeZone, client, reminderAction } = useDaemon();
   const { push } = useToast();
   const [refreshing, setRefreshing] = useState(false);
+  const [detailVersion, setDetailVersion] = useState(0);
+  const loadReminderDetail = useMemo(() => (id: string) => client.reminderDetail(id), [client, detailVersion]);
   const [syncing, setSyncing] = useState(false);
   const { quota, cards, nowMs, reload: loadQuota } = useQuota();
   const sessions = today?.sessions ?? [];
@@ -80,6 +82,7 @@ export function PanelPage() {
     if (refreshing) return;
     setRefreshing(true);
     const ok = await reload("all");
+    setDetailVersion(n => n + 1);
     void loadQuota();
     setRefreshing(false);
     if (!ok) push({ message: t("refreshFailed"), tone: "danger" });
@@ -193,7 +196,7 @@ export function PanelPage() {
                     }
                     push({ message: t("reminderAddedTodo"), tone: "success" });
                   }}
-                  loadDetail={(reminderId) => client.reminderDetail(reminderId)}
+                  loadDetail={loadReminderDetail}
                 />
               </div>
             ) : null}

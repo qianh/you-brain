@@ -21,6 +21,7 @@ import { ThemeProvider } from "./theme-context.js";
 const loadDeck = () => import("./pages/dsh-deck.js");
 const loadToday = () => import("./pages/today.js");
 const loadTopics = () => import("./pages/topics.js");
+const DpaasPage = lazy(() => loadChunk(() => import("./pages/dpaas.js")));
 const CommunityPage = lazy(() => loadChunk(() => import("./pages/community.js")));
 const loadKnowledge = () => import("./pages/knowledge.js");
 const loadMail = () => import("./pages/mail.js");
@@ -123,6 +124,7 @@ function Frame() {
             ? t("navTasks")
           : location.pathname === "/topics" || location.pathname === "/topics/history"
             ? t("navMemory")
+              : location.pathname === "/dpaas" ? t("navDpaas")
               : location.pathname === "/community" ? t("navCommunity")
               : location.pathname === "/knowledge"
                 ? t("navKnowledge")
@@ -161,6 +163,7 @@ function Frame() {
   else if (location.pathname === "/today") page = <KeepAlive active="/today" />;
   else if (location.pathname === "/topics") page = <KeepAlive active="/topics" />;
   else if (location.pathname === "/topics/history") page = <KeepAlive active="/topics/history" />;
+  else if (location.pathname === "/dpaas") page = <KeepAlive active="/dpaas" />;
   else if (location.pathname === "/community") page = <KeepAlive active="/community" />;
   else if (location.pathname === "/knowledge") page = <KeepAlive active="/knowledge" />;
   else if (location.pathname === "/mail") page = <KeepAlive active="/mail" />;
@@ -219,6 +222,8 @@ function renderKeepPage(pathname: string): ReactNode {
       return <TopicsPage zone="active" />;
     case "/topics/history":
       return <TopicsPage zone="history" />;
+    case "/dpaas":
+      return <DpaasPage />;
     case "/community":
       return <CommunityPage />;
     case "/knowledge":

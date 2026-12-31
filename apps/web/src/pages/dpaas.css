@@ -1,0 +1,44 @@
+.dpaas-phone { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:12px 0; border-bottom:1px solid var(--border); }
+.dpaas-phone span { min-width:0; overflow-wrap:anywhere; }
+.dpaas-phone code { font-size:12px; color:var(--text-2); }
+.dpaas-page { width: min(100%, 1152px); margin-inline: auto; display: grid; gap: 20px; padding-bottom: 40px }
+.dpaas-columns { display: grid; grid-template-columns: minmax(360px, .85fr) minmax(0, 1.15fr); align-items: start; gap: 28px }
+.dpaas-columns h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0; font-weight: 650 }
+.dpaas-form { display: grid; gap: 18px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); padding: 22px; min-width: 0 }
+.dpaas-form fieldset { min-width: 0; padding: 0; border: 0; margin: 0 }
+.dpaas-field { min-width: 0; display: grid; gap: 7px }
+.dpaas-form legend, .dpaas-field > span:first-child { font-size: 13px; color: var(--text-2); font-weight: 550 }
+.dpaas-form legend { margin: 0 0 8px; padding: 0 }
+.dpaas-field :is(.field,.select,.popover-root,.select-trigger) { width: 100%; min-width: 0 }
+.dpaas-env { display: flex; gap: 6px }
+.dpaas-env button { flex: 1; cursor: pointer; font-size: 13px; background: var(--surface-2); color: var(--text); border-radius: 9px; padding: 9px 4px; border: 1px solid transparent }
+.dpaas-env button:disabled { opacity: .55; cursor: default }
+.dpaas-env button:enabled:hover { border-color: var(--border) }
+.dpaas-env button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); border-color: currentColor; font-weight: 600 }
+.dpaas-env button:last-child[aria-pressed=true] { color: var(--warn-text); background: var(--warn-soft) }
+.dpaas-repo { display: grid; gap: 5px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; margin-top: -6px }
+.dpaas-buttons { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px }
+.dpaas-form .dpaas-buttons { padding-top: 18px; border-top: 1px solid var(--border) }
+.dpaas-history { min-width: 0; background: color-mix(in srgb, var(--surface) 82%, transparent); border: 1px solid var(--border); border-radius: 14px; padding: 22px }
+.dpaas-history h2 { border-bottom: 1px solid var(--border); padding-bottom: 16px }
+.dpaas-empty { padding: 72px 12px; display: grid; justify-items: center; text-align: center; gap: 10px; color: var(--text-2); font-size: 13px }
+.dpaas-empty strong { color: var(--text); font-weight: 550; font-size: 15px }
+.dpaas-row { padding: 18px 0; border-bottom: 1px solid var(--border); display: grid; gap: 8px; overflow-wrap: anywhere }
+.dpaas-row:last-child { border: 0; padding-bottom: 0 }
+.dpaas-row header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.dpaas-row header strong { font-size: 15px }
+.dpaas-row header span, .dpaas-row p { font-size: 13px; color: var(--text-2); margin: 0 }
+.dpaas-row code, .dpaas-review code { font-size: 12px; user-select: text }
+.dpaas-row [data-phase] { margin-left: auto; border-radius: 7px; background: var(--accent-soft); color: var(--accent); display: inline-flex; gap: 6px; align-items: center; padding: 4px 9px }
+.dpaas-row :is([data-phase=online],[data-phase=packaged],[data-phase=confirmed]) { color: var(--success-text); background: var(--success-soft) }
+.dpaas-row :is([data-phase=failed],[data-phase=uncertain]) { color: var(--danger-text); background: var(--danger-soft) }
+.dpaas-attach { display: flex; align-items: center; gap: 8px }
+.dpaas-attach .field { flex: 1; min-width: 0 }
+.dpaas-review { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 18px; margin: 4px 0 20px }
+.dpaas-review dt { color: var(--text-2) }
+.dpaas-review dd { margin: 0; overflow-wrap: anywhere; user-select: text }
+@media (max-width: 900px) {
+  .dpaas-columns { grid-template-columns: minmax(0, 1fr); gap: 10px }
+  .dpaas-form, .dpaas-history { padding: 16px }
+  .dpaas-empty { padding: 30px 8px }
+}

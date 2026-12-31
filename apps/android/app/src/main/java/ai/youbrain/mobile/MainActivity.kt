@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by repo.uiState.collectAsState()
-            UBrainTheme(themeMode = ThemeMode.fromId(state.themeMode)) {
+            UBrainTheme(themeMode = ThemeMode.fromId(state.themeMode), reducedTransparency = state.reducedTransparency) {
                 val iosColors = IosTheme.colors
                 val view = LocalView.current
                 if (!view.isInEditMode) {
@@ -126,36 +126,38 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (!state.enrolled) {
-                    OnboardingScreen(
-                        defaultDeviceName = repo.identityStore.defaultDeviceName(),
-                        initialPairingUri = pairingUriState,
-                        themeMode = ThemeMode.fromId(state.themeMode),
-                        onThemeChange = repo::setThemeMode,
-                        onEnroll = { url, code, name -> repo.enroll(url, code, name) },
-                    )
-                } else {
-                    MainTabsShell(
-                        repository = repo,
-                        sharedUris = sharedUris,
-                        onShareHandled = { sharedUris = emptyList() },
-                        onFileChooser = { cb, intent ->
-                            pendingFileCallback?.onReceiveValue(null)
-                            pendingFileCallback = cb
-                            fileChooserLauncher.launch(intent)
-                        },
-                        onToggleBackgroundService = { enabled ->
-                            if (enabled) {
-                                runCatching { RelayForegroundService.start(this@MainActivity) }
-                            } else {
+                ai.youbrain.mobile.ui.components.FoldAwareContent {
+                    if (!state.enrolled) {
+                        OnboardingScreen(
+                            defaultDeviceName = repo.identityStore.defaultDeviceName(),
+                            initialPairingUri = pairingUriState,
+                            themeMode = ThemeMode.fromId(state.themeMode),
+                            onThemeChange = repo::setThemeMode,
+                            onEnroll = { url, code, name -> repo.enroll(url, code, name) },
+                        )
+                    } else {
+                        MainTabsShell(
+                            repository = repo,
+                            sharedUris = sharedUris,
+                            onShareHandled = { sharedUris = emptyList() },
+                            onFileChooser = { cb, intent ->
+                                pendingFileCallback?.onReceiveValue(null)
+                                pendingFileCallback = cb
+                                fileChooserLauncher.launch(intent)
+                            },
+                            onToggleBackgroundService = { enabled ->
+                                if (enabled) {
+                                    runCatching { RelayForegroundService.start(this@MainActivity) }
+                                } else {
+                                    RelayForegroundService.stop(this@MainActivity)
+                                }
+                            },
+                            onUnenroll = {
                                 RelayForegroundService.stop(this@MainActivity)
-                            }
-                        },
-                        onUnenroll = {
-                            RelayForegroundService.stop(this@MainActivity)
-                            repo.unenroll()
-                        },
-                    )
+                                repo.unenroll()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -210,6 +212,11 @@ class MainActivity : ComponentActivity() {
                 repo.navigateTo(AppTab.AGENT, intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID))
                 intent.removeExtra(RelayForegroundService.EXTRA_TAB)
             }
+            "release" -> {
+                repo.navigateTo(AppTab.DPAAS, deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
+                    releaseId = intent.getStringExtra(RelayForegroundService.EXTRA_RELEASE_ID))
+                intent.removeExtra(RelayForegroundService.EXTRA_TAB)
+            }
             "todos" -> repo.navigateTo(
                 tab = AppTab.TODOS,
                 deviceId = intent.getStringExtra(RelayForegroundService.EXTRA_DEVICE_ID),
@@ -258,6 +265,7 @@ private fun MainTabsShell(
     val state by repository.uiState.collectAsState()
     var showAgentChat by rememberSaveable { mutableStateOf(false) }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.AGENT) }
+    var deckPage by rememberSaveable { mutableStateOf(AppTab.AGENT) }
     var sessionSegment by rememberSaveable { mutableStateOf(SessionSegment.T3) }
     var targetT3ThreadUrl by remember { mutableStateOf<String?>(null) }
     var targetT3ThreadSeq by remember { mutableLongStateOf(0L) }
@@ -267,11 +275,12 @@ private fun MainTabsShell(
     var remoteMode by remember { mutableStateOf("control") }
     var outgoingFiles by remember { mutableStateOf(emptyList<Uri>()) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val releases = repository.releases
     val mailModel = remember { ai.youbrain.mobile.ui.MailUiModel() }
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val nativeAlma = Build.VERSION.SDK_INT >= 28
-    var openAlma by rememberSaveable { mutableStateOf(nativeAlma && sharedUris.isEmpty() && state.navTarget == null) }
+    var openAlma by rememberSaveable { mutableStateOf(false) }
     var explicitLaunch by remember { mutableStateOf(false) }
     var almaTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var lastAlmaSeq by rememberSaveable { mutableLongStateOf(0L) }
@@ -293,7 +302,7 @@ private fun MainTabsShell(
             } == true
             openAlma = false
             almaTarget = null
-            if (allowed && device != null) {
+            if (allowed) {
                 Embedded.devices = listOf(target to state.displayName(device))
                 Embedded.preferredDevice = target
                 context.startActivity(Intent(context, me.yetone.alma.app.AlmaActivity::class.java))
@@ -329,15 +338,14 @@ private fun MainTabsShell(
 
     fun selectTab(tab: AppTab) {
         almaTarget = null
-        explicitLaunch = nativeAlma && tab == AppTab.AGENT
-        openAlma = explicitLaunch
+        explicitLaunch = false
+        openAlma = false
         settingsOpen = false
         if (tab == AppTab.T3 && currentTab == AppTab.T3) {
             // 再点一次「会话」从全屏 T3 回到会话列表
             t3Open = false
         }
-        if (tab == AppTab.AGENT) showAgentChat = false
-        currentTab = tab
+        currentTab = if (tab == AppTab.AGENT) deckPage else tab
     }
 
     LaunchedEffect(state.navTarget) {
@@ -351,7 +359,16 @@ private fun MainTabsShell(
             almaTarget = null
             openAlma = false
         }
-        if (!nav.deviceId.isNullOrBlank()) {
+        if (nav.tab == AppTab.DPAAS && !nav.deviceId.isNullOrBlank() && nav.releaseId != null) {
+            releases.deviceId = nav.deviceId
+            releases.session(nav.deviceId).apply {
+                sheet = null
+                review = null
+                history = true
+                filter = "全部"
+                selected = nav.releaseId
+            }
+        } else if (!nav.deviceId.isNullOrBlank()) {
             repository.selectDevice(nav.deviceId)
         }
         if (nav.tab == AppTab.SETTINGS) {
@@ -360,6 +377,7 @@ private fun MainTabsShell(
         }
         settingsOpen = false
         if (nav.tab == AppTab.AGENT) showAgentChat = false
+        if (nav.tab == AppTab.T3 || nav.tab == AppTab.AGENT) deckPage = nav.tab
         currentTab = nav.tab
         if (nav.tab == AppTab.MAIL && !nav.deviceId.isNullOrBlank() && nav.mailId != null) {
             mailModel.pending = ai.youbrain.mobile.ui.MailLink(nav.deviceId, nav.mailId)
@@ -406,7 +424,17 @@ private fun MainTabsShell(
     val inboxNeedCount = remember(state.pushes) {
         InboxLogic.buildSections(state.pushes, System.currentTimeMillis(), InboxFilter.NEED).need.size
     }
-    val navItems = mainNavItems(inboxBadge = inboxNeedCount, todoBadge = todoReviewCount)
+    val releaseSession = releases.deviceId?.let { releases.session(it) }
+    val releaseOnline = state.connectionState == ConnectionState.OK && managedDevices.any {
+        it.id == releaseSession?.device && it.online
+    }
+    if (releaseSession != null && currentTab != AppTab.DPAAS &&
+        (currentTab == AppTab.PUSHES || releaseSession.board?.releases?.any { it.busy } == true)) {
+        ai.youbrain.mobile.ui.WatchReleaseBoard(releaseSession, releaseOnline, inbox = true)
+    }
+    val pendingReleases = if (releaseOnline) releaseSession?.board?.releases.orEmpty().filter { it.needsAttention }
+        else emptyList()
+    val navItems = mainNavItems(inboxBadge = inboxNeedCount + pendingReleases.size, todoBadge = todoReviewCount)
 
     val activeRdDevice = remember(remoteDesktopDeviceId, state.relayState.devices) {
         val id = remoteDesktopDeviceId ?: return@remember null
@@ -421,6 +449,7 @@ private fun MainTabsShell(
         settingsOpen = false
         sessionSegment = SessionSegment.T3
         currentTab = AppTab.T3
+        deckPage = AppTab.T3
         t3Open = true
     }
 
@@ -439,18 +468,23 @@ private fun MainTabsShell(
                 todoReviewCount = todoReviewCount,
                 onOpenSettings = { settingsOpen = true },
                 onOpenTodos = { selectTab(AppTab.TODOS) },
+                pendingReleases = pendingReleases,
+                onRefreshReleases = { if (releaseOnline) releaseSession?.reload() },
+                onOpenRelease = { id ->
+                    releaseSession?.apply {
+                        sheet = null
+                        review = null
+                        history = true
+                        filter = "待处理"
+                        selected = id
+                    }
+                    selectTab(AppTab.DPAAS)
+                },
                 onOpenDeviceT3 = openDeviceT3,
             )
-            AppTab.T3 -> SessionsScreen(
-                state = state,
-                repository = repository,
-                segment = sessionSegment,
-                onSegmentChange = { sessionSegment = it },
-                onOpenT3 = { devId -> openDeviceT3(devId, null) },
-                onOpenRemoteDesktop = { dev, mode -> remoteMode = mode; remoteDesktopDeviceId = dev.id },
-            )
+            AppTab.DPAAS -> ai.youbrain.mobile.ui.DpaasScreen(state, managedDevices, releases) { settingsOpen = true }
             AppTab.TODOS -> Column(modifier = Modifier.fillMaxSize()) {
-                UPageHeader(title = "TODO")
+                UPageHeader(title = "开发 TODO")
                 TodoScreen(
                     state = state,
                     repository = repository,
@@ -463,14 +497,34 @@ private fun MainTabsShell(
                 repository = repository,
                 model = mailModel,
             )
-            AppTab.AGENT -> Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                if (!showAgentChat) {
+            AppTab.AGENT, AppTab.T3 -> Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                val active = when {
+                    currentTab == AppTab.T3 -> sessionSegment.id
+                    showAgentChat -> "master"
+                    else -> "alma"
+                }
+                ai.youbrain.mobile.ui.components.DeckHeader(active, { settingsOpen = true }) { key ->
+                    openAlma = false
+                    showAgentChat = key == "master"
+                    val segment = SessionSegment.entries.firstOrNull { it.id == key }
+                    if (segment != null) sessionSegment = segment
+                    deckPage = if (segment == null) AppTab.AGENT else AppTab.T3
+                    currentTab = deckPage
+                    t3Open = false
+                }
+                if (currentTab == AppTab.T3) {
+                    SessionsScreen(
+                        state, repository, sessionSegment,
+                        onOpenT3 = { devId -> openDeviceT3(devId, null) },
+                        onOpenRemoteDesktop = { dev, mode -> remoteMode = mode; remoteDesktopDeviceId = dev.id },
+                    )
+                } else if (!showAgentChat) {
                     ai.youbrain.mobile.ui.AlmaAccessScreen(
                         state = state,
                         repository = repository,
                         nativeAlma = nativeAlma,
                         connecting = openAlma && (almaTarget != null || candidates.isNotEmpty()),
-                        onOpenAlma = { selectTab(AppTab.AGENT) },
+                        onOpenAlma = { explicitLaunch = nativeAlma; openAlma = nativeAlma },
                         onSwitchAgent = { showAgentChat = true },
                     )
                 } else {
@@ -510,12 +564,13 @@ private fun MainTabsShell(
         }
 
         if (!t3Visible) {
-            WorkspaceLayout(currentTab, navItems, isImeVisible, ::selectTab, tabContent)
+            WorkspaceLayout(if (currentTab == AppTab.T3) AppTab.AGENT else currentTab, navItems, isImeVisible, ::selectTab, tabContent)
         }
 
         // 设置全屏页
         if (settingsOpen) {
             Box(modifier = Modifier.fillMaxSize().background(c.groupedBg)) {
+                ai.youbrain.mobile.ui.components.WorkspaceBackdrop()
                 SettingsScreen(
                     state = state,
                     repository = repository,

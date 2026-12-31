@@ -11,6 +11,12 @@ import androidx.compose.ui.unit.dp
 object IosIcons {
     private val strokeBrush = SolidColor(Color.Black)
 
+    val PaperPlane: ImageVector by lazy {
+        strokeIcon("PaperPlane", strokeWidth = 1.8f) {
+            moveTo(22f, 2f); lineTo(15f, 22f); lineTo(11f, 13f); lineTo(2f, 9f); close()
+            moveTo(11f, 13f); lineTo(22f, 2f)
+        }
+    }
     val BubbleSparkle: ImageVector by lazy {
         strokeIcon("BubbleSparkle", strokeWidth = 1.75f) {
             // Rounded chat bubble

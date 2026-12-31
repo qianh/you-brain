@@ -193,27 +193,6 @@ pub fn remember_notified(existing: &[String], selected: &[ReminderNotice]) -> Ve
     ids
 }
 
-/// 两种桌面壳共用同一份社区提醒记录，切换外壳和重启都不重复弹出。
-pub fn record_community_alerts(data_dir: &Path, known: &mut Option<Vec<String>>, ids: Vec<String>) -> bool {
-    if ids.is_empty() {
-        return false;
-    }
-    let path = data_dir.join("community-notified.json");
-    let seen = known.get_or_insert_with(|| load_notified(&path));
-    let mut changed = false;
-    for id in ids.into_iter().rev() {
-        if !seen.contains(&id) {
-            seen.push(id);
-            changed = true;
-        }
-    }
-    if changed {
-        trim_notified(seen);
-        save_notified(&path, seen);
-    }
-    changed
-}
-
 pub fn load_notified(path: &Path) -> Vec<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse_notified_ids(&text),
@@ -585,19 +564,6 @@ mod tests {
             80 + "（另有 1 条）".chars().count()
         );
         assert!(notification_text(&[]).is_empty());
-    }
-
-    #[test]
-    fn community_popups_are_deduplicated_across_shell_restarts() {
-        let dir = temp_dir();
-        let mut known = None;
-        let ids = vec!["community-new".into(), "community-old".into()];
-        assert!(record_community_alerts(&dir.0, &mut known, ids.clone()));
-        assert!(!record_community_alerts(&dir.0, &mut known, ids.clone()));
-        let mut restarted = None;
-        assert!(!record_community_alerts(&dir.0, &mut restarted, ids));
-        assert!(record_community_alerts(&dir.0, &mut restarted, vec!["community-next".into()]));
-        assert!(!dir.0.join("shell-notified.json").exists());
     }
 
     #[test]

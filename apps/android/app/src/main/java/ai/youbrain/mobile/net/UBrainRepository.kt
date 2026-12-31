@@ -119,6 +119,7 @@ enum class AppTab {
     AGENT,
     T3,
     TODOS,
+    DPAAS,
     MAIL,
     PUSHES,
     SETTINGS,
@@ -130,6 +131,7 @@ data class NavigationTarget(
     val threadUrl: String? = null,
     /** 打开邮箱时直接打开这封信（编号是 [deviceId] 那台设备上的）。 */
     val mailId: Long? = null,
+    val releaseId: String? = null,
     val seq: Long = 0L,
 )
 
@@ -156,6 +158,8 @@ data class AppUiState(
     val backgroundKeepAlive: Boolean = true,
     /** 主题选择，取值见 ThemeMode.id。 */
     val themeMode: String = "system",
+    val reducedTransparency: Boolean = false,
+    val mutedAlerts: Set<String> = emptySet(),
     val pinnedPeers: Map<String, String> = emptyMap(),
     val agent: AgentUiState = AgentUiState(),
     /** 设备 T3 与设备 TODO 共用的当前选中设备 ID。 */
@@ -165,6 +169,8 @@ data class AppUiState(
     /** 电脑发来的文件的接收状态，按文件编号。 */
     val incomingFiles: Map<String, FileReceiveState> = emptyMap(),
 ) {
+    fun alertsEnabled(category: String) = "all" !in mutedAlerts && category !in mutedAlerts
+
     fun displayName(id: String, rawName: String): String {
         // 中转下发的是所有设备统一的名称（任一设备都能改）；本机别名只在中转改名失败时兜底。
         if (id == deviceId) return rawName.ifBlank { deviceName }
@@ -177,7 +183,7 @@ data class AppUiState(
 }
 
 /** 邮箱请求没被对端处理：请求没发出去，或对端明确回了错。 */
-class MailRequestException(message: String) : Exception(message)
+class MailRequestException(message: String, val status: Int? = null) : Exception(message)
 
 /** 回复发出后断了线：不确定对端有没有发出，不自动重发（`CONTEXT.md`「邮箱」）。 */
 class MailUnsureException : Exception("连接中断，不确定这封信有没有发出。请先到「已发送」里确认，再决定要不要重发")
@@ -190,6 +196,13 @@ class UBrainRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val communityLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private var releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var workspace: ai.youbrain.mobile.ui.ReleaseWorkspace? = null
+    internal val releases: ai.youbrain.mobile.ui.ReleaseWorkspace
+        get() = workspace ?: ai.youbrain.mobile.ui.ReleaseWorkspace(
+            ::workspaceRequest, releaseScope, ai.youbrain.mobile.data.DeviceReceipts(appContext, _uiState.value.deviceId)
+        ) { device, release -> onReleaseChange?.invoke(device, release) }.also { workspace = it }
 
     val appStore = AppStore(appContext)
     val identityStore = DeviceIdentityStore(appContext)
@@ -216,6 +229,7 @@ class UBrainRepository(context: Context) {
     private val heldAlerts = ArrayDeque<MobilePushItem>()
 
     /** 文件接收状态变化（后台服务据此更新通知）。 */
+    var onReleaseChange: ((String, ai.youbrain.mobile.data.Release) -> Unit)? = null
     var onFileReceive: ((MobilePushItem, FileReceiveState) -> Unit)? = null
     private val receivingFiles = ConcurrentHashMap.newKeySet<String>()
 
@@ -356,6 +370,8 @@ class UBrainRepository(context: Context) {
             incomingFiles = appStore.loadReceivedFiles(),
             backgroundKeepAlive = appStore.isBackgroundKeepAliveEnabled(),
             themeMode = appStore.getThemeMode(),
+            reducedTransparency = appStore.reducedTransparency(),
+            mutedAlerts = appStore.mutedAlerts(),
             pinnedPeers = pinStore.listPins(),
             agent = hydratedAgentState(initialMasterId),
             selectedDeviceId = initialSelectedDeviceId,
@@ -575,6 +591,9 @@ class UBrainRepository(context: Context) {
     }
 
     fun unenroll() {
+        releaseScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        workspace = null
         relayClient.stop()
         tunnelClient.closeAll()
         for (proxy in t3Proxies.values) proxy.stop()
@@ -608,6 +627,18 @@ class UBrainRepository(context: Context) {
         _uiState.update { it.copy(backgroundKeepAlive = enabled) }
     }
 
+    fun setAlert(category: String, enabled: Boolean) {
+        val muted = _uiState.value.mutedAlerts
+        val next = if (enabled) muted - category else muted + category
+        appStore.setMutedAlerts(next)
+        _uiState.update { it.copy(mutedAlerts = next) }
+    }
+
+    fun setReducedTransparency(value: Boolean) {
+        appStore.setReducedTransparency(value)
+        _uiState.update { it.copy(reducedTransparency = value) }
+    }
+
     fun setThemeMode(mode: String) {
         appStore.setThemeMode(mode)
         _uiState.update { it.copy(themeMode = mode) }
@@ -628,6 +659,7 @@ class UBrainRepository(context: Context) {
         deviceId: String? = null,
         threadUrl: String? = null,
         mailId: Long? = null,
+        releaseId: String? = null,
     ) {
         _uiState.update {
             it.copy(
@@ -638,6 +670,7 @@ class UBrainRepository(context: Context) {
                     deviceId = deviceId,
                     threadUrl = threadUrl,
                     mailId = mailId,
+                    releaseId = releaseId,
                     seq = System.nanoTime(),
                 ),
             )
@@ -2186,13 +2219,19 @@ class UBrainRepository(context: Context) {
                 Result.success(text)
             } else {
                 val message = runCatching { json.decodeFromString(MailErrorResponse.serializer(), text).error?.message }.getOrNull()
-                Result.failure(MailRequestException(message?.takeIf { it.isNotBlank() } ?: "设备请求失败（HTTP ${resp.status}）"))
+                Result.failure(MailRequestException(message?.takeIf { it.isNotBlank() } ?: "设备请求失败（HTTP ${resp.status}）", resp.status))
             }
         } catch (t: Throwable) {
             currentCoroutineContext().ensureActive()
             // 对端在隧道层直接拒绝（版本旧、没开放）时请求也没被处理。
             if (t.message?.contains("无效的设备总览请求") == true) Result.failure(MailRequestException(t.message!!)) else Result.failure(t)
         }
+    }
+
+    // A device is part of a release's identity. Never redirect to another host or retry POST.
+    internal suspend fun workspaceRequest(deviceId: String, path: String, command: String? = null): String {
+        val method = if (command != null || path == "/dpaas/login") "POST" else "GET"
+        return fetchDeviceJson(deviceId, method, path, command).getOrThrow()
     }
 
     suspend fun communityPage(

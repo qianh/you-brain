@@ -186,6 +186,7 @@ export interface HttpDeps {
   exploreStorage?: import("../daemon/storage.js").StorageAnalyzer["explore"];
   storage?: import("../daemon/storage.js").StorageAnalyzer["request"];
   community?: Pick<import("../community/service.js").Community, "board" | "read" | "favorite">;
+  dpaas?: Pick<import("../dpaas/service.js").DpaasService, "projects" | "project" | "board" | "action" | "login">;
   tasks?: TaskHttpPort;
   meetingImport?: MeetingImportHttpPort;
   today(): Promise<TodayResponse>;

@@ -38,6 +38,6 @@
 | --- | --- | --- |
 | Web | 从 1100 px 使用侧栏，展开 240 px，收起 64 px | 760 px 以下顶栏分两行。邮件在列表、文件夹和阅读视图间切换 |
 | macOS | 展开 212 pt，收起 82 pt，留出系统窗口按钮 | 不足 1040 pt 使用紧凑栏 |
-| Android | 至少 840 × 480 dp 使用侧栏，展开 196 dp，收起 76 dp | 手机使用底部导航，软键盘出现时让出空间 |
+| Android | 至少 600 × 360 dp 使用 76 dp 侧栏，宽度达到 840 dp 可展开至 196 dp | 外屏使用底部导航，软键盘出现时让出空间。内屏可全屏显示，内容区达到 580 dp 时支持分栏，遇到分隔铰链按两侧可用空间排布 |
 
 修改基础样式时同步检查 [Web 变量](apps/web/src/styles/tokens.css)、[桌面调色板](apps/desktop-native/src/theme.rs) 和 [Android 主题](apps/android/app/src/main/java/ai/youbrain/mobile/ui/theme/Theme.kt)。在明暗两套主题下检查快速折返、键盘导航、滚动后选中位置、手机横竖屏与空项目。切换内嵌应用再返回时，未发送的草稿应保留。

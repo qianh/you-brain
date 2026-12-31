@@ -24,6 +24,7 @@ import ai.youbrain.mobile.net.FileReceiveState
 import ai.youbrain.mobile.net.FileReceiveStatus
 import ai.youbrain.mobile.net.parseFileOffer
 import ai.youbrain.mobile.ui.formatTransferBytes
+import ai.youbrain.mobile.ui.evaluationDay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +55,7 @@ class RelayForegroundService : Service() {
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_THREAD_URL = "extra_thread_url"
         const val EXTRA_FILE_ID = "extra_file_id"
+        const val EXTRA_RELEASE_ID = "extra_release_id"
         const val EXTRA_MAIL_ID = "extra_mail_id"
 
         fun start(context: Context) {
@@ -101,14 +103,34 @@ class RelayForegroundService : Service() {
         nm.cancel(LEGACY_ONGOING_NOTIFICATION_ID)
 
         repo.onNewLivePush = { item ->
-            postPushNotification(item)
+            val category = when {
+                item.evaluationDay() != null -> "evaluation"
+                ai.youbrain.mobile.ui.MailLogic.parseLink(item) != null -> "mail"
+                else -> "other"
+            }
+            if (repo.uiState.value.alertsEnabled(category)) postPushNotification(item)
         }
         repo.onFileReceive = { item, file ->
-            postFileNotification(item, file)
+            if (repo.uiState.value.alertsEnabled("files")) postFileNotification(item, file)
+        }
+        repo.onReleaseChange = { device, release ->
+            if (repo.uiState.value.alertsEnabled("release")) {
+                postWorkspaceAlert("release", device, "DPaas 发布", release.label, release.id)
+            }
         }
 
         stateJob = serviceScope.launch {
+            val reviews = mutableMapOf<String, Set<String>>()
             repo.uiState.collectLatest { state ->
+                if (!state.enrolled) reviews.clear()
+                for ((device, entry) in state.todoBoards) {
+                    val board = entry.board ?: continue
+                    val ids = board.tasks.filter { it.status == "review" }.mapTo(mutableSetOf()) { it.id }
+                    val previous = reviews.put(device, ids) ?: continue
+                    if (state.enrolled && state.alertsEnabled("todo") && ids.any { it !in previous }) {
+                        postWorkspaceAlert("todos", device, "开发 TODO", "${ids.size} 项任务待核对")
+                    }
+                }
                 val text = when {
                     !state.enrolled -> "尚未入网"
                     state.connectionState == ConnectionState.OK -> {
@@ -126,6 +148,17 @@ class RelayForegroundService : Service() {
             }
         }
 
+        serviceScope.launch {
+            while (true) {
+                delay(15_000)
+                val state = repo.uiState.value
+                if (state.enrolled && state.backgroundKeepAlive && state.connectionState == ConnectionState.OK &&
+                    state.alertsEnabled("release")) {
+                    val online = repo.managedDevices().filter { it.online }.mapTo(mutableSetOf()) { it.id }
+                    repo.releases.pollPending(online, this)
+                }
+            }
+        }
         registerNetworkWatcher()
     }
 
@@ -137,6 +170,7 @@ class RelayForegroundService : Service() {
         val repo = (application as UBrainApp).repository
         repo.onNewLivePush = null
         repo.onFileReceive = null
+        repo.onReleaseChange = null
         unregisterNetworkWatcher()
         switchJob?.cancel()
         stateJob?.cancel()
@@ -240,6 +274,20 @@ class RelayForegroundService : Service() {
             .setContentIntent(openIntent)
         if (receiving) builder.setProgress(100, percent, file.received == 0L)
         runCatching { NotificationManagerCompat.from(this).notify(notificationId, builder.build()) }
+    }
+
+    private fun postWorkspaceAlert(tab: String, device: String, title: String, message: String, id: String? = null) {
+        val key = "$tab/$device/${id.orEmpty()}"
+        val open = PendingIntent.getActivity(this, key.hashCode(), Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_TAB, tab)
+            putExtra(EXTRA_DEVICE_ID, device)
+            if (id != null) putExtra(EXTRA_RELEASE_ID, id)
+        }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val alert = NotificationCompat.Builder(this, CHANNEL_PUSH).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title).setContentText(message).setContentIntent(open)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).build()
+        runCatching { NotificationManagerCompat.from(this).notify(key, 0, alert) }
     }
 
     private fun postPushNotification(item: MobilePushItem) {

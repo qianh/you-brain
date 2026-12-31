@@ -52,7 +52,8 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // WebViewCompat.addDocumentStartJavaScript (agents/FirewoodWeb.kt holds the kept page's sound).
     implementation("androidx.webkit:webkit:1.18.0")
-    implementation("androidx.window:window:1.4.0")
+    // The Android host uses the same WindowManager for folding features.
+    api("androidx.window:window:1.4.0")
     // Video re-encoding (chat/VideoExport.kt), AVAssetExportSession's stand-in.
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")

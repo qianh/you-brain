@@ -331,6 +331,8 @@ import { AlmaService } from "../harness/service.js";
 import { UnifiedModelRegistry } from "../llm/registry.js";
 import { MEMORY_FOLD_EVENT_TYPES, foldMemoryItems } from "../memory/index.js";
 import { Community } from "../community/service.js";
+import { handlePhoneDpaas } from "../dpaas/phone.js";
+import { DpaasService } from "../dpaas/service.js";
 import { StorageAnalyzer } from "./storage.js";
 import { startMemoryTrace, traceStage } from "./memory-trace.js";
 import { createStartupLog, type StartupLog } from "./startup-log.js";
@@ -1044,6 +1046,7 @@ export class YouBrainDaemon {
   #relayAutoJoin: RelayAutoJoin | null = null;
   #community!: Community;
   #storage!: StorageAnalyzer;
+  #dpaas!: DpaasService;
   #tasks: TaskService | null = null;
   #taskAutomation: T3Automation | null = null;
   #proxy: ProxyService | null = null;
@@ -1302,6 +1305,7 @@ export class YouBrainDaemon {
     );
     this.#local = loaded.config;
     this.#paths = loaded.paths;
+    this.#dpaas = new DpaasService({ dataDir: this.#paths.dataDir, homeDir: this.#homeDir, env: this.#env, signal: this.#abort.signal });
     this.#storage = new StorageAnalyzer(this.#homeDir, this.#paths.dataDir, this.#platform === "darwin", this.#abort.signal, { desktop: this.#local.role !== "server" });
     this.#configFile = loaded.configFile;
     this.#secretBackend = resolveSecretBackend({
@@ -1655,6 +1659,7 @@ export class YouBrainDaemon {
     }
     this.#deck?.stop();
     if (communityStop) await Promise.race([communityStop, delay(BACKGROUND_STOP_MS)]);
+    await this.#dpaas?.settled();
     await this.#tasks?.stop();
     await this.#taskAutomation?.close();
     await this.#proxy?.close();
@@ -4776,6 +4781,7 @@ export class YouBrainDaemon {
       ...(this.#deck === null ? {} : { deck: this.#deckPort() as DeckHttpPort }),
       ...(this.#dispatchHub === null ? {} : { dispatch: this.#dispatchHttpPort() }),
       community: this.#community,
+      dpaas: this.#dpaas,
       storage: action => this.#storage.request(action),
       exploreStorage: query => this.#storage.explore(query),
       ...(this.#tasks === null ? {} : { tasks: this.#tasks, meetingImport: this.#tasks }),
@@ -4891,7 +4897,7 @@ export class YouBrainDaemon {
           const report = await liveEvalReport(runtime.portrait);
           const issuedFor = id.replace(/^portrait-eval-/u, "");
           if (!report || report.day !== issuedFor) return { detail: null };
-          return { detail: formatEvalReport(report) };
+          return { detail: formatEvalReport(report), evaluation: evalReportView(report) };
         }
         const events = store.listEvents();
         const issued = events.findLast((event) =>
@@ -5129,6 +5135,13 @@ export class YouBrainDaemon {
           phoneAlmaPort: sender => this.#ensureMissions().phoneAlma(sender),
           phoneMissionPort: (sender, _allowed, method, path, bytes) =>
             this.#ensureMissions().handlePhoneRequest(sender, method, path, bytes),
+          phoneDpaasPort: (method, path, body) => handlePhoneDpaas(this.#dpaas, method, path, body),
+          phoneEvaluationPort: async day => {
+            const runtime = this.#portraitRuntime();
+            const report = "portrait" in runtime && runtime.portrait.evalReport ? await liveEvalReport(runtime.portrait) : null;
+            if (!report || report.day !== day) return Response.json({ error: { message: "该次评测明细已不可用" } }, { status: 404 });
+            return Response.json(evalReportView({ ...report, probes: report.probes.filter(p => !p.twin && !p.dropped) }));
+          },
           phoneCommunityPort: (method, path, body) => this.#community.phone(method, path, body),
           phoneMailPort: async (method, path, body) => {
             const mail = this.#mail;

@@ -37,7 +37,7 @@ import type { MailSecretOffer } from "../mail/share.js";
 import { AuditLog } from "./audit.js";
 import type { DispatchFollowupResult, DispatchReadResult, OutboxEntry } from "./hub.js";
 import { Ledger, type CommandOutcome, type DispatchRecord } from "./ledger.js";
-import { PolicyStore, type DispatchPolicy, type DispatchSender, type MasterModelSelection } from "./policy.js";
+import { PolicyStore, type DispatchPolicy, type DispatchPolicyPatch, type DispatchSender, type MasterModelSelection } from "./policy.js";
 import { TaskBlobStaging } from "./task-blobs.js";
 
 const EXPLICIT_REASONING_OPTION_IDS = new Set(["thought_level", "effort", "reasoningEffort"]);
@@ -222,6 +222,8 @@ export interface DispatchExecutorOptions {
   phoneAlmaPort?: (sender: DispatchSender) => Promise<{origin:string; authorized():boolean}>;
   phoneMissionPort?: (sender: DispatchSender, allowed: (project: string) => boolean, method: string, path: string, body: Uint8Array) => Promise<Response>;
   phoneCommunityPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
+  phoneDpaasPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
+  phoneEvaluationPort?: (day: string) => Promise<Response>;
   phoneMailPort?: (method: string, path: string, body: Uint8Array) => Promise<Response>;
   emitEvent(to: string, frame: DispatchEmitEvent): void;
   notify?(info: { fromName: string; projectName: string; title: string }): void;
@@ -286,6 +288,8 @@ export class DispatchExecutor {
   readonly #phoneAlma: DispatchExecutorOptions["phoneAlmaPort"];
   readonly #phoneMission: DispatchExecutorOptions["phoneMissionPort"];
   readonly #phoneCommunity: DispatchExecutorOptions["phoneCommunityPort"];
+  readonly #phoneDpaas: DispatchExecutorOptions["phoneDpaasPort"];
+  readonly #phoneEvaluation: DispatchExecutorOptions["phoneEvaluationPort"];
   readonly #phoneMail: DispatchExecutorOptions["phoneMailPort"];
   readonly #emit: DispatchExecutorOptions["emitEvent"];
   readonly #notify: DispatchExecutorOptions["notify"];
@@ -321,6 +325,8 @@ export class DispatchExecutor {
     this.#phoneAlma = options.phoneAlmaPort;
     this.#phoneMission = options.phoneMissionPort;
     this.#phoneCommunity = options.phoneCommunityPort;
+    this.#phoneDpaas = options.phoneDpaasPort;
+    this.#phoneEvaluation = options.phoneEvaluationPort;
     this.#phoneMail = options.phoneMailPort;
     this.#emit = options.emitEvent;
     this.#notify = options.notify;
@@ -366,7 +372,7 @@ export class DispatchExecutor {
     return this.#policy.read();
   }
 
-  async updatePolicy(patch: Partial<DispatchPolicy>): Promise<DispatchPolicy> {
+  async updatePolicy(patch: DispatchPolicyPatch): Promise<DispatchPolicy> {
     const next = await this.#policy.write(patch);
     if (!next.remoteDesktop && this.#remoteDesktop) {
       await this.#remoteDesktop.closeAll("本机已关闭远程桌面").catch(() => undefined);
@@ -548,6 +554,26 @@ export class DispatchExecutor {
     const result = await this.#phoneMission(current, project => policy.allProjects || policy.allowedProjects.includes(project), method, path, body);
     if (method === "POST") await this.#audit.write({
       ts: this.#now(), from: sender.deviceId, kind: "mission.phone", outcome: result.ok ? "ok" : "error",
+    });
+    return result;
+  }
+
+  async phoneWorkspace(sender: DispatchSender, method: string, path: string, body: Uint8Array): Promise<Response> {
+    const policy = await this.#policy.read();
+    const current = policy.viewT3 && sender.deviceId.startsWith(PHONE_ID_PREFIX) && await this.#sender(policy, sender.deviceId);
+    const reject = (message: string, status = 403) => Response.json({ error: { message } }, { status });
+    if (!current || current.publicKey !== sender.publicKey) return reject("请在电脑上开启远程查看并信任这台手机。");
+    const evaluation = /^\/evaluation\/(\d{4}-\d{2}-\d{2})$/u.exec(path);
+    if (evaluation && method === "GET" && !body.length && this.#phoneEvaluation) {
+      return this.#phoneEvaluation(evaluation[1]!);
+    }
+    if (!path.startsWith("/dpaas/") || !this.#phoneDpaas) return reject("设备不支持此功能", 404);
+    if (!policy.dpaasPhones?.some(p => p.deviceId === current.deviceId && p.publicKey === current.publicKey)) {
+      return reject("尚未授权发布。请在电脑的「DPaas 发布 → 手机授权」中开启这台手机。");
+    }
+    const result = await this.#phoneDpaas(method, path, body);
+    if (method === "POST") await this.#audit.write({
+      ts: this.#now(), from: sender.deviceId, kind: "dpaas.phone", outcome: result.ok ? "ok" : "error",
     });
     return result;
   }

@@ -1,0 +1,23 @@
+.eval-card {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:10px;
+  padding:14px; background:color-mix(in srgb,var(--surface) 93%, transparent);
+  border:1px solid var(--border); border-radius:16px; color:var(--text);
+  font-size:13px; line-height:1.55; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.eval-card header,.eval-score,.eval-card footer,.eval-sub { display:flex; gap:6px 12px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+.eval-card header strong { font-size:15px }
+.eval-card time,.eval-sub { color:var(--text-2); font-size:12px }
+.eval-score b { font-size:32px; line-height:1.15; letter-spacing:-1px }
+.eval-score strong { font-size:12px; background:var(--accent-soft); color:var(--accent); padding:3px 8px; border-radius:8px }
+.eval-tabs { display:flex; border-radius:11px; background:var(--surface-2); padding:3px }
+.eval-tabs button { flex:1; border:0; border-radius:8px; background:none; color:var(--text-2); display:flex; align-items:center; justify-content:center; min-height:34px; gap:6px }
+.eval-tabs button[aria-expanded=true] { background:var(--surface); color:var(--accent); box-shadow:0 1px 4px #0001 }
+.eval-card table { width:100%; border-collapse:collapse; table-layout:fixed }
+.eval-card th,.eval-card td { font-weight:500; padding:6px 0; text-align:right; border-bottom:1px solid var(--border) }
+.eval-card th:first-child { text-align:left; width:33% }
+.eval-card meter { vertical-align:middle; width:46%; max-width:56px; height:10px; margin-right:7px }
+.eval-card tbody tr:first-child { color:var(--accent) }
+.eval-card details { background:var(--accent-soft); border-radius:10px; padding:8px 10px }
+.eval-card summary { cursor:pointer; font-weight:600; color:var(--accent) }
+.eval-card p { margin:5px 0 0; white-space:pre-wrap; color:var(--text-2) }
+.eval-card footer { border-top:1px solid var(--border); padding-top:6px; justify-content:flex-end }
